@@ -18,7 +18,7 @@ Thanks for your interest. tilth is small and intentionally so — clean, focused
    ```
 3. Open a PR. Describe what changed and how to test it.
 
-CI runs the same three checks on every push, plus a publish dry-run of `tilth-core`.
+CI runs the same three checks and a publish dry-run of `tilth-core` on every pull request and every push to main. A second job lints `prompts/` and `AGENTS.md`, and fails if `scripts/regen-agents-md.sh` would change `AGENTS.md`: after editing `prompts/`, run the script and commit its output.
 
 ## What helps
 

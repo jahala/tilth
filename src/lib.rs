@@ -980,6 +980,35 @@ mod tests {
         }
     }
 
+    /// A piped read takes the full-read path with no `--full` and no
+    /// `full=true` passed, so the banner over the size cap must not name
+    /// either. It used to say "full=true skipped" (#390).
+    #[test]
+    fn piped_read_over_cap_names_no_parameter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.rs");
+        std::fs::write(&path, "pub fn first() {}\n\npub fn second() {}\n").unwrap();
+        let cache = OutlineCache::new();
+        let out = run_full(
+            path.to_str().unwrap(),
+            Walk {
+                scope: dir.path(),
+                glob: None,
+                config: WalkConfig::default(),
+            },
+            None,
+            None,
+            &cache,
+            false,
+            10,
+        )
+        .unwrap();
+        assert!(
+            out.contains("> **full read skipped**: file is") && !out.contains("full=true"),
+            "{out}"
+        );
+    }
+
     /// A word or phrase that matches nothing is a search with no results,
     /// not a missing path. It used to fail with `not found: <scope>/<query>`
     /// and exit 2, as if the query named a file.

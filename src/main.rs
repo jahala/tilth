@@ -62,7 +62,9 @@ struct Cli {
     #[arg(long)]
     full: bool,
 
-    /// Machine-readable JSON output.
+    /// Wrap the result in JSON: {"query": ..., "output": ...}, where
+    /// output is the text the command prints without the flag. --map
+    /// ignores it.
     #[arg(long)]
     json: bool,
 

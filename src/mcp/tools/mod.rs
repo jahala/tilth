@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn apply_budget_none_caps_at_default() {
         // An output far larger than DEFAULT_BUDGET must be truncated even with
-        // no explicit budget — otherwise a broad read/regex/diff blows the host
+        // no explicit budget — otherwise a broad read/regex/list blows the host
         // ~25K tool-response limit.
         let oversized = format!(
             "# header line\n{}",
