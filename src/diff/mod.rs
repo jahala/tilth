@@ -2724,10 +2724,6 @@ diff --git a/src/main.rs b/src/main.rs
     /// A file over the size cap is not searched for callers; when it names
     /// a changed symbol, the blast says so.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn diff_blast_names_a_big_file_it_did_not_search() {
         let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
         let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
