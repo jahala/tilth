@@ -317,6 +317,10 @@ fn related_files_resolve_a_relative_typescript_import() {
 fn test_file_classification_is_by_path() {
     assert!(is_test_file(Path::new("src/greet.test.ts")));
     assert!(is_test_file(Path::new("src/__tests__/greet.ts")));
+    // Built with the platform's separator, so Windows checks `\` too.
+    assert!(is_test_file(
+        &Path::new("src").join("__tests__").join("greet.ts")
+    ));
     assert!(!is_test_file(Path::new("src/greet.ts")));
 }
 
