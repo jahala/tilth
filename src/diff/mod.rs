@@ -1663,7 +1663,7 @@ diff --git a/src/main.rs b/src/main.rs
         )
         .unwrap();
         assert!(
-            out.contains(&format!("\n## {} (1 symbol)\n", dst.display())),
+            out.contains(&format!("\n## {} (1 symbol)\n", shown::path(&dst))),
             "{out}"
         );
         assert!(out.contains("[~]      f"), "{out}");
@@ -1684,7 +1684,7 @@ diff --git a/src/main.rs b/src/main.rs
         let missing = |name: &str, suggestion: &str| {
             format!(
                 "not found: {} — did you mean: {suggestion}",
-                dir.path().join(name).display()
+                shown::path(&dir.path().join(name))
             )
         };
 
@@ -1719,7 +1719,7 @@ diff --git a/src/main.rs b/src/main.rs
             None,
         )
         .unwrap_err();
-        assert_eq!(err, format!("{} [permission denied]", b.display()));
+        assert_eq!(err, format!("{} [permission denied]", shown::path(&b)));
     }
 
     /// A pair of directories reads each file from the side it lies in, so
@@ -1761,7 +1761,7 @@ diff --git a/src/main.rs b/src/main.rs
             assert!(out.contains("4 files, 2 modified, 1 added"), "{out}");
             if root.is_absolute() {
                 for file in ["d1/gone.rs", "d2/fresh.rs", "d2/x.rs", "d2/sub/s.rs"] {
-                    let heading = format!("## {} (1 symbol)", root.join(file).display());
+                    let heading = format!("## {} (1 symbol)", shown::path(&root.join(file)));
                     assert!(out.contains(&heading), "{heading:?}: {out}");
                 }
             }
