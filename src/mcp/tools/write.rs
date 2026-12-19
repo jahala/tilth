@@ -1093,7 +1093,7 @@ mod tests {
         // Output must echo the resolved absolute path.
         let abs_str = expected.canonicalize().unwrap();
         assert!(
-            out.contains(abs_str.to_str().unwrap()),
+            out.contains(&shown::path(&abs_str).to_string()),
             "output must echo resolved absolute path; got: {out}"
         );
     }
@@ -1136,7 +1136,7 @@ mod tests {
         // The output header must contain the target's absolute path.
         let abs_str = target.canonicalize().unwrap();
         assert!(
-            out.contains(abs_str.to_str().unwrap()),
+            out.contains(&shown::path(&abs_str).to_string()),
             "output must echo resolved absolute path; got: {out}"
         );
     }
@@ -1165,7 +1165,7 @@ mod tests {
         .expect("create succeeds");
         let abs_path = p.canonicalize().unwrap();
         assert!(
-            out.contains(abs_path.to_str().unwrap()),
+            out.contains(&shown::path(&abs_path).to_string()),
             "output must echo resolved absolute path; got: {out}"
         );
     }
@@ -1415,7 +1415,7 @@ mod tests {
         );
         let abs = target.canonicalize().unwrap();
         assert!(
-            out.contains(abs.to_str().unwrap()),
+            out.contains(&shown::path(&abs).to_string()),
             "output must echo resolved absolute path; got: {out}"
         );
     }

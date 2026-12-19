@@ -264,10 +264,6 @@ mod tests {
     /// The fallback keeps searching the root, and now also names the
     /// directory the caller probably meant, so the next call can narrow.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn resolve_scope_missing_dir_warning_suggests_the_close_directory() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src/search")).unwrap();
@@ -283,10 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn resolve_scope_missing_dir_no_root_error_suggests_the_close_directory() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src/search")).unwrap();
@@ -320,7 +312,7 @@ mod tests {
     #[test]
     fn apply_budget_none_caps_at_default() {
         // An output far larger than DEFAULT_BUDGET must be truncated even with
-        // no explicit budget — otherwise a broad read/regex/diff blows the host
+        // no explicit budget — otherwise a broad read/regex/list blows the host
         // ~25K tool-response limit.
         let oversized = format!(
             "# header line\n{}",

@@ -729,10 +729,6 @@ mod tests {
     /// A typo in the last component names the close sibling, in the frame
     /// the caller wrote the scope in.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn missing_scope_hint_names_a_close_sibling() {
         let dir = dir_tree();
         let hint = missing_scope_hint(
@@ -745,10 +741,6 @@ mod tests {
 
     /// A directory given without its parent is found deeper in the tree.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn missing_scope_hint_finds_the_name_deeper() {
         let dir = dir_tree();
         let hint = missing_scope_hint(Path::new("read"), &dir.path().join("read"), dir.path());
@@ -986,6 +978,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A piped read takes the full-read path with no `--full` and no
+    /// `full=true` passed, so the banner over the size cap must not name
+    /// either. It used to say "full=true skipped" (#390).
+    #[test]
+    fn piped_read_over_cap_names_no_parameter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.rs");
+        std::fs::write(&path, "pub fn first() {}\n\npub fn second() {}\n").unwrap();
+        let cache = OutlineCache::new();
+        let out = run_full(
+            path.to_str().unwrap(),
+            Walk {
+                scope: dir.path(),
+                glob: None,
+                config: WalkConfig::default(),
+            },
+            None,
+            None,
+            &cache,
+            false,
+            10,
+        )
+        .unwrap();
+        assert!(
+            out.contains("> **full read skipped**: file is") && !out.contains("full=true"),
+            "{out}"
+        );
     }
 
     /// A word or phrase that matches nothing is a search with no results,

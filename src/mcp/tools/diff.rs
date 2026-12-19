@@ -235,7 +235,8 @@ mod tests {
         });
         let err = tool_diff(&args, WalkConfig::default(), None).unwrap_err();
         assert!(
-            err.contains(missing) && err.contains("not a valid directory"),
+            err.contains(&shown::path(missing).to_string())
+                && err.contains("not a valid directory"),
             "refusal must name the bad root: {err}"
         );
     }

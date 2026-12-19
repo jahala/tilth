@@ -34,6 +34,11 @@ const SAMPLE_DEPTH: usize = 3;
 /// arrive, so the session waits on it.
 pub const LIMIT: Duration = Duration::from_millis(250);
 
+/// The first words of the stderr line that says the overview ended after
+/// its deadline. Whether that line appears depends on the machine's speed,
+/// so a check of what else reaches stderr sets the line aside by these.
+pub const DEADLINE_NOTE: &str = "[tilth] the overview stopped at its deadline";
+
 /// Compute a project fingerprint for the start of an MCP session, walking
 /// `root` by the `walk` settings every search uses.
 ///
@@ -56,7 +61,7 @@ pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> String {
     }));
     if let Some(over) = Instant::now().checked_duration_since(deadline) {
         crate::diag::emit(format_args!(
-            "[tilth] the overview stopped at its deadline ({}ms over) and left out what it had not finished",
+            "{DEADLINE_NOTE} ({}ms over) and left out what it had not finished",
             over.as_millis()
         ));
     }
@@ -896,10 +901,6 @@ mod tests {
     /// symbol named most inside the groups is the one shown. Read as one
     /// source per line, each group was `crate` and named no file.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn hot_files_count_imports_inside_use_groups() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -1126,10 +1127,6 @@ mod tests {
     /// The summary listed five hot files and said nothing of the rest
     /// (#343).
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn the_startup_summary_counts_the_hot_files_it_leaves_out() {
         assert_eq!(
             hot_of(HOT_SHOWN + 1).as_deref(),
