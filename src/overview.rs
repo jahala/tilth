@@ -34,6 +34,11 @@ const SAMPLE_DEPTH: usize = 3;
 /// arrive, so the session waits on it.
 pub const LIMIT: Duration = Duration::from_millis(250);
 
+/// The first words of the stderr line that says the overview ended after
+/// its deadline. Whether that line appears depends on the machine's speed,
+/// so a check of what else reaches stderr sets the line aside by these.
+pub const DEADLINE_NOTE: &str = "[tilth] the overview stopped at its deadline";
+
 /// Compute a project fingerprint for the start of an MCP session, walking
 /// `root` by the `walk` settings every search uses.
 ///
@@ -56,7 +61,7 @@ pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> String {
     }));
     if let Some(over) = Instant::now().checked_duration_since(deadline) {
         crate::diag::emit(format_args!(
-            "[tilth] the overview stopped at its deadline ({}ms over) and left out what it had not finished",
+            "{DEADLINE_NOTE} ({}ms over) and left out what it had not finished",
             over.as_millis()
         ));
     }
