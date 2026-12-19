@@ -74,12 +74,25 @@ unimplemented = "warn"
 name = "tilth"
 path = "src/main.rs"
 
+[features]
+# Panics on purpose where the MCP server must survive one: a tool call
+# whose arguments hold panic_probe, and the start-up overview of a root
+# named tilth-panic-probe. Only tests/mcp_panic.rs enables it; a shipped
+# build has neither.
+panic-probe = []
+
+[[test]]
+name = "mcp_panic"
+required-features = ["panic-probe"]
+
 [lints]
 workspace = true
 
 [dependencies]
-# The parsing substrate: language detection, outlines, imports, callers, deps
-tilth-core = { path = "crates/tilth-core", version = "0.15.0" }
+# The parsing substrate: language detection, outlines, imports, callers, deps.
+# Pinned exactly: the binary uses the library's hidden modules, which a patch
+# release may change.
+tilth-core = { path = "crates/tilth-core", version = "=0.15.0" }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -141,14 +154,16 @@ libc = "0.2"
 tempfile = { workspace = true }
 # tests/expect_reasons.rs parses every source file to read its #[expect] reasons
 syn = { version = "2", features = ["full", "visit"] }
-tilth-core = { path = "crates/tilth-core", version = "0.15.0", features = ["test-fixtures"] }
+tilth-core = { path = "crates/tilth-core", version = "=0.15.0", features = ["test-fixtures"] }
 
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Panics unwind, the default: the MCP server turns a panic in a tool call
+# into an error result and goes on serving. tests/mcp_panic.rs holds that in
+# this profile.
 overflow-checks = false
 
 [profile.release.build-override]

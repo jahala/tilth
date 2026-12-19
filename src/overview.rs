@@ -29,12 +29,13 @@ const COUNT_CAP: usize = 10_000;
 /// look at: one two directories below the root.
 const SAMPLE_DEPTH: usize = 3;
 
-/// How long the overview may take, all its parts together. It runs
-/// synchronously in the MCP `initialize` handler, so the session waits on it.
+/// How long the overview may take, all its parts together. The MCP server
+/// computes it synchronously, at `initialize` or when the client's roots
+/// arrive, so the session waits on it.
 pub const LIMIT: Duration = Duration::from_millis(250);
 
-/// Compute a project fingerprint for MCP initialization, walking `root`
-/// by the `walk` settings every search uses.
+/// Compute a project fingerprint for the start of an MCP session, walking
+/// `root` by the `walk` settings every search uses.
 ///
 /// Every part stops at `deadline`, and a part that has not finished by then
 /// is left out: a file count cut short reads as a lower bound (`N+`), and a
@@ -46,6 +47,11 @@ pub const LIMIT: Duration = Duration::from_millis(250);
 #[must_use]
 pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> String {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(feature = "panic-probe")]
+        assert!(
+            !root.ends_with("tilth-panic-probe"),
+            "the overview panics on purpose"
+        );
         fingerprint_inner(root, walk, COUNT_CAP, deadline)
     }));
     if let Some(over) = Instant::now().checked_duration_since(deadline) {
@@ -890,6 +896,10 @@ mod tests {
     /// symbol named most inside the groups is the one shown. Read as one
     /// source per line, each group was `crate` and named no file.
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows prints relative paths with backslashes, #426"
+    )]
     fn hot_files_count_imports_inside_use_groups() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -1116,6 +1126,10 @@ mod tests {
     /// The summary listed five hot files and said nothing of the rest
     /// (#343).
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows prints relative paths with backslashes, #426"
+    )]
     fn the_startup_summary_counts_the_hot_files_it_leaves_out() {
         assert_eq!(
             hot_of(HOT_SHOWN + 1).as_deref(),
