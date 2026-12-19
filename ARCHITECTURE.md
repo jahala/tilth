@@ -54,7 +54,8 @@ crates/tilth-core/src/
 │                    read_source: reads a file's text for parsing or
 │                    search without its byte-order mark; MAX_FILE_SIZE,
 │                    the one size limit every parse and search walk shares
-├── shown.rs         shown::path, the one way a path becomes text: quotes
+├── shown.rs         shown::path, the one way a path becomes text: prints
+│                    `/` between components on every platform, and quotes
 │                    and escapes a name holding a control character, so
 │                    it cannot end its line and forge a result line.
 │                    The binary's renderers and TilthError share it
