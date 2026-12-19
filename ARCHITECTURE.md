@@ -44,7 +44,8 @@ crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
 ├── types.rs         Shared types: Lang, FileType, OutlineEntry, OutlineKind
 ├── error.rs         TilthError (NotFound, PermissionDenied,
-│                    InvalidQuery, IoError, ParseError, …)
+│                    AlreadyExists, InvalidQuery, IoError, ParseError,
+│                    ConcurrentModification)
 ├── cache.rs         OutlineCache: rendered outlines + parsed
 │                    tree_sitter::Tree, both keyed by (path, mtime)
 ├── imports.rs       Imports as data (one per module named), import lines, related-file resolution
@@ -98,8 +99,14 @@ src/
 ├── config.rs        Config: built once from the environment and the
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
-├── mcp.rs           MCP server: JSON-RPC stdio loop, tool dispatch,
-│                    per-request timeout / abandoned-thread tracking
+├── mcp/             MCP server
+│   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
+│   ├── tools/           One tool_* per tool; the schemas
+│   │                    (definitions.rs); path and scope resolution
+│   ├── write.rs         tilth_write overwrite/append primitives
+│   └── tree.rs          The directory tree tilth_list prints
+├── timeout.rs       Per-request time limit: worker thread, bounded
+│                    channel, abandoned-thread cap
 ├── classify.rs      Query string → QueryType (8-rule precedence ladder)
 ├── types.rs         Binary types: QueryType, ViewMode, Match,
 │                    SearchResult, FacetTotals
@@ -110,19 +117,21 @@ src/
 │                    queries, hot dirs, expanded-set dedup
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
-├── install.rs       Writes MCP server entries into ~20 host configs
+├── install.rs       Writes MCP server entries into 23 host configs
 ├── edit.rs          Hash-anchored line edits + EditResult diff preview
+├── edit_parse_check.rs  Post-edit parse check: the ERROR/MISSING
+│                    nodes an edit introduced
 │
 ├── search/          Search engine
 │   ├── mod.rs           Formatter, dispatch
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
-│   ├── rank.rs          Match scoring: 11 boosts/penalties + recency
+│   ├── rank.rs          Match scoring: definition weight, boosts, penalties
 │   ├── facets.rs        Group matches into definitions /
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
-│   ├── truncate.rs      Display cap policy (per-facet limits)
+│   ├── truncate.rs      Diverse-line selection inside long expanded bodies
 │   ├── strip.rs         Cognitive-load stripping in expanded source
 │   ├── siblings.rs      Tree-sitter sibling extraction (with cached
 │   │                    Query objects)
@@ -130,7 +139,7 @@ src/
 │   │                    kind:callers`): ranking, buckets, 2nd hop
 │   ├── deps.rs          `tilth_deps` output: renders a DepsResult
 │   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
-│   ├── glob.rs          Glob query → file list (`tilth_list`)
+│   ├── glob.rs          CLI glob query → first 20 files by path
 │   └── blast.rs         Symbol-level blast radius
 │
 ├── read/            Read engine
@@ -198,29 +207,33 @@ root fails a call with one message, `tools::NO_ROOT`.
 ### CLI (`src/main.rs`)
 
 A clap `derive`-style parser (`Cli` struct) accepts a free-form `query`
-plus flags. The mode is determined by mutually-exclusive flags
-(`--callers`, `--deps`, `--map`, `--mcp`, `--edit`, `--full`,
-`--expand`, `--section`). Three subcommands sit alongside the
-free-form path:
+plus flags. `--callers`, `--deps` and `--map` pick a mode and exclude
+each other; `--callers` and `--deps` also refuse `--edit`, and `--map`
+refuses `--expand`, `--section` and `--full`. The other flags combine
+(`--full --expand=0` is one combination). Four subcommands sit
+alongside the free-form path:
 
 - `tilth install <host>` — delegates to `install::run`.
 - `tilth diff [<source>]` — bypasses `lib.rs` entirely and goes
   through `diff::resolve_source` + `diff::diff`.
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
+- `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
+  `tilth_grok` returns.
 
 The default (no-subcommand) mode dispatches into `lib::run` (or
 `run_full`, `run_expanded`, `run_callers`, `run_deps`,
 `map::generate`) based on the active flags. The output is printed
-verbatim to stdout. JSON output (`--json`) emits a serde-serialized
-`SearchResult`; otherwise the human-readable formatter wins.
+verbatim to stdout. `--json` wraps that same text in a JSON object,
+`{"query": ..., "output": ...}`; it carries no structured fields, and
+`--map` ignores it.
 
 `main.rs` also handles two operational concerns the MCP path doesn't
 touch: it detects terminal height via `TIOCGWINSZ` (so paging respects
 the actual terminal, not a stale 24-row fallback) and writes shell
 completions (`--completions <shell>`) using `clap_complete`.
 
-### MCP server (`src/mcp.rs`)
+### MCP server (`src/mcp/`)
 
 Invoked as `tilth --mcp` (or `tilth --mcp --edit` for edit mode). The
 binary becomes a JSON-RPC server speaking newline-delimited messages
@@ -240,15 +253,17 @@ none is coming, and each call that needs the root fails with
 `tools::NO_ROOT` in its result.
 
 Per call, a `scope` that does not exist falls back to the caller's
-`root` with a warning that carries the same hint, so a typo still
-finds the answer and the next call can narrow. The CLI refuses a
+`root`, when the call passes an absolute one, with a warning that
+carries the same hint, so a typo still finds the answer and the next
+call can narrow. With no absolute `root` there is no safe directory to
+fall back to, so the call fails with that hint. The CLI refuses a
 missing `--scope` with that hint instead of answering "0 matches".
 The hint lists directories for close names only inside the project (the
 CLI's working directory or the call's `root`) or a checkout (a `.git` or
 package manifest above it); above those, such as at `/` or a mount
 point, it names the nearest existing directory and lists nothing.
 
-The request loop (`mcp.rs:139-219`) parses each line as JSON and hands
+The request loop in `mcp::run` parses each line as JSON and hands
 off to `handle_request`, which switches on `method`. The handler
 recognises `initialize`, `tools/list`, `tools/call`, and `ping`;
 anything else returns a JSON-RPC `method not found` error. The two
@@ -272,21 +287,28 @@ methods worth describing in detail:
   and goes through `handle_tool_call`.
 
 Tool dispatch is routed by name through `dispatch_tool` to
-`tool_read` / `tool_search` / `tool_files` / `tool_deps` / `tool_diff` /
-`tool_session` / `tool_edit` (the last only in edit mode).
+`tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
+`tool_diff` / `tool_session` / `tool_write` (the last only in edit
+mode), each in its own file under `src/mcp/tools/`. `tilth_session` has
+a dispatch arm but no schema in `tools/list`, so no host is told of it
+(#408).
 `tilth_map` is no longer reachable through MCP — its schema is omitted
 from `tools/list` and the dispatch stub has been removed. The CLI
 still has `tilth --map`; the MCP boundary was retired after testing
 showed that agents overused structural maps.
 
-Concurrency: each `tools/call` spawns a worker thread, communicates via
-`mpsc::channel`, and waits with `recv_timeout`. The default per-tool
+Concurrency: each `tools/call` spawns a worker thread
+(`src/timeout.rs`), which sends its answer on a crossbeam `bounded(1)`
+channel, and the loop waits for it with `select!` and a deadline. The
+default per-tool
 timeout is `Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
 goes back immediately with an `isError: true` payload; the worker thread
 is **abandoned** (not joined, not killed) — this is the safest option in
 Rust since cancelling a thread mid-tree-sitter-parse is unsound. A
-process-wide `ABANDONED_THREADS` counter logs to stderr once
-accumulation hits 3. `tilth_write` is the exception: a write that has
+`ThreadTracker`, owned by `Services`, counts the abandoned workers
+still running: stderr says so once when the count reaches 3, and at 8
+(`MAX_ABANDONED_THREADS`) the server refuses new calls until some
+finish. `tilth_write` is the exception: a write that has
 landed must be reported, so it runs to the end and only its blast-radius
 walk is bounded by the time limit (see the per-request thread model
 below).
@@ -360,8 +382,9 @@ definitions-vs-content distinction doesn't earn its keep.
 
 Multi-symbol search (`search_multi_symbol_expanded`) sits at the top of
 `run_inner`, before the `QueryType` dispatch. It activates when the
-query contains a comma, every comma-separated piece is an identifier
-(per `classify::is_identifier`), and the count is 2 to 5. Six or more
+query contains a comma, every comma-separated piece is a symbol name
+(per `classify::is_symbol_name`: an identifier or a `::` path of
+them), and the count is 2 to 5. Six or more
 identifiers are an explicit `InvalidQuery` error. Below 2 is "just look
 up the one symbol." This explicit gate prevents collisions with regex
 (`/foo,bar/`) and brace globs (`*.{rs,ts}`).
@@ -381,9 +404,12 @@ Tilth's "what kind of query is this" decision is an 8-rule byte-pattern
 ladder, in priority order:
 
 1. **Slash-wrapped regex** — `/pattern/` with regex metacharacters
-   inside. Must come before glob detection because `[`, `{`, `*`
-   overlap. The metachar guard means `/src/` isn't misclassified as
-   regex when it's actually a path.
+   inside, or `/pattern/flags`, whose flags become an inline group
+   (`/week/i` is `(?i)week`) and need no metacharacter. Must come
+   before glob detection because `[`, `{`, `*` overlap. The metachar
+   guard means `/src/` isn't misclassified as regex when it's actually
+   a path, and an existing path whose last part spells flags (`/tmp/s`)
+   stays a path.
 2. **Glob** — contains `*`, `?`, `{`, or `[` and no spaces. The
    no-spaces guard distinguishes real globs from content like
    `import { X }`. A query in this shape that also uses syntax no file
@@ -541,10 +567,10 @@ The biggest production-only file in the subsystem. Three layers stacked:
      the grammar owns the fenced/indented-code-block distinction).
      Section span (`def_range`) comes from the section node's end
      position; trailing blank lines are trimmed.
-3. **Usage matching** (`find_usages`) — line-level identifier
-   matching, with word-boundary checks to avoid substring false hits.
-   Each usage is annotated with its enclosing definition via
-   `scope::walk_to_enclosing_definition`. The `stratum_for_display`
+3. **Usage matching** — `matches_in_file` runs a whole-word matcher
+   (`word_matcher`) over the same decoded text as the definition pass,
+   so a substring is not a hit. The renderer labels each usage with its
+   enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
    sort key in `symbol.rs` ensures real code defs (weight ≥60) outrank
    doc-heading defs (weight 30) when the display cap is binding.
 
@@ -568,8 +594,11 @@ because the renderer suppresses facet headers on zero totals).
 
 ### Ranking (`rank.rs`)
 
-`sort(matches, query, scope, context)` runs a single-pass scoring loop
-using 11 boosts/penalties:
+`sort(matches, query, scope, context, now)` gives each match one
+integer score. A definition starts at ten times its `def_weight`; an
+exact match adds 500, a file under 200 lines 50; a test file loses 120
+unless the query looks like a test query, and a vendored path loses
+200. The named boosts and penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
@@ -591,10 +620,11 @@ using 11 boosts/penalties:
 `facet_matches` partitions a `Vec<Match>` into five groups:
 `definitions`, `implementations`, `tests`, `usages_local`,
 `usages_cross`. "Local" means same package root as the primary
-definition (`lang::package_root`). The faceted output shows facet
-headers and per-facet limits.
-
-`truncate.rs` enforces those limits. Two display behaviors worth knowing:
+definition (`lang::package_root`). Faceting applies above 5 matches.
+It partitions the matches the search kept, so the display cap is the
+search's match cap (10, or 100 with `full`), not a limit per facet.
+`format_search_result` in `search/mod.rs` renders the facets. Two
+display behaviors worth knowing:
 
 - `FacetTotals` on `SearchResult` lets the renderer print
   `displayed/total` headers (`Definitions (10/24)`).
@@ -605,8 +635,13 @@ headers and per-facet limits.
 `strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,
 consecutive blank lines — to fit more useful content in the same
-budget. Per-language rules in `StripLang` (Rust, Python, Go, JS/TS,
-Java/Kotlin/C#, C/C++).
+budget. Per-language rules follow each language's `StripFamily` in
+`tilth-core`'s `lang/spec.rs` (Rust, Python, Go, JS/TS,
+Java/Kotlin/C#, C/C++, Bash).
+
+`truncate.rs` is a separate step: an expanded body over 80 lines keeps
+at most 40 of them, chosen for variety and for holding the query
+(`select_diverse_lines`).
 
 ### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `blast.rs`)
 
@@ -647,7 +682,7 @@ machinery:
   "real symbol with no direct callers" (indirect dispatch, dead code,
   framework registration).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
-  definition body. Drives the `── calls ──` footer under each
+  definition body. Drives the `-- calls --` footer under each
   expanded match.
 - **Siblings** (`siblings.rs`) — extract the surrounding outline
   context (the entries immediately before and after the matched
@@ -698,15 +733,19 @@ machinery:
 
 ### Glob (`glob.rs`)
 
-Thin wrapper that builds a walker with a single override pattern and
-emits `path  (~N tokens)` lines, sorted by relevance. The token
+The CLI's glob query. It walks the scope, matches the pattern against
+each file's name and its path from the scope, and emits
+`path  (~N tokens)` lines for the first 20 files in path order, with a
+count of the rest. `tilth_list` does not use it: it walks with
+`base_walk_builder` and prints a tree (`mcp/tree.rs`). The token
 estimate comes from `estimate_tokens(byte_len)` — `bytes / 4` ceiling
 division.
 
 ## Read subsystem (`src/read/`)
 
-`read::read_file(path, section, full, cache, edit_mode)` is the
-gateway. The decision tree, in order:
+`read::read_file(path, section, full_cap, cache, edit_mode, budget)` is
+the gateway. `full_cap` is `Some(cap)` for a full read (`full`, or a
+piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
 
 1. `metadata` and open errors → typed `TilthError::NotFound` /
    `PermissionDenied` / `IoError` (`TilthError::from_io`, one mapping
@@ -826,16 +865,18 @@ Two helpers feed the MCP layer:
 code never re-detects file kind. Adding a language is mechanical — the
 compiler tells you every site to update:
 
-- Add an arm to the `Lang` enum (`tilth-core`'s `types.rs`).
-- Add an extension match to `lang::detect_file_type`.
-- Add a tree-sitter binding to `lang::outline::outline_language` (or
-  return `None` to skip outlines).
-- Optionally add per-language strip rules in `search/strip.rs`.
+- Add an arm to the `Lang` enum (`tilth-core`'s `types.rs`) and to
+  `ALL_LANGS` in `lang/mod.rs`.
+- Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
+  `LangSpec`: extensions and file names (which `detect_file_type`
+  reads), the tree-sitter grammar (or `None` to skip outlines),
+  definition kinds, callee and sibling queries, and its `StripFamily`.
+- Add the arm to `lang::spec::spec`.
 
-The set today is 18 languages: Rust, TypeScript, TSX, JavaScript,
+The set today is 19 `Lang` values: Rust, TypeScript, TSX, JavaScript,
 Python, Go, Java, Scala, C, C++, Ruby, PHP, Swift, Kotlin, C#, Elixir,
-Dockerfile, Make. Tree-sitter grammars exist for all but Dockerfile and
-Make.
+Bash, Dockerfile, Make. Tree-sitter grammars exist for all but
+Dockerfile and Make.
 
 `lang::detection` is the heuristic layer:
 
@@ -920,13 +961,14 @@ is why the limit stays where it is.
 
 ### `Session` (`session.rs`)
 
-Per-MCP-process counters for the `tilth_session` tool. Tracks read
+Per-MCP-process counters for the `tilth_session` tool, which is dispatched
+but not listed in `tools/list` (#408). Tracks read
 counts, search counts, top queries, hot directories (each indexed
 file's parent), and an `expanded` set keyed by `path:line` so re-expanding
 a previously shown definition can return `[shown earlier]` instead of
 duplicating the source body.
 
-Concurrency: `AtomicUsize` counters; `Mutex<HashMap/HashSet>` for the
+Concurrency: `AtomicUsize` counters; `Mutex<HashMap>` for the
 maps. Poison handling is uniform via
 `unwrap_or_else(PoisonError::into_inner)` — tilth deliberately doesn't
 try to handle a poisoned mutex specially; the data is best-effort
@@ -1046,11 +1088,23 @@ HEAD~5..HEAD` summaries — runs `git log`, then diffs each commit against
 its first parent (a root commit against the empty tree) and emits a
 structural change list per commit.
 
-### Edit (`src/edit.rs`)
+### Edit (`src/edit.rs`, `src/mcp/tools/write.rs`, `src/mcp/write.rs`)
 
-Hash-anchored line edits. The `Edit` struct carries a start line
+`tilth_write` (`tool_write`) takes up to 20 files in one call and
+refuses two entries for the same path. Each file has one of three
+modes. `hash` (the default) applies anchored line edits through
+`edit::apply_batch`. `overwrite` writes the whole file and is
+create-only unless the entry passes `overwrite: true`; the replacement
+goes through a sibling temp file and a rename. `append` adds to the
+end. `overwrite` and `append` must land inside the call's write
+boundary (its `scope`, else its `root`, else the server's root,
+checked on canonical paths), and on Unix both refuse to write through
+a symlink (`O_NOFOLLOW`, in `src/mcp/write.rs`). One file's failure
+does not stop the others.
+
+Hash mode's `Edit` struct carries a start line
 and hash (`<line>:<hash>`), an end line and hash (equal to the start
-for single-line edits — the MCP `tool_edit` parser fills these in
+for single-line edits — `tool_write`'s parser fills these in
 when the JSON payload omits `end`), and a content string (empty =
 delete). `apply_edits` reads the file, hashes each line, validates
 that the supplied anchors match, and rewrites the file with the
@@ -1060,9 +1114,12 @@ back with hashlined context around each failing site, and is forced
 to re-read.
 
 `EditResult` is the two-armed enum
-`Applied { diff, context } | HashMismatch(String)` — `diff` is a
+`Applied { diff, context, parse } | HashMismatch(String)` — `diff` is a
 compact `-`/`+` rendering of every edit site, `context` is the
-hashlined window around each rewrite. The formatter (`format_diffs`,
+hashlined window around each rewrite, and `parse` is a `── parse ──`
+block when the edit introduced tree-sitter `ERROR` or `MISSING` nodes
+(`edit_parse_check.rs` compares the file's errors before and after,
+so errors already there stay silent). The formatter (`format_diffs`,
 also in `edit.rs`) produces the diff string itself.
 
 The callee-callers warning lives one layer up. `apply_batch` applies
@@ -1079,7 +1136,7 @@ unconditional in MCP (every successful edit gets the warning); the
 shown alongside the hashlined context, *not* whether the blast
 radius runs.
 
-## MCP server (`src/mcp.rs`)
+## MCP server (`src/mcp/`)
 
 (Briefly above, in detail here.)
 
@@ -1100,10 +1157,11 @@ directory, which its header names, and gets no overview; the first call
 after the answer gets the overview of the root it settled on.
 
 **Per-request thread model.** Every `tools/call` is run on a fresh
-`std::thread::spawn`-ed worker. The main loop waits with
-`mpsc::recv_timeout` (90s default). On timeout, the response goes
-back; the worker is **abandoned**, not joined. There's a counter and
-a stderr warning at 3 abandoned threads. The reason this design is
+`std::thread::spawn`-ed worker. The main loop waits on a crossbeam
+`bounded(1)` channel with a `select!` deadline (90s default). On
+timeout, the response goes back; the worker is **abandoned**, not
+joined. `ThreadTracker` counts the abandoned workers still running,
+warns on stderr once at 3, and refuses new calls at 8. The reason this design is
 necessary: aborting a thread mid-tree-sitter-parse is unsafe, so
 "forget about it" is the only correct option short of a full async
 rewrite.
@@ -1145,8 +1203,11 @@ instructions for hosts that read prompts from disk rather than via
 the MCP `instructions` field. It is regenerated from the same
 `prompts/*.md` files via `scripts/regen-agents-md.sh`, so editing the
 markdown and re-running the script keeps both surfaces in lockstep.
-Byte-equality tests in `src/mcp/mod.rs` lock the runtime strings to
-their refactor baseline and flag accidental drift.
+Two tests in `src/mcp/mod.rs` (`server_instructions_byte_lock`,
+`edit_mode_extra_byte_lock`) check each string's byte length, its first
+and last sentence, a few sentences it must hold, and that it has no
+triple newline. They catch an edit that changes the length or a pinned
+sentence, but not one elsewhere of the same length.
 
 ## Cross-cutting modules
 
@@ -1161,7 +1222,12 @@ A handful of small files cut across every subsystem.
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
-  output string to a token budget. Used by every entry point and tool.
+  output string to a token budget. The CLI applies it when `--budget`
+  is given. Over MCP, `tilth_read`, `tilth_search` and `tilth_list`
+  apply it to every response, at `DEFAULT_BUDGET` (24,000 tokens) when
+  the call passes no `budget`. `tilth_deps` and `tilth_diff` cut only
+  at a `budget` the call passes, and `tilth_grok` and `tilth_write`
+  take none (#422).
 - **`git.rs`** — the one way tilth runs git, used by the diff and the
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's
@@ -1175,7 +1241,8 @@ A handful of small files cut across every subsystem.
   git's stderr, because git translates it. `tests/git_runner.rs` fails
   on a `Command::new("git")` anywhere else outside test code.
 - **`error.rs`** (`tilth-core`) — `TilthError` enum (`NotFound`, `PermissionDenied`,
-  `InvalidQuery`, `IoError`, `ParseError`) with `Display` impls that
+  `AlreadyExists`, `InvalidQuery`, `IoError`, `ParseError`,
+  `ConcurrentModification`) with `Display` impls that
   format human-readable messages and include suggestions where
   relevant.
 - **`types.rs`** — already covered above; the type alphabet that every
@@ -1209,9 +1276,9 @@ user-facing.
   control. CLI-only — the MCP boundary doesn't expose it (no schema
   in `tools/list`, no dispatch arm).
 - **`install.rs`** — `tilth install <host>` writes tilth's MCP server
-  entry into a host's config file. Supports 22 hosts: claude-code,
+  entry into a host's config file. Supports 23 hosts: claude-code,
   cursor, windsurf, vscode, claude-desktop, opencode, gemini, codex,
-  amp, droid, antigravity, zed, copilot-cli, augment, kiro, kilo-code,
+  amp, droid, antigravity, antigravity-cli, zed, copilot-cli, augment, kiro, kilo-code,
   cline, roo-code, trae, qwen-code, crush, pi. Each host has its own
   config-file location and JSON/TOML format quirks; `resolve_host`
   returns a `HostInfo` that drives the right writer.
@@ -1220,23 +1287,22 @@ user-facing.
 
 Concrete "if you wanted to change X, edit Y":
 
-- **Add a new language.** `Lang` arm in `tilth-core`'s `types.rs` → extension match in
-  `lang::detect_file_type` → tree-sitter binding in
-  `lang::outline::outline_language`. The compiler will tell you what
-  else needs touching (the `match` over `Lang` in
-  `read/outline/code.rs::format_signature`, etc.). Optionally
-  per-language stripping rules in `search/strip.rs::detect_lang`.
+- **Add a new language.** `Lang` arm in `tilth-core`'s `types.rs` and
+  `ALL_LANGS` → a `lang/<lang>.rs` spec (extensions, grammar,
+  definition kinds, queries, `StripFamily`) → its arm in
+  `lang::spec::spec`. The compiler will tell you what else needs
+  touching (see the Language layer section above).
 - **Add a new query type.** `QueryType` arm in `types.rs` → rule in
   `classify::classify` (place by precedence) → match arms in
   `lib::run_query_basic` and `lib::run_query_expanded` → handler in
   `search/`.
-- **Add a new MCP tool.** Schema in `mcp::tool_definitions(edit_mode)`
-  → dispatch arm in `mcp::dispatch_tool` → `tool_*` function near the
-  others. If the tool needs cross-call state, add it to the
+- **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
+  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
+  → `tool_*` function in its own file under `mcp/tools/`. If the tool needs cross-call state, add it to the
   `Session`/`OutlineCache` argument list and propagate.
 - **Add a new search facet.** `FacetTotals` field in `types.rs` →
   `FacetedResult` field + partition rule in `search/facets.rs` →
-  per-facet limit in `search/truncate.rs` → renderer entry in
+  header and hidden-count tail in
   `search/mod.rs::format_search_result`.
 - **Add a new outline strategy** (e.g. for a non-code structured
   format). `FileType` arm in `tilth-core`'s `types.rs` → extension match in
@@ -1262,8 +1328,8 @@ tracking.
   loops, not duplicate visits to the same inode — so a file reachable
   via two paths (e.g. `.agents/RECENT.md` and `.claude/RECENT.md`
   through a `.claude → .agents/` symlink) matches twice and the
-  post-search dedup misses (the *paths* differ). Workspace fix in
-  this repo: `.claude/` in `.tilthignore`. A more general fix would
+  post-search dedup misses (the *paths* differ). The workaround is a
+  `.tilthignore` that names one of the two paths. A more general fix would
   be a canonical-path dedup at the `Walk` consumer or at
   `format_search_result`. Worth a small upstream PR once thought
   through; today it's a known workaround.
@@ -1272,9 +1338,10 @@ tracking.
   thread; on timeout the thread is abandoned. This is correct given
   Rust's lack of safe thread cancellation, but it means a
   pathological query (regex on a giant log file, `tilth_deps` on a
-  symbol with thousands of usages) leaks until process exit. The
-  abandoned-thread counter exists but only warns at 3; nothing
-  aborts the host process when leakage is excessive. Switching to
+  symbol with thousands of usages) runs on until it ends. The
+  abandoned-thread count is capped: at 8 still running, the server
+  refuses new calls until some finish, so a stuck walk blocks the
+  server instead of piling up threads. Switching to
   `tokio` with cooperative cancellation points inside the search
   loop would fix this but is an invasive rewrite. Bounding the
   walker (max files visited per call) is the lower-cost option and

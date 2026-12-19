@@ -133,8 +133,9 @@ pub(crate) fn default_view(path: &Path, cache: &OutlineCache) -> Result<String, 
     read_file(path, None, None, cache, false, None)
 }
 
-/// The view of a file that `full` asked for in full but that is over `cap`:
-/// its outline, under a banner that says how to lift the cap.
+/// The view of a file read in full, by `full` or a piped CLI read, that is
+/// over `cap`: its outline, under a banner that says how to lift the cap.
+/// The banner names no parameter, since a piped read passes none.
 fn full_skipped_view(
     path: &Path,
     byte_len: u64,
@@ -154,7 +155,7 @@ fn full_skipped_view(
     let file_mb = byte_len as f64 / 1_000_000.0;
     let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
     format!(
-        "{header}\n\n> **full=true skipped**: file is {file_mb:.1}MB (cap: {cap_mb:.1}MB). \
+        "{header}\n\n> **full read skipped**: file is {file_mb:.1}MB (cap: {cap_mb:.1}MB). \
          Use `section` to read specific ranges, or set TILTH_FULL_SIZE_CAP={byte_len} to override.\n\n{outline}"
     )
 }
@@ -336,7 +337,7 @@ pub fn read_file(
     let content = String::from_utf8_lossy(buf);
     let line_count = count_lines(buf);
 
-    // Guard: full=true on very large files. Return outline + warning instead of
+    // Guard: a full read of a very large file. Return outline + warning instead of
     // dumping megabytes that would blow up the MCP client's timeout/memory.
     if let Some(cap) = full_cap.filter(|&cap| byte_len > cap) {
         let file_type = detect_file_type_with_content(path, &content);
@@ -1097,7 +1098,7 @@ mod tests {
         let result = read_file(&path, None, Some(cap as u64), &cache, false, None).unwrap();
 
         assert!(
-            result.contains("full=true skipped"),
+            result.contains("full read skipped"),
             "expected size cap warning, got: {result}"
         );
         assert!(
@@ -1106,7 +1107,7 @@ mod tests {
         );
         let under = read_file(&path, None, Some(src.len() as u64), &cache, false, None).unwrap();
         assert!(
-            under.contains(src.trim_end()) && !under.contains("full=true skipped"),
+            under.contains(src.trim_end()) && !under.contains("full read skipped"),
             "a file at its cap reads in full: {under}"
         );
     }

@@ -1,5 +1,5 @@
 #![no_main]
-//! Fuzz `strip_noise` across each StripLang variant (via extension dispatch).
+//! Fuzz `strip_noise` across each `StripFamily` (via extension dispatch).
 //!
 //! Strip handles comment removal + debug-log line detection + consecutive
 //! blank collapsing. Past bugs have lived in multi-byte UTF-8 handling —

@@ -21,7 +21,7 @@ tilth <path> --section "## Foo"   # markdown heading (suggests fuzzy matches on 
 tilth <path> --full               # force full content (file paths)
 ```
 
-Outline format: `[<start>-<end>]  <symbol>`. Full/section format: `<line> │ <content>`. Binary files print `[skipped]`; lockfiles, minified bundles, generated code print `[generated]`.
+Outline format: `[<start>-<end>]  <symbol>`. Section format: `<line>  <content>`. A full read prints the file as it is. Binary files print `[skipped]`; lockfiles and generated code print `[generated — skipped]`, minified bundles `[minified — skipped]`.
 
 ## Search
 
@@ -31,7 +31,7 @@ The shape of the query picks the mode:
 |---|---|---|
 | One identifier | Symbol search: definitions, then usages | `tilth WeekService` |
 | Several words | Literal text search | `tilth "study start date"` |
-| Contains `*` | File listing | `tilth "*.swift"` |
+| Contains `*`, `?`, `{` or `[`, no spaces | File listing, the first 20 by path | `tilth "*.swift"` |
 | `/pattern/` or `/pattern/flags` | Regex search | `tilth "/week/i"` |
 | An existing file path | Read the file | `tilth src/main.rs` |
 
@@ -55,7 +55,7 @@ tilth <symbol> --glob "*.rs" --scope <dir>  # file pattern filter
 - Symbol / text / regex → raise the match cap from 10 to 100 and inline source for the top 50 matches. `--expand=N` sets the inline-source count only, so `--full --expand=0` still lists up to 100 matches. Multi-symbol (`"Foo,Bar"`) is the exception: it always expands at least one match per symbol.
 - Glob → no-op.
 
-Symbol search also surfaces **markdown headings as soft definitions** — `tilth StreamingResponse --scope docs/` finds `## StreamingResponse` headings ranked between code defs (60-80) and usages (0). Section body inlines automatically in the default preview (capped at 40 lines; pass `--expand` for the rest).
+Symbol search also surfaces **markdown headings as soft definitions** — `tilth StreamingResponse --scope docs/` finds `## StreamingResponse` headings, listed after code definitions and before usages. Section body inlines automatically in the default preview (capped at 40 lines; pass `--expand` for the rest).
 
 Output per match:
 ```
