@@ -1,6 +1,6 @@
 //! C++ language spec.
 
-use crate::lang::spec::{Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -61,12 +61,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: CPP_DEFINITION_KINDS,
-    has_lifetimes: false,
-    triple_quoted_strings: false,
-    comments: Comments::SLASH,
     names: NameRule::PLAIN,
-    interpolation: None,
-    delimited_literals: None,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
