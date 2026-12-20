@@ -218,8 +218,7 @@ fn unsearched_note(result: &DepsResult) -> String {
     }
     format!(
         "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: first the ones other \
-         files import by name, then the longest, the methods an interface declares last. \
-         Not searched: {named}.",
+         files import by name, then the longest. Not searched: {named}.",
         result.exported_count
     )
 }
@@ -544,7 +543,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("> Callers searched for 25 of 27 names: first the ones other files import by name, then the longest, the methods an interface declares last. Not searched: get_dependant, x_y."),
+            out.contains("> Callers searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
             "{out}"
         );
         assert!(!out.contains("barrel file detected"), "{out}");
