@@ -229,8 +229,10 @@ fn search_dir(dir: &Path) -> PathBuf {
 
 /// A root from the client that the server cannot enter used to be ignored
 /// without a word, leaving searches where they were. The warning names that
-/// directory, which can be the package root rather than the launch directory,
-/// and the next tool result says so too, since stderr often goes unread.
+/// directory, which can be the package root rather than the launch directory.
+/// Every tool result says so too, since stderr often goes unread, and one
+/// process can answer many agents (#437): the same call gives the same
+/// answer, whoever sends it first.
 #[test]
 fn mcp_warns_about_a_client_root_it_cannot_enter() {
     let tmp = tempfile::tempdir().expect("create temp dir");
@@ -262,13 +264,10 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
     let first = tool_text(&out.stdout, 2);
     assert!(
         first.starts_with("cannot enter the client's root") && first.contains(&kept),
-        "the next tool result must say it first, got: {first}"
+        "a tool result must say it first, got: {first}"
     );
     let second = tool_text(&out.stdout, 3);
-    assert!(
-        !second.contains("cannot enter the client's root"),
-        "it is said once, got: {second}"
-    );
+    assert_eq!(first, second, "the same call gave another answer");
 
     // With no readable working directory, there is no directory to name.
     let out = run_in_removed_dir(tmp.path(), &["--mcp"], &session);
@@ -277,6 +276,44 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
         stderr.contains("cannot enter the client's root")
             && stderr.contains("the server has no project root."),
         "the missing root must be named, got: {stderr}"
+    );
+}
+
+/// The warning lasts as long as the client names a root the server cannot
+/// enter. Once a newer roots answer names one it can, results stop saying it.
+#[test]
+fn mcp_stops_warning_when_the_client_names_a_root_it_can_enter() {
+    let tmp = tempfile::tempdir().expect("create temp dir");
+    let Some(locked) = LockedDir::new(tmp.path()) else {
+        return;
+    };
+    let client = tempfile::tempdir().expect("create temp dir");
+    std::fs::write(client.path().join("lib.rs"), "fn in_client_zq() {}\n").expect("write lib.rs");
+    let search = |id| {
+        tool_call(
+            id,
+            "tilth_search",
+            &serde_json::json!({ "query": "in_client_zq" }),
+        )
+    };
+    let changed = r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#;
+    let second_answer = roots_response(client.path()).replace("tilth_roots_1", "tilth_roots_2");
+    let session = format!(
+        "{INITIALIZE_WITH_ROOTS}\n{}\n{}{changed}\n{second_answer}\n{}",
+        roots_response(&locked.path),
+        search(2),
+        search(3),
+    );
+    let out = mcp(&["--mcp"], tmp.path(), &session);
+    let refused = tool_text(&out.stdout, 2);
+    assert!(
+        refused.starts_with("cannot enter the client's root"),
+        "{refused}"
+    );
+    let entered = tool_text(&out.stdout, 3);
+    assert!(
+        !entered.contains("cannot enter the client's root") && entered.contains("lib.rs:1"),
+        "{entered}"
     );
 }
 

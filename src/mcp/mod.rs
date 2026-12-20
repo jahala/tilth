@@ -41,11 +41,6 @@ struct Services {
     /// what it searches when it names no scope. `None` when the launch
     /// directory could not be read and no other root has arrived.
     root: Option<PathBuf>,
-    /// What the next tool result must say first: a client root the server
-    /// could not use, the overview of a root that arrived after
-    /// `initialize`, and, for the call being answered, that the client has
-    /// not named its roots yet.
-    notice: Option<Arc<str>>,
 }
 
 impl Services {
@@ -58,7 +53,6 @@ impl Services {
             config,
             edit_mode,
             root,
-            notice: None,
         }
     }
 
@@ -99,35 +93,21 @@ impl Services {
         (!overview.is_empty()).then_some(overview)
     }
 
-    /// Make the next tool result say `text` first, after anything it must
-    /// already say.
-    fn say_first(&mut self, text: &str) {
-        let said = self.notice.take().map_or_else(
-            || Arc::from(text),
-            |notice| Arc::from(format!("{notice}\n\n{text}")),
-        );
-        self.notice = Some(said);
-    }
-
     /// Make the client's `root` the server's root. A root the server cannot
-    /// read leaves the old one, and both stderr and the next tool result say
-    /// so: stderr often goes unread.
-    fn take_client_root(&mut self, root: &Path) {
-        match readable_dir(root) {
-            Ok(dir) => self.root = Some(dir),
-            Err(e) => {
-                let kept = self.root().map_or_else(
-                    || "the server has no project root".to_string(),
-                    |r| format!("searches keep resolving against {}", shown::path(r)),
-                );
-                let notice = format!(
-                    "cannot enter the client's root {}: {e}; {kept}.",
-                    shown::path(root)
-                );
-                diag::emit(format_args!("tilth: warning: {notice}"));
-                self.say_first(&notice);
-            }
-        }
+    /// read leaves the old one, and the error is the warning that says so.
+    fn take_client_root(&mut self, root: &Path) -> Result<(), String> {
+        let dir = readable_dir(root).map_err(|e| {
+            let kept = self.root().map_or_else(
+                || "the server has no project root".to_string(),
+                |r| format!("searches keep resolving against {}", shown::path(r)),
+            );
+            format!(
+                "cannot enter the client's root {}: {e}; {kept}.",
+                shown::path(root)
+            )
+        })?;
+        self.root = Some(dir);
+        Ok(())
     }
 }
 
@@ -190,6 +170,8 @@ pub fn run(
         client_roots: false,
         held: Vec::new(),
         described: None,
+        overview: None,
+        refused_root: None,
     };
 
     let lines = stdin_lines()?;
@@ -245,6 +227,12 @@ struct Connection<W> {
     held: Vec<JsonRpcRequest>,
     /// The root the session's overview last described.
     described: Option<PathBuf>,
+    /// The overview of a root that arrived after `initialize`, for the next
+    /// tool result. The one message still said once, so only the agent that
+    /// sends the next call gets it (#437).
+    overview: Option<String>,
+    /// Why the root the client names cannot be used, while it names one.
+    refused_root: Option<String>,
 }
 
 impl<W: Write> Connection<W> {
@@ -348,17 +336,17 @@ impl<W: Write> Connection<W> {
     /// that waited for it.
     fn take_roots_answer(&mut self, msg: &Value) -> io::Result<()> {
         self.roots.answered();
-        if let Some(root) = extract_root_from_response(msg) {
-            self.services.take_client_root(&root);
+        self.refused_root = extract_root_from_response(msg)
+            .and_then(|root| self.services.take_client_root(&root).err());
+        if let Some(warning) = &self.refused_root {
+            diag::emit(format_args!("tilth: warning: {warning}"));
         }
         self.warn_no_root();
         // The overview describes the root the tools answer from, so a root
         // it has not described gets one.
         if self.services.root() != self.described.as_deref() {
             self.described = self.services.root().map(Path::to_path_buf);
-            if let Some(overview) = self.services.overview() {
-                self.services.say_first(&overview);
-            }
+            self.overview = self.services.overview();
         }
         self.answer_held()
     }
@@ -371,19 +359,29 @@ impl<W: Write> Connection<W> {
         Ok(())
     }
 
-    /// Answer the tool call `req`. While the newest roots request is
-    /// unanswered, the result first says which root the call used.
+    /// Answer the tool call `req`. The result first says what changed the
+    /// root it answers for: a client root the server cannot enter, and,
+    /// while the newest roots request is unanswered, the root the call used.
+    /// Both are said on every result while they hold, so the same call gives
+    /// the same answer whichever agent sends it.
     fn answer_call(&mut self, req: &JsonRpcRequest) -> io::Result<()> {
-        if self.roots.unanswered() {
+        let unanswered = self.roots.unanswered().then(|| {
             let used = self.services.root().map_or_else(
                 || "and the server has no project root".to_string(),
                 |root| format!("so this call used {}", shown::path(root)),
             );
-            self.services
-                .say_first(&format!("the client has not answered roots/list, {used}."));
-        }
-        let response = handle_tool_call(req, &self.services);
-        self.services.notice = None;
+            format!("the client has not answered roots/list, {used}.")
+        });
+        let notes: Vec<&str> = [
+            self.refused_root.as_deref(),
+            self.overview.as_deref(),
+            unanswered.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let response = handle_tool_call(req, &self.services, &notes.join("\n\n"));
+        self.overview = None;
         self.send(&response)
     }
 
@@ -651,7 +649,9 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
 // MCP tool call handler
 // ---------------------------------------------------------------------------
 
-fn handle_tool_call(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse {
+/// Answer the tool call `req`, its result opened by `notice` when that is
+/// not empty.
+fn handle_tool_call(req: &JsonRpcRequest, services: &Services, notice: &str) -> JsonRpcResponse {
     let params = &req.params;
     let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let args = params.get("arguments").unwrap_or(&Value::Null);
@@ -666,11 +666,12 @@ fn handle_tool_call(req: &JsonRpcRequest, services: &Services) -> JsonRpcRespons
         run_tool(services, tool_name, args)
     };
     // A notice changes what the call answered for, so it comes first.
-    let result = match services.notice.as_deref() {
-        Some(notice) => result
+    let result = if notice.is_empty() {
+        result
+    } else {
+        result
             .map(|text| format!("{notice}\n\n{text}"))
-            .map_err(|text| format!("{notice}\n\n{text}")),
-        None => result,
+            .map_err(|text| format!("{notice}\n\n{text}"))
     };
 
     build_tool_response(req.id.clone(), result)
@@ -1036,7 +1037,7 @@ mod tests {
             method: "tools/call".into(),
             params: serde_json::json!({ "name": name, "arguments": arguments }),
         };
-        let result = handle_tool_call(&req, services).result.unwrap();
+        let result = handle_tool_call(&req, services, "").result.unwrap();
         let text = result["content"][0]["text"].as_str().unwrap().to_string();
         (text, result.get("isError") == Some(&Value::Bool(true)))
     }
