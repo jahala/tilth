@@ -19,9 +19,10 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Settings pinned on every command. User config can otherwise quote
-/// non-ASCII paths or blank out empty context lines, and the diff parser
-/// misreads either as a wrong path or a changed line (#208).
+/// Settings pinned on every command. User config can otherwise blank out
+/// empty context lines, which the diff parser misreads as changed lines
+/// (#208). `core.quotePath=false` writes a non-ASCII name as itself rather
+/// than as octal escapes; the parser reads either form (#414).
 const PINNED: [&str; 4] = [
     "-c",
     "core.quotePath=false",
