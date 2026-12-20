@@ -263,11 +263,12 @@ CLI's working directory or the call's `root`) or a checkout (a `.git` or
 package manifest above it); above those, such as at `/` or a mount
 point, it names the nearest existing directory and lists nothing.
 
-The request loop in `mcp::run` parses each line as JSON and hands
-off to `handle_request`, which switches on `method`. The handler
-recognises `initialize`, `tools/list`, `tools/call`, and `ping`;
-anything else returns a JSON-RPC `method not found` error. The two
-methods worth describing in detail:
+The request loop in `mcp::run` takes each line from a thread that reads
+stdin, and a `Connection` parses it as JSON and acts on it. The connection
+answers `initialize` and `tools/call` itself, since only it knows whether
+the root is settled, and hands the rest to `handle_request`, which
+recognises `tools/list` and `ping`; anything else returns a JSON-RPC
+`method not found` error. The two methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the
@@ -1164,7 +1165,9 @@ radius runs.
 (Briefly above, in detail here.)
 
 The MCP server is a single hand-rolled JSON-RPC loop reading
-newline-delimited JSON from stdin and writing to stdout. Three concerns
+newline-delimited JSON from stdin and writing to stdout. One thread reads
+stdin and the loop answers one message at a time; the reader is a thread
+of its own only so the loop can stop waiting at a deadline. Three concerns
 beyond the surface API are worth understanding:
 
 **Roots discovery.** After answering `initialize`, if the client
@@ -1175,9 +1178,25 @@ arrives. Each tool call runs on its own copy of `Services`, so a call in
 flight keeps the root it started with and the next call sees the new
 one; nothing is shared that could change under it. This is what makes
 tilth work correctly with hosts that launch it from a non-project
-directory. A call sent before the answer runs against the launch
-directory, which its header names, and gets no overview; the first call
-after the answer gets the overview of the root it settled on.
+directory. A `notifications/roots/list_changed` from such a client makes
+the server ask again; only the newest request counts, and an answer to an
+older one is dropped. When the answer names a root the overview has not
+described, the next tool result opens with that root's overview.
+
+A tool call that arrives while the newest roots request is unanswered
+waits for the answer, for at most `Config::roots_wait` after the request
+was sent (2s unless `TILTH_ROOTS_WAIT` sets it). Waiting calls are
+answered in the order they arrived, when the answer comes, when the wait
+runs out, or when the input ends. A call answered while the request is
+still unanswered says so first and names the root it used: the one the
+server started with, or the client's previous root after a change. The
+wait has a deadline because a client may answer `roots/list` only after
+it has the call's result. `initialize` cannot wait for the answer instead:
+a server SHOULD NOT send requests before the client's `initialized`
+notification. Refusing an early call would cost the agent a turn, where
+a held call is answered as soon as the client answers. One process can
+serve many agents (#434), and the roots belong to the client, not to an
+agent, so every agent's calls wait for the same answer in the same order.
 
 **Per-request thread model.** Every `tools/call` is run on a fresh
 `std::thread::spawn`-ed worker. The main loop waits on a crossbeam
