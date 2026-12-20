@@ -94,6 +94,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
+    declaration_kinds: &[],
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],

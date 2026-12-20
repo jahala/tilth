@@ -3,7 +3,10 @@
 
 use tree_sitter::Node;
 
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    DefinitionOps, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
+use crate::lang::treesitter::{assigned_name, extract_definition_name};
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -148,6 +151,23 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     }
 }
 
+/// Ruby declarations: a constant bound by assignment at the top of a file or
+/// in a class or module body (`LIMIT = 10`), at its first binding in that
+/// scope.
+const RUBY_DECLARATION_KINDS: &[&str] = &["assignment"];
+
+/// The name a Ruby definition binds. An assignment binds one only to a
+/// plain constant: a lowercase name is a local of the scope it is in, even
+/// at the top of a file or in a class body, and `@@count = 0` and
+/// `Foo::BAR = 1` set a variable or constant of a class held elsewhere.
+fn definition_name(node: Node, lines: &[&str]) -> Option<String> {
+    if node.kind() == "assignment" {
+        assigned_name(node, lines, "constant")
+    } else {
+        extract_definition_name(node, lines)
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
     extensions: &["rb"],
@@ -158,6 +178,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: RUBY_DECLARATION_KINDS,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],
@@ -166,5 +187,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
     test_site: None,
-    definitions: DEFAULT_DEFS,
+    definitions: DefinitionOps {
+        extract_name: definition_name,
+        weight: DEFAULT_DEFS.weight,
+    },
 };

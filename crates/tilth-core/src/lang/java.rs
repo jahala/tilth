@@ -11,6 +11,10 @@ const SIBLING_QUERY: &str = concat!(
     "(method_invocation object: (this) name: (identifier) @ref)\n",
 );
 
+/// Java declarations: a field of a class, enum or record (`int a, b;`
+/// declares two), and a constant of an interface.
+const JAVA_DECLARATION_KINDS: &[&str] = &["field_declaration", "constant_declaration"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Java",
     extensions: &["java"],
@@ -21,6 +25,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: JAVA_DECLARATION_KINDS,
     names: NameRule {
         letters: &['$'],
         marks: &[],

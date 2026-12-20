@@ -22,6 +22,9 @@ const C_DEFINITION_KINDS: &[&str] = &[
     "preproc_function_def",
 ];
 
+/// C declarations: a field of a struct or union (`int y, z;` declares two).
+const C_DECLARATION_KINDS: &[&str] = &["field_declaration"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C",
     extensions: &["c", "h"],
@@ -32,6 +35,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: C_DEFINITION_KINDS,
+    declaration_kinds: C_DECLARATION_KINDS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
