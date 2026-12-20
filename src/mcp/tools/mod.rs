@@ -5,7 +5,6 @@ mod grok;
 mod list;
 mod read;
 mod search;
-mod session;
 mod write;
 
 pub(super) use definitions::tool_definitions;
@@ -15,7 +14,6 @@ pub(super) use grok::tool_grok;
 pub(super) use list::tool_list;
 pub(super) use read::tool_read;
 pub(super) use search::tool_search;
-pub(super) use session::tool_session;
 pub(super) use write::tool_write;
 
 use std::path::{Path, PathBuf};
@@ -149,6 +147,22 @@ pub(super) fn resolve_scope(
         ));
     }
     Ok((resolved, None))
+}
+
+/// The walk settings for one call: the server's `walk`, with the call's
+/// `gitignore` argument, when it has one, deciding for this call alone.
+///
+/// Only a tool whose schema lists `gitignore` calls this, so no other tool
+/// honours or refuses the argument.
+pub(super) fn walk_for_call(args: &Value, walk: WalkConfig) -> Result<WalkConfig, String> {
+    let Some(value) = args.get("gitignore") else {
+        return Ok(walk);
+    };
+    let respect_gitignore = value.as_bool().ok_or("gitignore must be a boolean")?;
+    Ok(WalkConfig {
+        respect_gitignore,
+        ..walk
+    })
 }
 
 /// Resolve a relative read path under the absolute-path discipline

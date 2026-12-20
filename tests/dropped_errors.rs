@@ -426,9 +426,10 @@ fn write_names_an_unreadable_working_directory_as_the_refusal_cause() {
     assert!(!target.exists(), "the write must be refused");
 }
 
-/// A relative `scope` resolves against the server's root. When the launch
-/// directory could not be read, the refusal blamed the scope ("No such file
-/// or directory") instead of naming the cause: there is no root.
+/// A relative `scope` with no `root` resolves against the server's root.
+/// When the launch directory could not be read, the refusal blamed the scope
+/// ("No such file or directory") instead of naming the cause: there is no
+/// root.
 #[test]
 fn write_names_an_unreadable_working_directory_for_a_relative_scope() {
     let tmp = tempfile::tempdir().expect("create temp dir");

@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::diag;
-use crate::session::Session;
 use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -22,7 +21,7 @@ pub(crate) mod write;
 
 use tools::{
     tool_definitions, tool_deps, tool_diff, tool_grok, tool_list, tool_read, tool_search,
-    tool_session, tool_write,
+    tool_write,
 };
 
 /// Shared dependencies passed through the request → dispatch pipeline.
@@ -32,7 +31,6 @@ use tools::{
 #[derive(Clone)]
 struct Services {
     cache: Arc<OutlineCache>,
-    session: Arc<Session>,
     bloom: Arc<BloomFilterCache>,
     tracker: Arc<ThreadTracker>,
     config: Config,
@@ -47,7 +45,6 @@ impl Services {
     fn new(config: Config, edit_mode: bool, root: Option<PathBuf>) -> Self {
         Self {
             cache: Arc::new(OutlineCache::new()),
-            session: Arc::new(Session::new()),
             bloom: Arc::new(BloomFilterCache::new()),
             tracker: Arc::new(ThreadTracker::new()),
             config,
@@ -58,10 +55,6 @@ impl Services {
 
     fn cache(&self) -> &OutlineCache {
         &self.cache
-    }
-
-    fn session(&self) -> &Session {
-        &self.session
     }
 
     fn bloom(&self) -> &Arc<BloomFilterCache> {
@@ -598,39 +591,19 @@ fn handle_request(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse 
 /// Execute a tool by name with the given arguments. Returns formatted output or error string.
 /// No classifier involved — the caller specifies the tool explicitly.
 fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String, String> {
-    // A call's `gitignore` argument overrides the server's setting for that
-    // call alone.
-    let mut config = *services.config();
-    if let Some(value) = args.get("gitignore") {
-        config.walk.respect_gitignore = value.as_bool().ok_or("gitignore must be a boolean")?;
-    }
+    let config = services.config();
     let edit_mode = services.edit_mode();
     let walk = config.walk;
     let root = services.root();
     match tool {
-        "tilth_read" => tool_read(
-            args,
-            services.cache(),
-            services.session(),
-            edit_mode,
-            &config,
-        ),
-        "tilth_search" => tool_search(
-            args,
-            services.cache(),
-            services.session(),
-            services.bloom(),
-            walk,
-            root,
-        ),
+        "tilth_read" => tool_read(args, services.cache(), edit_mode, config),
+        "tilth_search" => tool_search(args, services.cache(), services.bloom(), walk, root),
         "tilth_list" => tool_list(args, walk, root),
         "tilth_deps" => tool_deps(args, services.bloom(), walk, root),
-        "tilth_grok" => tool_grok(args, services.bloom(), &config, root),
+        "tilth_grok" => tool_grok(args, services.bloom(), config, root),
         "tilth_diff" => tool_diff(args, walk, root),
-        "tilth_session" => tool_session(args, services.session()),
         "tilth_write" if edit_mode => tool_write(
             args,
-            services.session(),
             services.bloom(),
             walk,
             root,
@@ -987,6 +960,128 @@ mod tests {
         }
     }
 
+    /// A tree where `.gitignore` hides the only caller of `target`, so a walk
+    /// that honours it sees a different project than one that does not.
+    fn tree_with_an_ignored_caller() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::create_dir(dir.join("ignored")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), LIB).unwrap();
+        std::fs::write(
+            dir.join("src/next.rs"),
+            "pub fn target() -> u8 {\n    1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("ignored/caller.rs"),
+            "use crate::lib::target;\n\nfn call() {\n    target();\n}\n",
+        )
+        .unwrap();
+        tmp
+    }
+
+    /// What `src/lib.rs` holds before a call writes to it.
+    const LIB: &str = "pub fn target() {}\n";
+
+    /// One call to every tool that does not advertise `gitignore`, on `dir`,
+    /// each with whether its answer depends on what a walk sees.
+    fn calls_without_gitignore(dir: &Path) -> [(&'static str, bool, Value); 5] {
+        let scope = dir.to_str().unwrap();
+        let lib = dir.join("src/lib.rs");
+        let lib = lib.to_str().unwrap();
+        let next = dir.join("src/next.rs");
+        let anchor = format!(
+            "1:{:03x}",
+            crate::format::line_hash(LIB.trim_end().as_bytes())
+        );
+        [
+            ("tilth_read", false, serde_json::json!({ "path": lib })),
+            (
+                "tilth_grok",
+                true,
+                serde_json::json!({ "target": "target", "scope": scope }),
+            ),
+            (
+                "tilth_deps",
+                true,
+                serde_json::json!({ "path": lib, "scope": scope }),
+            ),
+            (
+                "tilth_diff",
+                true,
+                serde_json::json!({ "a": lib, "b": next.to_str().unwrap(), "blast": true, "root": scope }),
+            ),
+            (
+                "tilth_write",
+                true,
+                serde_json::json!({ "root": scope, "files": [{
+                    "path": "src/lib.rs",
+                    "edits": [{ "start": anchor, "content": "pub fn target() -> u8 {\n    1\n}" }],
+                }] }),
+            ),
+        ]
+    }
+
+    /// #407: a tool reads only the arguments its schema lists, so a per-call
+    /// `gitignore`, of any value, leaves the answer of every tool that does
+    /// not list it as the server's setting makes it.
+    #[test]
+    fn tools_that_do_not_advertise_gitignore_ignore_it() {
+        let tmp = tree_with_an_ignored_caller();
+        let answer = |tool: &str, args: &Value, server: bool| {
+            std::fs::write(tmp.path().join("src/lib.rs"), LIB).unwrap();
+            let mut config = Config::default();
+            config.walk.respect_gitignore = server;
+            dispatch_tool(tool, args, &Services::new(config, true, None))
+        };
+        for (tool, walks, args) in calls_without_gitignore(tmp.path()) {
+            let [off, on] = [false, true].map(|server| answer(tool, &args, server).unwrap());
+            assert_eq!(
+                off != on,
+                walks,
+                "{tool}: the server's setting must decide what a walk sees"
+            );
+            for (server, expected) in [(false, off), (true, on)] {
+                for call in [Value::Bool(!server), Value::Bool(server), "yes".into()] {
+                    let mut args = args.clone();
+                    args["gitignore"] = call.clone();
+                    assert_eq!(
+                        answer(tool, &args, server).as_ref(),
+                        Ok(&expected),
+                        "{tool} with gitignore {call} on a server set to {server}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// #407: only the tools that advertise `gitignore` refuse a value that is
+    /// not a boolean.
+    #[test]
+    fn only_the_tools_that_advertise_gitignore_refuse_a_non_boolean_one() {
+        let tmp = tree_with_an_ignored_caller();
+        let scope = tmp.path().to_str().unwrap();
+        let calls = [
+            (
+                "tilth_list",
+                serde_json::json!({ "scope": scope, "patterns": ["*.rs"], "gitignore": "yes" }),
+            ),
+            (
+                "tilth_search",
+                serde_json::json!({ "scope": scope, "query": "target", "gitignore": "yes" }),
+            ),
+        ];
+        for (tool, args) in calls {
+            assert_eq!(
+                dispatch_tool(tool, &args, &Services::new(Config::default(), false, None)),
+                Err("gitignore must be a boolean".to_string()),
+                "{tool}"
+            );
+        }
+    }
+
     // -- dispatch_tool: removed tools ----------------------------------------
 
     /// The token-accounting tool was removed outright, with no alias: a call by
@@ -1018,6 +1113,21 @@ mod tests {
                 err.contains("unknown tool"),
                 "expected unknown-tool error (edit_mode={edit_mode}): {err}"
             );
+        }
+    }
+
+    /// #408: `tilth_session` reported counters no other code read, and no
+    /// schema advertised it. It was removed with the counters.
+    #[test]
+    fn tilth_session_is_not_dispatched() {
+        for action in ["summary", "reset"] {
+            let args = serde_json::json!({ "action": action });
+            for edit_mode in [false, true] {
+                let services = Services::new(Config::default(), edit_mode, None);
+                let err = dispatch_tool("tilth_session", &args, &services)
+                    .expect_err("tilth_session must not dispatch");
+                assert_eq!(err, "unknown tool: tilth_session");
+            }
         }
     }
 

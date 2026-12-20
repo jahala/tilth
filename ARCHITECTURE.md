@@ -114,8 +114,6 @@ src/
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
 ├── budget.rs        Token cap (fit or truncate output to a token budget)
-├── session.rs       Per-MCP-process counters: reads, searches, top
-│                    queries, hot dirs
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -180,8 +178,8 @@ shell with its own concurrency model.
 (`Config::from_env`) and the flags that override it
 (`--respect-gitignore`, `--no-overview`). It passes the `Config`, or the
 one field a function needs, down as a parameter; the MCP server keeps it
-in `Services`, and each tool call works on its own copy, which the call's
-`gitignore` argument may change. The field docs on `Config` list each
+in `Services`. A `tilth_search` or `tilth_list` call's `gitignore`
+argument changes the walk settings for that call alone. The field docs on `Config` list each
 `TILTH_*` variable and what it does. A value that does not parse falls
 back to its default.
 
@@ -295,10 +293,8 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
 
 Tool dispatch is routed by name through `dispatch_tool` to
 `tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
-`tool_diff` / `tool_session` / `tool_write` (the last only in edit
-mode), each in its own file under `src/mcp/tools/`. `tilth_session` has
-a dispatch arm but no schema in `tools/list`, so no host is told of it
-(#408).
+`tool_diff` / `tool_write` (the last only in edit mode), each in its
+own file under `src/mcp/tools/`.
 `tilth_map` is no longer reachable through MCP — its schema is omitted
 from `tools/list` and the dispatch stub has been removed. The CLI
 still has `tilth --map`; the MCP boundary was retired after testing
@@ -491,8 +487,9 @@ every walk visits files by the same policy:
   files are off by default**, because grep-style queries need to see
   gitignored but locally relevant files (docs, configs, generated code,
   per-engineer agent state). `WalkConfig::respect_gitignore` turns them
-  on (`TILTH_RESPECT_GITIGNORE` or `--respect-gitignore`), and an MCP
-  call's `gitignore` argument overrides it for that call.
+  on (`TILTH_RESPECT_GITIGNORE` or `--respect-gitignore`), and the
+  `gitignore` argument of a `tilth_search` or `tilth_list` call overrides
+  it for that call.
 - **Symlinks are followed** (`follow_links(true)`). This is the
   upstream `feat: follow symlinks in all file walkers (#46)` change
   and creates a known duplicate-match problem when a path is reachable
@@ -954,9 +951,10 @@ resolve a project root from its launch directory.
 
 ## Caches and indexes
 
-Tilth keeps three pieces of state across calls. Lifetimes are
-deliberately scoped — only `OutlineCache`, `Session`, and
-`BloomFilterCache` survive between MCP requests.
+Tilth keeps two pieces of state across calls. Lifetimes are
+deliberately scoped — only `OutlineCache` and `BloomFilterCache`
+survive between MCP requests. Both are caches of file content, and
+neither holds anything about who called or what a call showed.
 
 ### `OutlineCache` (`tilth-core` `cache.rs`)
 
@@ -1003,44 +1001,6 @@ Parsing grows linearly with size, about 0.2 ms per KB for Rust and
 Python, so a 1 MB file costs about twice what a 500 KB one does; that
 is why the limit stays where it is.
 
-### `Session` (`session.rs`)
-
-Per-MCP-process counters for the `tilth_session` tool, which is dispatched
-but not listed in `tools/list` (#408). Tracks read
-counts, search counts, top queries and hot directories (each indexed
-file's parent).
-
-It holds no record of what a call showed, by rule: **a response leaves
-something out only when the reader is certain to have it.** Across calls
-that is never certain (#434):
-
-- One server process can answer many agents: a chat, the subagents it
-  starts, other chats on the same project.
-- Some hosts say who is asking (opencode sends its session id in a
-  call's `_meta`), but none says what that agent still holds. A context
-  loses what it was sent when the host compacts it, clears it or drops
-  old tool results, and the server is not told.
-- A wrong "shown earlier" costs the agent a round trip to fetch the
-  body, or leaves it working without the code. A repeated body costs
-  its tokens once.
-
-So the same call gives the same answer, whoever sends it and however
-often. A search response dedups within itself only, where the body is
-in the text the reader is given: a definition that comes up twice in
-one response is printed once, and the second place reads
-`[shown above]` (`ShownBodies` in `search/mod.rs`).
-
-Memory across calls could return only for a host that vouches for both
-halves: one opaque token per context, which the host changes whenever
-that context loses anything. tilth would keep memory per token and none
-without one. No host sends such a token today.
-
-Concurrency: `AtomicUsize` counters; `Mutex<HashMap>` for the
-maps. Poison handling is uniform via
-`unwrap_or_else(PoisonError::into_inner)` — tilth deliberately doesn't
-try to handle a poisoned mutex specially; the data is best-effort
-telemetry.
-
 ### `BloomFilterCache` (`tilth-core` `index/bloom.rs`)
 
 Per-file Bloom filters that answer "does file X contain symbol Y?" in
@@ -1075,6 +1035,33 @@ numbers). When a new filter would take the cache over its budget, it
 drops every filter and starts again; a dropped file is checked again
 from its content. One lock holds the filters and their byte count
 together, so the count is exact.
+
+### No record of what a call showed
+
+The server holds no record of what a call showed, by rule: **a
+response leaves something out only when the reader is certain to have
+it.** Across calls that is never certain (#434):
+
+- One server process can answer many agents: a chat, the subagents it
+  starts, other chats on the same project.
+- Some hosts say who is asking (opencode sends its session id in a
+  call's `_meta`), but none says what that agent still holds. A context
+  loses what it was sent when the host compacts it, clears it or drops
+  old tool results, and the server is not told.
+- A wrong "shown earlier" costs the agent a round trip to fetch the
+  body, or leaves it working without the code. A repeated body costs
+  its tokens once.
+
+So the same call gives the same answer, whoever sends it and however
+often. A search response dedups within itself only, where the body is
+in the text the reader is given: a definition that comes up twice in
+one response is printed once, and the second place reads
+`[shown above]` (`ShownBodies` in `search/mod.rs`).
+
+Memory across calls could return only for a host that vouches for both
+halves: one opaque token per context, which the host changes whenever
+that context loses anything. tilth would keep memory per token and none
+without one. No host sends such a token today.
 
 ## Diff and edit subsystems
 
@@ -1434,8 +1421,8 @@ Concrete "if you wanted to change X, edit Y":
   `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
   (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
-  → `tool_*` function in its own file under `mcp/tools/`. If the tool needs cross-call state, add it to the
-  `Session`/`OutlineCache` argument list and propagate.
+  → `tool_*` function in its own file under `mcp/tools/`. If the tool needs cross-call state, take it from
+  `Services` as an argument and propagate.
 - **Add a new search facet.** `FacetTotals` field in `types.rs` →
   `FacetedResult` field + partition rule in `search/facets.rs` →
   header and hidden-count tail in
