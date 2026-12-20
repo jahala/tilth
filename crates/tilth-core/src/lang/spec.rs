@@ -63,10 +63,12 @@ pub struct LangSpec {
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
     pub extract_receiver: Option<fn(&str, &tree_sitter::Language) -> Option<String>>,
-    /// Rust, Ruby and Elixir: reject a `@callee` capture that `callee_query`
-    /// matched too loosely, given the captured node and the file's bytes:
-    /// Rust's raw macro tokens, Ruby's local variables, Elixir's function
-    /// heads. Consumers of the capture apply it when present.
+    /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
+    /// `callee_query` matched too loosely, given the captured node and the
+    /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
+    /// function heads, and the C++ and Swift names that are not the callee of
+    /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
+    /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
     /// Rust-only: whether a call site is test code by a signal only the source
     /// carries — a `#[test]` function, a `#[cfg(test)]` module, or a file under
@@ -459,13 +461,17 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_ruby_and_elixir_filter_callee_captures() {
+    fn only_rust_ruby_elixir_cpp_and_swift_filter_callee_captures() {
         for &lang in mod_all_langs_for_test() {
             assert_eq!(
                 spec(lang).callee_filter.is_some(),
-                matches!(lang, Lang::Rust | Lang::Ruby | Lang::Elixir),
-                "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's \
-                 and Elixir's callee queries have a pattern loose enough to need one"
+                matches!(
+                    lang,
+                    Lang::Rust | Lang::Ruby | Lang::Elixir | Lang::Cpp | Lang::Swift
+                ),
+                "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's, \
+                 Elixir's, C++'s and Swift's callee queries have a pattern loose \
+                 enough to need one"
             );
         }
     }

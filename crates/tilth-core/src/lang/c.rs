@@ -1,9 +1,8 @@
-//! C language spec. Shares its callee query with C++.
+//! C language spec.
 
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
 
-/// Callee query shared by C and C++.
-pub(crate) const CALLEE_QUERY: &str = concat!(
+const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (field_identifier) @callee))\n",
 );
