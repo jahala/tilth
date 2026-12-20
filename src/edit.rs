@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use dashmap::DashMap;
 use rayon::prelude::*;
 
+use crate::config::Blast;
 use crate::format;
 use crate::search::blast::BlastQuery;
 use crate::timeout::TimeLimit;
@@ -578,7 +579,7 @@ impl BatchApplied {
 /// call's scope or root. Every edit is applied before any caller is
 /// searched, and only that search is bounded by `limit`: an edit that has
 /// landed is always reported, and a search that runs out of time says its
-/// callers were not checked.
+/// callers were not checked. With `Blast::Off` no caller is searched.
 pub fn apply_batch(
     tasks: Vec<FileEditTask>,
     bloom: &Arc<BloomFilterCache>,
@@ -586,6 +587,7 @@ pub fn apply_batch(
     show_diff: bool,
     scope: &Path,
     limit: &TimeLimit,
+    blast: Blast,
 ) -> Result<BatchApplied, String> {
     if let Some(msg) = detect_duplicate_paths(&tasks) {
         return Err(msg);
@@ -593,7 +595,7 @@ pub fn apply_batch(
 
     let (outcomes, queries): (Vec<Result<AppliedFile, String>>, Vec<Option<BlastQuery>>) = tasks
         .into_par_iter()
-        .map(|task| match apply_one(task, show_diff, scope) {
+        .map(|task| match apply_one(task, show_diff, scope, blast) {
             Ok((file, query)) => (Ok(file), query),
             Err(section) => (Err(section), None),
         })
@@ -653,12 +655,13 @@ impl AppliedFile {
 }
 
 /// Apply one task's edits, with what its blast radius looks for if they
-/// touched a definition. A file that failed comes back as its finished
-/// section.
+/// touched a definition and `blast` is shown. A file that failed comes back
+/// as its finished section.
 fn apply_one(
     task: FileEditTask,
     show_diff: bool,
     scope: &Path,
+    blast: Blast,
 ) -> Result<(AppliedFile, Option<BlastQuery>), String> {
     let (path, edits) = match task {
         FileEditTask::ParseError { label, msg } => {
@@ -673,7 +676,7 @@ fn apply_one(
             changed,
         }) => {
             // An edit that changed nothing has no callers to warn about.
-            let query = changed
+            let query = (changed && blast == Blast::Shown)
                 .then(|| {
                     let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                     // Callers are searched in the file's package, or in the
@@ -1186,6 +1189,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("batch should succeed")
         .output();
@@ -1238,6 +1242,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("good half succeeded");
         assert_eq!(
@@ -1278,6 +1283,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect_err("batch with no successes returns Err");
         assert!(err.contains("hash mismatch"));
@@ -1314,6 +1320,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("good half kept the batch alive")
         .output();
@@ -1482,6 +1489,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect_err("duplicate paths must reject the batch");
         assert!(err.contains("duplicate file path"), "unexpected: {err}");
@@ -1538,6 +1546,7 @@ mod tests {
                         false,
                         dir.path(),
                         &no_limit(),
+                        Blast::Shown,
                     )
                 });
                 let b = s.spawn(|| {
@@ -1550,6 +1559,7 @@ mod tests {
                         false,
                         dir.path(),
                         &no_limit(),
+                        Blast::Shown,
                     )
                 });
                 (a.join().unwrap(), b.join().unwrap())
@@ -1609,6 +1619,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("edit applies")
         .output();
@@ -1616,6 +1627,57 @@ mod tests {
             out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "introduced error should surface a parse block: {out}"
         );
+    }
+
+    /// The answer to an edit of `target_zq`'s signature, which `user.rs`
+    /// calls, with the edited file's folder shown as `<dir>`.
+    fn signature_edit_answer(blast: Blast) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib.rs");
+        let content = "fn target_zq() {}\n";
+        std::fs::write(&lib, content).unwrap();
+        std::fs::write(
+            dir.path().join("user.rs"),
+            "fn user_zq() {\n    target_zq();\n}\n",
+        )
+        .unwrap();
+        let h = hash_at(content, 1);
+        let tasks = vec![ready_task(
+            lib,
+            vec![Edit {
+                start_line: 1,
+                start_hash: h,
+                end_line: 1,
+                end_hash: h,
+                content: "fn target_zq(n: u8) {}".into(),
+            }],
+        )];
+        let out = apply_batch(
+            tasks,
+            &fresh_bloom(),
+            WalkConfig::default(),
+            false,
+            dir.path(),
+            &no_limit(),
+            blast,
+        )
+        .expect("the edit applies")
+        .output();
+        let shown_dir = shown::path(&dir.path().canonicalize().unwrap()).to_string();
+        out.replace(&shown_dir, "<dir>")
+    }
+
+    /// `TILTH_AB_NO_BLAST`: with the blast radius off, the answer is the
+    /// shown one up to its blast radius section, and nothing more.
+    #[test]
+    fn blast_off_leaves_out_the_blast_radius_and_nothing_else() {
+        let shown = signature_edit_answer(Blast::Shown);
+        let section = shown
+            .find("\n\u{2500}\u{2500} blast radius \u{2500}\u{2500}\n")
+            .expect("the shown answer has a blast radius section");
+        assert!(shown[section..].contains("user_zq"), "{shown}");
+        let off = signature_edit_answer(Blast::Off);
+        assert_eq!(off, shown[..section], "shown:\n{shown}\noff:\n{off}");
     }
 
     /// #307: a file outside any package had its callers searched in the
@@ -1650,6 +1712,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("the edit applies")
         .output();
@@ -1686,6 +1749,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("edit applies")
         .output();
@@ -1796,6 +1860,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("a change of nothing is no failure")
         .output();
@@ -1820,6 +1885,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap()
         .output();
@@ -1844,6 +1910,7 @@ mod tests {
             false,
             dir.path(),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap()
         .output();

@@ -8,3 +8,4 @@ Set one switch per run, never two.
 |---|---|
 | `TILTH_AB_NEWLINE_HINT=1` | The `content` description of a `tilth_write` hash edit gains one sentence: a final `\n` ends the last line; `\n\n` adds an empty line. |
 | `TILTH_AB_EXPAND_HINT=1` | The `expand` description of `tilth_search` gains one clause: `0` returns locations only. |
+| `TILTH_AB_NO_BLAST=1` | A `tilth_write` answer leaves out the blast radius section, and the search for callers that builds it does not run. |

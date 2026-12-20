@@ -638,6 +638,7 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
             walk,
             root,
             &TimeLimit::starting_now(Arc::clone(services.tracker()), config.request_timeout),
+            config.ab.blast,
         ),
         _ => Err(format!("unknown tool: {tool}")),
     }

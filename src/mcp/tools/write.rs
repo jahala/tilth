@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::config::Blast;
 use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
 use crate::mcp::write::Overwrite;
@@ -310,6 +311,7 @@ pub(in crate::mcp) fn tool_write(
     walk: WalkConfig,
     server_root: Option<&Path>,
     limit: &TimeLimit,
+    blast: Blast,
 ) -> Result<String, String> {
     let files_val = args
         .get("files")
@@ -546,7 +548,7 @@ pub(in crate::mcp) fn tool_write(
     // A hash task exists only once its path passed the containment check
     // against `scope_canon`, so there are none unless that resolved.
     if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
-        match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
+        match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit, blast) {
             Ok(batch) => {
                 // Cross-worktree warning for the hash-mode relative paths whose
                 // edits applied.
@@ -705,6 +707,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(out.contains("created"), "expected 'created' verb: {out}");
@@ -726,6 +729,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -754,6 +758,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -790,6 +795,7 @@ mod tests {
                 WalkConfig::default(),
                 None,
                 &no_limit(),
+                Blast::Shown,
             )
             .unwrap()
         };
@@ -821,6 +827,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(out.contains("append"), "expected 'append' summary: {out}");
@@ -861,6 +868,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
 
@@ -925,6 +933,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect_err("duplicate paths must be rejected");
         assert!(err.contains("duplicate file path"), "unexpected err: {err}");
@@ -946,6 +955,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -975,6 +985,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1003,6 +1014,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1032,6 +1044,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1062,6 +1075,7 @@ mod tests {
             WalkConfig::default(),
             Some(server_root.path()),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1082,6 +1096,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "probe\n");
@@ -1104,6 +1119,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1138,6 +1154,7 @@ mod tests {
             WalkConfig::default(),
             Some(server_root),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert_eq!(
@@ -1181,6 +1198,7 @@ mod tests {
             WalkConfig::default(),
             Some(dir.path()),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap_err();
         assert!(err.contains("must be an absolute path"), "{err}");
@@ -1231,6 +1249,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         // 3 pre-existing lines → the appended line is numbered 4, and only it is
@@ -1288,6 +1307,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap()
     }
@@ -1403,6 +1423,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect("create succeeds");
         let expected = root_path.join("relative/file.txt");
@@ -1441,6 +1462,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect("create succeeds");
         assert!(
@@ -1481,6 +1503,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect("create succeeds");
         let abs_path = p.canonicalize().unwrap();
@@ -1507,6 +1530,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect_err("relative root must be rejected");
         assert!(
@@ -1544,6 +1568,7 @@ mod tests {
             WalkConfig::default(),
             Some(dir_a.path()),
             &no_limit(),
+            Blast::Shown,
         )
         .expect("root-only write (no scope) must succeed into root, not refuse");
         assert!(
@@ -1581,6 +1606,7 @@ mod tests {
             WalkConfig::default(),
             Some(server_root.path()),
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(out.contains("created"), "{out}");
@@ -1600,6 +1626,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .unwrap();
         assert!(
@@ -1715,6 +1742,7 @@ mod tests {
             WalkConfig::default(),
             None,
             &no_limit(),
+            Blast::Shown,
         )
         .expect("hash edit succeeds");
 

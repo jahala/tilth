@@ -52,6 +52,20 @@ pub struct Ab {
     /// The `expand` description of `tilth_search` says what `0` returns.
     /// `TILTH_AB_EXPAND_HINT=1`.
     pub expand_hint: bool,
+    /// Whether a `tilth_write` answer ends in its blast radius.
+    /// `TILTH_AB_NO_BLAST=1` turns it off.
+    pub blast: Blast,
+}
+
+/// Whether a write's answer ends in the blast radius of its edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blast {
+    /// The callers of each definition the edits touched are searched and
+    /// listed.
+    #[default]
+    Shown,
+    /// No caller is searched, and the answer ends with the edits.
+    Off,
 }
 
 impl Default for Config {
@@ -94,6 +108,11 @@ impl Config {
             ab: Ab {
                 newline_hint: env("TILTH_AB_NEWLINE_HINT").as_deref() == Some("1"),
                 expand_hint: env("TILTH_AB_EXPAND_HINT").as_deref() == Some("1"),
+                blast: if env("TILTH_AB_NO_BLAST").as_deref() == Some("1") {
+                    Blast::Off
+                } else {
+                    Blast::Shown
+                },
             },
         }
     }
@@ -166,6 +185,7 @@ mod tests {
             ("TILTH_ROOTS_WAIT", "9"),
             ("TILTH_AB_NEWLINE_HINT", "1"),
             ("TILTH_AB_EXPAND_HINT", "1"),
+            ("TILTH_AB_NO_BLAST", "1"),
         ]);
         assert_eq!(
             c,
@@ -182,6 +202,7 @@ mod tests {
                 ab: Ab {
                     newline_hint: true,
                     expand_hint: true,
+                    blast: Blast::Off,
                 },
             }
         );
@@ -191,7 +212,11 @@ mod tests {
     /// leaves `main`'s behaviour.
     #[test]
     fn an_ab_switch_needs_its_value() {
-        for name in ["TILTH_AB_NEWLINE_HINT", "TILTH_AB_EXPAND_HINT"] {
+        for name in [
+            "TILTH_AB_NEWLINE_HINT",
+            "TILTH_AB_EXPAND_HINT",
+            "TILTH_AB_NO_BLAST",
+        ] {
             for off in ["0", "", "true", "yes"] {
                 assert_eq!(config(&[(name, off)]).ab, Ab::default(), "{name}={off:?}");
             }
