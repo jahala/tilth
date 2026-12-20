@@ -20,6 +20,19 @@ struct Run {
 }
 
 impl Run {
+    /// What the server wrote, in order: the method of each request it sent,
+    /// and the id of each answer.
+    fn written(&self) -> Vec<String> {
+        self.responses
+            .iter()
+            .map(|line| {
+                line["method"]
+                    .as_str()
+                    .map_or_else(|| line["id"].to_string(), str::to_string)
+            })
+            .collect()
+    }
+
     /// The text of the tool result with `id`.
     #[expect(
         clippy::expect_used,
@@ -113,6 +126,11 @@ fn roots_answer(request: u64, root: &Path) -> Value {
 
 fn roots_changed() -> Value {
     json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" })
+}
+
+/// The notification that ends the client's side of the handshake.
+fn initialized() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
 }
 
 fn call(id: u64, tool: &str, arguments: &Value) -> Value {
@@ -423,6 +441,7 @@ fn a_call_whose_roots_answer_never_comes_is_answered_at_the_deadline() {
     let mut server = Live::start(launch.path(), 1);
     server.send(&initialize(true));
     server.next(&0.into());
+    server.send(&initialized());
     server.next(&"tilth_roots_1".into());
     server.send(&call(
         1,
@@ -497,6 +516,92 @@ fn a_roots_change_is_asked_for_and_later_calls_use_the_new_root() {
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
     assert!(run.text(2).contains("lib.rs:1"), "{}", run.text(2));
     assert!(run.text(3).contains("0 matches"), "{}", run.text(3));
+}
+
+// -- When the server asks for the client's roots (#452) -----------------------
+
+/// The lifecycle lets a server send no request but pings and logging before
+/// the client's `notifications/initialized`. So the `initialize` answer is
+/// all the server writes until the client sends something more, and the
+/// roots request follows that notification.
+#[test]
+fn roots_are_asked_for_once_the_client_is_initialized() {
+    let launch = tempfile::tempdir().unwrap();
+    let handshake = serve(launch.path(), &[], false, &[initialize(true)]);
+    assert_eq!(handshake.written(), ["0"]);
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[initialize(true), initialized()],
+    );
+    assert_eq!(run.written(), ["0", "roots/list"]);
+}
+
+/// A client that leaves out `notifications/initialized` and calls a tool at
+/// once is still asked for its roots before the call is handled. The call
+/// waits for the answer and answers for the client's root.
+#[test]
+fn a_call_straight_after_initialize_is_asked_for_roots_and_waits_for_them() {
+    let launch = defining("in_launch_zq");
+    let client = defining("in_client_zq");
+    let mut server = Live::start(launch.path(), 600);
+    server.send(&initialize(true));
+    server.next(&0.into());
+    server.send(&call(
+        1,
+        "tilth_search",
+        &json!({ "query": "in_client_zq" }),
+    ));
+    server.next(&"tilth_roots_1".into());
+    server.send(&roots_answer(1, client.path()));
+    let text = server.text(1);
+    assert!(
+        text.contains("lib.rs:1") && !text.starts_with("the client has not answered"),
+        "{text}"
+    );
+    server.close();
+}
+
+/// A client without the roots capability is never asked for them, not even
+/// when it says its roots changed.
+#[test]
+fn a_client_without_roots_is_never_asked_for_them() {
+    let launch = defining("in_launch_zq");
+    let search = json!({ "query": "in_launch_zq" });
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(false),
+            initialized(),
+            call(1, "tilth_search", &search),
+            roots_changed(),
+            call(2, "tilth_search", &search),
+        ],
+    );
+    assert_eq!(run.written(), ["0", "1", "2"]);
+}
+
+/// A second `initialize` starts the handshake again, so it is not the
+/// message after the first one's answer: the roots request waits for the
+/// message after the newest answer, and goes out once. A client that names
+/// its roots only in the second `initialize` is asked the same way.
+#[test]
+fn a_second_initialize_moves_the_roots_request_after_its_answer() {
+    let launch = tempfile::tempdir().unwrap();
+    let mut again = initialize(true);
+    again["id"] = 5.into();
+    for first in [initialize(true), initialize(false)] {
+        let run = serve(
+            launch.path(),
+            &[],
+            false,
+            &[first, again.clone(), initialized()],
+        );
+        assert_eq!(run.written(), ["0", "5", "roots/list"]);
+    }
 }
 
 /// `--scope` names the project, so the overview describes it, wherever
