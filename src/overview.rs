@@ -1190,11 +1190,12 @@ mod tests {
             let dir = tmp.path().join("pkg");
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(file), "x = 1\n").unwrap();
-            let sample = sample_files(tmp.path(), WalkConfig::default(), far_off());
-            test_style(tmp.path(), sample.as_ref(), Some(Lang::Python), far_off())
+            let deadline = Deadline::new(far_off());
+            let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
+            test_style(tmp.path(), Ok(&sample), Some(Lang::Python), deadline)
         };
-        assert_eq!(style_of("test_a.py"), Some("test_*.py".to_string()));
-        assert_eq!(style_of("contest_a.py"), None);
+        assert_eq!(style_of("test_a.py"), Ok(Some("test_*.py".to_string())));
+        assert_eq!(style_of("contest_a.py"), Ok(None));
     }
 
     /// The overview walked by hand, so it counted what `.tilthignore` hides
