@@ -57,6 +57,10 @@ pub struct OutlineEntry {
     pub signature: Option<String>,
     pub children: Vec<Self>,
     pub doc: Option<String>,
+    /// Declared without a body: a trait or interface method, an abstract
+    /// method, an overload or an Elixir `@callback`. A call that names it runs
+    /// the body of another definition of the same name.
+    pub bodiless: bool,
     /// For an entry exported under another name (`export { readPlan as
     /// parsePlan }`, whose `name` is `parsePlan`), the name it refers to:
     /// `readPlan`. `None` where the two are the same, and for every other

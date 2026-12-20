@@ -665,6 +665,7 @@ fn clone_entry_shallow(entry: &OutlineEntry) -> OutlineEntry {
         signature: entry.signature.clone(),
         children: Vec::new(),
         doc: entry.doc.clone(),
+        bodiless: entry.bodiless,
         local_name: entry.local_name.clone(),
     }
 }
@@ -1142,6 +1143,7 @@ mod tests {
                 signature: sig.map(std::string::ToString::to_string),
                 children: Vec::new(),
                 doc: None,
+                bodiless: false,
                 local_name: None,
             },
             identity: SymbolIdentity {

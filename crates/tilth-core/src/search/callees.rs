@@ -147,43 +147,75 @@ fn is_elixir_keyword(name: &str) -> bool {
     )
 }
 
-/// Match callee names against outline entries, moving resolved names out of `remaining`.
-fn resolve_from_entries(
-    entries: &[OutlineEntry],
-    file_path: &Path,
-    remaining: &mut std::collections::HashSet<&str>,
-    resolved: &mut Vec<ResolvedCallee>,
-) {
-    for entry in entries {
-        // Check top-level entry name
-        if remaining.contains(entry.name.as_str()) {
-            remaining.remove(entry.name.as_str());
-            resolved.push(ResolvedCallee {
-                name: entry.name.clone(),
-                file: file_path.to_path_buf(),
-                start_line: entry.start_line,
-                end_line: entry.end_line,
-                signature: entry.signature.clone(),
-            });
-        }
+/// Callee names on their way to definitions. A name resolves to the first
+/// definition with a body that names it. A bodiless declaration (a trait or
+/// interface method, an abstract method, an overload) is kept aside and
+/// resolves its name only when no definition with a body is found: a call
+/// runs a body, and the declaration often comes first in a file.
+struct Resolution<'a> {
+    remaining: HashSet<&'a str>,
+    resolved: Vec<ResolvedCallee>,
+    declared: Vec<ResolvedCallee>,
+}
 
-        // Check children (methods in classes/impl blocks)
-        for child in &entry.children {
-            if remaining.contains(child.name.as_str()) {
-                remaining.remove(child.name.as_str());
-                resolved.push(ResolvedCallee {
-                    name: child.name.clone(),
-                    file: file_path.to_path_buf(),
-                    start_line: child.start_line,
-                    end_line: child.end_line,
-                    signature: child.signature.clone(),
-                });
+impl<'a> Resolution<'a> {
+    fn new(names: &'a [String]) -> Self {
+        Self {
+            remaining: names.iter().map(String::as_str).collect(),
+            resolved: Vec::new(),
+            declared: Vec::new(),
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.remaining.is_empty()
+    }
+
+    /// Match the remaining names against `entries`, the outline of
+    /// `file_path`, and the children of each (methods in classes and impl
+    /// blocks).
+    fn take(&mut self, entries: &[OutlineEntry], file_path: &Path) {
+        for entry in entries {
+            self.take_entry(entry, file_path);
+            for child in &entry.children {
+                self.take_entry(child, file_path);
+            }
+            if self.is_done() {
+                return;
             }
         }
+    }
 
-        if remaining.is_empty() {
+    fn take_entry(&mut self, entry: &OutlineEntry, file_path: &Path) {
+        let name = entry.name.as_str();
+        if !self.remaining.contains(name) {
             return;
         }
+        let callee = ResolvedCallee {
+            name: entry.name.clone(),
+            file: file_path.to_path_buf(),
+            start_line: entry.start_line,
+            end_line: entry.end_line,
+            signature: entry.signature.clone(),
+        };
+        if !entry.bodiless {
+            self.remaining.remove(name);
+            self.resolved.push(callee);
+        } else if !self.declared.iter().any(|d| d.name == name) {
+            self.declared.push(callee);
+        }
+    }
+
+    /// The resolved callees, then the declarations of the names no
+    /// definition with a body resolved.
+    fn finish(mut self) -> Vec<ResolvedCallee> {
+        let remaining = self.remaining;
+        self.resolved.extend(
+            self.declared
+                .into_iter()
+                .filter(|d| remaining.contains(d.name.as_str())),
+        );
+        self.resolved
     }
 }
 
@@ -206,23 +238,21 @@ pub fn resolve_callees(
         return Vec::new();
     };
 
-    let mut remaining: std::collections::HashSet<&str> =
-        callee_names.iter().map(String::as_str).collect();
-    let mut resolved = Vec::new();
+    let mut resolution = Resolution::new(callee_names);
 
     // 1. Check source file's own outline entries
     let entries = get_outline_entries(source_content, lang);
-    resolve_from_entries(&entries, source_path, &mut remaining, &mut resolved);
-
-    if remaining.is_empty() {
-        return resolved;
-    }
+    resolution.take(&entries, source_path);
 
     // 2. Check imported files
-    let imported = crate::imports::resolve_related_files_with_content(source_path, source_content);
+    let imported = if resolution.is_done() {
+        Vec::new()
+    } else {
+        crate::imports::resolve_related_files_with_content(source_path, source_content)
+    };
 
     for import_path in imported {
-        if remaining.is_empty() {
+        if resolution.is_done() {
             break;
         }
 
@@ -230,7 +260,7 @@ pub fn resolve_callees(
         // remaining symbol is bloom-positive.
         let Some((import_content, _mtime)) = super::bloom_walk::read_with_bloom_check(
             &import_path,
-            remaining.iter().copied(),
+            resolution.remaining.iter().copied(),
             bloom,
             crate::source::MAX_FILE_SIZE,
         ) else {
@@ -243,19 +273,15 @@ pub fn resolve_callees(
         };
 
         let import_entries = get_outline_entries(&import_content, import_lang);
-        resolve_from_entries(&import_entries, &import_path, &mut remaining, &mut resolved);
-    }
-
-    if remaining.is_empty() {
-        return resolved;
+        resolution.take(&import_entries, &import_path);
     }
 
     // 3. For Go: scan same-directory files (same package, no explicit imports)
-    if lang == Lang::Go {
-        resolve_same_package(&mut remaining, &mut resolved, source_path);
+    if lang == Lang::Go && !resolution.is_done() {
+        resolve_same_package(&mut resolution, source_path);
     }
 
-    resolved
+    resolution.finish()
 }
 
 /// Go same-package resolution: scan .go files in the same directory.
@@ -263,11 +289,7 @@ pub fn resolve_callees(
 /// Go packages are directory-scoped — all .go files in a directory share the
 /// same namespace without explicit imports. This resolves callees like
 /// `safeInt8` in `context.go` that are defined in `utils.go`.
-fn resolve_same_package(
-    remaining: &mut std::collections::HashSet<&str>,
-    resolved: &mut Vec<ResolvedCallee>,
-    source_path: &Path,
-) {
+fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
     const MAX_FILES: usize = 20;
     // A tighter bound than `source::MAX_FILE_SIZE`: this scan parses up to
     // `MAX_FILES` siblings on every expansion, not one file a query names.
@@ -300,7 +322,7 @@ fn resolve_same_package(
     go_files.truncate(MAX_FILES);
 
     for go_path in go_files {
-        if remaining.is_empty() {
+        if resolution.is_done() {
             break;
         }
 
@@ -309,7 +331,7 @@ fn resolve_same_package(
         };
 
         let outline = get_outline_entries(&content, Lang::Go);
-        resolve_from_entries(&outline, &go_path, remaining, resolved);
+        resolution.take(&outline, &go_path);
     }
 }
 
@@ -395,6 +417,38 @@ fn resolve_second_hop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call runs a body: a name an interface declares and a class defines
+    /// resolves to the class's method, though the interface comes first. A
+    /// name only declared resolves to its declaration.
+    #[test]
+    fn a_callee_resolves_to_a_body_before_a_declaration() {
+        let ts = "interface Store {
+  save(): void;
+}
+interface Log {
+  write(): void;
+}
+class Mem implements Store {
+  save(): void {}
+}
+function run(s: Store, l: Log) {
+  s.save();
+  l.write();
+}
+";
+        let names = extract_callee_names(ts, Lang::TypeScript, Some((10, 13)));
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let resolved: Vec<(String, u32)> =
+            resolve_callees(&names, Path::new("store.ts"), ts, &bloom)
+                .into_iter()
+                .map(|c| (c.name, c.start_line))
+                .collect();
+        assert_eq!(
+            resolved,
+            [("save".to_string(), 8), ("write".to_string(), 5)]
+        );
+    }
 
     #[test]
     fn extract_kotlin_callee_names() {
