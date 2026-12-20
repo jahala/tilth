@@ -722,7 +722,10 @@ machinery:
   framework registration).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
-  expanded match.
+  expanded match. A name resolves to a definition with a body before
+  a bodiless declaration (`OutlineEntry::bodiless`: an interface or
+  trait method, an abstract method, an overload), which it takes only
+  when no body is found.
 - **Siblings** (`siblings.rs`) — extract the surrounding outline
   context (the entries immediately before and after the matched
   definition).
@@ -730,8 +733,9 @@ machinery:
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
   of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
-  other files import by name, then by length; the rest are named in
-  the result), or imports the file: a walk resolves the imports of
+  other files import by name, then names with a body before those an
+  interface only declares, then by length; the rest are named in the
+  result), or imports the file: a walk resolves the imports of
   every file whose text names the file's module, then follows the
   files that re-export it (`index.ts`, `__init__.py`, `export … from`,
   `export * from`, and in CommonJS `exports.x = require(…)`,
