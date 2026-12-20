@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -10,7 +11,9 @@ use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
 use tilth_core::error::TilthError;
+use tilth_core::lang::detection::{is_minified_by_content, MINIFIED_CHECK_THRESHOLD};
 use tilth_core::search::walk::Walk;
+use tilth_core::source::{LineBlocks, OpenFile};
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;
@@ -52,14 +55,7 @@ fn search_capped(
         reason: e.to_string(),
     })?;
 
-    let check = if is_regex {
-        super::size_check_matcher(pattern)
-    } else {
-        super::size_check_matcher(&regex_syntax::escape(pattern))
-    };
-
     let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
-    let skipped_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
 
@@ -70,10 +66,9 @@ fn search_capped(
 
     walker.run(|| {
         let matcher = &matcher;
-        let check = check.as_ref();
         let matches = &matches;
-        let skipped_large = &skipped_large;
         let total_found = &total_found;
+        let mut blocks = LineBlocks::new();
 
         Box::new(move |entry| {
             let Ok(entry) = entry else {
@@ -95,75 +90,58 @@ fn search_capped(
                 return ignore::WalkState::Continue;
             }
 
-            // Skip oversized files — tree-sitter and ripgrep shouldn't spend time on minified bundles
-            let file_size = match std::fs::metadata(path) {
-                Ok(meta) => {
-                    if meta.len() > tilth_core::source::MAX_FILE_SIZE {
-                        if check.is_some_and(|c| super::oversized_holds(path, c)) {
-                            super::record(skipped_large, path);
-                        }
-                        return ignore::WalkState::Continue;
-                    }
-                    meta.len()
-                }
-                Err(_) => 0,
-            };
-
-            // Read the file once. Use `search_slice` instead of `search_path`
-            // so the minified-check (when triggered) and the actual search
-            // share a single kernel read — no double I/O, no TOCTOU window
-            // between the heuristic and the search.
-            let Ok(bytes) = tilth_core::source::read(path) else {
+            let Ok(Some(mut file)) = OpenFile::open(path) else {
                 return ignore::WalkState::Continue;
             };
-            // A binary file has no matches, by the rule every read uses.
-            let Some(text) = tilth_core::source::into_text(bytes) else {
+            // Catch unmarked minified bundles from 100 KB up.
+            let check_minified = file.len() >= MINIFIED_CHECK_THRESHOLD;
+            let Ok(reader) = file.reader() else {
                 return ignore::WalkState::Continue;
             };
-            let text = tilth_core::source::strip_bom(&text);
-
-            // Catch unmarked minified bundles between 100 KB and the size cap.
-            if file_size >= tilth_core::lang::detection::MINIFIED_CHECK_THRESHOLD
-                && tilth_core::lang::detection::is_minified_by_content(text.as_bytes())
-            {
-                return ignore::WalkState::Continue;
-            }
 
             let (file_lines, mtime) = file_metadata(path);
 
             let mut file_matches = Vec::new();
+            let mut file_found = 0;
             let mut searcher = Searcher::new();
 
-            // The sink fails only on a line that is not UTF-8, and the text
-            // holds none, so the search cannot fail.
-            let _ = searcher.search_slice(
-                matcher,
-                text.as_bytes(),
-                UTF8(|line_num, line| {
-                    file_matches.push(Match {
-                        path: path.to_path_buf(),
-                        line: line_num as u32,
-                        text: line.trim_end().to_string(),
-                        is_definition: false,
-                        exact: false,
-                        file_lines,
-                        mtime,
-                        def_range: None,
-                        def_name: None,
-                        def_weight: 0,
-                        impl_target: None,
-                    });
-                    Ok(true)
-                }),
-            );
-
-            if !file_matches.is_empty() {
-                total_found.fetch_add(file_matches.len(), Ordering::Relaxed);
-                // Carry only this file's own top `per_file_cap` forward. The
-                // global top-N is always a subset of the per-file top-Ns under
-                // the same comparator, so nothing displayed changes, while the
-                // collected set stays bounded by files × cap rather than by the
-                // hit count — which is what the early quit used to bound.
+            // The file streams in blocks of whole lines, so a file of any
+            // size costs a block of memory, and a binary one has no text.
+            // A read error ends the file's search with the matches so far.
+            let _ = blocks.read(reader, |lines_before, text| {
+                // Only the first block has no lines before it.
+                if lines_before == 0 && check_minified && is_minified_by_content(text.as_bytes()) {
+                    return ControlFlow::Break(());
+                }
+                // The sink fails only on a line that is not UTF-8, and the
+                // text holds none, so the search cannot fail.
+                let _ = searcher.search_slice(
+                    matcher,
+                    text.as_bytes(),
+                    UTF8(|line_num, line| {
+                        file_found += 1;
+                        file_matches.push(Match {
+                            path: path.to_path_buf(),
+                            line: (lines_before as u64 + line_num) as u32,
+                            text: line.trim_end().to_string(),
+                            is_definition: false,
+                            exact: false,
+                            file_lines,
+                            mtime,
+                            def_range: None,
+                            def_name: None,
+                            def_weight: 0,
+                            impl_target: None,
+                        });
+                        Ok(true)
+                    }),
+                );
+                // Carry only the file's own top `per_file_cap` forward, from
+                // each block. The global top-N is always a subset of the
+                // per-block top-Ns under the same total order, so nothing
+                // displayed changes, while the collected set stays bounded by
+                // files × cap rather than by the hit count, and one file holds
+                // at most a block's matches.
                 rank::retain_top_k(
                     &mut file_matches,
                     pattern,
@@ -172,6 +150,11 @@ fn search_capped(
                     now,
                     per_file_cap,
                 );
+                ControlFlow::Continue(())
+            });
+
+            if file_found > 0 {
+                total_found.fetch_add(file_found, Ordering::Relaxed);
                 let mut all = matches
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -205,8 +188,8 @@ fn search_capped(
         usages: total,
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),
-        skipped_large: super::sorted(skipped_large),
-        skipped_for: pattern.to_string(),
+        skipped_large: Vec::new(),
+        skipped_for: String::new(),
         other_owners: Vec::new(),
     })
 }
@@ -378,6 +361,42 @@ mod completeness_tests {
                 line(3, "find me three"),
             ]
         );
+    }
+
+    /// A line longer than `MAX_LINE_LEN` in a big file is found and shown
+    /// as its first `MAX_LINE_LEN` bytes, and the lines after it keep their
+    /// numbers.
+    #[test]
+    fn a_line_over_the_line_bound_is_found_and_shown_cut() {
+        use tilth_core::source::MAX_LINE_LEN;
+        let d = tempfile::tempdir().unwrap();
+        let filler = "an ordinary line of text\n";
+        let pad = filler.repeat(1_000_000 / filler.len());
+        let long = format!("needle_long {}", "x".repeat(2 * MAX_LINE_LEN));
+        std::fs::write(
+            d.path().join("big.txt"),
+            format!("{pad}{long}\nneedle_after\n"),
+        )
+        .unwrap();
+        let long_line = u32::try_from(pad.lines().count() + 1).unwrap();
+
+        let result = search(
+            "needle",
+            Walk::new(d.path(), WalkConfig::default()),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let mut found: Vec<_> = result.matches.iter().map(|m| (m.line, &m.text)).collect();
+        found.sort();
+        assert_eq!(found.len(), 2);
+        let (line, text) = found[0];
+        assert_eq!(line, long_line);
+        assert_eq!(text.len(), MAX_LINE_LEN, "the line is cut to its bound");
+        assert!(long.starts_with(text.as_str()));
+        assert_eq!(found[1], (long_line + 1, &"needle_after".to_string()));
+        assert_eq!(result.skipped_large, Vec::<std::path::PathBuf>::new());
     }
 
     /// A file is binary when a NUL byte falls in its first 512 bytes, the

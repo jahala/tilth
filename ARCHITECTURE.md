@@ -54,7 +54,8 @@ crates/tilth-core/src/
 │                    it; into_text, the one rule for text and binary;
 │                    read_source: reads a file's text for parsing or
 │                    search without its byte-order mark; MAX_FILE_SIZE,
-│                    the one size limit every parse and search walk shares
+│                    the one size limit every parse shares; LineBlocks,
+│                    the streamed text that text and regex search read
 ├── shown.rs         shown::path, the one way a path becomes text: prints
 │                    `/` between components on every platform, and quotes
 │                    and escapes a name holding a control character, so
@@ -588,7 +589,17 @@ strings, …) means teaching the helpers, not chasing copies.
 Both layers use the ripgrep crates (`grep-regex`, `grep-searcher`).
 Content search escapes the query into a regex literal and runs a
 case-sensitive search by default; regex search passes through verbatim
-with the `/pattern/` wrapper stripped. Both paths return a
+with the `/pattern/` wrapper stripped. Both read a file of any size: it
+streams through `tilth_core::source::LineBlocks` in blocks of whole
+lines (1 MiB, so a smaller file is one block), and the searcher runs on
+each block, so a file costs a block of memory per thread. A line longer
+than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
+file is cut) is searched and shown in its first 500 KB; a match past
+that in the same line is not seen. A match in a file over the parse
+limit shows its line only: the renderer expands a match, labels its
+markdown section or outlines a file only within the limit
+(`within_parse_limit`). Binary files (a NUL in the first 512 bytes) and
+minified ones are skipped at any size. Both paths return a
 `SearchResult` with `definitions = 0` and all matches in `usages`. They
 do not populate `FacetTotals` (the `Default` zero-value is correct here
 because the renderer suppresses facet headers on zero totals).
@@ -952,16 +963,16 @@ The ceiling on `get_or_parse` (`tilth_core::source::MAX_FILE_SIZE`,
 500 KB) keeps tree-sitter parses from blowing up memory on generated
 TypeScript bundles or vendored single-file libraries. Above the cap,
 `get_or_parse` returns `None` and callers fall back to text-based
-heuristics. The search walkers skip files over the same limit; a
-skipped file that contains what the walk looked for is named under the
-result (``> 1 file over 500 KB contains `run` and was not searched: …``).
-The check (`tilth_core::source::file_holds`) streams the file in 64 KB
-chunks and stops at the first match, so a multi-gigabyte file in the
-scope costs a few chunks of memory whatever its line length. A NUL byte
-in the first 512 bytes makes the file binary, which holds nothing.
-Symbol search, callers, grok and deps look for whole identifiers
-(`file_mentions`); content and regex search for the query's match.
-Deps checks a big file for the target's names and its module's name,
+heuristics. The walkers of symbol search, callers, grok and deps skip
+files over the same limit; a skipped file that contains what the walk
+looked for is named under the result (``> 1 file over 500 KB contains
+`run` and was not searched: …``). The check (`file_mentions`) looks for
+whole identifiers. It streams the file in 64 KB chunks and stops at the
+first match, so a multi-gigabyte file in the scope costs a few chunks
+of memory whatever its line length. A NUL byte in the first 512 bytes
+makes the file binary, which holds nothing. Text and regex search need
+no parse, so they have no size limit and no note (see Content / regex
+search). Deps checks a big file for the target's names and its module's name,
 which for a package's entry file (`mod.rs`, `index.ts`, `__init__.py`)
 is its directory's name. grok names each imported file over the limit
 that holds an extern callee's name: those callees may be defined there.

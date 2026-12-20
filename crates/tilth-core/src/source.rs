@@ -31,14 +31,26 @@ use std::path::Path;
 
 const BOM: &str = "\u{feff}";
 
-/// Files larger than this are not parsed or searched: symbol, content and
-/// regex search, callers, callees, deps and the parse cache all skip them,
-/// and a read outlines them with at most 100 entries. The one limit for all
-/// of them; only Go's same-package callee scan, which parses up to 20
-/// sibling files per call, keeps a tighter bound. Search, callers, grok and
-/// deps name a skipped file that holds the query, so a skip is never silent
-/// there.
+/// Files larger than this are not parsed or read whole: symbol search,
+/// callers, callees, deps and the parse cache all skip them, and a read
+/// outlines them with at most 100 entries. The one limit for all of them;
+/// only Go's same-package callee scan, which parses up to 20 sibling files
+/// per call, keeps a tighter bound. Symbol search, callers, grok and deps
+/// name a skipped file that holds the query, so a skip is never silent
+/// there. Text and regex search stream a file through [`LineBlocks`], so
+/// they search one of any size.
 pub const MAX_FILE_SIZE: u64 = 500_000;
+
+/// The most of one line that a streamed text search holds, matches and
+/// shows: a longer line is cut to its first `MAX_LINE_LEN` bytes. It equals
+/// [`MAX_FILE_SIZE`], so a line of any file under the parse limit is
+/// searched whole, and a line of any length costs this much memory.
+pub const MAX_LINE_LEN: usize = 500_000;
+
+const _: () = assert!(
+    MAX_LINE_LEN as u64 == MAX_FILE_SIZE,
+    "a file under the parse limit must be searched whole"
+);
 
 /// `MAX_FILE_SIZE` as people read it, for notes that name the limit.
 #[must_use]
@@ -335,6 +347,135 @@ impl StreamFinder {
     }
 }
 
+/// Streams a file's text in blocks of whole lines, so a text search reads
+/// a file of any size in bounded memory. It keeps its buffers between
+/// inputs, as [`StreamFinder`] does, so a walk makes one per thread.
+///
+/// The text follows the rule of [`into_text`]: binary input has none, and a
+/// sequence that is not UTF-8 reads as U+FFFD. A block ends after a newline,
+/// so decoding it block by block reads every line as decoding the whole
+/// input would. The first block holds the input's first [`BINARY_WINDOW`]
+/// bytes and is read without its byte-order mark. A line longer than
+/// [`MAX_LINE_LEN`] keeps only its first `MAX_LINE_LEN` bytes, so a block
+/// never grows past `LINE_BLOCK` (1 MiB) plus one chunk, and a cut that
+/// splits a character leaves it as U+FFFD.
+///
+/// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
+pub struct LineBlocks {
+    buf: Vec<u8>,
+    /// Whole lines, then the start of the line the input is in.
+    block: Vec<u8>,
+    /// How many bytes of the open line `block` holds.
+    line_len: usize,
+}
+
+/// How many bytes of whole lines a [`LineBlocks`] gathers before it hands
+/// them over, so a file this size or smaller is handed over whole. Larger
+/// than [`MAX_LINE_LEN`], so a full block always ends a line.
+const LINE_BLOCK: usize = 1 << 20;
+
+const _: () = assert!(
+    STREAM_CHUNK <= MAX_LINE_LEN && MAX_LINE_LEN < LINE_BLOCK,
+    "a line inside one chunk is never cut, and a full block ends a line"
+);
+
+impl Default for LineBlocks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LineBlocks {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: vec![0; STREAM_CHUNK],
+            block: Vec::new(),
+            line_len: 0,
+        }
+    }
+
+    /// Hand the text of `reader` to `each`, one block at a time, with the
+    /// number of lines before the block, until the input ends or `each`
+    /// returns [`ControlFlow::Break`]. Binary input hands over nothing, and
+    /// neither does empty input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reader's I/O error.
+    pub fn read(
+        &mut self,
+        reader: impl Read,
+        mut each: impl FnMut(usize, &str) -> ControlFlow<()>,
+    ) -> io::Result<()> {
+        let Self {
+            buf,
+            block,
+            line_len,
+        } = self;
+        block.clear();
+        *line_len = 0;
+        let mut lines_before = None;
+        let mut flow = ControlFlow::Continue(());
+        read_chunks(reader, buf, |chunk| {
+            keep_lines(block, line_len, chunk);
+            if block.len() < LINE_BLOCK {
+                return ControlFlow::Continue(());
+            }
+            let Some(end) = memchr::memrchr(b'\n', block).map(|at| at + 1) else {
+                return ControlFlow::Continue(());
+            };
+            flow = hand_over(&block[..end], &mut lines_before, &mut each);
+            block.drain(..end);
+            flow
+        })?;
+        if flow.is_continue() && !block.is_empty() {
+            let _ = hand_over(block, &mut lines_before, &mut each);
+        }
+        Ok(())
+    }
+}
+
+/// Add `chunk` to `block`, cutting the open line at [`MAX_LINE_LEN`]. Every
+/// line between the chunk's first and last newline lies inside the chunk,
+/// so it is no longer than [`STREAM_CHUNK`] and is kept whole.
+fn keep_lines(block: &mut Vec<u8>, line_len: &mut usize, chunk: &[u8]) {
+    let (Some(first), Some(last)) = (memchr::memchr(b'\n', chunk), memchr::memrchr(b'\n', chunk))
+    else {
+        keep_open_line(block, line_len, chunk);
+        return;
+    };
+    keep_open_line(block, line_len, &chunk[..first]);
+    block.extend_from_slice(&chunk[first..=last]);
+    *line_len = 0;
+    keep_open_line(block, line_len, &chunk[last + 1..]);
+}
+
+/// Add `part`, a piece of the open line, to `block`, up to the line's
+/// [`MAX_LINE_LEN`].
+fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8]) {
+    let kept = part.len().min(MAX_LINE_LEN - *line_len);
+    block.extend_from_slice(&part[..kept]);
+    *line_len += kept;
+}
+
+/// Hand one block of whole lines to `each` as text. `lines_before` is
+/// `None` before the first block, which settles whether the input is
+/// binary and drops the byte-order mark.
+fn hand_over(
+    block: &[u8],
+    lines_before: &mut Option<usize>,
+    each: &mut impl FnMut(usize, &str) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let (before, block) = match *lines_before {
+        Some(before) => (before, block),
+        None if crate::lang::detection::is_binary(block) => return ControlFlow::Break(()),
+        None => (0, strip_bom_bytes(block)),
+    };
+    *lines_before = Some(before + memchr::memchr_iter(b'\n', block).count());
+    each(before, &String::from_utf8_lossy(block))
+}
+
 /// `text` holds `word` as a whole identifier: no ASCII letter, digit, `_`
 /// or `$` joins it on a side where `word` itself ends in one. `renew` is no
 /// mention of `new`, and `$new` none in JavaScript either. Any other byte,
@@ -363,7 +504,7 @@ pub fn file_mentions(path: &Path, words: &[&str]) -> bool {
 /// Does the file at `path` hold a hit of `find`? The file is opened
 /// through [`OpenFile`] and streamed in bounded windows; see `holds` for
 /// what `find` and `overlap` mean. A file that cannot be read holds nothing.
-pub fn file_holds(
+fn file_holds(
     path: &Path,
     overlap: usize,
     find: impl FnMut(&[u8], usize) -> Option<Range<usize>>,
@@ -654,6 +795,83 @@ mod tests {
             .unwrap();
         appender.write_all(b"second\n").unwrap();
         assert_eq!(file.read_all().unwrap(), b"first\n");
+    }
+
+    /// Every block `LineBlocks` hands over from `reader`, with the number of
+    /// lines before it.
+    fn blocks_of(reader: impl Read) -> Vec<(usize, String)> {
+        let mut blocks = Vec::new();
+        LineBlocks::new()
+            .read(reader, |before, text| {
+                blocks.push((before, text.to_string()));
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        blocks
+    }
+
+    /// Streamed blocks join to the text a whole read gives, in more than
+    /// one block, whatever size the reads come in. Each block but the last
+    /// ends a line and knows how many lines came before it.
+    #[test]
+    fn blocks_join_to_the_whole_text() {
+        use crate::test_readers::OneByte;
+        let mut input = b"\xef\xbb\xbfcaf\xe9 \xe2\x82 first\n".to_vec();
+        while input.len() < 2 * LINE_BLOCK + 100 {
+            input.extend_from_slice("a line of text, caf\u{e9}\n".as_bytes());
+        }
+        input.extend_from_slice(b"no newline at the end \xe2\x82");
+        let whole = into_text(input.clone()).unwrap();
+        let whole = strip_bom(&whole);
+
+        for blocks in [blocks_of(&input[..]), blocks_of(OneByte(&input))] {
+            assert!(blocks.len() > 2, "{} blocks", blocks.len());
+            let joined: String = blocks.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(joined, whole);
+            let mut lines = 0;
+            for (i, (before, text)) in blocks.iter().enumerate() {
+                assert_eq!(*before, lines);
+                assert!(i + 1 == blocks.len() || text.ends_with('\n'));
+                lines += text.matches('\n').count();
+            }
+        }
+    }
+
+    /// A line longer than `MAX_LINE_LEN` keeps its first `MAX_LINE_LEN`
+    /// bytes, and the lines after it are whole.
+    #[test]
+    fn a_long_line_is_cut_to_its_bound() {
+        let long = "x".repeat(3 * MAX_LINE_LEN);
+        let input = format!("first\n{long}\nlast\n");
+        let joined: String = blocks_of(input.as_bytes())
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(joined, format!("first\n{}\nlast\n", &long[..MAX_LINE_LEN]));
+    }
+
+    /// Binary input and empty input hand over nothing. A NUL past the first
+    /// 512 bytes is a stray byte in a text file.
+    #[test]
+    fn binary_or_empty_input_has_no_blocks() {
+        assert_eq!(blocks_of(&b"text\0\n"[..]), []);
+        assert_eq!(blocks_of(&b""[..]), []);
+        let late = format!("{}\n\0\n", "x".repeat(600));
+        assert_eq!(blocks_of(late.as_bytes()), [(0, late)]);
+    }
+
+    /// Reading stops when `each` breaks. The input never ends, so a read
+    /// that went on would never return.
+    #[test]
+    fn reading_stops_when_each_breaks() {
+        let mut calls = 0;
+        LineBlocks::new()
+            .read(io::repeat(b'\n'), |_, _| {
+                calls += 1;
+                ControlFlow::Break(())
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
     }
 
     #[test]
