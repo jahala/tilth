@@ -103,6 +103,9 @@ enum EditResult {
         /// Rendered `── parse ──` block when the edit introduced new
         /// tree-sitter `ERROR`/`MISSING` nodes; `None` otherwise.
         parse: Option<String>,
+        /// The file's text before and after the edits. `None` for an empty
+        /// list of edits, which reads nothing.
+        change: Option<Change>,
     },
     /// The edits leave every byte as it was, so nothing was written.
     Unchanged {
@@ -128,6 +131,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
             diff: String::new(),
             context: String::new(),
             parse: None,
+            change: None,
         });
     }
 
@@ -362,7 +366,18 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         diff,
         context,
         parse,
+        change: Some(Change {
+            before: content,
+            after: output,
+        }),
     })
+}
+
+/// A file's text before and after an edit.
+#[derive(Debug)]
+struct Change {
+    before: String,
+    after: String,
 }
 
 /// What `edits` wrote where, in line order: the lines each replaced, by
@@ -671,18 +686,16 @@ fn apply_one(
         Ok(Rendered {
             body,
             brief,
-            changed,
+            change,
         }) => {
             // An edit that changed nothing has no callers to warn about.
-            let query = changed
-                .then(|| {
-                    let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    // Callers are searched in the file's package, or in the
-                    // call's scope for a file outside any package.
-                    let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
-                    crate::search::blast::blast_query(&path, &edits, scope)
-                })
-                .flatten();
+            let query = change.and_then(|change| {
+                let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                // Callers are searched in the file's package, or in the
+                // call's scope for a file outside any package.
+                let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
+                crate::search::blast::blast_query(&path, &change.before, &change.after, scope)
+            });
             Ok((AppliedFile { path, body, brief }, query))
         }
         Err(msg) => Err(format!("## {}\n{msg}", shown::path(&path))),
@@ -696,8 +709,8 @@ struct Rendered {
     /// The body without the diff and context: the line that says what each
     /// edit wrote where, and the parse block.
     brief: String,
-    /// Whether the edits changed a byte of the file.
-    changed: bool,
+    /// The file's text before and after, when the edits changed a byte.
+    change: Option<Change>,
 }
 
 /// Apply `edits` to `path` and render what they did.
@@ -707,6 +720,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             diff,
             context,
             parse,
+            change,
         } => {
             let mut brief = written(edits);
             if let Some(parse) = &parse {
@@ -732,7 +746,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             Ok(Rendered {
                 body: output,
                 brief,
-                changed: true,
+                change,
             })
         }
         EditResult::Unchanged { context } => {
@@ -750,7 +764,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             Ok(Rendered {
                 body,
                 brief: said,
-                changed: false,
+                change: None,
             })
         }
         EditResult::HashMismatch(msg) => Err(format!(
@@ -1732,6 +1746,76 @@ mod tests {
     }
 
     /// One edit of `path`'s line `line`, anchored to `text`'s own hash.
+    /// The callers after a write are for a definition that existed before
+    /// it and whose signature it changed, or that it removed or renamed: the
+    /// calls that may break (#514). A new definition has no caller yet, and
+    /// an edit inside a body or above a definition breaks none.
+    #[test]
+    fn only_a_changed_removed_or_renamed_signature_lists_callers() {
+        let lib = "fn keep(x: u8) -> u8 {\n    x\n}\n\nfn gone(x: u8) -> u8 {\n    x\n}\n";
+        let user = "fn user() {\n    keep(1);\n    gone(2);\n    fresh();\n}\n";
+        let cases: [(&str, Vec<Edit>, &[&str]); 6] = [
+            (
+                "a new function",
+                vec![edit_line(lib, 4, "\nfn fresh() {}\n")],
+                &[],
+            ),
+            (
+                "an edit inside a body",
+                vec![edit_line(lib, 2, "    x + 1")],
+                &[],
+            ),
+            (
+                "a line added above a definition",
+                vec![edit_line(lib, 1, "// keep\nfn keep(x: u8) -> u8 {")],
+                &[],
+            ),
+            (
+                "a changed signature",
+                vec![edit_line(lib, 1, "fn keep(x: u16) -> u8 {")],
+                &["keep: 1 caller"],
+            ),
+            (
+                "a removed function",
+                vec![Edit {
+                    start_line: 4,
+                    start_hash: hash_at(lib, 4),
+                    end_line: 7,
+                    end_hash: hash_at(lib, 7),
+                    content: String::new(),
+                }],
+                &["gone: 1 caller"],
+            ),
+            (
+                "a renamed function",
+                vec![edit_line(lib, 5, "fn went(x: u8) -> u8 {")],
+                &["gone: 1 caller"],
+            ),
+        ];
+        for (case, edits, want) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lib.rs");
+            std::fs::write(&path, lib).unwrap();
+            std::fs::write(dir.path().join("user.rs"), user).unwrap();
+            let out = apply_batch(
+                vec![ready_task(path, edits)],
+                &fresh_bloom(),
+                WalkConfig::default(),
+                false,
+                dir.path(),
+                &no_limit(),
+            )
+            .expect("the edit applies")
+            .output();
+            let blast: Vec<&str> = out
+                .split("── blast radius ──\n")
+                .nth(1)
+                .map(|b| b.lines().filter(|l| l.contains(": ")).collect())
+                .unwrap_or_default();
+            assert_eq!(blast, want, "{case}: {out}");
+        }
+    }
+
     fn edit_line(text: &str, line: usize, content: &str) -> Edit {
         let hash = hash_at(text, line);
         Edit {

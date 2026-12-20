@@ -5,70 +5,55 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::edit::Edit;
+use crate::diff::matching::{build_diff_symbols, match_symbols};
+use crate::diff::ChangeType;
 use crate::format::{noun, rel};
 use crate::search::callers::CallCounts;
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::get_outline_entries;
 use tilth_core::search::callers::find_callers_batch;
 use tilth_core::search::reach::{Reach, Target};
 use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::types::{is_test_file, FileType, OutlineEntry, OutlineKind};
+use tilth_core::types::{is_test_file, FileType, Lang, OutlineKind};
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TouchedSymbol {
     name: String,
-    /// The line the definition starts on.
+    /// The line the definition starts on, before the edit.
     line: u32,
 }
 
-/// Returns symbols whose definitions overlap the given edit ranges.
-pub(crate) fn touched_symbols(edits: &[Edit], entries: &[OutlineEntry]) -> Vec<TouchedSymbol> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut result: Vec<TouchedSymbol> = Vec::new();
-
-    for entry in entries {
-        collect_touched(edits, entry, &mut seen, &mut result);
-        for child in &entry.children {
-            collect_touched(edits, child, &mut seen, &mut result);
+/// The functions an edit may break the callers of, by their names before
+/// it: each one that existed before the edit and whose signature it
+/// changed, or that it removed or renamed. A function new in the edit has
+/// no caller yet, and one whose body alone changed breaks none. Functions
+/// are paired across the edit as `tilth_diff` pairs them (see
+/// `match_symbols`), so lines the edit added or removed above a function
+/// do not touch it.
+pub(crate) fn touched_symbols(before: &str, after: &str, lang: Lang) -> Vec<TouchedSymbol> {
+    let changes = match_symbols(
+        &build_diff_symbols(before, lang),
+        &build_diff_symbols(after, lang),
+    );
+    let mut touched: Vec<TouchedSymbol> = Vec::new();
+    for change in changes {
+        if change.kind != OutlineKind::Function {
+            continue;
+        }
+        let name = match change.change {
+            ChangeType::SignatureChanged | ChangeType::Deleted => change.name,
+            ChangeType::Renamed { old_name } => old_name,
+            _ => continue,
+        };
+        let Some((line, _)) = change.old_span else {
+            continue;
+        };
+        if !touched.iter().any(|t| t.name == name) {
+            touched.push(TouchedSymbol { name, line });
         }
     }
-
-    result
-}
-
-fn collect_touched(
-    edits: &[Edit],
-    entry: &OutlineEntry,
-    seen: &mut HashSet<String>,
-    result: &mut Vec<TouchedSymbol>,
-) {
-    if seen.contains(&entry.name) {
-        return;
-    }
-
-    let triggered = edits.iter().any(|edit| match entry.kind {
-        OutlineKind::Function => {
-            // Signature region: start_line through start_line+3 covers attributes,
-            // fn keyword, parameters, and return type on separate lines.
-            // Tree-sitter includes #[attr] in the node, so start_line may be
-            // an attribute line rather than the `fn` keyword.
-            let sig_start = entry.start_line as usize;
-            let sig_end = (entry.start_line as usize + 3).min(entry.end_line as usize);
-            edit.start_line <= sig_end && sig_start <= edit.end_line
-        }
-        _ => false,
-    });
-
-    if triggered {
-        let name = entry.name.clone();
-        seen.insert(name.clone());
-        result.push(TouchedSymbol {
-            name,
-            line: entry.start_line,
-        });
-    }
+    touched
 }
 
 /// What the blast radius of an edit looks for: the definitions it touched,
@@ -85,26 +70,29 @@ pub(crate) struct BlastQuery {
     scope: PathBuf,
 }
 
-/// The blast radius query for `edits` on `path`, with callers searched
-/// under `scope`. `None` when the edits touched no definition, so there is
-/// nothing to walk for. This reads and outlines the one file; the walk
-/// over `scope` is [`BlastQuery::walk`].
-pub(crate) fn blast_query(path: &Path, edits: &[Edit], scope: &Path) -> Option<BlastQuery> {
-    let content = tilth_core::source::read_source(path).ok().flatten()?;
-
-    let FileType::Code(lang) = detect_file_type_with_content(path, &content) else {
+/// The blast radius query for the edit that turned `before` into `after`,
+/// the text of `path` now, with callers searched under `scope`. `None` when
+/// the edit touched no definition (see [`touched_symbols`]), so there is
+/// nothing to walk for. The walk over `scope` is [`BlastQuery::walk`].
+pub(crate) fn blast_query(
+    path: &Path,
+    before: &str,
+    after: &str,
+    scope: &Path,
+) -> Option<BlastQuery> {
+    let FileType::Code(lang) = detect_file_type_with_content(path, after) else {
         return None;
     };
-
-    let entries = get_outline_entries(&content, lang);
-    let touched = touched_symbols(edits, &entries);
+    let touched = touched_symbols(before, after, lang);
     if touched.is_empty() {
         return None;
     }
+    // Each is judged as it was before the edit: a removed or renamed one
+    // is there alone.
     let targets = touched
         .iter()
         .filter_map(|t| {
-            Target::at(&content, lang, path, t.line, &t.name).map(|d| (t.name.clone(), d))
+            Target::at(before, lang, path, t.line, &t.name).map(|d| (t.name.clone(), d))
         })
         .collect();
     // The scope is canonical too, so the walk names the edited file as
@@ -398,132 +386,85 @@ fn format_blast_radius(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tilth_core::types::OutlineKind;
 
-    /// The blast radius of `edits` on `path`, walked with no time limit.
+    /// The blast radius of the edit that left `path` as it is on disk, from
+    /// a text where each `now` read `was`, walked with no time limit.
     fn blast_radius(
         path: &Path,
-        edits: &[Edit],
+        was: &str,
+        now: &str,
         scope: &Path,
         bloom: &BloomFilterCache,
         walk: WalkConfig,
     ) -> Option<String> {
-        blast_query(path, edits, scope)?.walk(bloom, walk)
+        let after = tilth_core::source::read_source(path).unwrap().unwrap();
+        let before = after.replace(now, was);
+        assert_ne!(
+            before,
+            after,
+            "`{now}` is not in {}",
+            path.to_string_lossy()
+        );
+        blast_query(path, &before, &after, scope)?.walk(bloom, walk)
     }
 
-    fn make_edit(start: usize, end: usize) -> Edit {
-        Edit {
-            start_line: start,
-            start_hash: 0,
-            end_line: end,
-            end_hash: 0,
-            content: String::new(),
-        }
-    }
-
-    fn make_fn(name: &str, start: u32, end: u32) -> OutlineEntry {
-        OutlineEntry {
-            kind: OutlineKind::Function,
-            name: name.to_string(),
-            start_line: start,
-            end_line: end,
-            signature: None,
-            children: Vec::new(),
-            doc: None,
-            bodiless: false,
-            local_name: None,
-        }
-    }
-
-    fn make_entry(kind: OutlineKind, name: &str, start: u32, end: u32) -> OutlineEntry {
-        OutlineEntry {
-            kind,
-            name: name.to_string(),
-            start_line: start,
-            end_line: end,
-            signature: None,
-            children: Vec::new(),
-            doc: None,
-            bodiless: false,
-            local_name: None,
-        }
-    }
-
+    /// The functions an edit touches are the ones whose callers it may
+    /// break, named as they were before it: a changed signature, a removed
+    /// function, a renamed one. A function new in the edit, a changed body,
+    /// lines added above a function, and a changed type touch none.
     #[test]
-    fn signature_edit_triggers() {
-        let entries = vec![make_fn("foo", 10, 30)];
-        let edits = vec![make_edit(10, 10)];
-        let result = touched_symbols(&edits, &entries);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "foo");
-    }
-
-    #[test]
-    fn signature_end_triggers() {
-        // Edit at line 13 (start_line + 3) should still trigger.
-        let entries = vec![make_fn("foo", 10, 30)];
-        let edits = vec![make_edit(13, 13)];
-        let result = touched_symbols(&edits, &entries);
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
-    fn body_edit_does_not_trigger() {
-        let entries = vec![make_fn("foo", 10, 30)];
-        let edits = vec![make_edit(20, 25)];
-        let result = touched_symbols(&edits, &entries);
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn struct_does_not_trigger() {
-        let entries = vec![make_entry(OutlineKind::Struct, "Bar", 5, 20)];
-        let edits = vec![make_edit(5, 5)];
-        let result = touched_symbols(&edits, &entries);
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn child_method_triggers() {
-        let mut class = make_entry(OutlineKind::Class, "MyClass", 1, 50);
-        class.children.push(make_fn("method", 10, 25));
-        let entries = vec![class];
-        let edits = vec![make_edit(10, 12)];
-        let result = touched_symbols(&edits, &entries);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "method");
-    }
-
-    #[test]
-    fn dedup_same_symbol() {
-        let entries = vec![make_fn("foo", 10, 30)];
-        // Two edits both hitting the signature.
-        let edits = vec![make_edit(10, 10), make_edit(11, 12)];
-        let result = touched_symbols(&edits, &entries);
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
-    fn short_function_clamps_sig_end() {
-        // Function with only 2 lines: sig_end = min(10+3, 11) = 11.
-        let entries = vec![make_fn("tiny", 10, 11)];
-        let edits = vec![make_edit(11, 11)];
-        let result = touched_symbols(&edits, &entries);
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
-    fn no_edits_no_results() {
-        let entries = vec![make_fn("foo", 10, 30)];
-        let result = touched_symbols(&[], &entries);
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn no_entries_no_results() {
-        let edits = vec![make_edit(10, 10)];
-        let result = touched_symbols(&edits, &[]);
-        assert!(result.is_empty());
+    fn an_edit_touches_the_functions_whose_callers_it_may_break() {
+        let before = "struct S { a: u8 }\n\nfn keep(x: u8) -> u8 {\n    x\n}\n\n\
+                      fn gone() {}\n\nimpl S {\n    fn get(&self) -> u8 {\n        self.a\n    }\n}\n";
+        let touched = |after: &str| -> Vec<(String, u32)> {
+            touched_symbols(before, after, Lang::Rust)
+                .into_iter()
+                .map(|t| (t.name, t.line))
+                .collect()
+        };
+        let edit = |from: &str, to: &str| {
+            assert!(before.contains(from), "{from}");
+            touched(&before.replacen(from, to, 1))
+        };
+        let names = |rows: &[(&str, u32)]| -> Vec<(String, u32)> {
+            rows.iter().map(|&(n, l)| (n.to_string(), l)).collect()
+        };
+        assert_eq!(
+            edit("fn keep(x: u8)", "fn keep(x: u16)"),
+            names(&[("keep", 3)])
+        );
+        assert_eq!(edit("    x\n", "    x + 1\n"), names(&[]));
+        assert_eq!(edit("fn gone() {}\n", ""), names(&[("gone", 7)]));
+        assert_eq!(edit("fn gone() {}", "fn went() {}"), names(&[("gone", 7)]));
+        assert_eq!(
+            edit("fn get(&self)", "fn get(&mut self)"),
+            names(&[("get", 10)])
+        );
+        assert_eq!(
+            edit("struct S { a: u8 }", "struct S { a: u16 }"),
+            names(&[])
+        );
+        assert_eq!(
+            edit("fn gone() {}", "fn gone() {}\n\nfn fresh() {}"),
+            names(&[])
+        );
+        // A signature spread over lines, changed on its last; two changes
+        // to one signature list it once; no change, and a file without a
+        // function, list nothing.
+        assert_eq!(
+            edit("fn keep(x: u8) -> u8 {", "fn keep(\n    x: u8,\n) -> u16 {"),
+            names(&[("keep", 3)])
+        );
+        assert_eq!(
+            edit("fn keep(x: u8) -> u8 {", "fn keep(x: u16) -> u16 {"),
+            names(&[("keep", 3)])
+        );
+        assert_eq!(touched(before), names(&[]));
+        assert_eq!(
+            touched_symbols("struct S;\n", "struct S {}\n", Lang::Rust),
+            []
+        );
+        assert_eq!(edit("struct S", "// a line\nstruct S"), names(&[]));
     }
 
     /// A tree with `target` defined in `lib.rs`, `files` production files
@@ -545,7 +486,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         blast_radius(
             &lib,
-            &[make_edit(1, 1)],
+            "target(x: u64)",
+            "target(x: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -602,7 +544,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         blast_radius(
             &lib,
-            &[make_edit(1, 5)],
+            "(x: u64)",
+            "(x: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -657,7 +600,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         let out = blast_radius(
             &lib,
-            &[make_edit(1, 1)],
+            "target(x: u64)",
+            "target(x: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -674,16 +618,18 @@ mod tests {
     /// counts its callers, which the callers pre-filter once dropped (#375).
     #[test]
     fn a_blast_counts_the_callers_of_a_bang_or_non_ascii_name() {
-        for (file, def, caller, call) in [
+        for (file, def, (was, now), caller, call) in [
             (
                 "order.rb",
                 "class Order\n  def persist!\n    true\n  end\nend\n",
+                ("def persist!(force)", "def persist!"),
                 "c.rb",
                 "order.persist!\n",
             ),
             (
                 "lib.py",
                 "class Box:\n    def größe(self):\n        return 1\n",
+                ("def größe(self, unit):", "def größe(self):"),
                 "c.py",
                 "def main(box):\n    return box.größe()\n",
             ),
@@ -694,14 +640,8 @@ mod tests {
             std::fs::write(dir.path().join(caller), call).unwrap();
             let bloom = tilth_core::index::bloom::BloomFilterCache::new();
             let scope = dir.path().canonicalize().unwrap();
-            let out = blast_radius(
-                &lib,
-                &[make_edit(2, 2)],
-                &scope,
-                &bloom,
-                WalkConfig::default(),
-            )
-            .unwrap_or_else(|| panic!("{file}: no blast radius"));
+            let out = blast_radius(&lib, was, now, &scope, &bloom, WalkConfig::default())
+                .unwrap_or_else(|| panic!("{file}: no blast radius"));
             assert!(out.contains(": 1 caller\n"), "{file}: {out}");
         }
     }
@@ -728,7 +668,8 @@ mod tests {
         let lib = scope.join("lib.rs");
         let out = blast_radius(
             &lib,
-            &[make_edit(1, 1)],
+            "target(n: u64)",
+            "target(n: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -761,7 +702,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         let out = blast_radius(
             &lib,
-            &[make_edit(1, 1)],
+            "target(x: u64)",
+            "target(x: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -792,7 +734,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         let out = blast_radius(
             &lib,
-            &[make_edit(1, 1)],
+            "target(x: u64)",
+            "target(x: u32)",
             &scope,
             &bloom,
             WalkConfig::default(),
@@ -816,7 +759,8 @@ mod tests {
         let scope = dir.path().canonicalize().unwrap();
         blast_radius(
             &config,
-            &[make_edit(4, 4)],
+            "fn default() -> Config {",
+            "fn default() -> Self {",
             &scope,
             &bloom,
             WalkConfig::default(),
