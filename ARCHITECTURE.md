@@ -1385,7 +1385,9 @@ user-facing.
   reads "N+ source files"), and takes the primary language from that
   count. A second walk of the top two directory levels feeds the
   `dirs`, `hot` and `tests` lines. It parses the project manifest (`Cargo.toml`,
-  `package.json`, `go.mod`, `pyproject.toml`), reads `git` context
+  `package.json`, `go.mod`, `pyproject.toml`); one it cannot read
+  shows as `manifest: <file>, unreadable`, is not a cut, and leaves every
+  other line as it is. It reads `git` context
   (branch and uncommitted file count from one `git status`), and emits a
   few hot-file lines. Every part takes one deadline, 250 ms
   (`overview::LIMIT`) from the call, and checks it between its steps: a

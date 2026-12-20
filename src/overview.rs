@@ -256,41 +256,35 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
         lines.push(format!("  dirs: {}", dirs.join(" ")));
     }
 
-    // The hot files, git context and test style, in that order.
-    let hot_git_tests = |lines: &mut Vec<String>, cut: &mut Vec<Part>| {
-        let hot = hot_files(root, sample, hot_lang, deadline);
-        if let Some(hot) = kept(cut, Part::Hot, hot) {
-            lines.push(format!("  hot (× = importers): {hot}"));
-        }
-        if let Some(git) = kept(cut, Part::Git, git_context(root, deadline)) {
-            lines.push(format!("  git: {git}"));
-        }
-        let tests = test_style(root, sample, primary_lang, deadline);
-        if let Some(tests) = kept(cut, Part::Tests, tests) {
-            lines.push(format!("  tests: {tests}"));
-        }
-    };
-
-    // Manifest — name, version, deps
+    // The manifest: the file found, and what it holds when it can be read.
     let manifest = if deadline.passed() {
         cut.push(Part::Manifest);
         None
     } else {
-        find_manifest(root)
+        find_manifest(root).map(|manifest| (manifest, parse_manifest(root, manifest)))
     };
-    if let Some(manifest) = manifest {
-        if let Some(info) = parse_manifest(root, &manifest) {
-            // Deps line
-            if !info.deps.is_empty() {
-                let dep_str = format::capped_list(info.deps.iter(), DEPS_SHOWN);
-                lines.push(format!("  deps: {dep_str}"));
-            }
-
-            hot_git_tests(&mut lines, &mut cut);
-            lines.push(manifest_line(&manifest, &info));
+    if let Some((_, Ok(info))) = &manifest {
+        if !info.deps.is_empty() {
+            let dep_str = format::capped_list(info.deps.iter(), DEPS_SHOWN);
+            lines.push(format!("  deps: {dep_str}"));
         }
-    } else {
-        hot_git_tests(&mut lines, &mut cut);
+    }
+
+    // The hot files, git context and test style, in that order.
+    let hot = hot_files(root, sample, hot_lang, deadline);
+    if let Some(hot) = kept(&mut cut, Part::Hot, hot) {
+        lines.push(format!("  hot (× = importers): {hot}"));
+    }
+    if let Some(git) = kept(&mut cut, Part::Git, git_context(root, deadline)) {
+        lines.push(format!("  git: {git}"));
+    }
+    let tests = test_style(root, sample, primary_lang, deadline);
+    if let Some(tests) = kept(&mut cut, Part::Tests, tests) {
+        lines.push(format!("  tests: {tests}"));
+    }
+
+    if let Some((manifest, info)) = &manifest {
+        lines.push(manifest_line(*manifest, info.as_ref().map_err(|&e| e)));
     }
 
     Overview {
@@ -576,47 +570,85 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
 // Manifest parsing
 // ---------------------------------------------------------------------------
 
-fn find_manifest(root: &Path) -> Option<String> {
-    const MANIFESTS: &[&str] = &["Cargo.toml", "package.json", "go.mod", "pyproject.toml"];
-    for m in MANIFESTS {
-        if root.join(m).exists() {
-            return Some((*m).to_string());
-        }
-    }
-    None
+/// A manifest file the overview reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Manifest {
+    Cargo,
+    PackageJson,
+    GoMod,
+    PyProject,
 }
 
-/// The `manifest:` line: the manifest's file name, then the package's name
-/// and version when it gives them.
-fn manifest_line(manifest: &str, info: &ManifestInfo) -> String {
-    let mut line = format!("  manifest: {manifest}");
-    if let Some(name) = &info.name {
-        let _ = write!(line, " ({name}");
-        if let Some(version) = &info.version {
-            let _ = write!(line, " v{version}");
+impl Manifest {
+    /// Every manifest, in the order the overview looks for them.
+    const ALL: [Self; 4] = [Self::Cargo, Self::PackageJson, Self::GoMod, Self::PyProject];
+
+    const fn file_name(self) -> &'static str {
+        match self {
+            Self::Cargo => "Cargo.toml",
+            Self::PackageJson => "package.json",
+            Self::GoMod => "go.mod",
+            Self::PyProject => "pyproject.toml",
         }
-        line.push(')');
+    }
+}
+
+/// The first manifest in `root`, in the order of [`Manifest::ALL`].
+fn find_manifest(root: &Path) -> Option<Manifest> {
+    Manifest::ALL
+        .into_iter()
+        .find(|manifest| root.join(manifest.file_name()).exists())
+}
+
+/// A manifest that exists but could not be read: its read failed, its bytes
+/// are binary, or its text does not parse as its format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unreadable;
+
+/// The `manifest:` line: the manifest's file name, then the package's name
+/// and version when it gives them, or that it could not be read.
+fn manifest_line(manifest: Manifest, info: Result<&ManifestInfo, Unreadable>) -> String {
+    let mut line = format!("  manifest: {}", manifest.file_name());
+    match info {
+        Ok(ManifestInfo {
+            name: Some(name),
+            version,
+            ..
+        }) => {
+            let _ = write!(line, " ({name}");
+            if let Some(version) = version {
+                let _ = write!(line, " v{version}");
+            }
+            line.push(')');
+        }
+        Ok(_) => {}
+        Err(Unreadable) => line.push_str(", unreadable"),
     }
     line
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct ManifestInfo {
     name: Option<String>,
     version: Option<String>,
     deps: Vec<String>,
 }
 
-fn parse_manifest(root: &Path, manifest: &str) -> Option<ManifestInfo> {
+/// What `manifest` in `root` holds.
+fn parse_manifest(root: &Path, manifest: Manifest) -> Result<ManifestInfo, Unreadable> {
+    let content = tilth_core::source::read_source(&root.join(manifest.file_name()))
+        .ok()
+        .flatten()
+        .ok_or(Unreadable)?;
     match manifest {
-        "Cargo.toml" => parse_cargo_toml(root),
-        "package.json" => parse_package_json(root),
-        "go.mod" => parse_go_mod(root),
-        "pyproject.toml" => parse_pyproject_toml(root),
-        _ => None,
+        Manifest::Cargo => parse_cargo_toml(&content),
+        Manifest::PackageJson => parse_package_json(&content),
+        Manifest::GoMod => Ok(parse_go_mod(&content)),
+        Manifest::PyProject => parse_pyproject_toml(&content),
     }
 }
 
-fn parse_cargo_toml(root: &Path) -> Option<ManifestInfo> {
+fn parse_cargo_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
     #[derive(Deserialize)]
     struct CargoToml {
         package: Option<Package>,
@@ -628,24 +660,21 @@ fn parse_cargo_toml(root: &Path) -> Option<ManifestInfo> {
         version: Option<String>,
     }
 
-    let content = tilth_core::source::read_source(&root.join("Cargo.toml"))
-        .ok()
-        .flatten()?;
-    let parsed: CargoToml = toml::from_str(&content).ok()?;
+    let parsed: CargoToml = toml::from_str(content).map_err(|_| Unreadable)?;
     let (name, version) = parsed.package.map_or((None, None), |p| (p.name, p.version));
     let mut deps: Vec<String> = parsed
         .dependencies
         .map(|d| d.into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default();
     deps.sort();
-    Some(ManifestInfo {
+    Ok(ManifestInfo {
         name,
         version,
         deps,
     })
 }
 
-fn parse_package_json(root: &Path) -> Option<ManifestInfo> {
+fn parse_package_json(content: &str) -> Result<ManifestInfo, Unreadable> {
     #[derive(Deserialize)]
     struct PackageJson {
         name: Option<String>,
@@ -653,26 +682,21 @@ fn parse_package_json(root: &Path) -> Option<ManifestInfo> {
         dependencies: Option<serde_json::Map<String, serde_json::Value>>,
     }
 
-    let content = tilth_core::source::read_source(&root.join("package.json"))
-        .ok()
-        .flatten()?;
-    let parsed: PackageJson = serde_json::from_str(&content).ok()?;
+    let parsed: PackageJson = serde_json::from_str(content).map_err(|_| Unreadable)?;
     let mut deps: Vec<String> = parsed
         .dependencies
         .map(|d| d.into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default();
     deps.sort();
-    Some(ManifestInfo {
+    Ok(ManifestInfo {
         name: parsed.name,
         version: parsed.version,
         deps,
     })
 }
 
-fn parse_go_mod(root: &Path) -> Option<ManifestInfo> {
-    let content = tilth_core::source::read_source(&root.join("go.mod"))
-        .ok()
-        .flatten()?;
+/// Every text reads as a `go.mod`: a line it does not know is skipped.
+fn parse_go_mod(content: &str) -> ManifestInfo {
     let mut name = None;
     let mut deps: Vec<String> = Vec::new();
     let mut in_require = false;
@@ -704,14 +728,14 @@ fn parse_go_mod(root: &Path) -> Option<ManifestInfo> {
 
     deps.sort();
 
-    Some(ManifestInfo {
+    ManifestInfo {
         name,
         version: None,
         deps,
-    })
+    }
 }
 
-fn parse_pyproject_toml(root: &Path) -> Option<ManifestInfo> {
+fn parse_pyproject_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
     #[derive(Default, Deserialize)]
     struct PyProject {
         project: Option<Project>,
@@ -723,10 +747,7 @@ fn parse_pyproject_toml(root: &Path) -> Option<ManifestInfo> {
         dependencies: Option<Vec<String>>,
     }
 
-    let content = tilth_core::source::read_source(&root.join("pyproject.toml"))
-        .ok()
-        .flatten()?;
-    let parsed: PyProject = toml::from_str(&content).ok()?;
+    let parsed: PyProject = toml::from_str(content).map_err(|_| Unreadable)?;
     let project = parsed.project.unwrap_or_default();
     let mut deps: Vec<String> = project
         .dependencies
@@ -741,7 +762,7 @@ fn parse_pyproject_toml(root: &Path) -> Option<ManifestInfo> {
         })
         .collect();
     deps.sort();
-    Some(ManifestInfo {
+    Ok(ManifestInfo {
         name: project.name,
         version: project.version,
         deps,
@@ -1353,8 +1374,81 @@ mod tests {
             "\u{feff}{\"name\": \"bom-app\", \"version\": \"1.2.3\"}\n",
         )
         .unwrap();
-        let manifest = parse_package_json(tmp.path()).expect("manifest parsed");
+        let manifest = parse_manifest(tmp.path(), Manifest::PackageJson).expect("manifest parsed");
         assert_eq!(manifest.name.as_deref(), Some("bom-app"));
+    }
+
+    /// A manifest that parses and holds nothing is read, and shows as its
+    /// file name alone. Only a manifest that does not parse, or is binary,
+    /// is unreadable (#484).
+    #[test]
+    fn only_a_manifest_that_does_not_parse_is_unreadable() {
+        let nothing = ManifestInfo {
+            name: None,
+            version: None,
+            deps: Vec::new(),
+        };
+        for (manifest, holds_nothing, broken) in [
+            (Manifest::Cargo, "", "[package"),
+            (Manifest::PackageJson, "{}", "{broken"),
+            (Manifest::GoMod, "", "module x\0"),
+            (Manifest::PyProject, "", "[project"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(manifest.file_name());
+            fs::write(&path, holds_nothing).unwrap();
+            assert_eq!(parse_manifest(tmp.path(), manifest).as_ref(), Ok(&nothing));
+            fs::write(&path, broken).unwrap();
+            assert_eq!(parse_manifest(tmp.path(), manifest), Err(Unreadable));
+        }
+    }
+
+    /// A manifest the overview could not read took the `hot`, `git:` and
+    /// `tests:` lines with it: they were written for a manifest that parsed
+    /// and for none at all, and a manifest found but not parsed took
+    /// neither branch (#484). Each kind of manifest, broken, keeps every
+    /// line the tree shows without it, and adds a `manifest:` line that
+    /// says it could not be read.
+    #[test]
+    fn a_manifest_that_does_not_parse_keeps_the_other_lines() {
+        // A NUL makes a file binary. `go.mod` is read line by line, so no
+        // text breaks it.
+        let broken: [(&str, &[u8]); 4] = [
+            ("Cargo.toml", b"[package"),
+            ("package.json", b"{broken"),
+            ("go.mod", b"module x\0"),
+            ("pyproject.toml", b"[project"),
+        ];
+        for (file, content) in broken {
+            let repo = crate::git::tests::repo();
+            let root = repo.path();
+            // Git leaves the manifest out of its count of changed files, so
+            // the `git:` line is the same with it and without it.
+            fs::write(root.join(".git/info/exclude"), file).unwrap();
+            for (path, text) in [
+                ("app/a.py", "x = 1\n"),
+                ("app/b.py", "from . import a\n"),
+                ("app/c.py", "from . import a\n"),
+                ("tests/test_a.py", "x = 1\n"),
+            ] {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            let without = fingerprint(root, WalkConfig::default(), far_off()).text;
+            for line in ["\n  hot ", "\n  git: ", "\n  tests: "] {
+                assert!(without.contains(line), "{without}");
+            }
+
+            fs::write(root.join(file), content).unwrap();
+            let with = fingerprint(root, WalkConfig::default(), far_off());
+            assert_eq!(
+                with.text,
+                format!("{without}\n  manifest: {file}, unreadable")
+            );
+            // A manifest that cannot be read is not one the deadline cut.
+            assert_eq!(with.cut, []);
+        }
     }
 
     /// Git's output was read only once git exited, and a pipe holds 64 KiB,
@@ -1639,7 +1733,7 @@ mod tests {
     #[test]
     fn test_manifest_parsing() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let info = parse_cargo_toml(root).expect("should parse Cargo.toml");
+        let info = parse_manifest(root, Manifest::Cargo).expect("should parse Cargo.toml");
 
         assert_eq!(info.name.as_deref(), Some("tilth"));
         assert!(info.version.is_some(), "should have a version");
