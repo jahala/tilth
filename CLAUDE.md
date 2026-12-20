@@ -148,4 +148,4 @@ Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to
 - Framing ("DO NOT" works better than "IMPORTANT:" for weaker models)
 - Concrete examples (tool call patterns, not abstract descriptions)
 
-Validate instruction changes with a copeca A/B before shipping them. The in-repo benchmark harness was retired in September 2026 and is preserved under the `benchmark-archive` tag. tilth publishes no cost, accuracy or turn figures.
+No benchmark harness runs for tilth today: the in-repo one was retired in September 2026 (preserved under the `benchmark-archive` tag), and nothing replaced it. Decide an instruction or description change from evidence that is at hand: what agents that used tilth on real work did and reported, and the size of what an agent is sent. Say in the pull request what the evidence was. tilth publishes no cost, accuracy or turn figures.
