@@ -262,7 +262,10 @@ missing `--scope` with that hint instead of answering "0 matches".
 The hint lists directories for close names only inside the project (the
 CLI's working directory or the call's `root`) or a checkout (a `.git` or
 package manifest above it); above those, such as at `/` or a mount
-point, it names the nearest existing directory and lists nothing.
+point, it names the nearest existing directory and lists nothing. It
+lists them with `base_walk_builder` and the caller's `WalkConfig`, three
+levels down and at most 10,000 entries, so it never names a directory a
+search would skip.
 
 The request loop in `mcp::run` takes each line from a thread that reads
 stdin, and a `Connection` parses it as JSON and acts on it. The connection
@@ -471,7 +474,7 @@ is one query per grammar and query text, a fixed set.
 `walker(walk)` builds an `ignore::WalkParallel` with tilth's opinionated
 defaults from a `Walk`: the scope, an optional glob, and the run's
 `WalkConfig`. `base_walk_builder(scope, config)` builds the same walker,
-without the glob, for the sequential map, list and overview walks. `walk_builder(walk)`
+without the glob, for the sequential map, list, overview and scope-hint walks. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep. `clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
@@ -713,7 +716,11 @@ machinery:
   the result), or imports the file: a walk resolves the imports of
   every file whose text names the file's module, then follows the
   files that re-export it (`index.ts`, `__init__.py`, `export … from`,
-  `export * from` at any depth) to their importers. Python absolute
+  `export * from`, and in CommonJS `exports.x = require(…)` and
+  `module.exports = { ...require(…) }`, at any depth) to their
+  importers that name one of its names. A file whose exports are the
+  module (`module.exports = require(…)`) passes on every importer, as
+  the module does. Python absolute
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the
@@ -1223,6 +1230,15 @@ directory. A `notifications/roots/list_changed` from such a client makes
 the server ask again; only the newest request counts, and an answer to an
 older one is dropped. When the answer names a root the overview has not
 described, the next tool result opens with that root's overview.
+
+When the answer names a root the server cannot enter, the server keeps
+its old root, and stderr and every tool result say so, until a newer
+answer names another root. The warning is state, not an event: one
+process can answer many agents (#434), so a message said once reaches
+only the agent that sends the next call. The overview is the one message
+still said once (#437): no protocol slot reaches every reader after the
+roots answer, since `instructions` are fixed at `initialize`, and on
+every result it would cost each call 100 to 200 tokens.
 
 A tool call that arrives while the newest roots request is unanswered
 waits for the answer, for at most `Config::roots_wait` after the request

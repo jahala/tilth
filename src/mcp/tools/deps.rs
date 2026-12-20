@@ -20,8 +20,13 @@ pub(in crate::mcp) fn tool_deps(
         .ok_or("missing required parameter: path")?;
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
     let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
-    let (scope, scope_warning) =
-        resolve_scope(args, root, server_root, crate::FileScopeHint::Directory)?;
+    let (scope, scope_warning) = resolve_scope(
+        args,
+        root,
+        server_root,
+        crate::FileScopeHint::Directory,
+        walk,
+    )?;
     let budget = args
         .get("budget")
         .and_then(serde_json::Value::as_u64)

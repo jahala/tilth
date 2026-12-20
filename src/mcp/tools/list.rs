@@ -18,8 +18,13 @@ pub(in crate::mcp) fn tool_list(
 ) -> Result<String, String> {
     use globset::Glob;
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
-    let (scope, scope_warning) =
-        resolve_scope(args, root, server_root, crate::FileScopeHint::Directory)?;
+    let (scope, scope_warning) = resolve_scope(
+        args,
+        root,
+        server_root,
+        crate::FileScopeHint::Directory,
+        walk,
+    )?;
     let budget = args.get("budget").and_then(serde_json::Value::as_u64);
 
     let patterns_arr = args
