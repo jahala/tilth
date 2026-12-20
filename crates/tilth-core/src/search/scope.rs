@@ -313,16 +313,14 @@ impl Qualifier {
             }
             names.push(name.to_string());
             rest = rest[..start].trim_end();
-            match MEMBER_SEPARATORS
+            let Some(before) = MEMBER_SEPARATORS
                 .iter()
                 .find_map(|sep| rest.strip_suffix(sep))
-            {
-                Some(before) => rest = before.trim_end(),
-                None => {
-                    names.reverse();
-                    return Some(Self(names));
-                }
-            }
+            else {
+                names.reverse();
+                return Some(Self(names));
+            };
+            rest = before.trim_end();
         }
     }
 
