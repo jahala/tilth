@@ -49,24 +49,26 @@ mod tests {
     use std::fmt::Write as _;
 
     /// #422: the body cap counts lines, not bytes, so a function of long
-    /// lines in a file under the size gate answered with ~96,000 tokens.
-    /// With no `budget` it fits the default cap, keeps whole lines and says
-    /// what it left out.
+    /// lines in a file under the size gate answered with ~96,000 tokens. A
+    /// line longer than the line width now shows its start, but a window
+    /// counts characters, so a body of lines of multi-byte text within the
+    /// width can still pass the cap. With no `budget` it fits the default
+    /// cap, keeps whole lines and says what it left out.
     #[test]
     fn grok_without_budget_fits_the_default_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let long = "x".repeat(7000);
+        let long = "日".repeat(300);
         let mut src = String::from("// a\n// b\nfunction huge(a) {\n");
-        for i in 0..55 {
+        for i in 0..150 {
             let _ = writeln!(src, "  const v{i} = \"{long}\";");
         }
         src.push_str("  return a;\n}\nfunction caller() { return huge(1); }\n");
         std::fs::write(dir.path().join("big.js"), src).unwrap();
-        let args = serde_json::json!({ "target": "huge" });
+        let args = serde_json::json!({ "target": "huge", "full": true });
         let bloom = Arc::new(BloomFilterCache::new());
         let config = Config::default();
         let capped = tool_grok(&args, &bloom, &config, Some(dir.path())).unwrap();
-        let caps = crate::search::grok::GrokCaps::default();
+        let caps = crate::search::grok::GrokCaps::full();
         let result = crate::search::grok::grok("huge", dir.path(), &bloom, caps, &config).unwrap();
         let full = crate::search::grok::format_grok(&result, dir.path());
         super::super::assert_fitted(&capped, &full);

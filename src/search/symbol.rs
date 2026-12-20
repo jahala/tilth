@@ -88,7 +88,7 @@ struct Wanted<'a> {
 
 /// Match `text` as a whole word. A boundary is asserted only next to a word
 /// character: `\b` cannot follow the `!` of Ruby's `save!`.
-fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, TilthError> {
+pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, TilthError> {
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let start = if is_word(text.chars().next()) {
         r"\b"
@@ -164,6 +164,8 @@ fn search_capped(
         skipped_large,
         skipped_for: name.to_string(),
         other_owners,
+        // A definition spells the bare name, and a usage spells it too.
+        hits: word_matcher(query, name)?,
     })
 }
 

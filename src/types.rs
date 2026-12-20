@@ -102,6 +102,11 @@ pub struct SearchResult {
     /// definition: the definitions of the bare name that other owners hold,
     /// sorted by path and line. Empty otherwise.
     pub other_owners: Vec<OtherOwner>,
+    /// What a hit is on a line the renderer prints: the pattern for a
+    /// content or regex search, the bare name as a word for a symbol
+    /// search. A line longer than the search's line width shows as a window
+    /// around its first hit.
+    pub hits: grep_regex::RegexMatcher,
 }
 
 /// A definition of a qualified query's bare name that another owner holds,

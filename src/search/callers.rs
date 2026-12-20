@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::format::{noun, rel};
+use crate::search::symbol::word_matcher;
+use crate::search::window;
+use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
 use tilth_core::search::scope;
@@ -177,8 +180,9 @@ pub fn search_callers_expanded(
         return Ok(message);
     }
 
+    let hits = word_matcher(target, name)?;
     let mut output = String::new();
-    write_caller_bucket(&mut output, target, &sites, scope, expand);
+    write_caller_bucket(&mut output, target, &sites, &hits, scope, expand);
     write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
 
     output.push_str(&skipped_note);
@@ -213,10 +217,13 @@ pub(crate) fn matched_by_name_note(name: &str) -> String {
 /// expanded source excerpt). Multi-target search calls this once per target
 /// so a bucket inside a comma query renders byte-identically to what a lone
 /// single-target search of the same symbol, scope, and hits would produce.
+/// `hits` is the called name as a word, which places the window of a call
+/// line longer than the line width.
 fn write_caller_bucket(
     output: &mut String,
     target: &str,
     sites: &TargetSites,
+    hits: &RegexMatcher,
     scope: &Path,
     expand: usize,
 ) {
@@ -249,7 +256,7 @@ fn write_caller_bucket(
         );
 
         // Show the call text
-        let _ = writeln!(output, "-> {}", caller.call_text);
+        let _ = writeln!(output, "-> {}", window::line(&caller.call_text, Some(hits)));
 
         // Expand if requested and we have the range
         if i < expand {
@@ -269,7 +276,11 @@ fn write_caller_bucket(
                     } else {
                         "  "
                     };
-                    let _ = writeln!(output, "{prefix}{line_num:4} | {line}");
+                    let _ = writeln!(
+                        output,
+                        "{prefix}{line_num:4} | {}",
+                        window::line(line, Some(hits))
+                    );
                 }
 
                 output.push_str("```\n");
@@ -546,7 +557,8 @@ pub fn search_callers_multi_expanded(
             continue;
         }
 
-        write_caller_bucket(&mut output, target, sites, scope, expand);
+        let hits = word_matcher(target, name)?;
+        write_caller_bucket(&mut output, target, sites, &hits, scope, expand);
         write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
         output.push('\n');
     }
@@ -716,6 +728,37 @@ mod tests {
         assert!(out.contains("— 10 of 12 call sites"), "{out}");
         assert!(out.contains("... and 2 more call sites."), "{out}");
         assert_eq!(out.matches("\n## ").count(), 10);
+    }
+
+    /// A call on a line longer than the line width shows as a window around
+    /// the called name, in the `->` line and in the expanded caller alike.
+    #[test]
+    fn a_call_on_a_long_line_shows_as_a_window_around_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let pad = (0..400)
+            .map(|i| format!("v{i}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{ {pad} + target_fn() + {pad} }}\n"),
+        )
+        .unwrap();
+        let out = search_callers_expanded(
+            "target_fn",
+            Walk::new(dir.path(), WalkConfig::default()),
+            &BloomFilterCache::new(),
+            1,
+            None,
+            false,
+        )
+        .unwrap();
+        let cut: Vec<&str> = out.lines().filter(|l| l.ends_with(" chars]")).collect();
+        assert_eq!(cut.len(), 2, "{out}");
+        for line in cut {
+            assert!(line.contains(" + target_fn() + "), "{line}");
+            assert!(line.chars().count() < window::LINE_WIDTH + 30, "{line}");
+        }
     }
 
     #[test]
