@@ -335,6 +335,30 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
     })
 }
 
+/// What `edits` wrote where, in line order: the lines each replaced, by
+/// their numbers before the edit, and the lines and bytes put there.
+fn written(edits: &[Edit]) -> String {
+    let mut by_line: Vec<&Edit> = edits.iter().collect();
+    by_line.sort_by_key(|e| e.start_line);
+    let each: Vec<String> = by_line
+        .iter()
+        .map(|e| {
+            let span = if e.end_line == e.start_line {
+                format!("L{}", e.start_line)
+            } else {
+                format!("L{}-{}", e.start_line, e.end_line)
+            };
+            let (lines, bytes) = (e.content.lines().count(), e.content.len());
+            format!(
+                "{span} replaced with {lines} {}, {bytes} {}",
+                format::noun(lines, "line", "lines"),
+                format::noun(bytes, "byte", "bytes")
+            )
+        })
+        .collect();
+    format!("edited: {}", each.join("; "))
+}
+
 /// Format per-edit diffs as compact `-`/`+` blocks with hashline anchors.
 fn format_diffs(diffs: &[EditDiff]) -> String {
     if diffs.is_empty() {
@@ -475,13 +499,36 @@ pub(crate) fn detect_duplicate_paths(tasks: &[FileEditTask]) -> Option<String> {
     None
 }
 
+/// One file's `## <path>` section of a `tilth_write` response.
+#[derive(Debug)]
+pub struct WriteReport {
+    /// The whole section, with the echo of what was written.
+    pub full: String,
+    /// The section without that echo, which a response over its cap shows
+    /// instead: it still says what was written where. `None` when the
+    /// section echoes nothing, as a failure does.
+    pub brief: Option<String>,
+}
+
+/// The line between two files' sections.
+pub const SECTION_SEPARATOR: &str = "\n\n---\n\n";
+
 /// A batch in which at least one file's edits applied.
 #[derive(Debug)]
 pub struct BatchApplied {
-    /// The `## <path>` section of every task, joined by `---`.
-    pub output: String,
+    /// The section of every task, in task order.
+    pub sections: Vec<WriteReport>,
     /// The task paths whose edits applied, in task order.
     pub applied: Vec<PathBuf>,
+}
+
+impl BatchApplied {
+    /// Every section whole, joined by `---`.
+    #[must_use]
+    pub fn output(&self) -> String {
+        let fulls: Vec<&str> = self.sections.iter().map(|s| s.full.as_str()).collect();
+        fulls.join(SECTION_SEPARATOR)
+    }
 }
 
 /// Apply a batch of file edits in parallel.
@@ -531,15 +578,15 @@ pub fn apply_batch(
                 sections.push(file.section(blast.as_deref()));
                 applied.push(file.path);
             }
-            Err(section) => sections.push(section),
+            Err(full) => sections.push(WriteReport { full, brief: None }),
         }
     }
-    let output = sections.join("\n\n---\n\n");
+    let batch = BatchApplied { sections, applied };
 
-    if applied.is_empty() {
-        Err(output)
+    if batch.applied.is_empty() {
+        Err(batch.output())
     } else {
-        Ok(BatchApplied { output, applied })
+        Ok(batch)
     }
 }
 
@@ -548,20 +595,29 @@ struct AppliedFile {
     path: PathBuf,
     /// The diff, context and parse blocks.
     body: String,
+    /// What the edits wrote where, and the parse block.
+    brief: String,
 }
 
 impl AppliedFile {
     /// The file's `## <path>` section, ending in its blast radius.
-    fn section(&self, blast: Option<&str>) -> String {
+    fn section(&self, blast: Option<&str>) -> WriteReport {
         // Echo the resolved absolute path in the success header so a write
         // that landed in a different worktree than the agent intended is
         // visible.
         let abs = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
-        let body = format!("{}{}", self.body, blast.unwrap_or_default());
-        if body.is_empty() {
-            format!("## {}", shown::path(&abs))
-        } else {
-            format!("## {}\n{body}", shown::path(&abs))
+        let heading = format!("## {}", shown::path(&abs));
+        let with = |body: &str| {
+            let body = format!("{body}{}", blast.unwrap_or_default());
+            if body.is_empty() {
+                heading.clone()
+            } else {
+                format!("{heading}\n{body}")
+            }
+        };
+        WriteReport {
+            full: with(&self.body),
+            brief: Some(with(&self.brief)),
         }
     }
 }
@@ -581,25 +637,37 @@ fn apply_one(
         FileEditTask::Ready { path, edits } => (path, edits),
     };
     match render_applied(&path, &edits, show_diff) {
-        Ok(body) => {
+        Ok((body, brief)) => {
             let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             // Callers are searched in the file's package, or in the call's
             // scope for a file outside any package.
             let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
             let query = crate::search::blast::blast_query(&path, &edits, scope);
-            Ok((AppliedFile { path, body }, query))
+            Ok((AppliedFile { path, body, brief }, query))
         }
         Err(msg) => Err(format!("## {}\n{msg}", shown::path(&path))),
     }
 }
 
-fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<String, String> {
+/// The body of an applied file's section, then the same without the diff
+/// and context: the line that says what each edit wrote where, and the
+/// parse block.
+fn render_applied(
+    path: &Path,
+    edits: &[Edit],
+    show_diff: bool,
+) -> Result<(String, String), String> {
     match apply_edits(path, edits).map_err(|e| e.to_string())? {
         EditResult::Applied {
             diff,
             context,
             parse,
         } => {
+            let mut brief = written(edits);
+            if let Some(parse) = &parse {
+                brief.push_str("\n\n");
+                brief.push_str(parse);
+            }
             let mut output = String::new();
             if show_diff && !diff.is_empty() {
                 output.push_str(&diff);
@@ -616,7 +684,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<String
                 }
                 output.push_str(&parse);
             }
-            Ok(output)
+            Ok((output, brief))
         }
         EditResult::HashMismatch(msg) => Err(format!(
             "hash mismatch — file changed since last read:\n\n{msg}"
@@ -1054,7 +1122,7 @@ mod tests {
             &no_limit(),
         )
         .expect("batch should succeed")
-        .output;
+        .output();
         // The success header echoes the resolved absolute (canonicalized) path.
         let a_abs = a.canonicalize().unwrap();
         let b_abs = b.canonicalize().unwrap();
@@ -1111,7 +1179,7 @@ mod tests {
             std::slice::from_ref(&good),
             "only the good file applied"
         );
-        let out = batch.output;
+        let out = batch.output();
         assert!(out.contains("hash mismatch"), "bad file reports mismatch");
         assert!(out.contains(&format!("## {}", shown::path(&bad))));
         // good file actually got written
@@ -1182,7 +1250,7 @@ mod tests {
             &no_limit(),
         )
         .expect("good half kept the batch alive")
-        .output;
+        .output();
         assert!(out.contains("## files[1]"));
         assert!(out.contains("error: missing 'edits' array"));
         assert_eq!(std::fs::read_to_string(&good).unwrap(), "K\n");
@@ -1477,7 +1545,7 @@ mod tests {
             &no_limit(),
         )
         .expect("edit applies")
-        .output;
+        .output();
         assert!(
             out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "introduced error should surface a parse block: {out}"
@@ -1518,7 +1586,7 @@ mod tests {
             &no_limit(),
         )
         .expect("the edit applies")
-        .output;
+        .output();
         assert!(
             out.contains("user.rs") && out.contains("user_zq"),
             "the caller in the call's scope must be listed: {out}"
@@ -1554,7 +1622,7 @@ mod tests {
             &no_limit(),
         )
         .expect("edit applies")
-        .output;
+        .output();
         assert!(
             !out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "clean edit must not surface a parse block: {out}"

@@ -112,7 +112,7 @@ src/
 │                    SearchResult, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── budget.rs        Token cap (truncate output to a token budget)
+├── budget.rs        Token cap (fit or truncate output to a token budget)
 ├── session.rs       Per-MCP-process counters: reads, searches, top
 │                    queries, hot dirs
 ├── overview.rs      Project fingerprint that opens an MCP session
@@ -720,7 +720,10 @@ machinery:
   `same package`, `by name`). It lists the first 15 of the first kind
   and 5 of the second, or all of them with `--full` (`full` on
   `tilth_deps`), and says how many of each it left out, under a budget
-  too. Where the target is not `importable`, it lists every dependent
+  too. Over a budget it leaves out the tests first, then the "Used by"
+  rows past the ones that fit, then every dependent, then the external
+  imports, then the local imports' symbols; the budget counts the
+  closing notes, and a line says what was left out. Where the target is not `importable`, it lists every dependent
   found by name, since nothing tells them from real ones.
   The header counts the dependents found by a call alone, and the note
   that explains them stays with it under any budget. The external-dep stdlib
@@ -1100,10 +1103,12 @@ single tool each.
     `format::format_file_detail` (one file) or
     `format::format_function_detail` (`file:fn`, where `fn` may be
     qualified as `Type::fn`). Marker line prefixes are
-    `[+]`/`[-]`/`[~]`/`[~:sig]`; output is budgeted via `budget::apply`.
+    `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds `budget::Sections` and fits
+    them to the budget, so a cut keeps every file's (or symbol's, or
+    commit's) heading and the first lines of each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
-    own, so a budget cut takes those sections before any file.
+    own.
 12. **Conflict detection** — only on `DiffSource::GitUncommitted`,
     `overlay::detect_conflicts` scans each affected file for git
     merge-conflict markers and `format::format_conflicts` appends the
@@ -1164,6 +1169,15 @@ unconditional in MCP (every successful edit gets the warning); the
 `diff: true` argument controls whether the per-edit `-`/`+` block is
 shown alongside the hashlined context, *not* whether the blast
 radius runs.
+
+Every file's section is an `edit::WriteReport`: the whole section, and a
+brief form without the echo (the hashlines, diff and context). The brief
+form keeps the line that says what was written where (`created: N bytes,
+M lines`, `append: N bytes, lines A-B of T`, `edited: L3-4 replaced with
+2 lines, 40 bytes`), the parse block, the blast radius and any warning.
+A response over `DEFAULT_BUDGET` shows the brief form of the largest
+sections until it fits, and its last line says how many echoes it left
+out. The write itself never depends on the cap.
 
 ## MCP server (`src/mcp/`)
 
@@ -1251,12 +1265,19 @@ A handful of small files cut across every subsystem.
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
-  output string to a token budget. The CLI applies it when `--budget`
-  is given. Over MCP, `tilth_read`, `tilth_search` and `tilth_list`
-  apply it to every response, at `DEFAULT_BUDGET` (24,000 tokens) when
-  the call passes no `budget`. `tilth_deps` and `tilth_diff` cut only
-  at a `budget` the call passes, and `tilth_grok` and `tilth_write`
-  take none (#422).
+  output string to a token budget. `Sections` holds a response as a
+  head, then sections of a heading and entries; `fit` keeps every
+  heading and the same number of each section's first entries, as many
+  as fit, and only when the headings alone do not fit, the first
+  sections. Each section that lost entries counts them, and the last
+  line (`left_out`) says what the budget left out and how to get it.
+  The CLI applies a budget only when `--budget` is given. Over MCP,
+  every tool caps its response at `DEFAULT_BUDGET` (24,000 tokens) when
+  the call passes no `budget` (#422): `tilth_read`, `tilth_search` and
+  `tilth_list` cut with `apply`, `tilth_diff` and `tilth_grok` fit
+  their `Sections`, `tilth_deps` degrades in steps (see Deps), and
+  `tilth_write` leaves out the echo of the largest files (see Edit).
+  A response under the cap is the same bytes as without one.
 - **`git.rs`** — the one way tilth runs git, used by the diff and the
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's

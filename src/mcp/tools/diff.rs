@@ -22,7 +22,10 @@ pub(in crate::mcp) fn tool_diff(
     let search = args.get("search").and_then(|v| v.as_str());
     let blast = args.get("blast").and_then(Value::as_bool).unwrap_or(false);
     let expand = args.get("expand").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let budget = args.get("budget").and_then(Value::as_u64);
+    let budget = args
+        .get("budget")
+        .and_then(Value::as_u64)
+        .unwrap_or(crate::budget::DEFAULT_BUDGET);
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
 
     // `root` selects WHERE the diff happens: git-based sources run in it and
@@ -65,7 +68,7 @@ pub(in crate::mcp) fn tool_diff(
         search,
         blast.then_some(walk),
         expand,
-        budget,
+        Some(budget),
     )
 }
 
@@ -76,6 +79,7 @@ pub(in crate::mcp) fn tool_diff(
 )]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::path::Path;
 
     /// Run a git command in the given test repo.
@@ -219,6 +223,32 @@ mod tests {
                 "{key}: git must never run with the injected option"
             );
         }
+    }
+
+    /// #422: a file-pair diff of two 3,000-function files answered with
+    /// ~80,000 tokens, over the host's limit. With no `budget` it fits the
+    /// default cap, keeps whole lines, names the file and says what it left
+    /// out.
+    #[test]
+    fn tool_diff_without_budget_fits_the_default_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.rs"), dir.path().join("b.rs"));
+        let fns = |sig: &str, body: &str| {
+            let mut src = String::new();
+            for i in 0..3000 {
+                let _ = writeln!(src, "pub fn func_{i}({sig}) -> u32 {{ {body} + {i} }}");
+            }
+            src
+        };
+        std::fs::write(&a, fns("x: u32", "x")).unwrap();
+        std::fs::write(&b, fns("x: u32, y: u32", "x + y")).unwrap();
+        let args = serde_json::json!({ "a": a.to_str().unwrap(), "b": b.to_str().unwrap() });
+        let capped = tool_diff(&args, WalkConfig::default(), Some(dir.path())).unwrap();
+        let source = DiffSource::Files(a, b.clone());
+        let full = crate::diff::diff(&source, dir.path(), None, None, None, 0, None).unwrap();
+        super::super::assert_fitted(&capped, &full);
+        let heading = format!("## {} (3000 symbols)", shown::path(&b));
+        assert!(capped.lines().any(|l| l == heading), "{capped:.400}");
     }
 
     #[test]

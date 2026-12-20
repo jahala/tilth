@@ -71,13 +71,23 @@ impl Link {
 /// nothing tells them from real ones.
 ///
 /// Budget truncation priority (when `budget` tokens is too tight):
-/// 1. Truncate "Used by" entries (keep header count)
+/// 1. Leave out the tests, then the "Used by" rows past the ones that fit,
+///    then every "Used by" entry (keep header count)
 /// 2. Truncate "Uses (external)" to count only
 /// 3. Truncate "Uses (local)" symbol lists to file paths only
 /// 4. Never truncate the header, nor the by-name note that explains its count
 ///
-/// Whenever dependents are left out, a line says how many.
-pub fn format_deps(result: &DepsResult, scope: &Path, budget: Option<usize>, full: bool) -> String {
+/// `lead` comes first, as a warning about the call does. The budget holds
+/// the whole response, `lead` and the closing notes included.
+/// Whenever dependents are left out, a line says how many, and the last
+/// line before the closing notes says what the budget left out.
+pub fn format_deps(
+    result: &DepsResult,
+    scope: &Path,
+    lead: &str,
+    budget: Option<usize>,
+    full: bool,
+) -> String {
     // The result's paths are canonical; shown relative to the same scope.
     let scope = &scope.canonicalize().unwrap_or_else(|_| scope.to_path_buf());
     let dep_count = result.used_by.len();
@@ -150,32 +160,39 @@ pub fn format_deps(result: &DepsResult, scope: &Path, budget: Option<usize>, ful
         &unlisted_dependents(&result.used_by, &listed),
         &unsearched,
     ]);
-    let full_tokens = crate::types::estimate_tokens(full_output.len() as u64) as usize;
-
-    let output = match budget {
-        None => full_output,
-        Some(b) if full_tokens <= b => full_output,
-        Some(b) => {
-            // Apply truncation in priority order
-            apply_budget_truncation(
-                &header,
-                &uses_local_section,
-                &uses_external_section,
-                &used_by_section,
-                &unlisted_dependents(&result.used_by, &prod_deps),
-                dep_count,
-                &unsearched,
-                b,
-            )
-        }
-    };
 
     // Kept under any budget: a skipped file may hold dependents nobody checked.
     let held = format!("a name from `{rel_target}`");
-    let output = match crate::search::skipped_files_note(&result.skipped_large, &held, scope) {
-        Some(sentence) => format!("{output}\n\n> {sentence}"),
-        None => output,
+    let skipped = crate::search::skipped_files_note(&result.skipped_large, &held, scope)
+        .map(|sentence| format!("\n\n> {sentence}"))
+        .unwrap_or_default();
+
+    let output = match budget {
+        None => full_output,
+        Some(b) => {
+            // The lead and the closing notes count against the budget. The
+            // token count the notes end in is at most the budget, so `b`
+            // bounds its digits.
+            let closing = skipped.len() + format!("\n\n[~{b} tokens]").len();
+            let others = lead.len() + closing;
+            if fits_with(&full_output, others, b) {
+                full_output
+            } else {
+                // Apply truncation in priority order
+                apply_budget_truncation(
+                    &header,
+                    &uses_local_section,
+                    &uses_external_section,
+                    &used_by_section,
+                    &unlisted_dependents(&result.used_by, &prod_deps),
+                    (dep_count, test_deps.len()),
+                    &unsearched,
+                    (b, others),
+                )
+            }
+        }
     };
+    let output = format!("{lead}{output}{skipped}");
 
     let token_est = crate::types::estimate_tokens(output.len() as u64);
     format!("{output}\n\n[~{token_est} tokens]")
@@ -305,6 +322,11 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
 }
 
 /// Apply progressive budget truncation and reassemble the output.
+///
+/// `dependents` is the count of every dependent, then of the test ones
+/// listed in full. `budget` is the response's, then the bytes of it that
+/// other text takes. Each level ends in the line that says what it left
+/// out.
 #[expect(
     clippy::too_many_arguments,
     reason = "renderers become functions of a result model in #311"
@@ -315,66 +337,136 @@ fn apply_budget_truncation(
     uses_external_full: &str,
     prod_listed: &str,
     prod_unlisted: &str,
-    total_dependents: usize,
+    (total_dependents, tests): (usize, usize),
     unsearched: &str,
-    budget: usize,
+    (budget, others): (usize, usize),
 ) -> String {
-    // Local deps as paths only, without their symbol lists. Each line is
-    // "path_padded  symbols": keep the path.
-    let local_paths_only = {
-        let local_lines: Vec<&str> = uses_local_full
-            .lines()
-            .skip(1) // skip heading
-            .map(|l| l.split_whitespace().next().unwrap_or(l))
-            .collect();
-        if local_lines.is_empty() {
-            String::new()
-        } else {
-            format!("## Uses (local)\n{}", local_lines.join("\n"))
-        }
+    let note = |what: &[String]| {
+        crate::budget::left_out(
+            &what.join(", "),
+            budget as u64,
+            "Pass a narrower scope or a larger budget.",
+        )
     };
-    let none_listed = match total_dependents {
-        0 => String::new(),
-        n => format!("... {n} {} not listed", noun(n, "dependent", "dependents")),
+    let fitting = |parts: &[&str]| {
+        let candidate = assemble(parts);
+        fits_with(&candidate, others, budget).then_some(candidate)
     };
+    let tests =
+        (tests > 0).then(|| format!("{tests} test {}", noun(tests, "dependent", "dependents")));
 
-    // Progressively degraded versions, richest first.
-    let candidates: [Vec<&str>; 5] = [
-        // Level 0: no tests
-        vec![
+    // Level 0: no tests
+    let level_zero = tests.as_ref().and_then(|tests| {
+        fitting(&[
             header,
             uses_local_full,
             uses_external_full,
             prod_listed,
             prod_unlisted,
             unsearched,
-        ],
-        // Level 1: no used-by entries at all
+            &note(std::slice::from_ref(tests)),
+        ])
+    });
+    if let Some(out) = level_zero {
+        return out;
+    }
+
+    // Level 1: the first "Used by" rows that fit, at least one
+    let mut lines = prod_listed.lines();
+    let heading = lines.next().unwrap_or_default();
+    let rows: Vec<&str> = lines.collect();
+    let first_rows = |n: usize| {
+        let left = rows.len() - n;
+        let mut section = std::iter::once(heading)
+            .chain(rows[..n].iter().copied())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = write!(
+            section,
+            "\n... and {left} more {}",
+            noun(left, "row", "rows")
+        );
+        let what: Vec<String> = tests
+            .iter()
+            .cloned()
+            .chain([format!(
+                "{left} {} of dependents",
+                noun(left, "row", "rows")
+            )])
+            .collect();
+        [section, note(&what)]
+    };
+    let level_one = |n: usize| {
+        let [section, level] = first_rows(n);
+        fitting(&[
+            header,
+            uses_local_full,
+            uses_external_full,
+            &section,
+            prod_unlisted,
+            unsearched,
+            &level,
+        ])
+    };
+    let most = rows.len().saturating_sub(1);
+    let shown = crate::budget::largest_fitting(most, |n| n == 0 || level_one(n).is_some());
+    if let Some(out) = shown.filter(|&n| n > 0).and_then(level_one) {
+        return out;
+    }
+
+    // Levels 2 to 4: no used-by entries, then external as count only, then
+    // local as paths only (no symbols)
+    let dependents = format!(
+        "{total_dependents} {}",
+        noun(total_dependents, "dependent", "dependents")
+    );
+    let external = "the external imports".to_string();
+    let symbols = "the symbols of the local imports".to_string();
+    let levels = [
+        note(std::slice::from_ref(&dependents)),
+        note(&[dependents.clone(), external.clone()]),
+        note(&[dependents, external, symbols]),
+    ];
+    let local_paths = paths_only(uses_local_full);
+    let candidates: [Vec<&str>; 3] = [
         vec![
             header,
             uses_local_full,
             uses_external_full,
-            &none_listed,
             unsearched,
+            &levels[0],
         ],
-        // Level 2: external as count only
-        vec![header, uses_local_full, &none_listed, unsearched],
-        // Level 3: local as paths only (no symbols)
-        vec![header, &local_paths_only, &none_listed],
-        // Level 4: header only
-        vec![header],
+        vec![header, uses_local_full, unsearched, &levels[1]],
+        vec![header, &local_paths, &levels[2]],
     ];
-
-    for parts in &candidates {
-        let candidate = assemble(parts);
-        let tokens = crate::types::estimate_tokens(candidate.len() as u64) as usize;
-        if tokens <= budget {
-            return candidate;
-        }
+    if let Some(out) = candidates.iter().find_map(|parts| fitting(parts)) {
+        return out;
     }
 
-    // Absolute fallback: just the header
-    header.to_string()
+    // Level 5: header only. Below its size no budget holds; it still goes
+    // out, so the caller learns what was asked for.
+    let everything = ["everything but the header".to_string()];
+    assemble(&[header, &note(&everything)])
+}
+
+/// Local deps as paths only, without their symbol lists. Each line is
+/// `path  symbols`, padded: keep the path.
+fn paths_only(uses_local_full: &str) -> String {
+    let local_lines: Vec<&str> = uses_local_full
+        .lines()
+        .skip(1) // skip heading
+        .map(|l| l.split_whitespace().next().unwrap_or(l))
+        .collect();
+    if local_lines.is_empty() {
+        String::new()
+    } else {
+        format!("## Uses (local)\n{}", local_lines.join("\n"))
+    }
+}
+
+/// Whether `text` and `others` bytes of other text fit in `budget` tokens.
+fn fits_with(text: &str, others: usize, budget: usize) -> bool {
+    crate::types::estimate_tokens((text.len() + others) as u64) <= budget as u64
 }
 
 /// Join non-empty parts with double newlines.
@@ -441,7 +533,7 @@ mod tests {
             unsearched: vec!["get_dependant".to_string(), "x_y".to_string()],
             importable: true,
         };
-        let out = format_deps(&result, Path::new("/r"), None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert!(
             out.contains("\na.py:3                         imports it\n"),
             "{out}"
@@ -467,13 +559,13 @@ mod tests {
         for d in &mut result.used_by[..12] {
             d.import_lines.clear();
         }
-        let out = format_deps(&result, Path::new("/r"), None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert!(
             out.contains("20 dependents, 12 of them by name only"),
             "{out}"
         );
         assert!(out.contains("> By name only:"), "{out}");
-        let all_imported = format_deps(&twenty_dependents(), Path::new("/r"), None, false);
+        let all_imported = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
         assert!(!all_imported.contains("by name only"), "{all_imported}");
         assert!(!all_imported.contains("By name only"), "{all_imported}");
     }
@@ -531,7 +623,7 @@ mod tests {
     /// matches, and the 15 listed ones hid the 4 an import confirms.
     #[test]
     fn dependents_an_import_confirms_come_first_and_by_name_ones_are_capped() {
-        let out = format_deps(&mostly_by_name(), Path::new("/r"), None, false);
+        let out = format_deps(&mostly_by_name(), Path::new("/r"), "", None, false);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 7, "{out}");
         assert!(rows[0].starts_with("user08.ts:2") && rows[0].ends_with("(imports it)"));
@@ -543,7 +635,7 @@ mod tests {
         assert!(out.contains("\n... and 3 more by name only"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
 
-        let full = format_deps(&mostly_by_name(), Path::new("/r"), None, true);
+        let full = format_deps(&mostly_by_name(), Path::new("/r"), "", None, true);
         assert_eq!(listed(&full), 10, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
     }
@@ -554,7 +646,7 @@ mod tests {
     fn the_by_name_note_stays_with_the_header_under_any_budget() {
         let result = mostly_by_name();
         for budget in [None, Some(60), Some(40), Some(1)] {
-            let out = format_deps(&result, Path::new("/r"), budget, false);
+            let out = format_deps(&result, Path::new("/r"), "", budget, false);
             assert!(
                 out.starts_with(
                     "# Deps: lib.ts — 0 local, 0 external, 10 dependents, 8 of them by name only\n\
@@ -621,7 +713,7 @@ mod tests {
             d.import_lines.clear();
             d.same_package = true;
         }
-        let out = format_deps(&result, Path::new("/r"), None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 15, "{out}");
         assert!(rows[0].ends_with("(same package)"), "{out}");
@@ -634,7 +726,7 @@ mod tests {
             d.import_lines.clear();
             d.same_package = true;
         }
-        let out = format_deps(&result, Path::new("/r"), None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert!(out.contains("\n... and 5 more in its package"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
     }
@@ -646,7 +738,7 @@ mod tests {
     fn dependents_by_name_are_all_listed_when_no_import_can_name_the_target() {
         let mut result = mostly_by_name();
         result.importable = false;
-        let out = format_deps(&result, Path::new("/r"), None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert_eq!(listed(&out), 10, "{out}");
         assert!(!out.contains("more by name only"), "{out}");
         assert!(
@@ -661,7 +753,7 @@ mod tests {
 
     #[test]
     fn default_lists_fifteen_and_counts_the_rest() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), None, false);
+        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
         assert!(out.contains("20 dependents"), "{out}");
         assert_eq!(listed(&out), 15, "{out}");
         assert!(out.contains("... and 5 more importing it"), "{out}");
@@ -670,7 +762,7 @@ mod tests {
     /// `--full` used to change nothing: the cap sat in the analysis.
     #[test]
     fn full_lists_every_dependent() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), None, true);
+        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, true);
         assert_eq!(listed(&out), 20, "{out}");
         assert!(out.contains("## Used by (tests)"), "{out}");
         assert!(!out.contains("more importing it"), "{out}");
@@ -678,21 +770,33 @@ mod tests {
 
     /// Under a budget the tests section went first with nothing said, and
     /// the next level counted the dependents it showed as the ones it hid.
+    /// Then every row went at once where the first ones fit (#422).
     #[test]
     fn a_budget_cut_says_how_many_dependents_are_not_listed() {
         let result = twenty_dependents();
-        let full = format_deps(&result, Path::new("/r"), None, true);
+        let full = format_deps(&result, Path::new("/r"), "", None, true);
         let full_tokens = crate::types::estimate_tokens(full.len() as u64) as usize;
 
-        let no_tests = format_deps(&result, Path::new("/r"), Some(full_tokens - 20), true);
+        let no_tests = format_deps(&result, Path::new("/r"), "", Some(full_tokens - 20), true);
         assert_eq!(listed(&no_tests), 15, "{no_tests}");
         assert!(
             no_tests.contains("... and 5 more importing it"),
             "{no_tests}"
         );
 
-        let none = format_deps(&result, Path::new("/r"), Some(30), true);
+        let some = format_deps(&result, Path::new("/r"), "", Some(full_tokens / 2), true);
+        assert!((1..15).contains(&listed(&some)), "{some}");
+        let left = 15 - listed(&some);
+        assert!(
+            some.contains(&format!("\n... and {left} more rows\n"))
+                && some.contains(&format!("truncated: 5 test dependents, {left} rows of")),
+            "{some}"
+        );
+
+        // The budget holds the note and the closing token count too.
+        let none = format_deps(&result, Path::new("/r"), "", Some(60), true);
         assert_eq!(listed(&none), 0, "{none}");
-        assert!(none.contains("... 20 dependents not listed"), "{none}");
+        assert!(none.contains("truncated: 20 dependents left out"), "{none}");
+        assert!(crate::budget::fits(&none, 60), "{none}");
     }
 }
