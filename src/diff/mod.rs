@@ -1645,7 +1645,6 @@ diff --git a/src/main.rs b/src/main.rs
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "git quotes a Windows path in the diff header, #414")]
     fn an_absolute_file_pair_keeps_the_new_path_absolute_in_the_heading() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.rs");
@@ -1728,7 +1727,6 @@ diff --git a/src/main.rs b/src/main.rs
     /// file of the same name in it. Git prints relative and absolute roots
     /// differently, and both are read.
     #[test]
-    #[cfg_attr(windows, ignore = "git quotes a Windows path in the diff header, #414")]
     fn a_pair_of_directories_reads_each_file_from_its_side() {
         let dir = tempfile::tempdir().unwrap();
         for (path, content) in [
@@ -1811,7 +1809,6 @@ diff --git a/src/main.rs b/src/main.rs
 
     /// A count of one takes the singular noun in the overview (#294).
     #[test]
-    #[cfg_attr(windows, ignore = "git quotes a Windows path in the diff header, #414")]
     fn overview_counts_of_one_are_singular() {
         let dir = tempfile::tempdir().unwrap();
         let pair = |a: &str, b: &str| {
@@ -1831,6 +1828,76 @@ diff --git a/src/main.rs b/src/main.rs
 
         let deleted = pair("fn a() {}\nfn b() {}\n", "fn a() {}\n");
         assert!(deleted.contains("(deleted, 1 line)"), "{deleted}");
+    }
+
+    /// Each file's path, why it has no symbols if a side could not be read,
+    /// and the names of its changed symbols, from the diff git runs for
+    /// `source` in `dir`.
+    fn changed_symbols(
+        source: &DiffSource,
+        dir: &Path,
+    ) -> Vec<(PathBuf, Option<String>, Vec<String>)> {
+        let sides = resolve_sides(source, dir).unwrap();
+        let raw = run_git_diff(source, &sides, dir).unwrap();
+        build_overlays(&raw, &sides, dir)
+            .into_iter()
+            .map(|o| {
+                let names = o
+                    .symbol_changes
+                    .into_iter()
+                    .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+                    .map(|c| c.name)
+                    .collect();
+                (o.path, o.read_error, names)
+            })
+            .collect()
+    }
+
+    /// Git quotes a name holding a newline in the patch headers (#414). A
+    /// changed file and an intent-to-add file with such names are read, and
+    /// show their symbols. Windows forbids the newline in a file name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_git_quotes_shows_its_symbols() {
+        let dir = setup_test_repo();
+        let p = dir.path();
+        let changed = "src/two\nlines.rs";
+        fs::write(p.join(changed), "fn kept() {}\n").unwrap();
+        git(p, &["add", "--", changed]);
+        git(p, &["commit", "-m", "a quoted name"]);
+        fs::write(p.join(changed), "fn kept() {}\nfn more() {}\n").unwrap();
+        let added = "src/new\nfile.rs";
+        fs::write(p.join(added), "fn fresh() {}\n").unwrap();
+        git(p, &["add", "--intent-to-add", "--", added]);
+        assert!(
+            git(p, &["diff", "HEAD"]).contains("+++ \"b/src/new\\nfile.rs\""),
+            "git must quote the name for this test to hold"
+        );
+
+        assert_eq!(
+            changed_symbols(&DiffSource::GitUncommitted, p),
+            [
+                (PathBuf::from(added), None, vec!["fresh".to_string()]),
+                (PathBuf::from(changed), None, vec!["more".to_string()]),
+            ]
+        );
+    }
+
+    /// A file pair whose old side's name git quotes reads both sides
+    /// (#414). On Windows every path git quotes holds a `\`, which the
+    /// absolute file pair tests above cover; a `"` is no name there.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_pair_whose_name_git_quotes_shows_its_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (PathBuf::from("q\"a.rs"), PathBuf::from("b.rs"));
+        fs::write(dir.path().join(&a), "fn f() -> u32 { 1 }\n").unwrap();
+        fs::write(dir.path().join(&b), "fn f() -> u32 { 2 }\n").unwrap();
+
+        assert_eq!(
+            changed_symbols(&DiffSource::Files(a, b.clone()), dir.path()),
+            [(b, None, vec!["f".to_string()])]
+        );
     }
 
     // 17. test_log_mode
