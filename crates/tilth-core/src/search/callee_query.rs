@@ -8,7 +8,7 @@ use crate::types::Lang;
 /// Return the tree-sitter query string for extracting callee names in the given language.
 /// Each language has patterns targeting `@callee` captures on call-like
 /// expressions. Where a pattern matches more than a call (Rust's token trees,
-/// Ruby's bare identifiers, every C++ and Swift name), the spec's
+/// Ruby's bare identifiers, every C++, Swift and Scala name), the spec's
 /// `callee_filter` rejects the rest.
 pub(super) fn callee_query_str(lang: Lang) -> Option<&'static str> {
     crate::lang::spec::spec(lang).callee_query
