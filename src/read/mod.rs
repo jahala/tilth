@@ -638,10 +638,10 @@ struct Block {
 /// ranges are honored verbatim, not coalesced or sorted. Any invalid
 /// range fails the whole call.
 pub fn read_ranges(path: &Path, ranges: &[&str], edit_mode: bool) -> Result<String, TilthError> {
-    let Some((blocks, total_bytes, total_lines)) = collect_blocks(path, ranges, edit_mode)? else {
+    let Some((blocks, total_bytes, file_lines)) = collect_blocks(path, ranges, edit_mode)? else {
         return Ok(empty_view(path));
     };
-    let header = format::file_header(path, total_bytes, total_lines, ViewMode::Section);
+    let header = section_header(path, &blocks, total_bytes, file_lines);
 
     if blocks.len() == 1 {
         let b = &blocks[0];
@@ -670,10 +670,10 @@ pub fn read_ranges_with_budget(
     edit_mode: bool,
     budget: u64,
 ) -> Result<String, TilthError> {
-    let Some((blocks, total_bytes, total_lines)) = collect_blocks(path, ranges, edit_mode)? else {
+    let Some((blocks, total_bytes, file_lines)) = collect_blocks(path, ranges, edit_mode)? else {
         return Ok(empty_view(path));
     };
-    let header = format::file_header(path, total_bytes, total_lines, ViewMode::Section);
+    let header = section_header(path, &blocks, total_bytes, file_lines);
 
     if blocks.len() == 1 {
         let single = format!("{header}\n\n{}", blocks[0].text);
@@ -710,15 +710,22 @@ pub fn read_ranges_with_budget(
     Ok(out)
 }
 
-/// The formatted blocks of a section read, with the bytes and lines they
-/// hold, or `None` for an empty file and for a pipe, socket or device,
-/// which has no fixed contents: both show as empty, whatever their
-/// well-formed ranges.
+/// The header of a section read of `blocks`, which hold `total_bytes`, from
+/// a file of `file_lines` lines.
+fn section_header(path: &Path, blocks: &[Block], total_bytes: u64, file_lines: usize) -> String {
+    let ranges: Vec<(usize, usize)> = blocks.iter().map(|b| (b.start, b.end)).collect();
+    format::section_header(path, total_bytes, &ranges, file_lines)
+}
+
+/// The formatted blocks of a section read, with the bytes they hold and
+/// the file's line count, or `None` for an empty file and for a pipe,
+/// socket or device, which has no fixed contents: both show as empty,
+/// whatever their well-formed ranges.
 fn collect_blocks(
     path: &Path,
     ranges: &[&str],
     edit_mode: bool,
-) -> Result<Option<(Vec<Block>, u64, u32)>, TilthError> {
+) -> Result<Option<(Vec<Block>, u64, usize)>, TilthError> {
     if ranges.is_empty() {
         return Err(TilthError::InvalidQuery {
             query: String::new(),
@@ -765,7 +772,6 @@ fn collect_blocks(
 
     let mut blocks: Vec<Block> = Vec::with_capacity(ranges.len());
     let mut total_bytes: u64 = 0;
-    let mut total_lines: u32 = 0;
     for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
         let (start, end) = resolved?;
         if start > total {
@@ -781,7 +787,6 @@ fn collect_blocks(
         let end = end.min(total);
         let text = String::from_utf8_lossy(&selected);
         total_bytes += text.len() as u64;
-        total_lines += (end - (start - 1)) as u32;
         let formatted = if edit_mode {
             format::hashlines(&text, start as u32)
         } else {
@@ -793,7 +798,7 @@ fn collect_blocks(
             text: formatted,
         });
     }
-    Ok(Some((blocks, total_bytes, total_lines)))
+    Ok(Some((blocks, total_bytes, total)))
 }
 
 /// Slices the requested line ranges out of a file fed to it in order, in
@@ -801,9 +806,10 @@ fn collect_blocks(
 /// breaks are found with `memchr`, once each, and the ranges are looked at
 /// only where one starts or ends: a stretch of lines between two such
 /// points is copied at once to the ranges open over it, or, when none is,
-/// only counted. Feeding stops once the last requested line is in. Each
-/// range is a valid `(start, end)` or the error that rejected it; only
-/// valid ranges select.
+/// only counted. Past the last requested line the rest of the file is only
+/// counted, so the header can give the file's length. Each range is a
+/// valid `(start, end)` or the error that rejected it; only valid ranges
+/// select, and with none valid feeding stops at once.
 struct LineSelector {
     /// The valid ranges no line has reached yet, as `(start, end, index)`,
     /// latest start first, so the next to open is the last.
@@ -817,7 +823,6 @@ struct LineSelector {
     /// Counts the bytes taken so far, by the one line-count rule. The line
     /// the next byte belongs to is one past the breaks it has seen.
     counter: LineCounter,
-    stopped: bool,
 }
 
 impl LineSelector {
@@ -835,14 +840,13 @@ impl LineSelector {
             last,
             selected: vec![Vec::new(); ranges.len()],
             counter: LineCounter::default(),
-            stopped: last == 0,
         }
     }
 
-    /// Take the next piece of the file. Breaks once the last requested line
-    /// is in, or at once when no range is valid.
+    /// Take the next piece of the file. Breaks at once when no range is
+    /// valid, since the read fails on the first invalid one.
     fn feed(&mut self, chunk: &[u8]) -> ControlFlow<()> {
-        if self.stopped {
+        if self.last == 0 {
             return ControlFlow::Break(());
         }
         let mut breaks = memchr::memchr_iter(b'\n', chunk);
@@ -858,8 +862,8 @@ impl LineSelector {
                 self.waiting.pop();
             }
             if line > self.last {
-                self.stopped = true;
-                return ControlFlow::Break(());
+                self.counter.feed(&chunk[from..]);
+                return ControlFlow::Continue(());
             }
             // The next line at which a range opens or closes. A range may
             // end at `usize::MAX`, and no line reaches that.
@@ -891,11 +895,8 @@ impl LineSelector {
         }
     }
 
-    /// The selected bytes per range, and the line count of what was taken.
-    /// That is the file's own count when the whole file was fed. When
-    /// feeding stopped early it is the last requested line, which is all
-    /// any range can need, since every valid range starts and ends at or
-    /// before it.
+    /// The selected bytes per range, and the line count of what was fed:
+    /// the file's own count once the whole file was.
     fn finish(self) -> (Vec<Vec<u8>>, usize) {
         (self.selected, self.counter.lines() as usize)
     }
@@ -1251,8 +1252,8 @@ mod tests {
             out.contains("1  l1") && out.contains("7  l7"),
             "content: {out}"
         );
-        // Header reports summed lines — 2 + 2 = 4
-        assert!(out.contains("(4 lines"), "summed line_count: {out}");
+        // The header counts the sections, of the file's lines.
+        assert!(out.contains("(2 sections of 8 lines,"), "header: {out}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1618,12 +1619,92 @@ mod tests {
                 full.contains(&format!("({lines},")),
                 "{content:?} should read as {lines}: {full}"
             );
+            let count = lines.split(' ').next().unwrap();
             let all = read_ranges(&path, &["1-1000"], false).unwrap();
             assert!(
-                all.contains(&format!("({lines},")),
-                "{content:?} section should cover {lines}: {all}"
+                all.contains(&format!(" of {count}, ")),
+                "{content:?} section should count {lines}: {all}"
             );
         }
+    }
+
+    /// The first line of `out`, the header.
+    fn header_of(out: &str) -> &str {
+        out.lines().next().unwrap()
+    }
+
+    /// A section read's header says which lines it shows and how many the
+    /// file has. It used to give the count of the lines shown alone, as
+    /// `(2 lines, ...)`, which reads as the file's length. A range past
+    /// the end shows the lines up to it, and a one-line range one line.
+    #[test]
+    fn a_section_header_names_its_lines_and_the_files_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("five.txt");
+        std::fs::write(&path, "a\nb\nc\nd\ne\n").unwrap();
+        // The token estimate is of the lines shown: "b\nc\n" is 4 bytes.
+        let out = read_ranges(&path, &["2-3"], false).unwrap();
+        assert_eq!(
+            header_of(&out),
+            format!(
+                "# {} (lines 2-3 of 5, ~{} token) [section]",
+                shown::path(&path),
+                estimate_tokens(4)
+            )
+        );
+        for (range, said) in [("4-100", "lines 4-5 of 5"), ("3-3", "line 3 of 5")] {
+            let out = read_ranges(&path, &[range], false).unwrap();
+            assert!(
+                header_of(&out).contains(&format!(" ({said}, ~")),
+                "{range}: {out}"
+            );
+        }
+        // The single `section` of tilth_read and its budgeted form agree.
+        let cache = OutlineCache::new();
+        let single = read_file(&path, Some("2-3"), None, &cache, false, None).unwrap();
+        assert!(
+            header_of(&single).contains(" (lines 2-3 of 5, ~"),
+            "{single}"
+        );
+        let budgeted = read_ranges_with_budget(&path, &["2-3"], false, 1000).unwrap();
+        assert_eq!(header_of(&budgeted), header_of(&single));
+    }
+
+    /// Several ranges: the header counts them, of the file's lines, and
+    /// each range's own delimiter says which lines it is.
+    #[test]
+    fn a_header_of_several_sections_counts_them_of_the_files_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("twenty.txt");
+        let mut text = String::new();
+        for i in 1..=20 {
+            writeln!(text, "line {i}").unwrap();
+        }
+        std::fs::write(&path, &text).unwrap();
+        for out in [
+            read_ranges(&path, &["2-3", "7-9", "15-15"], false).unwrap(),
+            read_ranges_with_budget(&path, &["2-3", "7-9", "15-15"], false, 1000).unwrap(),
+        ] {
+            assert!(
+                header_of(&out).contains(" (3 sections of 20 lines, ~"),
+                "{out}"
+            );
+            assert!(out.contains("─── lines 7-9 ───"), "{out}");
+        }
+    }
+
+    /// A heading section names the lines the heading spans, of the file's.
+    #[test]
+    fn a_heading_section_header_names_its_lines_and_the_files_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(
+            &path,
+            "# Doc\n\nintro\n\n## Title\n\nbody\n\n## Next\n\nmore\n",
+        )
+        .unwrap();
+        let out = read_ranges(&path, &["## Title"], false).unwrap();
+        assert!(header_of(&out).contains(" (lines 5-8 of 11, ~"), "{out}");
     }
 
     /// Run a [`LineSelector`] over `reader` the way `collect_blocks` streams.
@@ -1637,15 +1718,33 @@ mod tests {
         selector.finish()
     }
 
-    /// The range read stops once its last requested line is in. The reader
-    /// fails if it is read again after its one chunk, so a result at all
-    /// proves the rest of the file was never read.
+    /// A range read counts the lines past its last requested one, so its
+    /// header can give the file's length; it used to stop there, and the
+    /// count was the last requested line's. Lines arriving one byte at a
+    /// time count the same.
     #[test]
-    fn a_range_read_stops_after_the_last_requested_line() {
-        use tilth_core::test_readers::ThenFail;
-        let (selected, total) = select(ThenFail::new(b"a\nb\nc\nd\n"), &[Ok((2, 3))]);
+    fn a_range_read_counts_the_lines_after_the_last_requested_line() {
+        use tilth_core::test_readers::OneByte;
+        let text = b"a\nb\nc\nd\ne";
+        let (selected, total) = select(&text[..], &[Ok((2, 3))]);
         assert_eq!(selected[0], b"b\nc\n");
-        assert_eq!(total, 3);
+        assert_eq!(total, 5);
+        assert_eq!(select(OneByte(text), &[Ok((2, 3))]), (selected, total));
+    }
+
+    /// With no valid range, the read fails on the first invalid one, so
+    /// nothing past the first piece is read. The reader fails if it is read
+    /// again after its one chunk, so a result at all proves it was not.
+    #[test]
+    fn a_range_read_with_no_valid_range_stops_at_once() {
+        use tilth_core::test_readers::ThenFail;
+        let invalid = TilthError::InvalidQuery {
+            query: "x".into(),
+            reason: "malformed".into(),
+        };
+        let (selected, total) = select(ThenFail::new(b"a\nb\n"), &[Err(invalid)]);
+        assert_eq!(selected, [Vec::<u8>::new()]);
+        assert_eq!(total, 0);
     }
 
     /// Lines that arrive split across reads are sliced the same as from one
@@ -1730,7 +1829,8 @@ mod tests {
         }
         std::fs::write(&path, &text).unwrap();
         let out = read_ranges(&path, &["1-18446744073709551615", "5-6"], false).unwrap();
-        let header = format::file_header(&path, (text.len() + 14) as u64, 22, ViewMode::Section);
+        let header =
+            format::section_header(&path, (text.len() + 14) as u64, &[(1, 20), (5, 6)], 20);
         let expected = format!(
             "{header}\n\n─── lines 1-20 ───\n{}\n\n─── lines 5-6 ───\n{}",
             format::number_lines(&text, 1),
@@ -2025,7 +2125,10 @@ mod tests {
         );
         // An end past EOF still clamps to the last line.
         let out = read_ranges(&path, &["2-100"], false).unwrap();
-        assert!(out.contains("(1 line,") && out.contains("2  beta"), "{out}");
+        assert!(
+            out.contains("(line 2 of 2,") && out.contains("2  beta"),
+            "{out}"
+        );
     }
 
     /// The CSV outline counted the final newline as a row too.

@@ -41,17 +41,50 @@ pub(crate) fn capped_list(
 /// Build the standard header line:
 /// `# path/to/file.ts (N lines, ~X.Xk tokens) [mode]`
 pub fn file_header(path: &Path, byte_len: u64, line_count: u32, mode: ViewMode) -> String {
+    format!(
+        "# {} ({line_count} {}, {}) [{mode}]",
+        shown::path(path),
+        noun(line_count, "line", "lines"),
+        token_estimate(byte_len)
+    )
+}
+
+/// Build the header of a section read, which names the lines it shows and
+/// the file's length: `# path (lines 40-89 of 940, ~X tokens) [section]`,
+/// or `(3 sections of 940 lines, ...)` for several ranges, whose own
+/// delimiters name their lines. `ranges` are 1-indexed and inclusive,
+/// `byte_len` is the bytes they show, and `file_lines` the file's count.
+pub fn section_header(
+    path: &Path,
+    byte_len: u64,
+    ranges: &[(usize, usize)],
+    file_lines: usize,
+) -> String {
+    let lines = match ranges {
+        [(start, end)] if start == end => format!("line {start} of {file_lines}"),
+        [(start, end)] => format!("lines {start}-{end} of {file_lines}"),
+        _ => format!(
+            "{} sections of {file_lines} {}",
+            ranges.len(),
+            noun(file_lines, "line", "lines")
+        ),
+    };
+    format!(
+        "# {} ({lines}, {}) [{}]",
+        shown::path(path),
+        token_estimate(byte_len),
+        ViewMode::Section
+    )
+}
+
+/// `~X tokens` for `byte_len` bytes, as `~X.Xk tokens` from a thousand up.
+fn token_estimate(byte_len: u64) -> String {
     let tokens = estimate_tokens(byte_len);
-    let token_str = if tokens >= 1000 {
+    if tokens >= 1000 {
         format!("~{}.{}k tokens", tokens / 1000, (tokens % 1000) / 100)
     } else {
         format!("~{tokens} {}", noun(tokens, "token", "tokens"))
-    };
-    format!(
-        "# {} ({line_count} {}, {token_str}) [{mode}]",
-        shown::path(path),
-        noun(line_count, "line", "lines")
-    )
+    }
 }
 
 /// Build header for binary files: `# path (binary, size, mime) [skipped]`

@@ -785,15 +785,17 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
    tree-sitter-md `section` nodes — the same parser the search-side
    `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). Single-section reads stay
-   shape-identical (no delimiter); multiple ranges share one `[section]`
+   never surface as headings). The `[section]` header names the lines
+   shown and the file's length (`lines 40-89 of 940`, or `3 sections of
+   940 lines`), with the token estimate of the lines shown. A
+   single-section read has no delimiter; multiple ranges share one
    header followed by per-block `─── lines X-Y ───` delimiters and are
    emitted in user-supplied order — overlap is honored verbatim, no
    coalescing. Returns the verbatim slice regardless of file size.
    Line ranges stream through `LineSelector`, which copies the requested
-   lines out of each chunk, only counts the others and stops at the last
-   requested line. A heading needs the whole text to find its lines. An
-   empty file shows as empty, whatever its well-formed ranges; a
+   lines out of each chunk and only counts the others, to the end of the
+   file, for its length. A heading needs the whole text to find its
+   lines. An empty file shows as empty, whatever its well-formed ranges; a
    malformed range fails there as on any file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
