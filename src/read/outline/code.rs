@@ -14,153 +14,133 @@ pub enum Detail {
     Signatures,
     /// Kind and name alone, one line per entry.
     Names,
-    /// [`Names`](Self::Names) of the top level only: the members of a type,
-    /// impl or class are left out. A namespace's members, which the outline
-    /// lifts to the top level, stay.
-    TopNames,
-}
-
-impl Detail {
-    /// Every detail, from the most an entry shows to the least.
-    pub const LADDER: [Self; 4] = [Self::Full, Self::Signatures, Self::Names, Self::TopNames];
 }
 
 /// Generate a code outline using tree-sitter. Walks top-level AST nodes,
 /// emitting signatures without bodies.
 #[must_use]
 pub fn outline(content: &str, lang: Lang, max_lines: usize) -> String {
-    Entries::parse(content, lang, max_lines).map_or_else(
-        || fallback_outline(content),
-        |entries| entries.render(&entries.rows(Detail::Full), Detail::Full),
-    )
+    Entries::parse(content, lang, max_lines).map_or_else(|| fallback_outline(content), |e| e.full)
 }
 
-/// A code file's outline entries, parsed once to render at any [`Detail`].
+/// A code file's outline as rows, parsed once to render at any [`Detail`].
 pub struct Entries {
     lang: Lang,
-    top_level: Vec<OutlineEntry>,
     imports: Vec<Import>,
-    /// The most rows an outline shows.
-    pub(super) max_lines: usize,
+    pub(super) rows: Vec<Row>,
+    /// The index and range of the first two entries of more than one line
+    /// without members: a container's range holds its members' too.
+    pub(super) examples: Vec<(usize, (u32, u32))>,
+    /// Whether the rows stopped at the cap with entries left over.
+    pub(super) capped: bool,
+    /// The outline at [`Detail::Full`].
+    pub(super) full: String,
 }
 
-/// One line of a code outline, or two at [`Detail::Full`].
-pub enum Row<'a> {
+/// One row of a code outline: a line, or two at [`Detail::Full`].
+pub(super) enum Row {
     /// The summary of a run of import statements.
-    Imports(Vec<&'a OutlineEntry>),
-    Entry {
-        entry: &'a OutlineEntry,
-        depth: usize,
-    },
+    Imports(Vec<OutlineEntry>),
+    /// An entry, without its members, which follow as rows of their own.
+    Entry { entry: OutlineEntry, depth: usize },
 }
 
 impl Entries {
-    /// The entries of `content`, in `lang`. `None` when `lang` has no grammar
-    /// or the parse fails.
+    /// The entries of `content`, in `lang`, at most `max_lines` rows of
+    /// them. `None` when `lang` has no grammar or the parse fails.
     pub fn parse(content: &str, lang: Lang, max_lines: usize) -> Option<Self> {
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&outline_language(lang)?).ok()?;
         let tree = parser.parse(content, None)?;
         let root = tree.root_node();
         let lines: Vec<&str> = content.lines().collect();
-        Some(Self {
+        let mut entries = Self {
             lang,
-            top_level: walk_top_level(root, &lines, lang),
             imports: imports_in_tree(root, content, lang),
-            max_lines,
-        })
-    }
-
-    /// The rows an outline at `detail` shows, at most `max_lines` of them.
-    pub fn rows(&self, detail: Detail) -> Vec<Row<'_>> {
-        let mut rows = Vec::new();
+            rows: Vec::new(),
+            examples: Vec::new(),
+            capped: false,
+            full: String::new(),
+        };
         let mut statements = Vec::new();
         // The export clause last shown: its specifiers' entries share it, and
         // the clause shows once.
-        let mut last_clause: Option<(u32, u32, &str)> = None;
-        let members = detail != Detail::TopNames;
-        for entry in &self.top_level {
-            if rows.len() >= self.max_lines {
+        let mut last_clause: Option<(u32, u32, String)> = None;
+        for entry in walk_top_level(root, &lines, lang) {
+            if entries.at_cap(max_lines) {
                 break;
             }
-            if let (OutlineKind::Export, Some(clause)) = (entry.kind, entry.signature.as_deref()) {
-                let key = (entry.start_line, entry.end_line, clause);
-                if last_clause.replace(key) == Some(key) {
+            if let (OutlineKind::Export, Some(clause)) = (entry.kind, &entry.signature) {
+                let key = (entry.start_line, entry.end_line, clause.clone());
+                if last_clause.as_ref() == Some(&key) {
                     continue;
                 }
+                last_clause = Some(key);
             }
             if entry.kind == OutlineKind::Import {
                 statements.push(entry);
                 continue;
             }
             if !statements.is_empty() {
-                rows.push(Row::Imports(std::mem::take(&mut statements)));
+                entries
+                    .rows
+                    .push(Row::Imports(std::mem::take(&mut statements)));
             }
-            rows.push(Row::Entry { entry, depth: 0 });
-            // A namespace's children show at every detail, as top-level
-            // entries do, and their members when those show.
+            // A namespace's members show as top-level entries do, with their
+            // own members; any other entry's members show alone.
             let namespace = entry.kind == OutlineKind::Module && !entry.children.is_empty();
-            if !(members || namespace) {
-                continue;
-            }
-            for child in &entry.children {
-                if rows.len() >= self.max_lines {
+            for member in entries.push(entry, 0) {
+                if entries.at_cap(max_lines) {
                     break;
                 }
-                rows.push(Row::Entry {
-                    entry: child,
-                    depth: 1,
-                });
-                if !(namespace && members) {
+                let nested = entries.push(member, 1);
+                if !namespace {
                     continue;
                 }
-                for grandchild in &child.children {
-                    if rows.len() >= self.max_lines {
+                for inner in nested {
+                    if entries.at_cap(max_lines) {
                         break;
                     }
-                    rows.push(Row::Entry {
-                        entry: grandchild,
-                        depth: 2,
-                    });
+                    entries.push(inner, 2);
                 }
             }
         }
         if !statements.is_empty() {
-            rows.push(Row::Imports(statements));
+            entries.rows.push(Row::Imports(statements));
         }
-        rows
+        entries.full = entries.render(Detail::Full);
+        Some(entries)
     }
 
-    /// The text of `rows` at `detail`.
-    pub fn render(&self, rows: &[Row<'_>], detail: Detail) -> String {
-        let lines: Vec<String> = rows
-            .iter()
-            .map(|row| match row {
-                Row::Imports(statements) => format_imports(statements, &self.imports, self.lang),
-                Row::Entry { entry, depth } => format_entry(entry, *depth, self.lang, detail),
-            })
-            .collect();
-        lines.join("\n")
+    /// Whether the rows reached `max_lines`, which leaves the next entry out.
+    fn at_cap(&mut self, max_lines: usize) -> bool {
+        self.capped = self.rows.len() >= max_lines;
+        self.capped
     }
-}
 
-/// The first two of `rows` that show no members and span more than one line,
-/// with their index and line range: a container's range holds its members',
-/// up to the whole file for a class that spans it.
-pub(super) fn examples(rows: &[Row<'_>]) -> Vec<(usize, (u32, u32))> {
-    rows.iter()
-        .enumerate()
-        .filter_map(|(i, row)| {
-            let Row::Entry { entry, depth } = row else {
-                return None;
-            };
-            let members =
-                matches!(rows.get(i + 1), Some(Row::Entry { depth: next, .. }) if next > depth);
-            (entry.start_line < entry.end_line && !members)
-                .then_some((i, (entry.start_line, entry.end_line)))
+    /// Add `entry` as a row at `depth`, and return its members.
+    fn push(&mut self, mut entry: OutlineEntry, depth: usize) -> Vec<OutlineEntry> {
+        let members = std::mem::take(&mut entry.children);
+        if self.examples.len() < 2 && entry.start_line < entry.end_line && members.is_empty() {
+            let range = (entry.start_line, entry.end_line);
+            self.examples.push((self.rows.len(), range));
+        }
+        self.rows.push(Row::Entry { entry, depth });
+        members
+    }
+
+    /// Each row's text at `detail`.
+    pub fn lines(&self, detail: Detail) -> impl Iterator<Item = String> + '_ {
+        self.rows.iter().map(move |row| match row {
+            Row::Imports(statements) => format_imports(statements, &self.imports, self.lang),
+            Row::Entry { entry, depth } => format_entry(entry, *depth, self.lang, detail),
         })
-        .take(2)
-        .collect()
+    }
+
+    /// The outline's text at `detail`.
+    pub fn render(&self, detail: Detail) -> String {
+        self.lines(detail).collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// The modules an import summary names before it says how many more there are.
@@ -174,7 +154,7 @@ const SOURCES_SHOWN: usize = 5;
 /// lists its members. A statement with no module in `imports` (PHP, C# and
 /// the other languages `extract_imports` does not read) counts once, by the
 /// source its own text names.
-fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) -> String {
+fn format_imports(statements: &[OutlineEntry], imports: &[Import], lang: Lang) -> String {
     let mut named: Vec<String> = Vec::new();
     for statement in statements {
         let before = named.len();
@@ -206,10 +186,7 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
         c => format!("{src}({c})"),
     });
     let condensed = format::capped_list(parts, SOURCES_SHOWN);
-    let start = statements
-        .first()
-        .map_or(1, |statement| statement.start_line);
-    format!("[{start}-]   imports: {condensed}")
+    format!("[{}-]   imports: {condensed}", statements[0].start_line)
 }
 
 /// Format a single outline entry with optional indentation.
@@ -272,7 +249,7 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
     match (detail, &entry.signature) {
         (Detail::Full, _) => {}
         (Detail::Signatures, Some(signature)) => return format!("{prefix}{range:<12} {signature}"),
-        (Detail::Signatures | Detail::Names | Detail::TopNames, _) => {
+        (Detail::Signatures | Detail::Names, _) => {
             return format!("{prefix}{range:<12} {kind_label} {}", entry.name);
         }
     }

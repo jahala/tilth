@@ -171,7 +171,7 @@ fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
 /// [`outline::shown`] shows it within `budget`.
 fn outline_view(
     header: &str,
-    outline: &outline::Outline<'_>,
+    outline: &outline::Outline,
     byte_len: u64,
     budget: Option<u64>,
 ) -> String {
@@ -308,7 +308,7 @@ pub fn read_file(
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-                    let outline = outline::Outline::Text(&outline);
+                    let outline = outline::Outline::Text(outline.to_string());
                     return Ok(outline_view(&header, &outline, byte_len, budget));
                 }
                 // OGATE prefers the full view, which needs the lines these
@@ -336,11 +336,7 @@ pub fn read_file(
     // dumping megabytes that would blow up the MCP client's timeout/memory.
     if let Some(cap) = full_cap.filter(|&cap| byte_len > cap) {
         let file_type = detect_file_type_with_content(path, &content);
-        let text = strip_bom(&content);
-        let outline = cache.get_or_compute(path, mtime, || {
-            outline::generate(path, file_type, text, true)
-        });
-        let outline = outline::Outline::of(path, file_type, text, true, &outline);
+        let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), true);
         let shown = outline::shown(&outline, byte_len, None);
         return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
     }
@@ -377,14 +373,12 @@ pub fn read_file(
     // The outline parses the file without its byte-order mark, as search
     // does; the full view above prints the bytes as they are, because its
     // hash anchors must match what `tilth_write` reads from disk.
-    let outline = cache.get_or_compute(path, mtime, || {
-        outline::generate(path, file_type, strip_bom(&content), capped)
-    });
+    let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), capped);
 
     // OGATE, only when the full view fits the budget, though: cut to fit, it
     // would show the first lines and hide everything after them, where the
     // outline below names them all.
-    if !outline_saves_enough(&outline, tokens) {
+    if !outline_saves_enough(outline.text(), tokens) {
         let view = full_view();
         if fits(&view) {
             return Ok(view);
@@ -396,8 +390,26 @@ pub fn read_file(
         _ => ViewMode::Outline,
     };
     let header = format::file_header(path, byte_len, line_count, mode);
-    let outline = outline::Outline::of(path, file_type, strip_bom(&content), capped, &outline);
     Ok(outline_view(&header, &outline, byte_len, budget))
+}
+
+/// The outline of `text`, the file at `path`: a code file's from its
+/// entries, parsed on each read, and any other's from `cache`.
+fn outline_of(
+    cache: &OutlineCache,
+    path: &Path,
+    mtime: std::time::SystemTime,
+    file_type: FileType,
+    text: &str,
+    capped: bool,
+) -> outline::Outline {
+    if let FileType::Code(_) = file_type {
+        return outline::Outline::of(path, file_type, text, capped);
+    }
+    let outline = cache.get_or_compute(path, mtime, || {
+        outline::generate(path, file_type, text, capped)
+    });
+    outline::Outline::Text(outline.to_string())
 }
 
 /// The "Related:" hint under an outlined read of a file whose local imports
@@ -2073,7 +2085,7 @@ mod tests {
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, false);
             let header = format::file_header(&path, len, lines, ViewMode::Outline);
-            let outline = outline::Outline::Text(&outline);
+            let outline = outline::Outline::Text(outline);
             let expected = outline_view(&header, &outline, len, Some(budget));
             assert_eq!(out, expected, "{name}, budget");
         }
@@ -2368,12 +2380,9 @@ mod tests {
         }
     }
 
-    /// The outline of gin's `context.go` was half the size of the file
-    /// (#516): under every method a signature line and a doc comment. Detail
-    /// goes until the outline is within its share of the file, and every
-    /// top-level name keeps its line range. A Go test file has no test
-    /// structure of its own, so it gets the same code outline and the same
-    /// share.
+    /// Detail goes until the outline is at most 15 percent of its file, and
+    /// every name keeps its line range. A Go test file has no test structure
+    /// of its own, so it gets the same code outline.
     #[test]
     fn a_large_outline_costs_at_most_its_share_and_keeps_every_top_level_name() {
         let GoFile { src, methods, .. } = go_methods(80);
@@ -2386,7 +2395,7 @@ mod tests {
             let (header, body) = out.split_once("\n\n").unwrap();
             assert!(header.ends_with("[outline]"), "{header}");
             assert!(
-                body.len() as u64 * 100 <= src.len() as u64 * outline::SHARE_PERCENT,
+                body.len() * 100 <= src.len() * 15,
                 "{name}: the outline is {} of the file's {} bytes:\n{body}",
                 body.len(),
                 src.len()
@@ -2444,5 +2453,98 @@ mod tests {
         let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
         assert!(out.lines().next().unwrap().ends_with("[outline]"), "{out}");
         assert!(!out.contains("section:"), "{out}");
+    }
+
+    /// The read of a file named `name` holding `src`, within `budget` tokens.
+    fn read_within(name: &str, src: &str, budget: u64) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, src).unwrap();
+        read_file(&path, None, None, &OutlineCache::new(), false, Some(budget)).unwrap()
+    }
+
+    /// A Python file of one class with `methods` methods, each with a long
+    /// signature and a docstring.
+    fn one_class(methods: usize) -> String {
+        let mut src = String::from("import os\nimport sys\n\n\nclass App:\n");
+        for i in 0..methods {
+            writeln!(
+                src,
+                "    def method_{i}(self, request: Request, *, timeout: float = 30.0, retries: int = 3) -> Response:\n        \"\"\"Handle request {i} and return the response it built.\"\"\"\n        return request.get({i})\n"
+            )
+            .unwrap();
+        }
+        src
+    }
+
+    /// A file built around one class lost every member name when its names
+    /// did not fit the budget whole: the outline fell to the class line
+    /// alone. Names are cut from the end instead, as for any outline.
+    #[test]
+    fn a_class_keeps_its_member_names_when_they_do_not_fit_whole() {
+        for (methods, budget, at_least) in [(60, 400, 11), (400, 1_500, 150)] {
+            let out = read_within("app.py", &one_class(methods), budget);
+            assert!(out.contains(" class App\n"), "{out}");
+            let names: Vec<&str> = out
+                .lines()
+                .filter_map(|line| line.split_once(" fn method_").map(|(_, n)| n))
+                .collect();
+            let first: Vec<String> = (0..names.len()).map(|i| i.to_string()).collect();
+            assert_eq!(names, first, "{methods} methods at {budget}:\n{out}");
+            assert!(
+                names.len() >= at_least,
+                "{methods} methods at {budget}: {} names:\n{out}",
+                names.len()
+            );
+        }
+    }
+
+    /// A cut outline of anything but code, and a code outline with no entry
+    /// to name, said what it left out but not how to read lines.
+    #[test]
+    fn a_cut_outline_says_how_to_read_lines() {
+        let markdown = (0..400).fold(String::new(), |mut s, i| {
+            writeln!(
+                s,
+                "## Section {i}\n\nSome words about section {i}, enough to fill a line.\n"
+            )
+            .unwrap();
+            s
+        });
+        let yaml = (0..3_000).fold(String::new(), |mut s, i| {
+            writeln!(s, "key_{i}: a value that is long enough to count {i}").unwrap();
+            s
+        });
+        let constants = (0..4_000).fold(String::new(), |mut s, i| {
+            writeln!(s, "pub const CONSTANT_{i}: u32 = {i};").unwrap();
+            s
+        });
+        for (name, src, budget) in [
+            ("doc.md", &markdown, 400),
+            ("config.yaml", &yaml, 400),
+            ("consts.rs", &constants, 1_500),
+        ] {
+            let out = read_within(name, src, budget);
+            let last = out.lines().last().unwrap();
+            assert!(last.contains(" section"), "{name}: {last}");
+        }
+    }
+
+    /// The closing call names ranges the outline shows, never one the budget
+    /// cut from its end.
+    #[test]
+    fn the_closing_call_names_no_range_the_budget_cut() {
+        let mut src = String::from("fn first() {\n}\n");
+        for i in 0..3_000 {
+            writeln!(src, "pub const CONSTANT_{i}: u32 = {i};").unwrap();
+        }
+        src.push_str("fn last() {\n}\n");
+        let out = read_within("lib.rs", &src, 1_500);
+        assert!(!out.contains("fn last"), "{out}");
+        let last = out.lines().last().unwrap();
+        assert!(
+            last.ends_with("Read lines with section: \"1-2\"."),
+            "{last}"
+        );
     }
 }
