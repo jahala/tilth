@@ -209,8 +209,13 @@ pub fn run(
 /// The lines of stdin, read on a thread of their own so the server can stop
 /// waiting for the next one at a deadline. The channel closes at the end of
 /// the input, or after the error that stopped reading it.
+///
+/// The channel holds no line: the reader hands one over only when the server
+/// asks for the next, as when the server read stdin itself. A client that
+/// writes faster than the server answers waits in its pipe, and nothing
+/// queues in memory.
 fn stdin_lines() -> io::Result<Receiver<io::Result<String>>> {
-    let (send, lines) = crossbeam_channel::unbounded();
+    let (send, lines) = crossbeam_channel::bounded(0);
     std::thread::Builder::new()
         .name("tilth-stdin".into())
         .spawn(move || {
