@@ -230,6 +230,7 @@ mod tests {
     /// default cap, keeps whole lines, names the file and says what it left
     /// out.
     #[test]
+    #[cfg_attr(windows, ignore = "git quotes a Windows path in the diff header, #414")]
     fn tool_diff_without_budget_fits_the_default_cap() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a.rs"), dir.path().join("b.rs"));
