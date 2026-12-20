@@ -14,6 +14,49 @@ use tilth_core::shown;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
 
 use super::apply_budget;
+use super::args::Args;
+
+/// What a `tilth_read` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    path: Option<&'a Path>,
+    paths: Option<Vec<&'a str>>,
+    section: Option<&'a str>,
+    sections: Option<Vec<&'a str>>,
+    full: bool,
+    mode: Mode,
+    budget: Option<u64>,
+    root: Option<&'a Path>,
+}
+
+/// How a read shows a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Auto,
+    Full,
+    Signature,
+    Stripped,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        const MODES: [(&str, Mode); 4] = [
+            ("auto", Mode::Auto),
+            ("full", Mode::Full),
+            ("signature", Mode::Signature),
+            ("stripped", Mode::Stripped),
+        ];
+        Ok(Self {
+            path: args.string("path")?.map(Path::new),
+            paths: args.strings("paths")?,
+            section: args.string("section")?,
+            sections: args.strings("sections")?,
+            full: args.boolean("full")?.unwrap_or(false),
+            mode: args.one_of("mode", &MODES)?.unwrap_or(Mode::Auto),
+            budget: args.whole_number("budget", 1)?,
+            root: args.string("root")?.map(Path::new),
+        })
+    }
+}
 
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub(in crate::mcp) fn tool_read(
@@ -22,65 +65,49 @@ pub(in crate::mcp) fn tool_read(
     edit_mode: bool,
     config: &Config,
 ) -> Result<String, String> {
-    let budget = args.get("budget").and_then(serde_json::Value::as_u64);
+    let request = Request::parse(&Args::new(args)?)?;
+    let budget = request.budget;
     // The budget every read is fitted to. With no `budget` argument it is
     // the default cap the response gets anyway, so the outline is fitted
     // to it instead of being cut there mid-entry.
     let read_budget = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-    // Extract optional root for anchoring relative paths. A relative path
-    // without an absolute `root` is unresolvable (the server cannot see the
-    // caller's shell cwd) — propagate that refusal at each path-resolution site.
-    let root = args
-        .get("root")
-        .and_then(|v| v.as_str())
-        .map(std::path::Path::new);
-    let full_flag = args
-        .get("full")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let mode_str = args.get("mode").and_then(|v| v.as_str()).unwrap_or("auto");
-    if !matches!(mode_str, "auto" | "full" | "signature" | "stripped") {
-        return Err(format!(
-            "unknown read mode: {mode_str}. Use: auto, full, signature, stripped"
-        ));
-    }
+    // A relative path without an absolute `root` is unresolvable (the server
+    // cannot see the caller's shell cwd) — propagate that refusal at each
+    // path-resolution site.
+    let root = request.root;
+    let mode = request.mode;
     // Precedence when full:true is combined with a reshaping mode: signature and
     // stripped win over full. The dispatch below checks force_signature/force_stripped
     // before falling back to force_full, so `full:true` + `mode:signature` yields a
     // signature view, not a full dump. Pinned by tool_read_signature_beats_full_flag.
-    let force_full = full_flag || mode_str == "full";
+    let force_full = request.full || mode == Mode::Full;
     let full_cap = force_full.then_some(config.full_size_cap);
-    let force_signature = mode_str == "signature";
-    let force_stripped = mode_str == "stripped";
-    let section = args.get("section").and_then(|v| v.as_str());
-    let sections_arr = args.get("sections").and_then(|v| v.as_array());
+    let force_signature = mode == Mode::Signature;
+    let force_stripped = mode == Mode::Stripped;
+    let section = request.section;
+    let sections = request.sections;
 
     // Multi-file batch read (capped at 20 to bound I/O)
-    if let Some(paths_arr) = args.get("paths").and_then(|v| v.as_array()) {
-        if paths_arr.len() > 20 {
+    if let Some(paths) = request.paths {
+        if paths.len() > 20 {
             return Err(format!(
                 "batch read limited to 20 files (got {})",
-                paths_arr.len()
+                paths.len()
             ));
         }
         // `paths` names every file of a batch, so a `path` beside it would
-        // be dropped, and the caller not told. An empty or null `path` names
-        // no file, and some callers send one for every optional argument.
-        let also_path = args.get("path").and_then(Value::as_str);
-        if also_path.is_some_and(|path| !path.is_empty()) {
+        // be dropped, and the caller not told.
+        if request.path.is_some() {
             return Err(
                 "`path` cannot be combined with `paths`: put every file in `paths`.".to_string(),
             );
         }
         // A section names lines of one file; applied to each file of a batch
         // it is rarely what the caller means, and dropped it is a silent loss.
-        // An empty one names no lines, like the empty `path` above.
-        let with = if section.is_some_and(|section| !section.is_empty()) {
+        let with = if section.is_some() {
             Some("section")
         } else {
-            sections_arr
-                .filter(|sections| !sections.is_empty())
-                .map(|_| "sections")
+            sections.as_ref().map(|_| "sections")
         };
         if let Some(name) = with {
             return Err(format!(
@@ -98,23 +125,22 @@ pub(in crate::mcp) fn tool_read(
         // Every file is read at its own size first. Only when the batch is
         // over the budget do the biggest files shrink, each to a fair share
         // (`fair_share`), so small files stay whole.
-        let mut results = Vec::with_capacity(paths_arr.len());
+        let mut results = Vec::with_capacity(paths.len());
         // The files whose view a budget can shrink, by index in `results`.
         let mut fitted: Vec<(usize, PathBuf)> = Vec::new();
-        for (i, p) in paths_arr.iter().enumerate() {
+        for (i, path_str) in paths.iter().enumerate() {
             // Check deadline before each file
             if deadline.is_some_and(|end| std::time::Instant::now() > end) {
                 results.push(format!(
                     "# batch read stopped — deadline exceeded after {i}/{} {}. \
                      Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
-                    paths_arr.len(),
-                    noun(paths_arr.len(), "file", "files")
+                    paths.len(),
+                    noun(paths.len(), "file", "files")
                 ));
                 break;
             }
 
-            let path_str = p.as_str().ok_or("paths must be an array of strings")?;
-            let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
+            let path = super::resolve_read_path(Path::new(path_str), root)?;
             let read = if force_signature {
                 read_signature_file(&path, cache)
             } else if force_stripped {
@@ -163,35 +189,32 @@ pub(in crate::mcp) fn tool_read(
     }
 
     // Single file read
-    let path_str = args
-        .get("path")
-        .and_then(|v| v.as_str())
+    let path = request
+        .path
         .ok_or("missing required parameter: path (or use paths for batch read)")?;
-    let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
+    let path = super::resolve_read_path(path, root)?;
 
-    if section.is_some() && sections_arr.is_some() {
+    if section.is_some() && sections.is_some() {
         return Err("provide either section (single) or sections (array), not both".into());
     }
 
     // signature/stripped reshape the whole file; a section selection has no
     // meaning there. Error rather than silently dropping the mode.
-    if (force_signature || force_stripped) && (section.is_some() || sections_arr.is_some()) {
+    if (force_signature || force_stripped) && (section.is_some() || sections.is_some()) {
+        let mode = if force_signature {
+            "signature"
+        } else {
+            "stripped"
+        };
         return Err(format!(
-            "mode={mode_str} cannot be combined with section/sections — \
-             {mode_str} reshapes the whole file. Drop section/sections or pick mode=auto/full."
+            "mode={mode} cannot be combined with section/sections — \
+             {mode} reshapes the whole file. Drop section/sections or pick mode=auto/full."
         ));
     }
 
     // Multi-section path: bypass smart view + related-file hints (those only
     // apply to whole-file reads).
-    if let Some(arr) = sections_arr {
-        let ranges: Vec<&str> = arr
-            .iter()
-            .map(|v| v.as_str().ok_or("sections must be an array of strings"))
-            .collect::<Result<Vec<_>, _>>()?;
-        if ranges.is_empty() {
-            return Err("sections must contain at least one range".into());
-        }
+    if let Some(ranges) = sections {
         if ranges.len() > 20 {
             return Err(format!(
                 "sections limited to 20 per call (got {})",
@@ -522,13 +545,9 @@ mod tests {
 
         let err = tool_read(&args, &cache, false, &Config::default())
             .expect_err("unknown mode must error");
-        assert!(
-            err.starts_with("unknown read mode: outline"),
-            "error must name the bad mode: {err}"
-        );
-        assert!(
-            err.contains("auto, full, signature, stripped"),
-            "error must list valid modes: {err}"
+        assert_eq!(
+            err,
+            "mode must be one of auto, full, signature, stripped, got \"outline\""
         );
     }
 
