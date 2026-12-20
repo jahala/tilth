@@ -135,12 +135,7 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Match>) -> FacetTotals 
 fn is_test_match(m: &Match) -> bool {
     // Path-based detection
     let path_str = m.path.to_string_lossy();
-    if path_str.contains("_test.")
-        || path_str.contains("/test/")
-        || path_str.contains("/tests/")
-        || path_str.contains("_spec.")
-        || path_str.contains("/spec/")
-    {
+    if path_str.contains("_test.") || path_str.contains("_spec.") || in_test_dir(&m.path) {
         return true;
     }
 
@@ -157,6 +152,15 @@ fn is_test_match(m: &Match) -> bool {
         || text.contains("func Test")
 }
 
+/// Whether a directory above `path` is named `test`, `tests` or `spec`. It
+/// reads components, so it holds for either separator.
+fn in_test_dir(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| {
+        dir.components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("test" | "tests" | "spec")))
+    })
+}
+
 /// Check if path is in the same package as the primary definition.
 fn is_same_package(path: &Path, primary_pkg: Option<&PathBuf>) -> bool {
     let Some(pkg_root) = primary_pkg else {
@@ -166,4 +170,46 @@ fn is_same_package(path: &Path, primary_pkg: Option<&PathBuf>) -> bool {
     path.parent()
         .and_then(tilth_core::lang::package_root)
         .is_some_and(|p| p == pkg_root.as_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::MAIN_SEPARATOR_STR;
+    use std::time::SystemTime;
+
+    /// A usage in `path` whose line has no test marker, so only the path
+    /// can make it a test.
+    fn usage_in(path: PathBuf) -> Match {
+        Match {
+            path,
+            line: 1,
+            text: "run();".to_string(),
+            is_definition: false,
+            exact: true,
+            file_lines: 1,
+            mtime: SystemTime::UNIX_EPOCH,
+            def_range: None,
+            def_name: None,
+            def_weight: 0,
+            impl_target: None,
+        }
+    }
+
+    /// A file under a `test`, `tests` or `spec` directory is a test with
+    /// either separator. The check looked for `/tests/` in the path's text,
+    /// which a Windows path never holds (#428).
+    #[test]
+    fn a_file_under_a_test_directory_is_a_test_on_every_platform() {
+        for dir in ["test", "tests", "spec"] {
+            let path = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", dir, "a.rs"]);
+            assert!(is_test_match(&usage_in(path.clone())), "{path:?}");
+        }
+        for path in [
+            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "latest", "a.rs"]),
+            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "src", "tests.rs"]),
+        ] {
+            assert!(!is_test_match(&usage_in(path.clone())), "{path:?}");
+        }
+    }
 }

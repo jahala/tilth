@@ -102,9 +102,10 @@ fn json_search_into_a_closed_pipe_exits_quietly() {
     assert_quiet_exit(&out, "json search");
 }
 
-/// The overview gives itself a time limit and says on stderr when it ends
-/// after it. That line depends on the machine's speed, not on the pipe, so
-/// it is set aside; anything else on stderr still fails the test (#430).
+/// The overview gives itself a time limit and names on stderr the parts it
+/// cut short at it. Whether it cuts any depends on the machine's speed, not
+/// on the pipe, so that line is set aside; anything else on stderr still
+/// fails the test (#430).
 #[test]
 fn overview_into_a_closed_pipe_exits_quietly() {
     let dir = project();
