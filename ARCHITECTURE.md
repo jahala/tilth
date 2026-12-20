@@ -69,6 +69,8 @@ crates/tilth-core/src/
 │   ├── walk.rs          Walker and ignore policy (WalkConfig, SKIP_DIRS,
 │   │                    .tilthignore, gitignore switch, glob filter)
 │   ├── callers.rs       find_callers_batch: call sites of N symbols in one walk
+│   ├── reach.rs         Which calls can reach a definition: the qualifier
+│   │                    rule per language (#514)
 │   ├── callees.rs       Resolve function calls inside a definition
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
@@ -717,19 +719,29 @@ machinery:
   function (`binds_in_function`), qualified by its owner (`Service.run`,
   `Context.reset`): a call in `const result = target()` inside `outer`
   is labelled `outer`. A label passed back as a target is looked up by
-  its bare name. Each site records the last name it is written through
-  (`scope::call_qualifier`: `Engine` in `Engine::run()`, `e` in
-  `e.run()`), and `scope::matched_by_name` says whether its syntax
-  leaves its owner open; `self`, `Self`, `this` and `cls` name the owner
-  of the function the call sits in. When some site of a qualified
-  target does, the header says what each call is called on is not
-  checked. grok and the blast radius apply the same rule with the
-  holder of the definition they resolved (`scope::definition_holder_at`):
-  a member's owner, or else the names of a top-level definition's
-  module (`scope::module_names`: the file's stem, its directory, a Go
-  package clause). A top-level definition is called for certain by its
-  bare name or through its module, so `errors.New()` leaves a `New` of
-  package `m` open and `m.New()` does not. grok judges its callers and
+  its bare name. Each site records how it is written (`scope::CallForm`:
+  bare, through the receiver (`self`, `Self`, `this`, `$this`, `cls`, a
+  Go method's receiver), through a `::` path, through a name, or through
+  an expression) and what its file's text says about those names
+  (`reach::CallingFile`: a Go file's package clause and imports with
+  their aliases, a Rust file's `use`s of the project's own code and its
+  `type` aliases). `reach::Target` is a definition with its holder (a
+  member's owner, or else its module: `scope::module_names`) and its
+  language's rule, and `Target::reach` says what a site can be of it:
+  `Named` (the syntax names the holder), `ByName` (nothing tells) or
+  `Other` (the syntax names another holder). The rule per language is
+  in `reach.rs`'s module docs: a Go package-level function is reached
+  only bare inside its package or through the name a file imports its
+  package by, so `binding.Default()` is never package `gin`'s; Rust,
+  Python, JavaScript, TypeScript and PHP have no implicit receiver, so
+  a bare call never reaches a method; a path through another type
+  never reaches a Rust inherent `impl`'s function unless the file may
+  alias that type. A site that is `Other` for every definition the
+  target names is left out and counted. Caller search finds the
+  definitions first (`callers::find_targets`, a walk of its own), grok
+  and the blast radius use the one they resolved, and every caller list
+  says how many sites are by name only and how many were left out, the
+  same way (`CallCounts` in the binary). grok judges its callers and
   its tests apart, and notes each section. The 2nd hop looks for the bare names of these labels. A call
   names a method without its type, so a method name that more than one
   type defines cannot be traced by name; `find_callers_and_owners`
@@ -737,7 +749,7 @@ machinery:
   are counted on one line (`__init__: 21 call sites, not
   attributed (52 types define it)`) and left out of the functions
   affected. When one type defines it, its sites are counted, and the
-  affected total says method calls were matched by name. When the walk returns
+  affected total says method calls were by name only. When the walk returns
   empty, a small `target_seen_in_scope` helper in the binary does a
   literal scan so `no_callers_message` can distinguish typo from
   "real symbol with no direct callers" (indirect dispatch, dead code,
@@ -747,7 +759,10 @@ machinery:
   expanded match. A name resolves to a definition with a body before
   a bodiless declaration (`OutlineEntry::bodiless`: an interface or
   trait method, an abstract method, an overload), which it takes only
-  when no body is found.
+  when no body is found. Grok and search read the body's calls with
+  their forms (`BodyCalls`), so resolution passes over a definition
+  that no call of its name can reach (`Reach::Other`) and looks on,
+  and marks one only calls by name reach `(by name only)`.
 - **Siblings** (`siblings.rs`) — extract the surrounding outline
   context (the entries immediately before and after the matched
   definition).
@@ -830,9 +845,9 @@ machinery:
   tests, a symbol whose allowance went on test calls alone reads
   "callers not counted". A write's own file is no part of its blast radius, so its
   own calls of a symbol raise that symbol's allowance.
-  A symbol whose production callers include one its holder's syntax
-  leaves open (see callers above) gets the same matched-by-name line
-  as caller search and grok.
+  Its callers are judged by the rule above: the calls that cannot reach
+  the touched definition are left out, and the same lines as caller
+  search and grok count the ones by name only and the ones left out.
 
 ### Glob (`glob.rs`)
 

@@ -113,7 +113,7 @@ $ tilth isTrustedProxy --callers --scope .
 -> if (i == 0) || (!engine.isTrustedProxy(ip)) {
 ```
 
-Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so the header says the calls were matched by name and what each is called on is not checked. A top-level function is called for certain by its bare name or through its module, so `errors.New()` leaves a `New` of another package open. `tilth grok` notes its callers and its tests the same way, and so does the blast radius after an edit. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
+Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. A call whose syntax shows it is another definition's is left out and counted: `binding.Default()` in a Go file that imports `.../binding` is never package `gin`'s `Default`, a bare call never reaches a method in Rust, Python, JavaScript, TypeScript or PHP, and `Vec::new()` never reaches a Rust `impl Engine`'s `new`. A call that names nothing to decide by, such as `e.validateHeader()` through a variable, stays, and the header counts those as by name only. `tilth grok` judges its callers, its tests and its callees the same way, and so does the blast radius after an edit. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
 
 In MCP mode, use `kind: "callers"` on `tilth_search`.
 
@@ -212,7 +212,7 @@ An agent with grep can find where a piece of text appears. To find out who calls
 ## What it doesn't do
 
 - tilth parses syntax. It does not resolve types.
-- Callers and dependencies are matched by name. tilth cannot tell apart two functions with the same name in different modules, and it cannot follow dynamic dispatch.
+- Callers and dependencies are matched by name. Callers leave out a call whose package or type shows it is another function's, but tilth infers no types: a call through a variable (`e.run()`) may be any type's `run`, and it cannot follow dynamic dispatch.
 - A language without a tree-sitter grammar in tilth gets text search and plain file reading only.
 
 ## Install

@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 
 use streaming_iterator::StreamingIterator;
 
+use super::reach::{CallingFile, Reach, Target};
+use super::scope::{call_form, parse, walk_to_enclosing_definition, CallForm};
 use crate::lang::outline::{get_outline_entries, outline_language};
 use crate::lang::treesitter::compiled_query;
+use crate::manifests::Manifests;
 use crate::types::{Lang, OutlineEntry};
 
 /// A resolved callee: a function/method called from within an expanded definition.
@@ -15,6 +18,10 @@ pub struct ResolvedCallee {
     pub start_line: u32,
     pub end_line: u32,
     pub signature: Option<String>,
+    /// No call of it in the body shows whose `name` it calls, so the body
+    /// may call another definition of the name (see [`Reach::ByName`]).
+    /// Always false from [`resolve_callees`], which reads no call.
+    pub by_name: bool,
 }
 
 /// A resolved callee with its own callees (2nd hop).
@@ -41,83 +48,147 @@ pub fn extract_callee_names(
     lang: Lang,
     def_range: Option<(u32, u32)>,
 ) -> Vec<String> {
-    let Some(ts_lang) = outline_language(lang) else {
+    let Some(tree) = parse(content, lang) else {
         return Vec::new();
     };
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for_each_call(&tree, content, lang, def_range, |name, node| {
+        // A name already found needs no second look, and the filter's look
+        // is not free (Ruby's walks back through the scope).
+        if !names.contains(name) && is_call(node, content, lang) {
+            names.insert(name.to_string());
+        }
+    });
+    names.into_iter().collect()
+}
 
+/// Calls `each` with the name and node of every callee the call query
+/// captures in `def_range` of `content` (all of it with `None`), parsed as
+/// `tree`, in source order. Some patterns capture more than a call; see
+/// [`is_call`].
+fn for_each_call<'t>(
+    tree: &'t tree_sitter::Tree,
+    content: &str,
+    lang: Lang,
+    def_range: Option<(u32, u32)>,
+    mut each: impl FnMut(&str, tree_sitter::Node<'t>),
+) {
     let Some(query_str) = super::callee_query::callee_query_str(lang) else {
-        return Vec::new();
+        return;
     };
-
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&ts_lang).is_err() {
-        return Vec::new();
-    }
-
-    let Some(tree) = parser.parse(content, None) else {
-        return Vec::new();
-    };
-
-    let content_bytes = content.as_bytes();
-
-    let callee_filter = crate::lang::spec::spec(lang).callee_filter;
-
-    let Some(query) = compiled_query(&ts_lang, query_str) else {
-        return Vec::new();
+    let Some(query) = outline_language(lang).and_then(|l| compiled_query(&l, query_str)) else {
+        return;
     };
     let Some(callee_idx) = query.capture_index_for_name("callee") else {
-        return Vec::new();
+        return;
     };
-
+    let content_bytes = content.as_bytes();
     let mut cursor = tree_sitter::QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
-    let mut names: BTreeSet<String> = BTreeSet::new();
-
     while let Some(m) = matches.next() {
         for cap in m.captures() {
             if cap.index != callee_idx {
                 continue;
             }
-
-            // 1-indexed line number of the capture
             let line = cap.node.start_position().row as u32 + 1;
-
-            // Filter by def_range if provided
-            if let Some((start, end)) = def_range {
-                if line < start || line > end {
-                    continue;
-                }
+            if def_range.is_some_and(|(start, end)| line < start || line > end) {
+                continue;
             }
-
             let Ok(text) = cap.node.utf8_text(content_bytes) else {
                 continue;
             };
-
-            // A name already found needs no second look, and the filter's
-            // look is not free (Ruby's walks back through the scope).
-            if names.contains(text) {
+            // Elixir: the callee query `(call target: (identifier) @callee)`
+            // also captures definition keywords (def, defmodule, etc.) and
+            // import keywords (use, import, alias, require) since those are
+            // all `call` nodes.
+            if lang == Lang::Elixir && is_elixir_keyword(text) {
                 continue;
             }
-
-            // Some patterns match more than a call (see `callee_filter`).
-            if callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes)) {
-                continue;
-            }
-
-            names.insert(text.to_string());
+            each(text, cap.node);
         }
     }
+}
 
-    let mut names: Vec<String> = names.into_iter().collect();
+/// Whether a callee the call query captured is a call: some patterns match
+/// more than one (see `callee_filter`).
+fn is_call(node: tree_sitter::Node, content: &str, lang: Lang) -> bool {
+    crate::lang::spec::spec(lang)
+        .callee_filter
+        .is_none_or(|keep| keep(&node, content.as_bytes()))
+}
 
-    // Elixir: the callee query `(call target: (identifier) @callee)` also captures
-    // definition keywords (def, defmodule, etc.) and import keywords (use, import,
-    // alias, require) since those are all `call` nodes. Filter them out.
-    if lang == Lang::Elixir {
-        names.retain(|n| !is_elixir_keyword(n));
+/// One call a definition's body makes: the name it calls, how the call is
+/// written, and the label of the function it sits in.
+#[derive(Debug, Clone)]
+struct BodyCall {
+    name: String,
+    form: CallForm,
+    calling_function: String,
+    line: u32,
+}
+
+/// The calls a definition's body makes, with what its file's text says
+/// about the names they are written through: what tells which definition
+/// of a name each call can be of.
+#[derive(Debug, Clone)]
+pub struct BodyCalls {
+    calls: Vec<BodyCall>,
+    file: CallingFile,
+}
+
+impl BodyCalls {
+    /// The calls in `def_range` of `content`, the text of `path` (all of it
+    /// with `None`). `None` when `lang` has no grammar.
+    #[must_use]
+    pub fn read(
+        content: &str,
+        lang: Lang,
+        path: &Path,
+        def_range: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        let tree = parse(content, lang)?;
+        let lines: Vec<&str> = content.lines().collect();
+        let mut calls = Vec::new();
+        for_each_call(&tree, content, lang, def_range, |name, node| {
+            if !is_call(node, content, lang) {
+                return;
+            }
+            let calling_function = walk_to_enclosing_definition(node, &lines, lang)
+                .map_or_else(|| "<top-level>".to_string(), |(_, label, _)| label);
+            calls.push(BodyCall {
+                name: name.to_string(),
+                form: call_form(node, content),
+                calling_function,
+                line: node.start_position().row as u32 + 1,
+            });
+        });
+        Some(Self {
+            calls,
+            file: CallingFile::read(tree.root_node(), content, lang, path, &Manifests::default()),
+        })
     }
 
-    names
+    /// The names called, sorted, each once.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        let names: BTreeSet<&str> = self.calls.iter().map(|c| c.name.as_str()).collect();
+        names.into_iter().map(str::to_string).collect()
+    }
+
+    /// What the body's calls of `name` can be of its definition at `line` of
+    /// `content`, the text of `path`: the most any of them can be. By name
+    /// only when no definition of the name is there to judge against.
+    fn reach(&self, name: &str, content: &str, lang: Lang, path: &Path, line: u32) -> Reach {
+        let Some(target) = Target::at(content, lang, path, line, name) else {
+            return Reach::ByName;
+        };
+        self.calls
+            .iter()
+            .filter(|c| c.name == name)
+            .map(|c| target.reach(&c.form, &c.calling_function, c.line, &self.file))
+            .max()
+            .unwrap_or(Reach::ByName)
+    }
 }
 
 /// Keywords that should not appear as callee names in Elixir.
@@ -151,19 +222,23 @@ fn is_elixir_keyword(name: &str) -> bool {
 /// definition with a body that names it. A bodiless declaration (a trait or
 /// interface method, an abstract method, an overload) is kept aside and
 /// resolves its name only when no definition with a body is found: a call
-/// runs a body, and the declaration often comes first in a file.
+/// runs a body, and the declaration often comes first in a file. With the
+/// body's calls to judge by, a definition no call of its name can reach
+/// is passed over, and the name looks on (see [`Reach`]).
 struct Resolution<'a> {
     remaining: HashSet<&'a str>,
     resolved: Vec<ResolvedCallee>,
     declared: Vec<ResolvedCallee>,
+    calls: Option<&'a BodyCalls>,
 }
 
 impl<'a> Resolution<'a> {
-    fn new(names: &'a [String]) -> Self {
+    fn new(names: &'a [String], calls: Option<&'a BodyCalls>) -> Self {
         Self {
             remaining: names.iter().map(String::as_str).collect(),
             resolved: Vec::new(),
             declared: Vec::new(),
+            calls,
         }
     }
 
@@ -171,14 +246,13 @@ impl<'a> Resolution<'a> {
         self.remaining.is_empty()
     }
 
-    /// Match the remaining names against `entries`, the outline of
-    /// `file_path`, and the children of each (methods in classes and impl
-    /// blocks).
-    fn take(&mut self, entries: &[OutlineEntry], file_path: &Path) {
-        for entry in entries {
-            self.take_entry(entry, file_path);
+    /// Match the remaining names against the outline of `file`, and the
+    /// children of each entry (methods in classes and impl blocks).
+    fn take(&mut self, file: &OutlineOf<'_>) {
+        for entry in file.entries {
+            self.take_entry(entry, file);
             for child in &entry.children {
-                self.take_entry(child, file_path);
+                self.take_entry(child, file);
             }
             if self.is_done() {
                 return;
@@ -186,17 +260,24 @@ impl<'a> Resolution<'a> {
         }
     }
 
-    fn take_entry(&mut self, entry: &OutlineEntry, file_path: &Path) {
+    fn take_entry(&mut self, entry: &OutlineEntry, file: &OutlineOf<'_>) {
         let name = entry.name.as_str();
         if !self.remaining.contains(name) {
             return;
         }
+        let reach = self.calls.map_or(Reach::Named, |calls| {
+            calls.reach(name, file.content, file.lang, file.path, entry.start_line)
+        });
+        if reach == Reach::Other {
+            return;
+        }
         let callee = ResolvedCallee {
             name: entry.name.clone(),
-            file: file_path.to_path_buf(),
+            file: file.path.to_path_buf(),
             start_line: entry.start_line,
             end_line: entry.end_line,
             signature: entry.signature.clone(),
+            by_name: reach == Reach::ByName,
         };
         if !entry.bodiless {
             self.remaining.remove(name);
@@ -219,12 +300,50 @@ impl<'a> Resolution<'a> {
     }
 }
 
+/// A file's outline, with the text and language it was read from.
+struct OutlineOf<'a> {
+    entries: &'a [OutlineEntry],
+    path: &'a Path,
+    content: &'a str,
+    lang: Lang,
+}
+
 /// Resolve callee names to their definition locations.
 ///
 /// Strategy: check the source file's own outline first (cheapest), then scan
 /// imported files resolved from the source's import statements.
+#[must_use]
 pub fn resolve_callees(
     callee_names: &[String],
+    source_path: &Path,
+    source_content: &str,
+    bloom: &crate::index::bloom::BloomFilterCache,
+) -> Vec<ResolvedCallee> {
+    resolve(callee_names, None, source_path, source_content, bloom)
+}
+
+/// [`resolve_callees`] for the calls a body makes: a definition none of the
+/// calls of its name can reach is passed over, and one that only calls by
+/// name reach is marked [`ResolvedCallee::by_name`].
+#[must_use]
+pub fn resolve_body_callees(
+    calls: &BodyCalls,
+    source_path: &Path,
+    source_content: &str,
+    bloom: &crate::index::bloom::BloomFilterCache,
+) -> Vec<ResolvedCallee> {
+    resolve(
+        &calls.names(),
+        Some(calls),
+        source_path,
+        source_content,
+        bloom,
+    )
+}
+
+fn resolve(
+    callee_names: &[String],
+    calls: Option<&BodyCalls>,
     source_path: &Path,
     source_content: &str,
     bloom: &crate::index::bloom::BloomFilterCache,
@@ -238,11 +357,16 @@ pub fn resolve_callees(
         return Vec::new();
     };
 
-    let mut resolution = Resolution::new(callee_names);
+    let mut resolution = Resolution::new(callee_names, calls);
 
     // 1. Check source file's own outline entries
     let entries = get_outline_entries(source_content, lang);
-    resolution.take(&entries, source_path);
+    resolution.take(&OutlineOf {
+        entries: &entries,
+        path: source_path,
+        content: source_content,
+        lang,
+    });
 
     // 2. Check imported files
     let imported = if resolution.is_done() {
@@ -273,7 +397,12 @@ pub fn resolve_callees(
         };
 
         let import_entries = get_outline_entries(&import_content, import_lang);
-        resolution.take(&import_entries, &import_path);
+        resolution.take(&OutlineOf {
+            entries: &import_entries,
+            path: &import_path,
+            content: &import_content,
+            lang: import_lang,
+        });
     }
 
     // 3. For Go: scan same-directory files (same package, no explicit imports)
@@ -331,7 +460,12 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
         };
 
         let outline = get_outline_entries(&content, Lang::Go);
-        resolution.take(&outline, &go_path);
+        resolution.take(&OutlineOf {
+            entries: &outline,
+            path: &go_path,
+            content: &content,
+            lang: Lang::Go,
+        });
     }
 }
 
@@ -389,13 +523,10 @@ fn resolve_second_hop(
     };
 
     let def_range = Some((parent.start_line, parent.end_line));
-    let nested_names = extract_callee_names(&content, lang, def_range);
-
-    if nested_names.is_empty() {
+    let Some(calls) = BodyCalls::read(&content, lang, &parent.file, def_range) else {
         return Vec::new();
-    }
-
-    let mut resolved = resolve_callees(&nested_names, &parent.file, &content, bloom);
+    };
+    let mut resolved = resolve_body_callees(&calls, &parent.file, &content, bloom);
 
     // Filter: skip self-recursive calls and already-visited callees
     resolved.retain(|c| {

@@ -14,20 +14,25 @@ use crate::error::TilthError;
 use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{compiled_query, is_bodiless_declaration};
 use crate::lang::{detect_file_type, detect_file_type_with_content};
+use crate::manifests::Manifests;
+use crate::search::reach::{CallingFile, Reach, Target};
+use crate::search::scope::CallForm;
 use crate::search::walk::Walk;
-use crate::types::FileType;
+use crate::types::{FileType, Lang};
 
 /// A single caller match — a call site of a target symbol.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CallerMatch {
     pub path: PathBuf,
     pub line: u32,
     pub calling_function: String,
     pub call_text: String,
-    /// The last name the call is written through: `Engine` in
-    /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
-    /// a bare call and for one through an expression (`make().run()`).
-    pub qualifier: Option<String>,
+    /// How the call is written: bare, or through a path, a name or an
+    /// expression (see [`CallForm`]).
+    pub form: CallForm,
+    /// What the calling file's text says about the names its calls go
+    /// through, shared by every call site in the file.
+    pub file: Arc<CallingFile>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
     /// The call sits in test code that only the source says is test code: a
@@ -40,11 +45,11 @@ pub struct CallerMatch {
 }
 
 impl CallerMatch {
-    /// The owner the call's own syntax names for the definition it calls
-    /// (see [`named_owner`](super::scope::named_owner)).
+    /// What this call can be of `target`, a definition of the name it calls
+    /// (see [`Target::reach`]).
     #[must_use]
-    pub fn named_owner(&self) -> Option<&str> {
-        super::scope::named_owner(self.qualifier.as_deref(), &self.calling_function)
+    pub fn reach(&self, target: &Target) -> Reach {
+        target.reach(&self.form, &self.calling_function, self.line, &self.file)
     }
 }
 
@@ -196,6 +201,7 @@ where
     let found: Mutex<Vec<(PathBuf, T)>> = Mutex::new(Vec::new());
     let skipped_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let tally = Tally::new(targets, limits);
+    let manifests = Manifests::default();
 
     let walker = super::walk::walker(walk)?;
 
@@ -203,6 +209,7 @@ where
         let found = &found;
         let skipped_large = &skipped_large;
         let tally = &tally;
+        let manifests = &manifests;
         let per_file = &per_file;
 
         Box::new(move |entry| {
@@ -230,32 +237,7 @@ where
                 return ignore::WalkState::Continue;
             }
 
-            // Read + size-gate + bloom prefilter in one shared step.
-            let Some((content, _mtime)) = super::bloom_walk::read_with_bloom_check(
-                path,
-                live.iter(),
-                bloom,
-                crate::source::MAX_FILE_SIZE,
-            ) else {
-                return ignore::WalkState::Continue;
-            };
-
-            // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
-            // eliminates bloom false positives before tree-sitter parses.
-            if !live
-                .iter()
-                .any(|t| memchr::memmem::find(content.as_bytes(), t.as_bytes()).is_some())
-            {
-                return ignore::WalkState::Continue;
-            }
-
-            // Only process files with tree-sitter grammars
-            let file_type = detect_file_type_with_content(path, &content);
-            let FileType::Code(lang) = file_type else {
-                return ignore::WalkState::Continue;
-            };
-
-            let Some(ts_lang) = outline_language(lang) else {
+            let Some(parsed) = parse_holding(path, &live, bloom) else {
                 return ignore::WalkState::Continue;
             };
 
@@ -264,9 +246,8 @@ where
                 walk.scope,
                 &live,
                 owner_names,
-                &ts_lang,
-                &content,
-                lang,
+                &parsed,
+                manifests,
             );
 
             if !file_callers.is_empty() || !owners.is_empty() {
@@ -312,33 +293,106 @@ fn owners_in_tree(
     tree: &tree_sitter::Tree,
     lines: &[&str],
     names: &HashSet<String>,
-    lang: crate::types::Lang,
+    lang: Lang,
 ) -> Vec<(String, String)> {
     let mut owners = Vec::new();
+    definitions_in(tree, lines, names, lang, |name, node| {
+        if !is_bodiless_declaration(node) {
+            if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
+                owners.push((name, owner));
+            }
+        }
+    });
+    owners
+}
+
+/// Calls `each` with the name and node of every definition of one of
+/// `names` in a parsed file, in source order.
+fn definitions_in(
+    tree: &tree_sitter::Tree,
+    lines: &[&str],
+    names: &HashSet<String>,
+    lang: Lang,
+    mut each: impl FnMut(String, tree_sitter::Node),
+) {
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
         if let Some(name) = super::scope::definition_name(node, lines, lang) {
-            if names.contains(&name) && !is_bodiless_declaration(node) {
-                if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
-                    owners.push((name, owner));
-                }
+            if names.contains(&name) {
+                each(name, node);
             }
         }
         if cursor.goto_first_child() || cursor.goto_next_sibling() {
             continue;
         }
-        let mut done = true;
-        while cursor.goto_parent() {
+        loop {
+            if !cursor.goto_parent() {
+                return;
+            }
             if cursor.goto_next_sibling() {
-                done = false;
                 break;
             }
         }
-        if done {
-            return owners;
-        }
     }
+}
+
+/// One file's definitions of the names a walk looks for, each as a
+/// [`Target`] with its name.
+type FileTargets = (PathBuf, Vec<(String, Target)>);
+
+/// Every definition of one of `names` in the files `walk` visits, each as
+/// a [`Target`] its calls are judged against, with its name, in path and
+/// then source order. A caller search finds calls by name alone; these are
+/// the definitions such a call may be of.
+///
+/// # Errors
+/// When the walk cannot start (see [`super::walk::walker`]).
+#[expect(
+    clippy::implicit_hasher,
+    reason = "by design: the std hasher is part of the signature, as in find_callers_batch"
+)]
+pub fn find_targets(
+    names: &HashSet<String>,
+    walk: Walk<'_>,
+    bloom: &crate::index::bloom::BloomFilterCache,
+) -> Result<Vec<(String, Target)>, TilthError> {
+    let found: Mutex<Vec<FileTargets>> = Mutex::new(Vec::new());
+    let manifests = Manifests::default();
+    super::walk::walker(walk)?.run(|| {
+        let found = &found;
+        let manifests = &manifests;
+        Box::new(move |entry| {
+            let Ok(entry) = entry else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return ignore::WalkState::Continue;
+            }
+            let path = entry.path();
+            let Some(parsed) = parse_holding(path, names, bloom) else {
+                return ignore::WalkState::Continue;
+            };
+            let lines: Vec<&str> = parsed.content.lines().collect();
+            let mut targets = Vec::new();
+            definitions_in(&parsed.tree, &lines, names, parsed.lang, |name, node| {
+                let target = Target::of(node, &lines, parsed.lang, path, manifests);
+                targets.push((name, target));
+            });
+            if !targets.is_empty() {
+                found
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((path.to_path_buf(), targets));
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    let mut found = found
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(found.into_iter().flat_map(|(_, targets)| targets).collect())
 }
 
 /// Is `path` a code file the walk would parse, over the size cap, whose text
@@ -362,23 +416,63 @@ pub fn oversized_code_holding(path: &Path, words: &[&str]) -> bool {
 /// `CallerMatch`), and (name, owner) pairs.
 type FileSites = (Vec<(String, CallerMatch)>, Vec<(String, String)>);
 
+/// A code file a walk parses: its text, language and syntax tree.
+struct Parsed {
+    content: String,
+    lang: Lang,
+    tree: tree_sitter::Tree,
+}
+
+/// The file at `path`, parsed, when its text may hold one of `words`: it
+/// is under the size limit, passes the bloom filter and holds a word's
+/// bytes, and its language has a grammar.
+fn parse_holding(
+    path: &Path,
+    words: &HashSet<String>,
+    bloom: &crate::index::bloom::BloomFilterCache,
+) -> Option<Parsed> {
+    // Read + size-gate + bloom prefilter in one shared step.
+    let (content, _mtime) = super::bloom_walk::read_with_bloom_check(
+        path,
+        words.iter(),
+        bloom,
+        crate::source::MAX_FILE_SIZE,
+    )?;
+    // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
+    // eliminates bloom false positives before tree-sitter parses.
+    if !words
+        .iter()
+        .any(|t| memchr::memmem::find(content.as_bytes(), t.as_bytes()).is_some())
+    {
+        return None;
+    }
+    let FileType::Code(lang) = detect_file_type_with_content(path, &content) else {
+        return None;
+    };
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&outline_language(lang)?).ok()?;
+    let tree = parser.parse(&content, None)?;
+    Some(Parsed {
+        content,
+        lang,
+        tree,
+    })
+}
+
 fn find_callers_treesitter_batch(
     path: &Path,
     scope: &Path,
     targets: &HashSet<String>,
     owner_names: &HashSet<String>,
-    ts_lang: &tree_sitter::Language,
-    content: &str,
-    lang: crate::types::Lang,
+    parsed: &Parsed,
+    manifests: &Manifests,
 ) -> FileSites {
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(ts_lang).is_err() {
-        return (Vec::new(), Vec::new());
-    }
-
-    let Some(tree) = parser.parse(content, None) else {
-        return (Vec::new(), Vec::new());
-    };
+    let Parsed {
+        content,
+        lang,
+        tree,
+    } = parsed;
+    let (content, lang) = (content.as_str(), *lang);
 
     let content_bytes = content.as_bytes();
     let lines: Vec<&str> = content.lines().collect();
@@ -387,7 +481,7 @@ fn find_callers_treesitter_batch(
         .iter()
         .any(|n| memchr::memmem::find(content_bytes, n.as_bytes()).is_some())
     {
-        owners_in_tree(&tree, &lines, owner_names, lang)
+        owners_in_tree(tree, &lines, owner_names, lang)
     } else {
         Vec::new()
     };
@@ -399,12 +493,14 @@ fn find_callers_treesitter_batch(
 
     // One Arc per file — all call sites share the same allocation.
     let shared_content: Arc<String> = Arc::new(content.to_string());
+    // Read at the first call site; most files a walk parses hold none.
+    let mut calling_file: Option<Arc<CallingFile>> = None;
 
     let callee_filter = crate::lang::spec::spec(lang).callee_filter;
     // Test code the path alone does not reveal (see `test_site`).
     let test_site = crate::lang::spec::spec(lang).test_site;
 
-    let Some(query) = compiled_query(ts_lang, query_str) else {
+    let Some(query) = outline_language(lang).and_then(|l| compiled_query(&l, query_str)) else {
         return (Vec::new(), owners);
     };
     let Some(callee_idx) = query.capture_index_for_name("callee") else {
@@ -466,7 +562,16 @@ fn find_callers_treesitter_batch(
                     line,
                     calling_function,
                     call_text,
-                    qualifier: super::scope::call_qualifier(cap.node, content),
+                    form: super::scope::call_form(cap.node, content),
+                    file: Arc::clone(calling_file.get_or_insert_with(|| {
+                        Arc::new(CallingFile::read(
+                            tree.root_node(),
+                            content,
+                            lang,
+                            path,
+                            manifests,
+                        ))
+                    })),
                     caller_range,
                     in_test: test_site
                         .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
@@ -1428,9 +1533,9 @@ mod tests {
         pairs.iter().map(|&(l, s)| (l, s.to_string())).collect()
     }
 
-    /// Each call site of `target` in `source`, by line, with the owner its
-    /// syntax names.
-    fn named_owners(file: &str, source: &str, target: &str) -> Vec<(u32, Option<String>)> {
+    /// Each call site of `target` in `source`, by line, with how it is
+    /// written.
+    fn call_forms(file: &str, source: &str, target: &str) -> Vec<(u32, CallForm)> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(file), source).unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
@@ -1443,7 +1548,7 @@ mod tests {
             |sites| {
                 sites
                     .into_iter()
-                    .map(|(_, m)| (m.line, m.named_owner().map(str::to_string)))
+                    .map(|(_, m)| (m.line, m.form))
                     .collect::<Vec<_>>()
             },
         )
@@ -1451,106 +1556,140 @@ mod tests {
         found.per_file.into_iter().flatten().collect()
     }
 
-    /// A call site names the owner it is written through: a type, a module
-    /// or a variable, whatever separator its language uses. Through `self`,
-    /// `Self`, `this` or `cls` it names the owner of the function it sits
-    /// in. A bare call, or one through an expression, names none.
+    /// A call site is bare, or written through the receiver (`self`,
+    /// `Self`, `this`, a Go method's receiver), through a path (`::`),
+    /// through a name with any other separator, or through an expression,
+    /// whatever separator its language uses. The name is the last one
+    /// before the called one: a type, a module or a variable.
     #[test]
-    fn a_call_site_names_the_owner_it_is_written_through() {
-        let e = Some("Engine");
-        let v = Some("e");
+    fn a_call_site_is_bare_or_through_a_receiver_a_path_a_name_or_an_expression() {
+        use CallForm::{Bare, Expression, Receiver};
+        let path = |q: &str| CallForm::Path(q.to_string());
+        let member = |q: &str| CallForm::Member(q.to_string());
         for (file, source, target, want) in [
             (
                 "m.rs",
                 "impl Engine {\n    fn go(&self) {\n        self.run();\n        Self::run();\n    }\n}\n\
                  fn drive(e: Engine) {\n    e.run();\n    Engine::run();\n    crate::m::Engine::run();\n    \
-                 run();\n    make().run();\n    self.run();\n}\n",
+                 run();\n    make().run();\n    self.run();\n    <Engine as Go>::run();\n}\n",
                 "run",
-                &[
-                    (3, e),
-                    (4, e),
-                    (8, v),
-                    (9, e),
-                    (10, e),
-                    (11, None),
-                    (12, None),
-                    (13, None),
-                ][..],
+                vec![
+                    (3, Receiver),
+                    (4, Receiver),
+                    (8, member("e")),
+                    (9, path("Engine")),
+                    (10, path("Engine")),
+                    (11, Bare),
+                    (12, Expression),
+                    (13, Receiver),
+                    (14, Expression),
+                ],
             ),
             (
                 "m.py",
                 "class Engine:\n    def go(self):\n        self.run()\n\n\
                  def drive(e):\n    e.run()\n    Engine.run(e)\n    run()\n",
                 "run",
-                &[(3, e), (6, v), (7, e), (8, None)],
+                vec![
+                    (3, Receiver),
+                    (6, member("e")),
+                    (7, member("Engine")),
+                    (8, Bare),
+                ],
             ),
             (
                 "m.go",
-                "package m\n\nfunc drive(e *Engine) {\n\te.Run()\n\tm.Run()\n\tRun()\n}\n",
+                "package m\n\nfunc drive(e *Engine) {\n\te.Run()\n\tm.Run()\n\tRun()\n\tmake().Run()\n}\n\
+                 func (e *Engine) start() {\n\te.Run()\n}\n",
                 "Run",
-                &[(4, v), (5, Some("m")), (6, None)],
+                vec![
+                    (4, member("e")),
+                    (5, member("m")),
+                    (6, Bare),
+                    (7, Expression),
+                    (10, Receiver),
+                ],
             ),
             (
                 "m.ts",
                 "class Engine {\n  go() {\n    this.run();\n  }\n}\n\
                  function drive(e: Engine) {\n  e.run();\n  e?.run();\n  run();\n}\n",
                 "run",
-                &[(3, e), (7, v), (8, v), (9, None)],
+                vec![
+                    (3, Receiver),
+                    (7, member("e")),
+                    (8, member("e")),
+                    (9, Bare),
+                ],
             ),
             (
                 "M.java",
                 "class M {\n  void drive(Engine e) {\n    e.run();\n    Engine.run();\n    run();\n  }\n}\n",
                 "run",
-                &[(3, v), (4, e), (5, None)],
+                vec![(3, member("e")), (4, member("Engine")), (5, Bare)],
             ),
             (
                 "m.kt",
                 "fun drive(e: Engine) {\n    e.run()\n    run()\n}\n",
                 "run",
-                &[(2, v), (3, None)],
+                vec![(2, member("e")), (3, Bare)],
             ),
             (
                 "m.swift",
                 "func drive(e: Engine) {\n    e.run()\n    run()\n}\n",
                 "run",
-                &[(2, v), (3, None)],
+                vec![(2, member("e")), (3, Bare)],
             ),
             (
                 "M.cs",
                 "class M {\n  void Drive(Engine e) {\n    e.Run();\n    Engine.Run();\n  }\n}\n",
                 "Run",
-                &[(3, v), (4, e)],
+                vec![(3, member("e")), (4, member("Engine"))],
             ),
+        ] {
+            assert_eq!(call_forms(file, source, target), want, "{file}");
+        }
+    }
+
+    /// The same forms through `->`, `&.` and `::`, the separators of PHP,
+    /// Ruby, Elixir and C.
+    #[test]
+    fn a_call_site_through_other_separators_has_the_same_forms() {
+        use CallForm::Bare;
+        let path = |q: &str| CallForm::Path(q.to_string());
+        let member = |q: &str| CallForm::Member(q.to_string());
+        for (file, source, target, want) in [
             (
                 "m.php",
                 "<?php\nfunction drive($e) {\n    $e->run();\n    $e?->run();\n    Engine::run();\n    run();\n}\n",
                 "run",
-                &[(3, Some("$e")), (4, Some("$e")), (5, e), (6, None)],
+                vec![
+                    (3, member("$e")),
+                    (4, member("$e")),
+                    (5, path("Engine")),
+                    (6, Bare),
+                ],
             ),
             (
                 "m.rb",
                 "def drive(e)\n  e.run\n  e&.run\n  Engine::run\nend\n",
                 "run",
-                &[(2, v), (3, v), (4, e)],
+                vec![(2, member("e")), (3, member("e")), (4, path("Engine"))],
             ),
             (
                 "m.ex",
                 "defmodule M do\n  def drive(id) do\n    Shop.Repo.get!(id)\n    get!(id)\n  end\nend\n",
                 "get!",
-                &[(3, Some("Repo")), (4, None)],
+                vec![(3, member("Repo")), (4, Bare)],
             ),
             (
                 "m.c",
                 "void drive(struct engine *e) {\n    e->run();\n    run();\n}\n",
                 "run",
-                &[(2, v), (3, None)],
+                vec![(2, member("e")), (3, Bare)],
             ),
         ] {
-            let want: Vec<(u32, Option<String>)> = want
-                .iter()
-                .map(|&(line, owner)| (line, owner.map(str::to_string)))
-                .collect();
-            assert_eq!(named_owners(file, source, target), want, "{file}");
+            assert_eq!(call_forms(file, source, target), want, "{file}");
         }
     }
 

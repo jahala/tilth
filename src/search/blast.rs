@@ -7,12 +7,13 @@ use rayon::prelude::*;
 
 use crate::edit::Edit;
 use crate::format::{noun, rel};
+use crate::search::callers::CallCounts;
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::get_outline_entries;
 use tilth_core::search::callers::find_callers_batch;
-use tilth_core::search::scope::{self, Holder};
+use tilth_core::search::reach::{Reach, Target};
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::types::{is_test_file, FileType, OutlineEntry, OutlineKind};
 
@@ -74,9 +75,9 @@ fn collect_touched(
 /// and where their callers are searched.
 pub(crate) struct BlastQuery {
     touched: Vec<TouchedSymbol>,
-    /// The holder of each touched definition, by name (see
-    /// `scope::Holder`): which callers may call another definition of it.
-    holders: HashMap<String, Holder>,
+    /// Each touched definition, by name: which calls of its name can be of
+    /// it (see `Reach`).
+    targets: HashMap<String, Target>,
     /// The edited file, canonical. Its own calls are no part of its blast
     /// radius.
     file: PathBuf,
@@ -100,18 +101,17 @@ pub(crate) fn blast_query(path: &Path, edits: &[Edit], scope: &Path) -> Option<B
     if touched.is_empty() {
         return None;
     }
-    let holders = touched
+    let targets = touched
         .iter()
         .filter_map(|t| {
-            scope::definition_holder_at(&content, lang, path, t.line, &t.name)
-                .map(|h| (t.name.clone(), h))
+            Target::at(&content, lang, path, t.line, &t.name).map(|d| (t.name.clone(), d))
         })
         .collect();
     // The scope is canonical too, so the walk names the edited file as
     // `file` even through a symlinked scope (`/tmp` on macOS).
     Some(BlastQuery {
         touched,
-        holders,
+        targets,
         file: path.canonicalize().ok()?,
         scope: scope.canonicalize().ok()?,
     })
@@ -163,18 +163,24 @@ impl BlastQuery {
                     if m.path == *canonical {
                         continue;
                     }
+                    let reach = self
+                        .targets
+                        .get(&symbol)
+                        .map_or(Reach::ByName, |d| m.reach(d));
+                    if reach == Reach::Other {
+                        if !is_test_file(&m.path) {
+                            file.by_symbol.entry(symbol).or_default().reach.count(reach);
+                        }
+                        continue;
+                    }
                     if is_test_file(&m.path) {
                         file.test_path.get_or_insert_with(|| m.path.clone());
                         file.tests += 1;
                         continue;
                     }
-                    let by_name = self
-                        .holders
-                        .get(&symbol)
-                        .is_some_and(|h| h.matched_by_name(m.named_owner()));
                     let entry = file.by_symbol.entry(symbol).or_default();
                     entry.total += 1;
-                    entry.matched_by_name |= by_name;
+                    entry.reach.count(reach);
                     if entry.first.len() < PROD_CALLERS_LISTED {
                         entry.first.push((m.path, m.line, m.calling_function));
                     }
@@ -188,8 +194,8 @@ impl BlastQuery {
         let mut skipped_large = walked.skipped_large;
         skipped_large.retain(|p| p != canonical);
 
-        if files.iter().all(|f| f.by_symbol.is_empty() && f.tests == 0) && skipped_large.is_empty()
-        {
+        let no_calls = |f: &FileCallers| f.by_symbol.values().all(|c| c.total == 0) && f.tests == 0;
+        if files.iter().all(no_calls) && skipped_large.is_empty() {
             return None;
         }
 
@@ -285,8 +291,8 @@ struct FileCallers {
 #[derive(Default)]
 struct SymbolCallers {
     total: usize,
-    /// Some call's syntax does not name the definition's holder.
-    matched_by_name: bool,
+    /// The calls counted by name only, and the ones left out.
+    reach: CallCounts,
     /// (path, line, calling function) of the first calls, by line.
     first: Vec<(PathBuf, u32, String)>,
 }
@@ -331,16 +337,12 @@ fn format_blast_radius(
             lower_bound(total, partial),
             noun(total, "caller", "callers")
         );
-        if files
-            .iter()
-            .filter_map(|f| f.by_symbol.get(&ts.name))
-            .any(|c| c.matched_by_name)
-        {
-            let _ = writeln!(
-                out,
-                "{}",
-                crate::search::callers::matched_by_name_note(&ts.name)
-            );
+        let mut reach = CallCounts::default();
+        for c in files.iter().filter_map(|f| f.by_symbol.get(&ts.name)) {
+            reach.add(c.reach);
+        }
+        for note in reach.notes(&ts.name) {
+            let _ = writeln!(out, "{note}");
         }
 
         let listed = files
@@ -822,13 +824,13 @@ mod tests {
         .expect("blast radius")
     }
 
-    /// Callers are found by the touched definition's name. When a call's
-    /// syntax does not name its owner, the count says it was matched by
-    /// name, and only then.
+    /// Callers are found by the touched definition's name. A path through
+    /// another type reaches a trait `impl`'s function only by name (that type
+    /// may be an alias, or a generic bounded by the trait), so the count
+    /// says how many calls are by name only, and only when there are some.
     #[test]
-    fn a_blast_says_when_its_callers_were_matched_by_name() {
-        let note =
-            "> Calls are matched by the name `default`; what each is called on is not checked.";
+    fn a_blast_counts_the_callers_that_are_by_name_only() {
+        let note = "> By name only: 1 call does not show which `default` it calls.";
         let out = blast_of_default(
             "fn main() {\n    let c = Config::default();\n    let p = Pool::default();\n}\n",
         );
@@ -841,6 +843,6 @@ mod tests {
             out.contains("default: 1 caller\n  main.rs:2  main\n"),
             "{out}"
         );
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name only"), "{out}");
     }
 }

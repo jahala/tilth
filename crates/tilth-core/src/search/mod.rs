@@ -6,5 +6,6 @@ mod callee_query;
 pub mod callees;
 pub mod callers;
 pub mod deps;
+pub mod reach;
 pub mod scope;
 pub mod walk;

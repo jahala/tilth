@@ -12,7 +12,10 @@ use crate::search::symbol::word_matcher;
 use crate::search::window;
 use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
+use tilth_core::search::callers::{
+    find_callers_and_owners, find_callers_batch, find_targets, CallerMatch,
+};
+use tilth_core::search::reach::{Holder, Reach, Target};
 use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
 use tilth_core::shown;
@@ -26,33 +29,52 @@ const IMPACT_MAX_RESULTS: usize = 15;
 /// Match-count cap when `--full` is set. Mirrors the symbol/content search caps.
 const FULL_MAX_MATCHES: usize = 100;
 
-/// One target's call sites over the whole walk.
+/// One target's call sites over the whole walk: the ones that can be of
+/// one of its definitions (see [`Reach`]).
 #[derive(Default)]
 struct TargetSites {
     /// Every call site, counted.
     total: usize,
+    /// The calls listed by name only, and the ones left out: their syntax
+    /// names another holder than every definition the target names.
+    reach: CallCounts,
     /// Every distinct calling function, `<top-level>` left out.
     caller_names: HashSet<String>,
-    /// Every distinct owner a site's syntax names (see
-    /// `CallerMatch::named_owner`), `None` for a site that names none.
-    named_owners: HashSet<Option<String>>,
     /// The first sites in `rank_callers` order.
     kept: Vec<CallerMatch>,
 }
 
-impl TargetSites {
-    /// Whether some site may call another definition of the name than the
-    /// one `target`'s owner holds (see `scope::matched_by_name`).
-    fn matched_by_name(&self, target: &str) -> bool {
-        let owner = scope::split_qualified(target).0;
-        self.named_owners
-            .iter()
-            .any(|named| scope::matched_by_name(owner, named.as_deref()))
-    }
+/// The definitions in scope a caller query names: those of its called name,
+/// and of a qualified query (`Engine.run`, `gin.New`) only those whose owner
+/// or module the qualifier names.
+fn query_targets(query: &str, found: &[(String, Target)]) -> Vec<Target> {
+    let (qualifier, name) = scope::split_qualified(query);
+    found
+        .iter()
+        .filter(|(defined, _)| defined == name)
+        .filter(|(defined, target)| match (qualifier, target.holder()) {
+            (None, _) => true,
+            (Some(_), Holder::Owner(owner)) => scope::names_definition(query, defined, Some(owner)),
+            (Some(qualifier), Holder::Module(modules)) => modules.iter().any(|m| m == qualifier),
+        })
+        .map(|(_, target)| target.clone())
+        .collect()
 }
 
-/// The call sites of each of `targets`, counted in full, with each target's
-/// first `keep` sites in `rank_callers` order kept.
+/// What a call site can be of a query's definitions: the most it can be of
+/// any of them. With no definition in scope, nothing tells which one it
+/// calls, so it is by name only.
+fn reach_of(targets: &[Target], site: &CallerMatch) -> Reach {
+    targets
+        .iter()
+        .map(|target| site.reach(target))
+        .max()
+        .unwrap_or(Reach::ByName)
+}
+
+/// The call sites of each of `queries`, counted in full, with each query's
+/// first `keep` sites in `rank_callers` order kept. A site none of the
+/// query's definitions can be reached by is counted apart and left out.
 ///
 /// Each file offers its first `keep` sites per target by line, and they are
 /// merged into the running first `keep`. That loses nothing: `rank_callers`
@@ -63,36 +85,46 @@ impl TargetSites {
 /// which keeps memory flat on a large tree: each site holds its file's text.
 /// Also returns the code files skipped for size that hold a target.
 fn collect_sites(
-    targets: &HashSet<String>,
+    queries: &[&str],
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     context: Option<&Path>,
     keep: usize,
 ) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), TilthError> {
+    let names: HashSet<String> = queries.iter().map(|q| called_name(q).to_string()).collect();
+    let found = find_targets(&names, walk, bloom)?;
+    let targets: Vec<(&str, Vec<Target>)> = queries
+        .iter()
+        .map(|q| (*q, query_targets(q, &found)))
+        .collect();
     let merged: Mutex<HashMap<String, TargetSites>> = Mutex::new(HashMap::new());
-    let walked = find_callers_batch(targets, walk, bloom, None, |sites| {
-        let mut by_target: HashMap<String, TargetSites> = HashMap::new();
-        for (target, m) in sites {
-            let entry = by_target.entry(target).or_default();
-            entry.total += 1;
-            if m.calling_function != "<top-level>" {
-                entry.caller_names.insert(m.calling_function.clone());
-            }
-            entry
-                .named_owners
-                .insert(m.named_owner().map(str::to_string));
-            if entry.kept.len() < keep {
-                entry.kept.push(m);
+    let walked = find_callers_batch(&names, walk, bloom, None, |sites| {
+        let mut by_query: HashMap<&str, TargetSites> = HashMap::new();
+        for (name, m) in sites {
+            for (query, targets) in targets.iter().filter(|(q, _)| called_name(q) == name) {
+                let entry = by_query.entry(query).or_default();
+                let reach = reach_of(targets, &m);
+                entry.reach.count(reach);
+                if reach == Reach::Other {
+                    continue;
+                }
+                entry.total += 1;
+                if m.calling_function != "<top-level>" {
+                    entry.caller_names.insert(m.calling_function.clone());
+                }
+                if entry.kept.len() < keep {
+                    entry.kept.push(m.clone());
+                }
             }
         }
         let mut merged = merged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (target, file) in by_target {
-            let entry = merged.entry(target).or_default();
+        for (query, file) in by_query {
+            let entry = merged.entry(query.to_string()).or_default();
             entry.total += file.total;
+            entry.reach.add(file.reach);
             entry.caller_names.extend(file.caller_names);
-            entry.named_owners.extend(file.named_owners);
             entry.kept.extend(file.kept);
             rank_callers(&mut entry.kept, walk.scope, context);
             entry.kept.truncate(keep);
@@ -165,9 +197,9 @@ pub fn search_callers_expanded(
     let scope = walk.scope;
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
     let name = called_name(target);
-    let single: HashSet<String> = std::iter::once(name.to_string()).collect();
-    let (mut by_target, skipped_large) = collect_sites(&single, walk, bloom, context, max_matches)?;
-    let sites = by_target.remove(name).unwrap_or_default();
+    let (mut by_target, skipped_large) =
+        collect_sites(&[target], walk, bloom, context, max_matches)?;
+    let sites = by_target.remove(target).unwrap_or_default();
     let held = crate::search::names_phrase([name]);
     let skipped_note = crate::search::skipped_files_note(&skipped_large, &held, scope)
         .map(|sentence| format!("\n\n> {sentence}"))
@@ -175,7 +207,7 @@ pub fn search_callers_expanded(
 
     if sites.total == 0 {
         let target_seen = target_seen_in_scope(name, walk);
-        let mut message = no_callers_message(target, walk.searched(), target_seen, walk.glob);
+        let mut message = no_callers_message(target, &sites, target_seen, walk);
         message.push_str(&skipped_note);
         return Ok(message);
     }
@@ -203,11 +235,72 @@ fn called_name(target: &str) -> &str {
     scope::split_qualified(target).1
 }
 
-/// The line that says a count of `name`'s call sites holds calls that may
-/// be of another owner's definition of the name (see
-/// `scope::matched_by_name`). Caller search and grok print it the same way.
-pub(crate) fn matched_by_name_note(name: &str) -> String {
-    format!("> Calls are matched by the name `{name}`; what each is called on is not checked.")
+/// The mark after a listed callee that no call shows to be the one it
+/// calls: the body may call another definition of the name.
+pub(crate) const BY_NAME_MARK: &str = "  (by name only)";
+
+/// Calls of a name, by what their syntax shows (see [`Reach`]): the listed
+/// ones that do not show which definition of the name they call, and the
+/// ones left out because they show another. Every caller list counts and
+/// says them the same way: caller search, grok's callers and tests, and the
+/// callers after a write.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallCounts {
+    pub(crate) by_name: usize,
+    pub(crate) left_out: usize,
+}
+
+impl CallCounts {
+    /// Count one call that `reach` says of the definition.
+    pub(crate) fn count(&mut self, reach: Reach) {
+        match reach {
+            Reach::ByName => self.by_name += 1,
+            Reach::Other => self.left_out += 1,
+            Reach::Named => {}
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.by_name += other.by_name;
+        self.left_out += other.left_out;
+    }
+
+    /// The note lines under a heading that lists calls of `name`.
+    pub(crate) fn notes(self, name: &str) -> impl Iterator<Item = String> {
+        [
+            by_name_note(name, self.by_name),
+            left_out_note(name, self.left_out),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// The line that says `n` of the calls listed of `name` do not show which
+/// definition of the name they call (see [`Reach::ByName`]). `None` when
+/// there are none.
+fn by_name_note(name: &str, n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        let (calls, verb, they) = if n == 1 {
+            ("call", "does", "it calls")
+        } else {
+            ("calls", "do", "they call")
+        };
+        format!("> By name only: {n} {calls} {verb} not show which `{name}` {they}.")
+    })
+}
+
+/// The line that says `n` calls of the name `name` were left out: their
+/// syntax shows they are of another definition (see [`Reach::Other`]).
+/// `None` when there are none.
+fn left_out_note(name: &str, n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        format!(
+            "> Left out: {n} {} of another `{name}`, by the package, type or value {} written through.",
+            noun(n, "call", "calls"),
+            if n == 1 { "it is" } else { "they are" }
+        )
+    })
 }
 
 /// Render one target's caller bucket in the canonical shape shared by both
@@ -241,8 +334,8 @@ fn write_caller_bucket(
         total,
         noun(total, "call site", "call sites")
     );
-    if sites.matched_by_name(target) {
-        let _ = writeln!(output, "{}", matched_by_name_note(called_name(target)));
+    for note in sites.reach.notes(called_name(target)) {
+        let _ = writeln!(output, "{note}");
     }
 
     for (i, caller) in sorted_callers.iter().enumerate() {
@@ -492,7 +585,7 @@ fn write_second_hop_impact(
         "\n{affected} {} affected across 2 hops{}.",
         noun(affected, "function", "functions"),
         if by_method_name {
-            " (method calls matched by name)"
+            " (method calls by name only)"
         } else {
             ""
         }
@@ -539,8 +632,7 @@ pub fn search_callers_multi_expanded(
             names.push(name);
         }
     }
-    let target_set: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
-    let (by_target, skipped_large) = collect_sites(&target_set, walk, bloom, context, max_matches)?;
+    let (by_target, skipped_large) = collect_sites(&ordered, walk, bloom, context, max_matches)?;
 
     // Render in the caller-supplied target order so output is deterministic.
     // Two targets can share a name (`A.run,B.run`), so each reads its sites.
@@ -548,16 +640,11 @@ pub fn search_callers_multi_expanded(
     let mut output = String::new();
     for target in &ordered {
         let name = called_name(target);
-        let sites = by_target.get(name).unwrap_or(&none);
+        let sites = by_target.get(*target).unwrap_or(&none);
 
         if sites.total == 0 {
             let target_seen = target_seen_in_scope(name, walk);
-            output.push_str(&no_callers_message(
-                target,
-                walk.searched(),
-                target_seen,
-                walk.glob,
-            ));
+            output.push_str(&no_callers_message(target, sites, target_seen, walk));
             output.push_str("\n\n");
             continue;
         }
@@ -593,7 +680,24 @@ pub fn search_callers_multi_expanded(
 /// the literal name never appears in scope — most often a typo or wrong
 /// scope, so we suppress the indirect-dispatch hint to avoid misleading
 /// the agent.
-fn no_callers_message(target: &str, scope: &Path, target_seen: bool, glob: Option<&str>) -> String {
+///
+/// The calls of the name the target's definitions cannot be reached by are
+/// counted at the end (see [`left_out_note`]).
+fn no_callers_message(
+    target: &str,
+    sites: &TargetSites,
+    target_seen: bool,
+    walk: Walk<'_>,
+) -> String {
+    let mut message = no_call_sites(target, walk.searched(), target_seen, walk.glob);
+    if let Some(note) = left_out_note(called_name(target), sites.reach.left_out) {
+        message.push_str("\n\n");
+        message.push_str(&note);
+    }
+    message
+}
+
+fn no_call_sites(target: &str, scope: &Path, target_seen: bool, glob: Option<&str>) -> String {
     if !target_seen {
         return format!(
             "# Callers of \"{target}\" in {scope_disp} — no call sites found\n\n\
@@ -768,7 +872,7 @@ mod tests {
 
     #[test]
     fn no_callers_message_for_unseen_symbol_says_typo_or_scope() {
-        let msg = no_callers_message("doesNotExist", Path::new("/repo"), false, None);
+        let msg = no_call_sites("doesNotExist", Path::new("/repo"), false, None);
         assert!(msg.contains("does not appear anywhere in scope"));
         assert!(msg.contains("Check the spelling"));
         // Must NOT include the indirect-dispatch hint — that would mislead.
@@ -778,7 +882,7 @@ mod tests {
 
     #[test]
     fn no_callers_message_for_seen_symbol_lists_indirection_modes() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, None);
+        let msg = no_call_sites("Foo", Path::new("/repo"), true, None);
         assert!(msg.contains("appears in the codebase"));
         assert!(msg.contains("interface"));
         assert!(msg.contains("reflection"));
@@ -793,7 +897,7 @@ mod tests {
     /// agent into thinking tilth filtered something it did not.
     #[test]
     fn no_callers_message_omits_glob_hint_when_no_glob() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, None);
+        let msg = no_call_sites("Foo", Path::new("/repo"), true, None);
         assert!(
             !msg.contains("test files"),
             "glob-driven hint must not appear when glob is None: {msg}"
@@ -802,7 +906,7 @@ mod tests {
 
     #[test]
     fn no_callers_message_includes_glob_hint_when_glob_set() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, Some("*.rs"));
+        let msg = no_call_sites("Foo", Path::new("/repo"), true, Some("*.rs"));
         assert!(
             msg.contains("test files"),
             "glob-driven hint should appear when glob is Some: {msg}"
@@ -1092,7 +1196,9 @@ mod tests {
                 out.contains("engine.go:8 [caller: Engine.ServeHTTP]"),
                 "{out}"
             );
-            assert!(out.contains("matched by the name `handle`"), "{out}");
+            // `e` is the receiver `ServeHTTP` declares, so the call names
+            // `Engine`.
+            assert!(!out.contains("By name only"), "{out}");
         }
         let multi = search_callers_multi_expanded(
             &["Engine.handle", "ServeHTTP"],
@@ -1113,11 +1219,13 @@ mod tests {
         );
     }
 
-    /// A qualified target's header says its calls were matched by name only
-    /// when some call site's syntax does not name the target's owner. Each
-    /// target of a comma query is judged by its own owner.
+    /// A qualified target keeps the calls whose syntax can reach its owner's
+    /// definition and leaves out, counted, the ones that name another owner:
+    /// in Rust, `Self::helper()` in `impl Engine` and `Engine::helper()` are
+    /// never `Other::helper`. Each target of a comma query is judged by its
+    /// own owner.
     #[test]
-    fn a_qualified_target_says_it_matched_by_name_only_when_a_call_may_be_another_owners() {
+    fn a_qualified_target_leaves_out_the_calls_of_another_owner() {
         let dir = tempfile::tempdir().unwrap();
         let bloom = BloomFilterCache::new();
         std::fs::write(
@@ -1128,20 +1236,29 @@ mod tests {
              pub fn go() {\n    Engine::helper();\n}\n",
         )
         .unwrap();
-        let note = matched_by_name_note("helper");
-        for (target, by_name) in [("Engine::helper", false), ("Other.helper", true)] {
-            let out = search_callers_expanded(
-                target,
-                Walk::new(dir.path(), WalkConfig::default()),
-                &bloom,
-                0,
-                None,
-                false,
-            )
-            .unwrap();
-            assert!(out.contains("— 2 call sites"), "{out}");
-            assert_eq!(out.contains(&note), by_name, "{out}");
-        }
+        let note = "> Left out: 2 calls of another `helper`";
+        let engine = search_callers_expanded(
+            "Engine::helper",
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            0,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(engine.contains("— 2 call sites"), "{engine}");
+        assert!(!engine.contains("Left out"), "{engine}");
+        let other = search_callers_expanded(
+            "Other.helper",
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            0,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(other.contains("no direct call sites found"), "{other}");
+        assert!(other.contains(note), "{other}");
         let multi = search_callers_multi_expanded(
             &["Engine::helper", "Other.helper"],
             Walk::new(dir.path(), WalkConfig::default()),
@@ -1152,16 +1269,16 @@ mod tests {
         )
         .unwrap();
         let other = multi.find("# Callers of \"Other.helper\"").unwrap();
-        assert!(!multi[..other].contains(&note), "{multi}");
-        assert!(multi[other..].contains(&note), "{multi}");
+        assert!(!multi[..other].contains(note), "{multi}");
+        assert!(multi[other..].contains(note), "{multi}");
     }
 
     /// The second hop traces a method by its name alone. When one type in
     /// the repository defines the name, a call on any other receiver (a
     /// `dict.get` for `Cache.get`) counts as reaching it, so the affected
-    /// total says the method calls were matched by name.
+    /// total says the method calls were by name only.
     #[test]
-    fn a_second_hop_through_a_method_says_it_matched_by_name() {
+    fn a_second_hop_through_a_method_says_it_is_by_name_only() {
         let dir = tempfile::tempdir().unwrap();
         let bloom = BloomFilterCache::new();
         std::fs::write(
@@ -1182,7 +1299,7 @@ mod tests {
         assert!(out.contains("[caller: Cache.get]"), "{out}");
         assert!(out.contains("lookup"), "{out}");
         assert!(
-            out.contains("2 functions affected across 2 hops (method calls matched by name)"),
+            out.contains("2 functions affected across 2 hops (method calls by name only)"),
             "{out}"
         );
 

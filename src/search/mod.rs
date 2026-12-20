@@ -818,17 +818,15 @@ fn format_single_match(
                             shown_body = Some(body);
                         }
                         if let tilth_core::types::FileType::Code(lang) = file_type {
-                            let callee_names = tilth_core::search::callees::extract_callee_names(
+                            let calls = tilth_core::search::callees::BodyCalls::read(
                                 &content,
                                 lang,
+                                &m.path,
                                 m.def_range,
                             );
-                            if !callee_names.is_empty() {
-                                let first_hop = tilth_core::search::callees::resolve_callees(
-                                    &callee_names,
-                                    &m.path,
-                                    &content,
-                                    bloom,
+                            if let Some(calls) = calls {
+                                let first_hop = tilth_core::search::callees::resolve_body_callees(
+                                    &calls, &m.path, &content, bloom,
                                 );
                                 let mut shown: Vec<_> = first_hop
                                     .iter()
@@ -864,6 +862,9 @@ fn format_single_match(
                                         if let Some(ref sig) = c.signature {
                                             let _ = write!(out, "  {sig}");
                                         }
+                                        if c.by_name {
+                                            out.push_str(callers::BY_NAME_MARK);
+                                        }
                                         for child in &n.children {
                                             let _ = write!(
                                                 out,
@@ -875,6 +876,9 @@ fn format_single_match(
                                             );
                                             if let Some(ref sig) = child.signature {
                                                 let _ = write!(out, "  {sig}");
+                                            }
+                                            if child.by_name {
+                                                out.push_str(callers::BY_NAME_MARK);
                                             }
                                         }
                                         if let Some(more) =

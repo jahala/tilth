@@ -227,6 +227,11 @@ pub struct Import {
     /// a name in `m` or a submodule of it. Empty for every other import, and
     /// for `from m import *`.
     pub names: Vec<String>,
+    /// The name the statement gives the module in place of its own: `b` in
+    /// Go's `import b "x/binding"` (also `.` and `_`), `C` in Rust's
+    /// `use a::B as C`. Read for Go and Rust; `None` elsewhere, and for an
+    /// import that keeps the module's own name.
+    pub alias: Option<String>,
 }
 
 /// A Rust `mod name;`: a module whose code is in a file of its own, which
@@ -449,7 +454,12 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
             } else {
                 (node, None)
             };
-            for (source, line) in statement_modules(node, content, lang).into_iter().flatten() {
+            for spec in statement_modules(node, content, lang).into_iter().flatten() {
+                let Spec {
+                    source,
+                    line,
+                    alias,
+                } = spec;
                 if source.is_empty() {
                     continue;
                 }
@@ -464,6 +474,7 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
                     start_line: line_of(statement),
                     end_line: last_line_of(statement),
                     names,
+                    alias,
                 };
                 out.push(Reference::Import {
                     import,
@@ -559,20 +570,32 @@ fn line_imports(content: &str, lang: Lang) -> Vec<Import> {
             start_line: line,
             end_line: line,
             names: Vec::new(),
+            alias: None,
         });
     }
     out
 }
 
-/// The modules an import statement names, each with the line it is named on.
-/// `None` when `node` is not an import statement.
-fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<Vec<(String, u32)>> {
+/// One module an import statement names: its source, the line it is named
+/// on, and the name the statement gives it (see [`Import::alias`]).
+struct Spec {
+    source: String,
+    line: u32,
+    alias: Option<String>,
+}
+
+/// The modules an import statement names. `None` when `node` is not an
+/// import statement.
+fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<Vec<Spec>> {
+    let mut specs = Vec::new();
+    // The languages whose imports carry no alias tilth reads give each
+    // module with its line.
     let mut out = Vec::new();
     match (lang, node.kind()) {
-        (Lang::Go, "import_declaration") => go_specs(node, src, &mut out),
+        (Lang::Go, "import_declaration") => go_specs(node, src, &mut specs),
         (Lang::Rust, "use_declaration") => {
             if let Some(tree) = node.child_by_field_name("argument") {
-                rust_use_tree(tree, "", src, &mut out);
+                rust_use_tree(tree, "", src, &mut specs);
             }
         }
         (Lang::Python, "import_statement") => {
@@ -634,7 +657,12 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
         }
         _ => return None,
     }
-    Some(out)
+    specs.extend(out.into_iter().map(|(source, line)| Spec {
+        source,
+        line,
+        alias: None,
+    }));
+    Some(specs)
 }
 
 /// JavaScript and TypeScript: the string literal a `require("m")` call names
@@ -832,14 +860,21 @@ fn python_from_names(node: tree_sitter::Node, src: &str) -> Vec<String> {
         .collect()
 }
 
-/// Go: `import "m"` and `import ( "a"; x "b" )`, one module per spec.
-fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+/// Go: `import "m"` and `import ( "a"; x "b" )`, one module per spec,
+/// with the name a spec gives it (`x`, `.` or `_`).
+fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<Spec>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
             "import_spec" => {
                 if let Some(path) = child.child_by_field_name("path") {
-                    out.push((unquote(path, src), line_of(path)));
+                    out.push(Spec {
+                        source: unquote(path, src),
+                        line: line_of(path),
+                        alias: child
+                            .child_by_field_name("name")
+                            .map(|name| text(name, src).to_string()),
+                    });
                 }
             }
             "import_spec_list" => go_specs(child, src, out),
@@ -850,8 +885,16 @@ fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
 
 /// Rust: expand a use tree into one path per leaf. `crate::{core, seams::git}`
 /// gives `crate::core` and `crate::seams::git`; `foo::{self, bar as baz}`
-/// gives `foo` and `foo::bar`; a glob keeps its `*`.
-fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec<(String, u32)>) {
+/// gives `foo` and `foo::bar`, the second with the alias `baz`; a glob keeps
+/// its `*`.
+fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec<Spec>) {
+    let mut push = |source: String, line: u32, alias: Option<String>| {
+        out.push(Spec {
+            source,
+            line,
+            alias,
+        });
+    };
     match node.kind() {
         "scoped_use_list" => {
             let path = node
@@ -870,12 +913,21 @@ fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec
         }
         "use_as_clause" => {
             if let Some(path) = node.child_by_field_name("path") {
-                out.push((join_path(prefix, &compact(path, src), "::"), line_of(node)));
+                push(
+                    join_path(prefix, &compact(path, src), "::"),
+                    line_of(node),
+                    node.child_by_field_name("alias")
+                        .map(|alias| text(alias, src).to_string()),
+                );
             }
         }
-        "self" if !prefix.is_empty() => out.push((prefix.to_string(), line_of(node))),
+        "self" if !prefix.is_empty() => push(prefix.to_string(), line_of(node), None),
         kind if kind.ends_with("comment") => {}
-        _ => out.push((join_path(prefix, &compact(node, src), "::"), line_of(node))),
+        _ => push(
+            join_path(prefix, &compact(node, src), "::"),
+            line_of(node),
+            None,
+        ),
     }
 }
 

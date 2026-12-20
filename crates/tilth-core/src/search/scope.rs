@@ -203,8 +203,9 @@ fn is_member_name(s: &str) -> bool {
 }
 
 /// Qualifiers that name the type or instance a call is written in, not a
-/// type by its name: `Self::new`, `self.run`, `this.handle`, `cls.build`.
-const SELF_QUALIFIERS: &[&str] = &["Self", "self", "this", "cls"];
+/// type by its name: `Self::new`, `self.run`, `this.handle`, `cls.build`,
+/// PHP's `$this->run`.
+const SELF_QUALIFIERS: &[&str] = &["Self", "self", "this", "cls", "$this"];
 
 /// The segments of a qualified name, at every `::` and `.`:
 /// `crate::m::A::run` gives `crate`, `m`, `A`, `run`. A name
@@ -244,87 +245,102 @@ pub fn names_definition(query: &str, defined: &str, owner: Option<&str>) -> bool
 /// with: `::`, `.`, `->`, and the null-safe `?->`, `?.` and `&.`.
 const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", "."];
 
-/// The last name a call of `callee` is written through: `Engine` in
-/// `Engine::run()` and `crate::Engine::run()`, `e` in `e.run()`, `$e` in
-/// `$e->run()`, `self` in `self.run()`. `None` for a bare call (`run()`)
-/// and for one through an expression (`make().run()`, `a[0].run()`).
+/// How a call of `callee` is written (see [`CallForm`]): bare (`run()`),
+/// through the enclosing method's own type or value (`self.run()`,
+/// `Self::run()`), through a path (`Engine::run()`), through a name
+/// (`e.run()`, `$e->run()`), or through an expression (`make().run()`,
+/// `a[0].run()`, `<T as Tr>::run()`).
 ///
 /// In every grammar tilth parses, the node that holds the called name
 /// starts with what the call is written through and a separator. Where it
 /// starts at the separator (Swift's `navigation_suffix`), the node above
 /// it holds the rest.
-pub(super) fn call_qualifier(callee: tree_sitter::Node, content: &str) -> Option<String> {
-    let mut holder = callee.parent()?;
-    loop {
-        let before = content
-            .get(holder.start_byte()..callee.start_byte())?
-            .trim_end();
+pub(super) fn call_form(callee: tree_sitter::Node, content: &str) -> CallForm {
+    let mut holder = callee.parent();
+    while let Some(node) = holder {
+        let Some(before) = content
+            .get(node.start_byte()..callee.start_byte())
+            .map(str::trim_end)
+        else {
+            return CallForm::Bare;
+        };
         if before.is_empty() {
-            return None;
+            return CallForm::Bare;
         }
-        let rest = MEMBER_SEPARATORS
+        let Some((sep, rest)) = MEMBER_SEPARATORS
             .iter()
-            .find_map(|sep| before.strip_suffix(sep))?
-            .trim_end();
+            .find_map(|sep| before.strip_suffix(sep).map(|rest| (*sep, rest.trim_end())))
+        else {
+            return CallForm::Bare;
+        };
         if !rest.is_empty() {
-            let last = rest.rsplit(|c| !is_word_char(c)).next()?;
-            return (!last.is_empty()).then(|| last.to_string());
+            let last = rest.rsplit(|c| !is_word_char(c)).next().unwrap_or_default();
+            return if last.is_empty() {
+                CallForm::Expression
+            } else if SELF_QUALIFIERS.contains(&last) || go_receiver(callee, content) == Some(last)
+            {
+                CallForm::Receiver
+            } else if sep == "::" {
+                CallForm::Path(last.to_string())
+            } else {
+                CallForm::Member(last.to_string())
+            };
         }
-        holder = holder.parent()?;
+        holder = node.parent();
     }
+    CallForm::Bare
 }
 
-/// The owner a call's own syntax names for the definition it calls: its
-/// `qualifier` (see [`call_qualifier`]), or, when that is `self`, `Self`,
-/// `this` or `cls`, the owner in `calling_function`, the label of the
-/// function the call sits in.
-#[must_use]
-pub fn named_owner<'a>(qualifier: Option<&'a str>, calling_function: &'a str) -> Option<&'a str> {
-    let qualifier = qualifier?;
-    if SELF_QUALIFIERS.contains(&qualifier) {
-        split_qualified(calling_function).0
-    } else {
-        Some(qualifier)
+/// The name a Go method around `node` gives its receiver: `c` in
+/// `func (c *Context) reset()`.
+fn go_receiver<'c>(node: tree_sitter::Node, content: &'c str) -> Option<&'c str> {
+    let mut parent = node.parent();
+    while let Some(p) = parent {
+        if p.kind() == "method_declaration" {
+            let receiver = p.child_by_field_name("receiver")?;
+            let mut cursor = receiver.walk();
+            let param = receiver
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "parameter_declaration")?;
+            return content.get(param.child_by_field_name("name")?.byte_range());
+        }
+        parent = p.parent();
     }
+    None
 }
 
-/// Whether a call found by the name of `owner`'s definition may call
-/// another definition of that name: its syntax does not name `owner`
-/// (`named`, see [`named_owner`]). `e.run()` and `Other::run()` may;
-/// `Engine::run()` and, inside `Engine`'s methods, `self.run()` call
-/// `Engine`'s. The owner is compared by its last segment (`Order` for
-/// `Shop.Order`), the one a call names. With no owner (`None`) there is
-/// nothing to compare, so this is false; [`Holder::Module`] judges a
-/// top-level definition by its module instead.
-#[must_use]
-pub fn matched_by_name(owner: Option<&str>, named: Option<&str>) -> bool {
-    owner.is_some_and(|owner| named != Some(split_qualified(owner).1))
-}
-
-/// What a call's syntax must name to be sure of calling a definition: the
-/// owner of a member, or the module of a top-level definition.
+/// How a call is written, as far as that tells which definition it calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Holder {
-    /// The type or module that holds a member, as a caller label names it
-    /// (see [`definition_owner`]): `Engine` for a method in `impl Engine`.
-    Owner(String),
-    /// The names a top-level definition's module goes by (see
-    /// [`module_names`]): `m` for `func New()` in `m.go` or `package m`.
-    Module(Vec<String>),
+pub enum CallForm {
+    /// By the bare name: `run()`.
+    Bare,
+    /// Through the type or value the function it sits in belongs to:
+    /// `self.run()`, `Self::run()`, `this.run()`, `$this->run()`,
+    /// `cls.run()`, and in Go through the receiver a method declares
+    /// (`c.run()` inside `func (c *Context) …`).
+    Receiver,
+    /// Through a path, with `::`: `Engine::run()`, `crate::m::Engine::run()`.
+    /// The name is the last segment before the called one.
+    Path(String),
+    /// Through a name with any other separator: `e.run()`, `$e->run()`,
+    /// `binding.Default()`.
+    Member(String),
+    /// Through an expression no name stands for: `make().run()`,
+    /// `a[0].run()`, `<T as Tr>::run()`.
+    Expression,
 }
 
-impl Holder {
-    /// Whether a call found by the definition's name may call another
-    /// definition of that name, given the owner its syntax names (`named`,
-    /// see [`named_owner`]). A member is judged by [`matched_by_name`]. A
-    /// top-level definition is called by its bare name or through its
-    /// module; a call through anything else (`errors.New()`, `o.New()`)
-    /// names another definition, or this one by an alias syntax cannot see.
+impl CallForm {
+    /// The owner the call's own syntax names for the definition it calls:
+    /// the name it is written through, or for a call through the receiver,
+    /// the owner in `calling_function`, the label of the function the call
+    /// sits in. `None` for a bare call and for one through an expression.
     #[must_use]
-    pub fn matched_by_name(&self, named: Option<&str>) -> bool {
+    pub fn named_owner<'a>(&'a self, calling_function: &'a str) -> Option<&'a str> {
         match self {
-            Self::Owner(owner) => matched_by_name(Some(owner), named),
-            Self::Module(names) => named.is_some_and(|named| !names.iter().any(|m| m == named)),
+            Self::Path(name) | Self::Member(name) => Some(name),
+            Self::Receiver => split_qualified(calling_function).0,
+            Self::Bare | Self::Expression => None,
         }
     }
 }
@@ -333,7 +349,7 @@ impl Holder {
 /// the first node to start on the line, in source order, whose enclosing
 /// definition has that name. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
-fn definition_at<'t>(
+pub(super) fn definition_at<'t>(
     tree: &'t tree_sitter::Tree,
     lines: &[&str],
     lang: Lang,
@@ -364,7 +380,7 @@ fn definition_at<'t>(
     }
 }
 
-fn parse(content: &str, lang: Lang) -> Option<tree_sitter::Tree> {
+pub(super) fn parse(content: &str, lang: Lang) -> Option<tree_sitter::Tree> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&outline_language(lang)?).ok()?;
     parser.parse(content, None)
@@ -382,26 +398,6 @@ pub fn definition_owner_at(content: &str, lang: Lang, line: u32, name: &str) -> 
     definition_owner(def, &lines, lang)
 }
 
-/// The [`Holder`] of the definition named `name` around `line` of
-/// `content`, the text of `path`: its owner, or else its module. `None`
-/// when no definition of that name is there.
-#[must_use]
-pub fn definition_holder_at(
-    content: &str,
-    lang: Lang,
-    path: &Path,
-    line: u32,
-    name: &str,
-) -> Option<Holder> {
-    let tree = parse(content, lang)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let def = definition_at(&tree, &lines, lang, line, name)?;
-    Some(definition_owner(def, &lines, lang).map_or_else(
-        || Holder::Module(module_names(path, tree.root_node(), &lines)),
-        Holder::Owner,
-    ))
-}
-
 /// The names a qualifier gives the module a top-level definition in `path`
 /// belongs to: the file's stem (`symbol` for `symbol.rs`, `gin` for
 /// `gin.go`), its directory (`utils` for `utils/mod.rs` or
@@ -417,19 +413,19 @@ pub fn module_names(path: &Path, root: tree_sitter::Node, lines: &[&str]) -> Vec
         .flatten()
         .filter_map(|s| s.to_str().map(str::to_string))
         .collect();
-    let mut cursor = root.walk();
-    let package = root
-        .named_children(&mut cursor)
-        .find(|c| c.kind() == "package_clause");
-    if let Some(clause) = package {
-        let mut cursor = clause.walk();
-        names.extend(
-            clause
-                .named_children(&mut cursor)
-                .map(|n| node_text_simple(n, lines, NodeTextMode::Full)),
-        );
-    }
+    names.extend(package_clause(root, lines));
     names
+}
+
+/// The package a Go file's `package` clause names: `gin` in `package gin`.
+pub(super) fn package_clause(root: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = root.walk();
+    let clause = root
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "package_clause")?;
+    let mut cursor = clause.walk();
+    let name = clause.named_children(&mut cursor).next()?;
+    Some(node_text_simple(name, lines, NodeTextMode::Full))
 }
 
 /// Whether `qualifier` names the module a top-level definition in `path`
@@ -895,28 +891,6 @@ mod tests {
         }
     }
 
-    /// A call may be of another owner's definition unless its syntax names
-    /// the owner, compared by the owner's last segment. A definition no
-    /// owner holds has nothing to compare.
-    #[test]
-    fn a_call_is_matched_by_name_unless_it_names_the_owner() {
-        for (owner, named, by_name) in [
-            (Some("Engine"), Some("Engine"), false),
-            (Some("Shop.Order"), Some("Order"), false),
-            (Some("Engine"), Some("e"), true),
-            (Some("Engine"), Some("Other"), true),
-            (Some("Engine"), None, true),
-            (None, Some("e"), false),
-            (None, None, false),
-        ] {
-            assert_eq!(
-                matched_by_name(owner, named),
-                by_name,
-                "{owner:?} {named:?}"
-            );
-        }
-    }
-
     /// The owner of a definition is the one its callers' labels name, found
     /// from the line the definition starts on, however it is indented.
     #[test]
@@ -976,91 +950,6 @@ mod tests {
                 definition_owner_at(source, lang, line, name).as_deref(),
                 owner,
                 "{name} at {line}"
-            );
-        }
-    }
-
-    /// A member is called for certain through its owner, a top-level
-    /// definition by its bare name or through its module. Any other
-    /// qualifier may name another definition of the name.
-    #[test]
-    fn a_call_is_matched_by_name_unless_it_names_the_holder() {
-        let owner = Holder::Owner("Shop.Order".to_string());
-        let module = Holder::Module(vec!["core".to_string(), "lib".to_string(), "m".to_string()]);
-        for (holder, named, by_name) in [
-            (&owner, Some("Order"), false),
-            (&owner, Some("o"), true),
-            (&owner, None, true),
-            (&module, None, false),
-            (&module, Some("m"), false),
-            (&module, Some("lib"), false),
-            (&module, Some("errors"), true),
-            (&module, Some("o"), true),
-        ] {
-            assert_eq!(
-                holder.matched_by_name(named),
-                by_name,
-                "{holder:?} {named:?}"
-            );
-        }
-    }
-
-    /// A member's holder is its owner. A top-level definition's is its
-    /// module: the file's stem, its directory, and a Go package clause.
-    #[test]
-    fn definition_holder_at_names_the_owner_or_else_the_module() {
-        let owner = |o: &str| Some(Holder::Owner(o.to_string()));
-        let module = |names: &[&str]| {
-            Some(Holder::Module(
-                names.iter().map(|n| (*n).to_string()).collect(),
-            ))
-        };
-        for (path, source, lang, line, name, holder) in [
-            (
-                "src/lib.rs",
-                "pub struct E;\nimpl E { pub fn run(&self) -> u32 { 1 } }\n",
-                Lang::Rust,
-                2,
-                "run",
-                owner("E"),
-            ),
-            (
-                "src/util.rs",
-                "pub fn helper() -> u32 { 1 }\n",
-                Lang::Rust,
-                1,
-                "helper",
-                module(&["util", "src"]),
-            ),
-            (
-                "lib/core.go",
-                "package m\n\nfunc New() int { return 1 }\n",
-                Lang::Go,
-                3,
-                "New",
-                module(&["core", "lib", "m"]),
-            ),
-            (
-                "pkg/cache.py",
-                "def lookup(key):\n    return key\n",
-                Lang::Python,
-                1,
-                "lookup",
-                module(&["cache", "pkg"]),
-            ),
-            (
-                "src/util.rs",
-                "pub fn helper() -> u32 { 1 }\n",
-                Lang::Rust,
-                1,
-                "walk",
-                None,
-            ),
-        ] {
-            assert_eq!(
-                definition_holder_at(source, lang, Path::new(path), line, name),
-                holder,
-                "{name} in {path}"
             );
         }
     }
