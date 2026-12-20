@@ -790,29 +790,30 @@ fn defines_name(
     if last_segment(&first) == query {
         return Some(first);
     }
-    let text = |n: tree_sitter::Node| node_text_simple(n, lines, NodeTextMode::Full);
     // Every name a declaration binds: each `name` of Go's `var x, y` or
     // struct field `A, B string`, each `declarator` of a C, C++ or Java
     // field `int a, b;`, and each declarator of `const a = 1, b = 2` (JS,
-    // TS), `const A = 1, B = 2;` (PHP) or `private $a, $b;` (PHP).
+    // TS), `const A = 1, B = 2;` (PHP) or `private $a, $b;` (PHP). One pass
+    // over the children reads them all.
     let mut cursor = node.walk();
-    let named = node
-        .children_by_field_name("name", &mut cursor)
-        .any(|n| n.is_named() && text(n) == query);
-    let mut cursor = node.walk();
-    let declarators = node
-        .children_by_field_name("declarator", &mut cursor)
-        .any(|n| text(declared_name(n)) == query);
-    let mut cursor = node.walk();
-    let declared = node.named_children(&mut cursor).any(|n| {
-        let name = match n.kind() {
-            "variable_declarator" => n.child_by_field_name("name"),
-            "const_element" | "property_element" => n.named_child(0).map(declared_name),
-            _ => None,
+    let mut more = cursor.goto_first_child();
+    while more {
+        let child = cursor.node();
+        let name = match cursor.field_name() {
+            Some("name") => child.is_named().then_some(child),
+            Some("declarator") => Some(declared_name(child)),
+            _ => match child.kind() {
+                "variable_declarator" => child.child_by_field_name("name"),
+                "const_element" | "property_element" => child.named_child(0).map(declared_name),
+                _ => None,
+            },
         };
-        name.is_some_and(|n| text(n) == query)
-    });
-    (named || declarators || declared).then(|| query.to_string())
+        if name.is_some_and(|n| node_text_simple(n, lines, NodeTextMode::Full) == query) {
+            return Some(query.to_string());
+        }
+        more = cursor.goto_next_sibling();
+    }
+    None
 }
 
 /// The last segment of a name a definition carries: `User` for Ruby's
