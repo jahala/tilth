@@ -49,6 +49,9 @@ pub struct Ab {
     /// The `content` description of a `tilth_write` hash edit states the
     /// final-newline rule. `TILTH_AB_NEWLINE_HINT=1`.
     pub newline_hint: bool,
+    /// The `expand` description of `tilth_search` says what `0` returns.
+    /// `TILTH_AB_EXPAND_HINT=1`.
+    pub expand_hint: bool,
 }
 
 impl Default for Config {
@@ -90,6 +93,7 @@ impl Config {
             roots_wait: secs("TILTH_ROOTS_WAIT", default.roots_wait),
             ab: Ab {
                 newline_hint: env("TILTH_AB_NEWLINE_HINT").as_deref() == Some("1"),
+                expand_hint: env("TILTH_AB_EXPAND_HINT").as_deref() == Some("1"),
             },
         }
     }
@@ -161,6 +165,7 @@ mod tests {
             ("TILTH_NO_OVERVIEW", "1"),
             ("TILTH_ROOTS_WAIT", "9"),
             ("TILTH_AB_NEWLINE_HINT", "1"),
+            ("TILTH_AB_EXPAND_HINT", "1"),
         ]);
         assert_eq!(
             c,
@@ -174,7 +179,10 @@ mod tests {
                 batch_timeout: Duration::from_secs(8),
                 overview: false,
                 roots_wait: Duration::from_secs(9),
-                ab: Ab { newline_hint: true },
+                ab: Ab {
+                    newline_hint: true,
+                    expand_hint: true,
+                },
             }
         );
     }
@@ -183,8 +191,10 @@ mod tests {
     /// leaves `main`'s behaviour.
     #[test]
     fn an_ab_switch_needs_its_value() {
-        for off in ["0", "", "true", "yes"] {
-            assert_eq!(config(&[("TILTH_AB_NEWLINE_HINT", off)]).ab, Ab::default());
+        for name in ["TILTH_AB_NEWLINE_HINT", "TILTH_AB_EXPAND_HINT"] {
+            for off in ["0", "", "true", "yes"] {
+                assert_eq!(config(&[(name, off)]).ab, Ab::default(), "{name}={off:?}");
+            }
         }
     }
 

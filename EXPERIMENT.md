@@ -7,3 +7,4 @@ Set one switch per run, never two.
 | switch | what it changes |
 |---|---|
 | `TILTH_AB_NEWLINE_HINT=1` | The `content` description of a `tilth_write` hash edit gains one sentence: a final `\n` ends the last line; `\n\n` adds an empty line. |
+| `TILTH_AB_EXPAND_HINT=1` | The `expand` description of `tilth_search` gains one clause: `0` returns locations only. |

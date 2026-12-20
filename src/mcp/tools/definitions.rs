@@ -390,10 +390,19 @@ const EDIT_CONTENT: &str =
 /// The final-newline rule, as `TILTH_AB_NEWLINE_HINT` states it.
 const NEWLINE_HINT: &str = "A final \\n ends the last line; \\n\\n adds an empty line.";
 
+/// Where the `expand` description of `tilth_search` sits.
+const SEARCH_EXPAND: &str = "/inputSchema/properties/expand/description";
+
+/// What `expand: 0` returns, as `TILTH_AB_EXPAND_HINT` states it.
+const EXPAND_HINT: &str = "0 returns locations only.";
+
 /// `tools` with the description hints the experiment switches in `ab` turn
 /// on, each appended as a sentence to the description it belongs to.
 pub(in crate::mcp) fn with_hints(mut tools: Vec<Value>, ab: Ab) -> Vec<Value> {
-    let hints = [(ab.newline_hint, "tilth_write", EDIT_CONTENT, NEWLINE_HINT)];
+    let hints = [
+        (ab.newline_hint, "tilth_write", EDIT_CONTENT, NEWLINE_HINT),
+        (ab.expand_hint, "tilth_search", SEARCH_EXPAND, EXPAND_HINT),
+    ];
     for (_, name, pointer, hint) in hints.into_iter().filter(|(on, ..)| *on) {
         let description = tools
             .iter_mut()
@@ -721,7 +730,10 @@ mod tests {
 
     #[test]
     fn the_newline_switch_states_the_rule_on_edit_content_alone() {
-        let ab = Ab { newline_hint: true };
+        let ab = Ab {
+            newline_hint: true,
+            ..Ab::default()
+        };
         assert_eq!(
             hinted(Ab::default(), "tilth_write", EDIT_CONTENT),
             "Replacement text (can be multi-line). Empty string to delete the line(s)."
@@ -732,5 +744,24 @@ mod tests {
              A final \\n ends the last line; \\n\\n adds an empty line."
         );
         assert_only_hint(ab, "tilth_write", EDIT_CONTENT, NEWLINE_HINT);
+    }
+
+    #[test]
+    fn the_expand_switch_says_what_zero_returns_on_expand_alone() {
+        let ab = Ab {
+            expand_hint: true,
+            ..Ab::default()
+        };
+        assert_eq!(
+            hinted(Ab::default(), "tilth_search", SEARCH_EXPAND),
+            "Number of top matches to expand with full source code. Definitions show the \
+             full function/class body. Usages show ±10 context lines."
+        );
+        assert_eq!(
+            hinted(ab, "tilth_search", SEARCH_EXPAND),
+            "Number of top matches to expand with full source code. Definitions show the \
+             full function/class body. Usages show ±10 context lines. 0 returns locations only."
+        );
+        assert_only_hint(ab, "tilth_search", SEARCH_EXPAND, EXPAND_HINT);
     }
 }
