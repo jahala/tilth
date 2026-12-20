@@ -6,8 +6,6 @@ use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-
 use crate::format::{self, noun};
 use crate::git::{Git, GitError};
 use tilth_core::lang::detect_file_type;
@@ -648,49 +646,48 @@ fn parse_manifest(root: &Path, manifest: Manifest) -> Result<ManifestInfo, Unrea
     }
 }
 
-fn parse_cargo_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
-    #[derive(Deserialize)]
-    struct CargoToml {
-        package: Option<Package>,
-        dependencies: Option<toml::Table>,
-    }
-    #[derive(Deserialize)]
-    struct Package {
-        name: Option<String>,
-        version: Option<String>,
-    }
+/// A string field of a TOML table, `None` when it is absent or not a string
+/// (a workspace member's `version.workspace = true`).
+fn toml_str(table: Option<&toml::Table>, field: &str) -> Option<String> {
+    table?.get(field)?.as_str().map(str::to_string)
+}
 
-    let parsed: CargoToml = toml::from_str(content).map_err(|_| Unreadable)?;
-    let (name, version) = parsed.package.map_or((None, None), |p| (p.name, p.version));
-    let mut deps: Vec<String> = parsed
-        .dependencies
-        .map(|d| d.into_iter().map(|(k, _)| k).collect())
+/// A manifest's text is unreadable only when it is not its format. A field
+/// of another shape than the overview uses is left out, and the rest read.
+fn parse_cargo_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
+    let manifest: toml::Table = toml::from_str(content).map_err(|_| Unreadable)?;
+    let package = manifest.get("package").and_then(toml::Value::as_table);
+    let mut deps: Vec<String> = manifest
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .map(|deps| deps.keys().cloned().collect())
         .unwrap_or_default();
     deps.sort();
     Ok(ManifestInfo {
-        name,
-        version,
+        name: toml_str(package, "name"),
+        version: toml_str(package, "version"),
         deps,
     })
 }
 
 fn parse_package_json(content: &str) -> Result<ManifestInfo, Unreadable> {
-    #[derive(Deserialize)]
-    struct PackageJson {
-        name: Option<String>,
-        version: Option<String>,
-        dependencies: Option<serde_json::Map<String, serde_json::Value>>,
-    }
-
-    let parsed: PackageJson = serde_json::from_str(content).map_err(|_| Unreadable)?;
-    let mut deps: Vec<String> = parsed
-        .dependencies
-        .map(|d| d.into_iter().map(|(k, _)| k).collect())
+    type Object = serde_json::Map<String, serde_json::Value>;
+    let manifest: Object = serde_json::from_str(content).map_err(|_| Unreadable)?;
+    let field = |name: &str| {
+        manifest
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let mut deps: Vec<String> = manifest
+        .get("dependencies")
+        .and_then(serde_json::Value::as_object)
+        .map(|deps| deps.keys().cloned().collect())
         .unwrap_or_default();
     deps.sort();
     Ok(ManifestInfo {
-        name: parsed.name,
-        version: parsed.version,
+        name: field("name"),
+        version: field("version"),
         deps,
     })
 }
@@ -736,23 +733,15 @@ fn parse_go_mod(content: &str) -> ManifestInfo {
 }
 
 fn parse_pyproject_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
-    #[derive(Default, Deserialize)]
-    struct PyProject {
-        project: Option<Project>,
-    }
-    #[derive(Default, Deserialize)]
-    struct Project {
-        name: Option<String>,
-        version: Option<String>,
-        dependencies: Option<Vec<String>>,
-    }
-
-    let parsed: PyProject = toml::from_str(content).map_err(|_| Unreadable)?;
-    let project = parsed.project.unwrap_or_default();
-    let mut deps: Vec<String> = project
-        .dependencies
-        .unwrap_or_default()
+    let manifest: toml::Table = toml::from_str(content).map_err(|_| Unreadable)?;
+    let project = manifest.get("project").and_then(toml::Value::as_table);
+    let specs = project
+        .and_then(|project| project.get("dependencies"))
+        .and_then(toml::Value::as_array);
+    let mut deps: Vec<String> = specs
         .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
         .filter_map(|spec| {
             let bare = spec
                 .split(&['>', '<', '=', '~', '!', ';', '[', ' '][..])
@@ -763,8 +752,8 @@ fn parse_pyproject_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
         .collect();
     deps.sort();
     Ok(ManifestInfo {
-        name: project.name,
-        version: project.version,
+        name: toml_str(project, "name"),
+        version: toml_str(project, "version"),
         deps,
     })
 }
@@ -1401,6 +1390,62 @@ mod tests {
             fs::write(&path, broken).unwrap();
             assert_eq!(parse_manifest(tmp.path(), manifest), Err(Unreadable));
         }
+    }
+
+    /// A manifest that is valid in its format is read, whatever shape its
+    /// fields have: a field the overview cannot use is left out, and the
+    /// rest is kept. A workspace member's `version.workspace = true` made
+    /// the whole `Cargo.toml` unreadable, though cargo reads it.
+    #[test]
+    fn a_field_of_another_shape_is_left_out_and_the_rest_is_read() {
+        let info = |name: &str, deps: &[&str]| ManifestInfo {
+            name: Some(name.to_string()),
+            version: None,
+            deps: deps.iter().map(|dep| (*dep).to_string()).collect(),
+        };
+        for (manifest, content, expected) in [
+            (
+                Manifest::Cargo,
+                "[package]\nname = \"member\"\nversion.workspace = true\n\n\
+                 [dependencies]\nserde = { workspace = true }\n",
+                info("member", &["serde"]),
+            ),
+            (
+                Manifest::Cargo,
+                "[package]\nname = \"member\"\ndependencies = \"none\"\n",
+                info("member", &[]),
+            ),
+            (
+                Manifest::PackageJson,
+                "{\"name\": \"app\", \"version\": 1, \"dependencies\": {\"left-pad\": \"1\"}}",
+                info("app", &["left-pad"]),
+            ),
+            (
+                Manifest::PackageJson,
+                "{\"name\": \"app\", \"dependencies\": []}",
+                info("app", &[]),
+            ),
+            (
+                Manifest::PyProject,
+                "[project]\nname = \"app\"\nversion = 2\ndependencies = [\"requests>=2\", 3]\n",
+                info("app", &["requests"]),
+            ),
+            (
+                Manifest::PyProject,
+                "[project]\nname = \"app\"\ndependencies = \"requests\"\n",
+                info("app", &[]),
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::write(tmp.path().join(manifest.file_name()), content).unwrap();
+            assert_eq!(
+                parse_manifest(tmp.path(), manifest),
+                Ok(expected),
+                "{content}"
+            );
+        }
+        // JSON that is no object is not a `package.json`.
+        assert_eq!(parse_package_json("[]"), Err(Unreadable));
     }
 
     /// A manifest the overview could not read took the `hot`, `git:` and
