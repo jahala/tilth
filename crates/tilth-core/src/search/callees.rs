@@ -674,4 +674,28 @@ end
             ]
         );
     }
+
+    /// A Scala method declared without a parameter list, or with only a
+    /// `using` clause, is called by its bare name and through `this`. A class
+    /// parameter, a local `val` and a lambda's parameter are read, not
+    /// called, and a method that takes arguments, named without them, is a
+    /// function value (#406).
+    #[test]
+    fn extract_scala_callee_names_without_parentheses() {
+        let scala = "class Order(price: Int) {
+  def subtotal: Int = price
+  def tax(using rate: Rate): Int = rate.of(subtotal)
+  def scaled(k: Int): Int = k
+  def total: Int = {
+    val local = 1
+    val f = scaled
+    List(1).map(n => n + local) ; subtotal + tax + price + this.subtotal
+  }
+}
+";
+        assert_eq!(
+            extract_callee_names(scala, Lang::Scala, Some((5, 9))),
+            ["List", "map", "subtotal", "tax"]
+        );
+    }
 }

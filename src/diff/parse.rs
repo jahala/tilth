@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::path::PathBuf;
 
 use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk};
 use tilth_core::lang::detection::is_generated_by_name;
@@ -112,26 +113,14 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
             is_binary = false;
             status = FileStatus::Modified;
             git_header_open = true;
-            // Extract the `b/` path (right-hand side) which is canonical.
-            // Format: `diff --git a/<path> b/<path>`
-            // Paths may contain spaces; split at " b/" from the right.
-            if let Some(b_pos) = rest.rfind(" b/") {
-                let b_part = &rest[b_pos + 3..]; // skip " b/"
-                path = Some(PathBuf::from(b_part));
-            } else {
-                // Fallback: take everything after "a/"
-                path = rest
-                    .strip_prefix("a/")
-                    .map(PathBuf::from)
-                    .or_else(|| Some(PathBuf::from(rest)));
-            }
+            path = Some(git_header_path(rest));
             continue;
         }
 
         // ── Rename markers ───────────────────────────────────────────────────
         if let Some(from) = line.strip_prefix("rename from ") {
             status = FileStatus::Renamed;
-            old_path = Some(PathBuf::from(from.trim()));
+            old_path = Some(path_from_bytes(&name(from)));
             continue;
         }
         if line.starts_with("rename to ") || line.starts_with("similarity index ") {
@@ -165,12 +154,14 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
             git_header_open = false;
             if src == "/dev/null" {
                 status = FileStatus::Added;
-            } else if let Some(old) = header_path(src).and_then(|p| p.strip_prefix("a/")) {
+            } else if let Some(old) =
+                header_path(src).and_then(|p| p.strip_prefix(b"a/").map(path_from_bytes))
+            {
                 // The old side's own path. It differs from the new one in a
                 // rename, and in a pair of files or directories outside
                 // git, where each side's path starts at its own root.
-                if path.as_deref() != Some(Path::new(old)) {
-                    old_path.get_or_insert_with(|| PathBuf::from(old));
+                if path.as_ref() != Some(&old) {
+                    old_path.get_or_insert(old);
                 }
             }
             continue;
@@ -246,22 +237,116 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
 /// dropped, as git drops its own.
 fn plain_header_file(src: &str, dst: &str) -> (Option<PathBuf>, FileStatus) {
     let (old, new) = (header_path(src), header_path(dst));
-    let status = match (old, new) {
+    let status = match (&old, &new) {
         (None, _) => FileStatus::Added,
         (_, None) => FileStatus::Deleted,
         _ => FileStatus::Modified,
     };
-    let prefixed =
-        old.is_none_or(|p| p.starts_with("a/")) && new.is_none_or(|p| p.starts_with("b/"));
-    let path = new.or(old).map(|p| if prefixed { &p[2..] } else { p });
-    (path.map(PathBuf::from), status)
+    let prefixed = old.as_deref().is_none_or(|p| p.starts_with(b"a/"))
+        && new.as_deref().is_none_or(|p| p.starts_with(b"b/"));
+    let path = new
+        .or(old)
+        .map(|p| path_from_bytes(if prefixed { &p[2..] } else { &p }));
+    (path, status)
 }
 
-/// The path a `--- ` or `+++ ` header names: the text before the tab that
-/// may start a timestamp, or `None` for `/dev/null`.
-fn header_path(header: &str) -> Option<&str> {
+/// The new side's path in the rest of a `diff --git a/<old> b/<new>` line,
+/// without its `b/`. Either name may be quoted. A quoted name ends at its
+/// closing quote, and a plain one holds no `"`, so a ` "` after a plain old
+/// name starts a quoted new one. Two plain names are split at the last
+/// ` b/`: a space is no reason to quote, so a name may hold one, and this
+/// line alone cannot tell where such a name ends.
+fn git_header_path(rest: &str) -> PathBuf {
+    let quoted_new = match unquote(rest) {
+        Some((_, after)) => Some(after.strip_prefix(' ').unwrap_or(after)),
+        None => rest.find(" \"").map(|at| &rest[at + 1..]),
+    };
+    if let Some(new) = quoted_new {
+        let new = name(new);
+        return path_from_bytes(new.strip_prefix(b"b/").unwrap_or(&new));
+    }
+    let new = rest.rfind(" b/").map_or_else(
+        || rest.strip_prefix("a/").unwrap_or(rest),
+        |at| &rest[at + 3..],
+    );
+    path_from_bytes(new.as_bytes())
+}
+
+/// The name a `--- ` or `+++ ` header gives: the text before the tab that
+/// may start a timestamp, or `None` for `/dev/null`. A quoted name holds
+/// no tab, so the tab ends it too.
+fn header_path(header: &str) -> Option<Cow<'_, [u8]>> {
     let path = header.split_once('\t').map_or(header, |(p, _)| p);
-    (path != "/dev/null").then_some(path)
+    (path != "/dev/null").then(|| name(path))
+}
+
+/// The bytes of a name a header gives: unquoted when the whole text is one
+/// quoted name, else the text as it stands, as git reads it too.
+fn name(text: &str) -> Cow<'_, [u8]> {
+    match unquote(text) {
+        Some((name, "")) => Cow::Owned(name),
+        _ => Cow::Borrowed(text.as_bytes()),
+    }
+}
+
+/// The quoted name `text` starts with, and the text after its closing
+/// quote. Git quotes a name that holds a control character, a `"` or a `\`,
+/// and, unless `core.quotePath` is false, a byte above 0x7f. Inside the
+/// quotes it escapes as C does: `\a \b \t \n \v \f \r \" \\`, and three octal
+/// digits for any other byte. `None` when `text` does not start with a
+/// well-formed quoted name.
+fn unquote(text: &str) -> Option<(Vec<u8>, &str)> {
+    let body = text.strip_prefix('"')?;
+    let mut bytes = body.bytes();
+    let mut unquoted = Vec::new();
+    loop {
+        match bytes.next()? {
+            b'"' => return Some((unquoted, &body[body.len() - bytes.len()..])),
+            b'\\' => unquoted.push(unescape(&mut bytes)?),
+            byte => unquoted.push(byte),
+        }
+    }
+}
+
+/// The byte the escape after a `\` stands for, or `None` for an escape git
+/// never writes.
+fn unescape(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
+    let byte = match bytes.next()? {
+        b'a' => 0x07,
+        b'b' => 0x08,
+        b't' => b'\t',
+        b'n' => b'\n',
+        b'v' => 0x0b,
+        b'f' => 0x0c,
+        b'r' => b'\r',
+        escaped @ (b'"' | b'\\') => escaped,
+        lead @ b'0'..=b'3' => {
+            let mut digit = || {
+                bytes
+                    .next()
+                    .filter(|d| (b'0'..=b'7').contains(d))
+                    .map(|d| d - b'0')
+            };
+            ((lead - b'0') << 6) | (digit()? << 3) | digit()?
+        }
+        _ => return None,
+    };
+    Some(byte)
+}
+
+/// The path a name's bytes spell. A Unix path is bytes, so a name that is
+/// not UTF-8 keeps them.
+#[cfg(unix)]
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+}
+
+/// The path a name's bytes spell. Git on Windows names files in UTF-8, so
+/// a name that is not UTF-8 names no file there.
+#[cfg(not(unix))]
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// Parse `@@ -old_start[,old_count] +new_start[,new_count] @@ ...` and return
@@ -818,5 +903,115 @@ diff --git a/k.rs b/k.rs
             .map(|l| l.content.as_str())
             .collect();
         assert_eq!(contents, ["fn k() {}", "fn q() {}"]);
+    }
+
+    /// A path's bytes, with every byte outside printable ASCII escaped, so
+    /// a failed comparison shows the name.
+    fn bytes(path: &Path) -> String {
+        escaped(path.as_os_str().as_encoded_bytes())
+    }
+
+    fn escaped(bytes: &[u8]) -> String {
+        bytes.escape_ascii().to_string()
+    }
+
+    /// Git quotes a name that holds a control character, a `"` or a `\`, and
+    /// escapes it as C does (#414). Each header form reads the name itself.
+    #[test]
+    fn every_header_reads_a_quoted_name_as_the_name_it_quotes() {
+        let mut names: Vec<(&str, &[u8])> = vec![
+            (r"evil\nname.rs", b"evil\nname.rs"),
+            (r"tab\there.rs", b"tab\there.rs"),
+            (r#"q\"x.rs"#, b"q\"x.rs"),
+            (r"C:\\Temp\\a.rs", br"C:\Temp\a.rs"),
+            (r"caf\303\251.rs", "café.rs".as_bytes()),
+            (
+                r#"all\a\b\t\n\v\f\r\"\\\001\177.rs"#,
+                b"all\x07\x08\t\n\x0b\x0c\r\"\\\x01\x7f.rs",
+            ),
+        ];
+        // A name that is not UTF-8 keeps its bytes where a path is bytes.
+        // Git on Windows names files in UTF-8, so it never writes one there.
+        if cfg!(unix) {
+            names.push((r"\377.rs", b"\xff.rs"));
+        }
+        let hunk = "@@ -1 +1 @@\n-fn a() {}\n+fn b() {}\n";
+        for (quoted, name) in names {
+            let in_dir = |dir: &str| [dir.as_bytes(), name].concat();
+            let forms = [
+                (
+                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\n--- \"a/{quoted}\"\n+++ \"b/{quoted}\"\n{hunk}"),
+                    name.to_vec(),
+                    None,
+                    FileStatus::Modified,
+                ),
+                (
+                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/{quoted}\"\n@@ -0,0 +1 @@\n+fn b() {{}}\n"),
+                    name.to_vec(),
+                    None,
+                    FileStatus::Added,
+                ),
+                (
+                    format!("diff --git a/old.rs \"b/{quoted}\"\nsimilarity index 100%\nrename from old.rs\nrename to \"{quoted}\"\n"),
+                    name.to_vec(),
+                    Some(b"old.rs".to_vec()),
+                    FileStatus::Renamed,
+                ),
+                (
+                    format!("diff --git \"a/{quoted}\" b/new.rs\nsimilarity index 100%\nrename from \"{quoted}\"\nrename to new.rs\n"),
+                    b"new.rs".to_vec(),
+                    Some(name.to_vec()),
+                    FileStatus::Renamed,
+                ),
+                (
+                    format!("diff --git \"a/d1/{quoted}\" \"b/d2/{quoted}\"\n--- \"a/d1/{quoted}\"\n+++ \"b/d2/{quoted}\"\n{hunk}"),
+                    in_dir("d2/"),
+                    Some(in_dir("d1/")),
+                    FileStatus::Modified,
+                ),
+                (
+                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\nindex abc..def 100644\nBinary files \"a/{quoted}\" and \"b/{quoted}\" differ\n"),
+                    name.to_vec(),
+                    None,
+                    FileStatus::Modified,
+                ),
+                (
+                    format!("--- \"o/{quoted}\"\t2026-11-11 21:48:12\n+++ \"n/{quoted}\"\t2026-11-11 21:48:12\n{hunk}"),
+                    in_dir("n/"),
+                    None,
+                    FileStatus::Modified,
+                ),
+                (
+                    format!("--- \"a/{quoted}\"\n+++ \"b/{quoted}\"\n{hunk}"),
+                    name.to_vec(),
+                    None,
+                    FileStatus::Modified,
+                ),
+            ];
+            for (raw, path, old_path, status) in forms {
+                let diffs = parse_unified_diff(&raw);
+                let read: Vec<(String, Option<String>, FileStatus)> = diffs
+                    .iter()
+                    .map(|d| (bytes(&d.path), d.old_path.as_deref().map(bytes), d.status))
+                    .collect();
+                assert_eq!(
+                    read,
+                    [(escaped(&path), old_path.as_deref().map(escaped), status)],
+                    "{raw}"
+                );
+            }
+        }
+    }
+
+    /// Text that only starts like a quoted name is a plain name, as git
+    /// reads it: an escape git never writes, or no closing quote.
+    #[test]
+    fn a_name_that_is_not_well_quoted_is_read_as_it_stands() {
+        for name in [r#""bad\qescape.rs""#, r#""open.rs"#, r#""\4xx.rs""#] {
+            let raw = format!("--- {name}\n+++ {name}\n@@ -1 +1 @@\n-a\n+b\n");
+            let diffs = parse_unified_diff(&raw);
+            assert_eq!(diffs.len(), 1, "{raw}");
+            assert_eq!(bytes(&diffs[0].path), escaped(name.as_bytes()), "{raw}");
+        }
     }
 }

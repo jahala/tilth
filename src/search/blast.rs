@@ -12,11 +12,14 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::get_outline_entries;
 use tilth_core::search::callers::find_callers_batch;
+use tilth_core::search::scope::{self, Holder};
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::types::{is_test_file, FileType, OutlineEntry, OutlineKind};
 
 pub(crate) struct TouchedSymbol {
     name: String,
+    /// The line the definition starts on.
+    line: u32,
 }
 
 /// Returns symbols whose definitions overlap the given edit ranges.
@@ -60,7 +63,10 @@ fn collect_touched(
     if triggered {
         let name = entry.name.clone();
         seen.insert(name.clone());
-        result.push(TouchedSymbol { name });
+        result.push(TouchedSymbol {
+            name,
+            line: entry.start_line,
+        });
     }
 }
 
@@ -68,6 +74,9 @@ fn collect_touched(
 /// and where their callers are searched.
 pub(crate) struct BlastQuery {
     touched: Vec<TouchedSymbol>,
+    /// The holder of each touched definition, by name (see
+    /// `scope::Holder`): which callers may call another definition of it.
+    holders: HashMap<String, Holder>,
     /// The edited file, canonical. Its own calls are no part of its blast
     /// radius.
     file: PathBuf,
@@ -91,10 +100,18 @@ pub(crate) fn blast_query(path: &Path, edits: &[Edit], scope: &Path) -> Option<B
     if touched.is_empty() {
         return None;
     }
+    let holders = touched
+        .iter()
+        .filter_map(|t| {
+            scope::definition_holder_at(&content, lang, path, t.line, &t.name)
+                .map(|h| (t.name.clone(), h))
+        })
+        .collect();
     // The scope is canonical too, so the walk names the edited file as
     // `file` even through a symlinked scope (`/tmp` on macOS).
     Some(BlastQuery {
         touched,
+        holders,
         file: path.canonicalize().ok()?,
         scope: scope.canonicalize().ok()?,
     })
@@ -145,8 +162,13 @@ impl BlastQuery {
                         file.tests += 1;
                         continue;
                     }
+                    let by_name = self
+                        .holders
+                        .get(&symbol)
+                        .is_some_and(|h| h.matched_by_name(m.named_owner()));
                     let entry = file.by_symbol.entry(symbol).or_default();
                     entry.total += 1;
+                    entry.matched_by_name |= by_name;
                     if entry.first.len() < PROD_CALLERS_LISTED {
                         entry.first.push((m.path, m.line, m.calling_function));
                     }
@@ -256,6 +278,8 @@ struct FileCallers {
 #[derive(Default)]
 struct SymbolCallers {
     total: usize,
+    /// Some call's syntax does not name the definition's holder.
+    matched_by_name: bool,
     /// (path, line, calling function) of the first calls, by line.
     first: Vec<(PathBuf, u32, String)>,
 }
@@ -298,6 +322,17 @@ fn format_blast_radius(
             lower_bound(total, partial),
             noun(total, "caller", "callers")
         );
+        if files
+            .iter()
+            .filter_map(|f| f.by_symbol.get(&ts.name))
+            .any(|c| c.matched_by_name)
+        {
+            let _ = writeln!(
+                out,
+                "{}",
+                crate::search::callers::matched_by_name_note(&ts.name)
+            );
+        }
 
         let listed = files
             .iter()
@@ -726,5 +761,50 @@ mod tests {
         )
         .expect("blast radius");
         assert!(out.contains("target: 1 caller\n"), "{out}");
+    }
+
+    /// The blast radius of an edit to `Config`'s `default`, with `calls` in
+    /// another file.
+    fn blast_of_default(calls: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.rs");
+        std::fs::write(
+            &config,
+            "pub struct Config;\n\nimpl Default for Config {\n    fn default() -> Self {\n        Config\n    }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("main.rs"), calls).unwrap();
+        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let scope = dir.path().canonicalize().unwrap();
+        blast_radius(
+            &config,
+            &[make_edit(4, 4)],
+            &scope,
+            &bloom,
+            WalkConfig::default(),
+        )
+        .expect("blast radius")
+    }
+
+    /// Callers are found by the touched definition's name. When a call's
+    /// syntax does not name its owner, the count says it was matched by
+    /// name, and only then.
+    #[test]
+    fn a_blast_says_when_its_callers_were_matched_by_name() {
+        let note =
+            "> Calls are matched by the name `default`; what each is called on is not checked.";
+        let out = blast_of_default(
+            "fn main() {\n    let c = Config::default();\n    let p = Pool::default();\n}\n",
+        );
+        assert!(
+            out.contains(&format!("default: 2 callers\n{note}\n")),
+            "{out}"
+        );
+        let out = blast_of_default("fn main() {\n    let c = Config::default();\n}\n");
+        assert!(
+            out.contains("default: 1 caller\n  main.rs:2  main\n"),
+            "{out}"
+        );
+        assert!(!out.contains("matched by the name"), "{out}");
     }
 }
