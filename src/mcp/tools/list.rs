@@ -47,13 +47,7 @@ pub(in crate::mcp) fn tool_list(
     use globset::Glob;
     let request = Request::parse(&Args::new(args)?)?;
     let walk = walk_for_call(request.gitignore, walk);
-    let (scope, scope_warning) = resolve_scope(
-        request.scope,
-        request.root,
-        server_root,
-        crate::FileScopeHint::Directory,
-        walk,
-    )?;
+    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
     if request.patterns.len() > 20 {
         return Err(format!(
             "patterns limited to 20 per call (got {})",
@@ -70,11 +64,14 @@ pub(in crate::mcp) fn tool_list(
         return Err("no valid globs provided".into());
     }
 
-    // Walk the scope directory (shared junk-dir policy), bounding the walk itself
+    // Walk the scope (shared junk-dir policy), bounding the walk itself
     // by `depth` (ignore's max_depth: root=0, direct children=1 — matches
     // rel.components().count() for a top-level file, so depth:1 keeps it),
-    // and collect every file matching any pattern into one token-rolled-up tree.
-    let mut builder = tilth_core::search::walk::base_walk_builder(&scope, walk);
+    // and collect every file matching any pattern into one token-rolled-up
+    // tree. A file scope walks that file alone, under its directory.
+    let mut builder = tilth_core::search::walk::walk_builder(scope.walk(None, walk)?)
+        .map_err(|e| e.to_string())?;
+    let scope = scope.dir();
     if let Some(d) = request.depth {
         builder.max_depth(Some(d));
     }
@@ -89,7 +86,7 @@ pub(in crate::mcp) fn tool_list(
             continue;
         }
         let path = entry.path();
-        let rel = path.strip_prefix(&scope).unwrap_or(path);
+        let rel = path.strip_prefix(scope).unwrap_or(path);
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             extensions.insert(ext.to_string());
         }
@@ -101,7 +98,7 @@ pub(in crate::mcp) fn tool_list(
         }
     }
 
-    let tree = crate::mcp::tree::render_tree(&scope, &entries);
+    let tree = crate::mcp::tree::render_tree(scope, &entries);
     let mut result = scope_warning.unwrap_or_default();
     result.push_str(&apply_budget(&tree, request.budget));
     if entries.is_empty() {
@@ -229,26 +226,20 @@ mod tests {
         );
     }
 
-    /// #195: a file passed as `scope` used to fall back to the whole root.
+    /// #515: a file as `scope` lists that file alone, with its size, under
+    /// its directory. It used to be refused; before that (#195) it fell
+    /// back to the whole root.
     #[test]
-    fn tool_list_file_scope_with_root_is_refused() {
+    fn tool_list_file_scope_lists_that_file() {
         let project = scratch_project();
         let args = serde_json::json!({
             "patterns": ["*.rs"],
             "scope": "src/main.rs",
             "root": project.path().to_str().unwrap(),
         });
-        let err = tool_list(&args, WalkConfig::default(), None)
-            .expect_err("a file scope must be refused, not widened to root");
-        assert!(
-            err.contains("scope \"src/main.rs\" is a file")
-                && err.contains("scope to its directory (\"src\")"),
-            "refusal must name the file and its directory: {err}"
-        );
-        assert!(
-            !err.contains("glob"),
-            "tilth_list has no glob parameter to suggest: {err}"
-        );
+        let out = tool_list(&args, WalkConfig::default(), None).expect("a file scope lists it");
+        assert!(out.contains("main.rs") && out.contains("tokens"), "{out}");
+        assert!(!out.contains("lib.rs"), "the sibling must stay out: {out}");
     }
 
     #[test]

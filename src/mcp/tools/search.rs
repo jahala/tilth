@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
 use super::{apply_budget, resolve_scope, walk_for_call};
@@ -73,13 +73,7 @@ pub(in crate::mcp) fn tool_search(
     let config = walk_for_call(request.gitignore, config);
     let query = request.query;
     let root = request.root;
-    let (scope, scope_warning) = resolve_scope(
-        request.scope,
-        root,
-        server_root,
-        crate::FileScopeHint::Glob,
-        config,
-    )?;
+    let (scope, scope_warning) = resolve_scope(request.scope, root, server_root, config)?;
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
     let base = root.filter(|r| r.is_absolute()).or(server_root);
@@ -90,11 +84,7 @@ pub(in crate::mcp) fn tool_search(
             base.map(|b| b.join(c))
         }
     });
-    let walk = Walk {
-        scope: &scope,
-        glob: request.glob,
-        config,
-    };
+    let walk = scope.walk(request.glob, config)?;
     // Expanded search and the response cap must use the same budget.
     let options = crate::search::Options {
         expand: request.expand,
@@ -501,66 +491,114 @@ mod tests {
         );
     }
 
-    /// A checkout with the same symbol in two sibling files, so a search that
-    /// widens past the file an agent named is visible in the output.
+    /// A checkout with the same symbol, defined and called, in two sibling
+    /// files, so a search that widens past the file an agent named is
+    /// visible in the output.
     fn two_file_checkout() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("src")).unwrap();
-        std::fs::write(tmp.path().join("src/x.py"), "def needle():\n    pass\n").unwrap();
-        std::fs::write(tmp.path().join("src/y.py"), "def needle():\n    pass\n").unwrap();
+        for name in ["x.py", "y.py"] {
+            std::fs::write(
+                tmp.path().join("src").join(name),
+                "def needle():\n    pass\n\nneedle()\n",
+            )
+            .unwrap();
+        }
         tmp
     }
 
-    /// #195: a file passed as `scope` together with an absolute `root` used
-    /// to succeed with a warning and search the whole root. Agents treat a
-    /// successful response as authoritative, so a narrowing argument must
-    /// never widen. The refusal names the file and the call that does work.
+    /// #515: a file as `scope` searches that file, in every kind of search,
+    /// and the header names the file. It used to be refused, so searching
+    /// one file cost a failed call first.
     #[test]
-    fn file_scope_with_root_is_refused_with_glob_hint() {
+    fn file_scope_searches_that_file_alone_in_every_kind() {
         let tmp = two_file_checkout();
-        let cache = OutlineCache::new();
-        let bloom = Arc::new(BloomFilterCache::new());
-        let args = serde_json::json!({
-            "query": "needle",
-            "scope": "src/x.py",
-            "root": tmp.path().to_str().unwrap(),
-        });
-        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None)
-            .expect_err("a file scope must be refused, not widened to root");
-        assert!(
-            err.contains("scope \"src/x.py\" is a file"),
-            "refusal must name the file: {err}"
-        );
-        assert!(
-            err.contains("scope to its directory (\"src\")")
-                && err.contains("glob to its name (\"x.py\")"),
-            "refusal must name the working call: {err}"
-        );
+        let file = tmp.path().canonicalize().unwrap().join("src/x.py");
+        for (kind, query) in [
+            ("symbol", "needle"),
+            ("content", "needle()"),
+            ("regex", "need+le"),
+            ("callers", "needle"),
+        ] {
+            let out = run_search(&serde_json::json!({
+                "query": query,
+                "kind": kind,
+                "scope": "src/x.py",
+                "root": tmp.path().to_str().unwrap(),
+            }));
+            let header = out.lines().next().unwrap_or_default();
+            assert!(
+                header.contains(&format!(" in {} — ", shown::path(&file))),
+                "{kind}: the header must name the file: {out}"
+            );
+            assert!(out.contains("x.py:"), "{kind}: no match in the file: {out}");
+            assert!(
+                !out.contains("y.py"),
+                "{kind}: the sibling was searched: {out}"
+            );
+        }
     }
 
-    /// The absolute-file case without `root` already refused, but its message
-    /// blamed the missing root. It must name the real problem and the fix.
+    /// An absolute file scope needs no `root`, as an absolute directory
+    /// scope does not.
     #[test]
-    fn absolute_file_scope_without_root_names_the_fix() {
+    fn absolute_file_scope_without_root_searches_that_file() {
         let tmp = two_file_checkout();
         let file = tmp.path().join("src/x.py");
-        let cache = OutlineCache::new();
-        let bloom = Arc::new(BloomFilterCache::new());
-        let args = serde_json::json!({ "query": "needle", "scope": file.to_str().unwrap() });
-        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap_err();
-        let dir = tmp.path().join("src");
+        let out = run_search(&serde_json::json!({
+            "query": "needle",
+            "scope": file.to_str().unwrap(),
+        }));
+        assert!(out.contains("x.py:1"), "{out}");
+        assert!(!out.contains("y.py"), "{out}");
+    }
+
+    /// A file name is a name, never a pattern: `[1]` and `*` in it match
+    /// themselves, so the siblings they would match as a glob stay out.
+    #[test]
+    fn file_scope_with_glob_characters_in_its_name_is_matched_literally() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a[1]*.py", "a1.py", "a1b.py"] {
+            std::fs::write(tmp.path().join(name), "def needle():\n    pass\n").unwrap();
+        }
+        let out = run_search(&serde_json::json!({
+            "query": "needle",
+            "scope": "a[1]*.py",
+            "root": tmp.path().to_str().unwrap(),
+        }));
+        assert!(out.contains("a[1]*.py:1"), "{out}");
+        assert!(!out.contains("a1.py") && !out.contains("a1b.py"), "{out}");
+    }
+
+    /// `glob` filters the files under a directory scope. With a file scope
+    /// it could only repeat the file or hide it and answer "0 matches",
+    /// which reads as a real result, so the pair is refused.
+    #[test]
+    fn glob_with_a_file_scope_is_refused() {
+        let tmp = two_file_checkout();
+        let err = tool_search(
+            &serde_json::json!({
+                "query": "needle",
+                "scope": "src/x.py",
+                "glob": "*.py",
+                "root": tmp.path().to_str().unwrap(),
+            }),
+            &OutlineCache::new(),
+            &Arc::new(BloomFilterCache::new()),
+            WalkConfig::default(),
+            None,
+        )
+        .unwrap_err();
         assert!(
-            err.contains("is a file")
-                && err.contains(&format!("(\"{}\")", shown::path(&dir)))
-                && err.contains("glob to its name (\"x.py\")"),
-            "refusal must name the directory and glob fix: {err}"
+            err.contains("glob") && err.contains("x.py") && err.contains("drop glob"),
+            "{err}"
         );
     }
 
-    /// The refusal's advice must actually work: scope at the directory plus
-    /// glob at the name searches that one file and not its sibling.
+    /// A directory scope with a glob naming one file still searches that
+    /// file alone.
     #[test]
-    fn file_scope_hint_narrows_to_the_one_file() {
+    fn directory_scope_with_a_glob_narrows_to_the_one_file() {
         let tmp = two_file_checkout();
         let out = run_search(&serde_json::json!({
             "query": "needle",

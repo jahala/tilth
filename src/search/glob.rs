@@ -5,7 +5,7 @@ use globset::Glob;
 
 use crate::types::estimate_tokens;
 use tilth_core::error::TilthError;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::Walk;
 
 const MAX_FILES: usize = 20;
 
@@ -24,7 +24,7 @@ pub struct GlobResult {
 
 /// Glob search using `ignore::WalkBuilder` (parallel via `super::walker`,
 /// with the same `.tilthignore` and opt-in gitignore policy).
-pub fn search(pattern: &str, scope: &Path, walk: WalkConfig) -> Result<GlobResult, TilthError> {
+pub fn search(pattern: &str, walk: Walk<'_>) -> Result<GlobResult, TilthError> {
     let glob = Glob::new(pattern).map_err(|e| TilthError::InvalidQuery {
         query: pattern.to_string(),
         reason: e.to_string(),
@@ -34,7 +34,7 @@ pub fn search(pattern: &str, scope: &Path, walk: WalkConfig) -> Result<GlobResul
     let matched: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let extensions: std::sync::Mutex<HashSet<String>> = std::sync::Mutex::new(HashSet::new());
 
-    let walker = tilth_core::search::walk::walker(Walk::new(scope, walk))?;
+    let walker = tilth_core::search::walk::walker(walk)?;
 
     walker.run(|| {
         let matcher = &matcher;
@@ -62,7 +62,7 @@ pub fn search(pattern: &str, scope: &Path, walk: WalkConfig) -> Result<GlobResul
 
             // Match against filename or relative path
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let rel = path.strip_prefix(scope).unwrap_or(path);
+            let rel = path.strip_prefix(walk.scope).unwrap_or(path);
 
             if matcher.is_match(name) || matcher.is_match(rel) {
                 matched
@@ -141,6 +141,7 @@ fn is_binary_file(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::search::walk::WalkConfig;
 
     #[test]
     fn file_preview_renders_binary_type_not_tokens() {
@@ -191,13 +192,13 @@ mod tests {
             std::fs::write(tmp.path().join(format!("f{i:03}.rs")), "fn main() {}").unwrap();
         }
 
-        let first: Vec<PathBuf> = search("*.rs", tmp.path(), WalkConfig::default())
+        let first: Vec<PathBuf> = search("*.rs", Walk::new(tmp.path(), WalkConfig::default()))
             .unwrap()
             .files
             .into_iter()
             .map(|f| f.path)
             .collect();
-        let second: Vec<PathBuf> = search("*.rs", tmp.path(), WalkConfig::default())
+        let second: Vec<PathBuf> = search("*.rs", Walk::new(tmp.path(), WalkConfig::default()))
             .unwrap()
             .files
             .into_iter()
@@ -222,7 +223,7 @@ mod tests {
         for i in 0..(MAX_FILES + 5) {
             std::fs::write(tmp.path().join(format!("g{i:03}.rs")), "fn main() {}").unwrap();
         }
-        let result = search("*.rs", tmp.path(), WalkConfig::default()).unwrap();
+        let result = search("*.rs", Walk::new(tmp.path(), WalkConfig::default())).unwrap();
         assert_eq!(result.files.len(), MAX_FILES, "file list stays capped");
         assert_eq!(
             result.total_found,
