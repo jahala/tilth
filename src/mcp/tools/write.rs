@@ -156,13 +156,14 @@ fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> (String,
         pre_count
     }
     .min(total);
-    let tail = after_lines[start_idx..].join("\n");
     let start_line = (start_idx + 1) as u32;
     let mut echo = format!(
         "append: {bytes} (echoing last {} of {total} {})\n{}",
         total - start_idx,
         noun(total, "line", "lines"),
-        crate::format::hashlines(&tail, start_line),
+        // The counted lines themselves: joined and split again, a final
+        // empty line would be counted and not shown.
+        crate::format::hashlines_of(after_lines[start_idx..].iter().copied(), start_line),
     );
     if show_diff {
         echo.push_str(&render_text_diff(Some(before), Some(&after)));
@@ -1192,6 +1193,35 @@ mod tests {
             "appended line should be hashlined as line 4: {out}"
         );
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\nd\n");
+    }
+
+    /// The echo counted an empty last line and did not show it, so the
+    /// caller had no anchor for it: the tail was joined with `\n` and split
+    /// again, which drops a final empty line. Every counted line is shown.
+    #[test]
+    fn append_echo_shows_an_empty_last_line() {
+        let anchors = |echo: &str| -> Vec<(usize, u16)> {
+            echo.lines()
+                .skip(1)
+                .map(|line| crate::format::parse_anchor(line.split('|').next().unwrap()).unwrap())
+                .collect()
+        };
+        let empty = crate::format::line_hash(b"");
+        let (echo, _) = append_echo(Some("line1\n"), "line2\n\n", false);
+        assert!(
+            echo.starts_with("append: 7 bytes (echoing last 2 of 3 lines)\n"),
+            "{echo}"
+        );
+        assert_eq!(
+            anchors(&echo),
+            [(2, crate::format::line_hash(b"line2")), (3, empty)]
+        );
+        // Onto a last line with no break, the merged line comes first.
+        let (echo, _) = append_echo(Some("a"), "b\n\n", false);
+        assert_eq!(
+            anchors(&echo),
+            [(1, crate::format::line_hash(b"ab")), (2, empty)]
+        );
     }
 
     /// One `tilth_write` call with `diff: true` on the files in `dir`.
