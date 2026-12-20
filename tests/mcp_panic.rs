@@ -163,12 +163,14 @@ fn a_write_panic_is_an_error_result_and_the_next_call_is_answered() {
 }
 
 /// An overview that panics is left out of the instructions, and the server
-/// answers the next call.
+/// answers the next call. The root holds a manifest, since only a server
+/// launched inside a project gives an overview.
 #[test]
 fn an_overview_panic_leaves_initialize_answered() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("tilth-panic-probe");
     std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"probe\"\n").unwrap();
     with_source(&root);
     let run = serve(
         &root,

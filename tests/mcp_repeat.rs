@@ -14,15 +14,16 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-/// Run `tilth --mcp` from `launch`, send it `messages`, close its stdin, and
-/// return the text of each tool result, by request id.
+/// Run `tilth --mcp` from `launch`, with its start-up overview on, send it
+/// `messages`, close its stdin, and return the text of each tool result, by
+/// request id.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn tool_results(launch: &Path, messages: &[Value]) -> Vec<(u64, String)> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tilth"))
-        .env("TILTH_NO_OVERVIEW", "1")
+        .env_remove("TILTH_NO_OVERVIEW")
         .arg("--mcp")
         .current_dir(launch)
         .stdin(Stdio::piped())
@@ -45,6 +46,21 @@ fn tool_results(launch: &Path, messages: &[Value]) -> Vec<(u64, String)> {
             Some((response["id"].as_u64()?, text.to_string()))
         })
         .collect()
+}
+
+/// The `initialize` request of a client that names its root, and its answer
+/// to the server's first roots/list request, naming `root`.
+fn initialize_with_root(root: &Path) -> [Value; 2] {
+    [
+        json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": { "capabilities": { "roots": {} } },
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": "tilth_roots_1",
+            "result": { "roots": [{ "uri": format!("file://{}", root.to_string_lossy()) }] },
+        }),
+    ]
 }
 
 fn call(id: u64, tool: &str, arguments: &Value) -> Value {
@@ -144,4 +160,24 @@ fn search_and_grok_do_not_hide_each_others_bodies() {
     for (id, text) in &results {
         assert!(text.contains(LAST_STEP), "call {id}: {text}");
     }
+}
+
+/// With a client root the server once held the project's overview back for
+/// the next tool result, so the first call of a session answered with more
+/// than the same call after it (#437).
+#[test]
+fn a_repeated_call_gives_the_same_answer_with_client_roots() {
+    let dir = project();
+    let search = json!({ "query": "settle", "expand": 1 });
+    let mut messages = initialize_with_root(dir.path()).to_vec();
+    messages.extend([
+        call(1, "tilth_search", &search),
+        call(2, "tilth_search", &search),
+    ]);
+    let results = tool_results(dir.path(), &messages);
+    let [(1, first), (2, second)] = results.as_slice() else {
+        panic!("two tool results, in order: {results:?}");
+    };
+    assert!(first.contains(LAST_STEP), "{first}");
+    assert_eq!(first, second, "the same call gave another answer");
 }
