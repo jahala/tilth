@@ -544,7 +544,7 @@ pub fn diff(
     let mut output = if detail {
         detail_fn.map_or_else(
             || format::format_file_detail(&overlays[0], &warnings, budget),
-            |f| format::format_function_detail(&overlays[0], f),
+            |f| format::format_function_detail(&overlays[0], f, budget),
         )
     } else {
         format::format_overview(&overlays, &warnings, &label, expand, budget)

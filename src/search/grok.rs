@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::budget::{Section, Sections};
 use crate::config::Config;
 use crate::format::{noun, rel};
 use crate::search::search_symbol_raw;
@@ -707,20 +708,60 @@ fn slice_body(content: &str, start_line: u32, end_line: u32, max_lines: usize) -
 /// Sections are skipped when empty. Pre-truncation totals are surfaced in the
 /// section heading when capping happened (e.g. `## callers (5 of 23)`).
 #[must_use]
+pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
+    grok_sections(result, scope).render()
+}
+
+/// `lead`, as a warning about the call, then [`format_grok`], fitted
+/// together to `budget` tokens. The caps bound each section's
+/// lines but not their length, so a body of long lines can run far over a
+/// host's limit. Over `budget`, every section keeps its heading and the
+/// same number of its first lines, as many as fit, and the last line names
+/// the definition's lines to read for the rest.
+#[must_use]
+pub(crate) fn format_grok_within(
+    result: &GrokResult,
+    scope: &Path,
+    lead: &str,
+    budget: u64,
+) -> String {
+    let target = &result.target;
+    let how = format!(
+        "Read L{}-{} of {} with tilth_read for the whole definition.",
+        target.start_line,
+        target.end_line,
+        rel(&target.path, scope)
+    );
+    let mut doc = grok_sections(result, scope);
+    doc.head.insert_str(0, lead);
+    doc.fit(budget, &how)
+}
+
+/// The lines of a body, each without its newline.
+fn body_entries(body: &str) -> Vec<String> {
+    body.split_inclusive('\n')
+        .map(|line| line.strip_suffix('\n').unwrap_or(line).to_string())
+        .collect()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "renderers become functions of a result model in #311"
 )]
-pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
-    let mut out = String::new();
+fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
     let target_rel = rel(&result.target.path, scope);
-
-    // Header
-    let _ = writeln!(
-        out,
-        "# grok: {} [{}:{}]",
-        result.target.name, target_rel, result.target.start_line
-    );
+    let mut doc = Sections {
+        head: format!(
+            "# grok: {} [{}:{}]\n",
+            result.target.name, target_rel, result.target.start_line
+        ),
+        sections: Vec::new(),
+    };
+    let mut push = |heading: String, entries: Vec<String>| {
+        let mut section = Section::new(heading, "");
+        section.entries = entries;
+        doc.sections.push(section);
+    };
 
     if result.target.other_def_count > 0 {
         let (suffix, verb) = if result.target.other_def_count == 1 {
@@ -728,63 +769,52 @@ pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
         } else {
             ("s", "match")
         };
-        let _ = writeln!(
-            out,
-            "\n> ambiguous: {} other definition{} {} this name — re-run with --scope to narrow",
-            result.target.other_def_count, suffix, verb,
+        push(
+            format!(
+                "\n> ambiguous: {} other definition{} {} this name — re-run with --scope to narrow\n",
+                result.target.other_def_count, suffix, verb,
+            ),
+            Vec::new(),
         );
     }
 
     // Signature
     if let Some(sig) = &result.target.signature {
-        out.push_str("\n## signature\n");
-        out.push_str(sig);
-        out.push('\n');
+        push("\n## signature\n".to_string(), vec![sig.clone()]);
     }
 
     // Doc (1 line by default — caller can pass full doc if desired)
     if let Some(doc) = &result.target.doc {
         let first = doc.lines().next().unwrap_or("").trim();
         if !first.is_empty() {
-            out.push_str("\n## doc\n");
-            out.push_str(first);
-            out.push('\n');
+            push("\n## doc\n".to_string(), vec![first.to_string()]);
         }
     }
 
     // Body — the target's own source. Skipped when empty (degenerate range)
     // or when caps suppressed it.
     if !result.body.is_empty() {
-        out.push_str("\n## body\n");
-        out.push_str(&result.body);
-        if !result.body.ends_with('\n') {
-            out.push('\n');
-        }
+        push("\n## body\n".to_string(), body_entries(&result.body));
     }
 
     // Delegate body — rendered immediately after the wrapper's own body
     // when the thin-wrapper predicate fired during assembly.
     if let Some((callee, callee_body)) = &result.delegate_body {
         let callee_rel = rel(&callee.file, scope);
-        let _ = writeln!(
-            out,
-            "\n## delegate body — {}:{}",
-            callee_rel, callee.start_line
+        push(
+            format!(
+                "\n## delegate body — {}:{}\n",
+                callee_rel, callee.start_line
+            ),
+            body_entries(callee_body),
         );
-        out.push_str(callee_body);
-        if !callee_body.ends_with('\n') {
-            out.push('\n');
-        }
     }
 
     // Callees
     if !result.callees_internal.is_empty() || !result.callees_external.is_empty() {
         let internal_count = result.total_callees_internal;
         let external_count = result.total_callees_external;
-        let _ = writeln!(
-            out,
-            "\n## callees ({internal_count} internal, {external_count} extern)"
-        );
+        let mut entries = Vec::new();
         // Group internal callees by file so the agent sees the cross-file
         // dependency structure at a glance. BTreeMap keeps file order stable.
         let mut by_file: std::collections::BTreeMap<&Path, Vec<&ResolvedCallee>> =
@@ -794,48 +824,39 @@ pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
         }
         for (file, mut callees) in by_file {
             callees.sort_by_key(|c| c.start_line);
-            let _ = writeln!(out, "  {}", rel(file, scope));
+            entries.push(format!("  {}", rel(file, scope)));
             for c in callees {
                 let sig = c.signature.as_deref().unwrap_or("");
-                let _ = writeln!(
-                    out,
+                entries.push(format!(
                     "    {:<20} [{}-{}]   {}",
                     c.name, c.start_line, c.end_line, sig
-                );
+                ));
             }
         }
         for ext in &result.callees_external {
-            let _ = writeln!(out, "{ext:<20} extern");
+            entries.push(format!("{ext:<20} extern"));
         }
         let shown = result.callees_internal.len() + result.callees_external.len();
         let total = internal_count + external_count;
         if shown < total {
-            let _ = writeln!(out, "... and {} more", total - shown);
+            entries.push(format!("... and {} more", total - shown));
         }
         for file in &result.callees_maybe_in {
-            let _ = writeln!(
-                out,
+            entries.push(format!(
                 "callees may be defined in {} (over {}, not parsed)",
                 rel(file, scope),
                 tilth_core::source::max_file_size_label()
-            );
+            ));
         }
+        push(
+            format!("\n## callees ({internal_count} internal, {external_count} extern)\n"),
+            entries,
+        );
     }
 
     // Callers
     if !result.callers.is_empty() {
-        let _ = writeln!(
-            out,
-            "\n## callers ({})",
-            count_label(result.callers.len(), result.total_callers)
-        );
-        if result.callers_matched_by_name {
-            let _ = writeln!(
-                out,
-                "{}",
-                crate::search::callers::matched_by_name_note(&result.target.name)
-            );
-        }
+        let mut entries = Vec::new();
         // Group callers by file — collapses the common case of multiple
         // call sites in the same file under one header.
         let mut by_file: std::collections::BTreeMap<&Path, Vec<&CallerMatch>> =
@@ -845,67 +866,87 @@ pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
         }
         for (file, mut callers) in by_file {
             callers.sort_by_key(|m| m.line);
-            let _ = writeln!(out, "  {}", rel(file, scope));
+            entries.push(format!("  {}", rel(file, scope)));
             for m in callers {
-                let _ = writeln!(out, "    [{}]   in {}()", m.line, m.calling_function);
+                entries.push(format!("    [{}]   in {}()", m.line, m.calling_function));
             }
         }
         if result.callers.len() < result.total_callers {
-            let _ = writeln!(
-                out,
+            entries.push(format!(
                 "... and {} more",
                 result.total_callers - result.callers.len()
+            ));
+        }
+        // The note is part of the heading, so a budget that cuts callers
+        // still says how the ones it shows were matched.
+        let mut heading = format!(
+            "\n## callers ({})\n",
+            count_label(result.callers.len(), result.total_callers)
+        );
+        if result.callers_matched_by_name {
+            let _ = writeln!(
+                heading,
+                "{}",
+                crate::search::callers::matched_by_name_note(&result.target.name)
             );
         }
+        push(heading, entries);
     }
 
     // Siblings
     if !result.siblings.is_empty() {
-        let _ = writeln!(out, "\n## siblings ({target_rel})");
-        for s in &result.siblings {
-            let label = s.signature.as_deref().unwrap_or_else(|| kind_label(s.kind));
-            let _ = writeln!(
-                out,
-                "{:<24} [{}-{}]   {}",
-                s.name, s.start_line, s.end_line, label
-            );
-        }
+        let mut entries: Vec<String> = result
+            .siblings
+            .iter()
+            .map(|s| {
+                let label = s.signature.as_deref().unwrap_or_else(|| kind_label(s.kind));
+                format!(
+                    "{:<24} [{}-{}]   {}",
+                    s.name, s.start_line, s.end_line, label
+                )
+            })
+            .collect();
         if result.siblings.len() < result.total_siblings {
-            let _ = writeln!(
-                out,
+            entries.push(format!(
                 "... and {} more",
                 result.total_siblings - result.siblings.len()
-            );
+            ));
         }
+        push(format!("\n## siblings ({target_rel})\n"), entries);
     }
 
     // Tests
     if !result.tests.is_empty() {
-        let _ = writeln!(
-            out,
-            "\n## tests ({})",
-            count_label(result.tests.len(), result.total_tests)
-        );
-        for t in &result.tests {
-            let r = rel(&t.path, scope);
-            let _ = writeln!(out, "{:<35} {}:{}", t.test_name, r, t.line);
-        }
+        let mut entries: Vec<String> = result
+            .tests
+            .iter()
+            .map(|t| {
+                let r = rel(&t.path, scope);
+                format!("{:<35} {}:{}", t.test_name, r, t.line)
+            })
+            .collect();
         if result.tests.len() < result.total_tests {
-            let _ = writeln!(
-                out,
+            entries.push(format!(
                 "... and {} more",
                 result.total_tests - result.tests.len()
-            );
+            ));
         }
+        push(
+            format!(
+                "\n## tests ({})\n",
+                count_label(result.tests.len(), result.total_tests)
+            ),
+            entries,
+        );
     }
 
     // The walk looked for the target's bare name, whatever qualified it.
     let held = crate::search::names_phrase([result.target.name.as_str()]);
     if let Some(sentence) = crate::search::skipped_files_note(&result.skipped_large, &held, scope) {
-        let _ = writeln!(out, "\n\n> {sentence}");
+        push(format!("\n\n> {sentence}\n"), Vec::new());
     }
 
-    out
+    doc
 }
 
 fn count_label(shown: usize, total: usize) -> String {

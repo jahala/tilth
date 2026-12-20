@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::budget;
+use crate::budget::{Section, Sections};
 use crate::format::{noun, rel};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
@@ -36,8 +36,12 @@ use super::{
 /// ```
 ///
 /// The sections at the end belong to the first `expand` changed symbols, as
-/// [`write_expanded`] picks them. They come after the warnings, so a budget
-/// cut takes them before any file or warning.
+/// [`expanded_sections`] picks them, after the warnings.
+///
+/// Over `budget`, each section shows the same number of its first lines
+/// (symbols, warnings or patch lines), as many as fit, under its heading, so
+/// every file is still named while the headings alone fit
+/// ([`Sections::fit`]).
 pub(crate) fn format_overview(
     overlays: &[FileOverlay],
     warnings: &[String],
@@ -61,41 +65,48 @@ pub(crate) fn format_overview(
         }
     }
 
-    let mut out = String::new();
-
-    // Placeholder header — token count is patched below.
-    let _ = writeln!(
-        out,
-        "# Diff: {} — {} {}, {} modified, {} added",
-        source_label,
-        file_count,
-        noun(file_count, "file", "files"),
-        fn_modified,
-        fn_added,
-    );
+    let header = |tokens: Option<u64>| {
+        let mut header = format!(
+            "# Diff: {} — {} {}, {} modified, {} added",
+            source_label,
+            file_count,
+            noun(file_count, "file", "files"),
+            fn_modified,
+            fn_added,
+        );
+        if let Some(tokens) = tokens {
+            let _ = write!(header, " (~{tokens} tokens)");
+        }
+        header.push('\n');
+        header
+    };
+    let mut doc = Sections {
+        head: header(None),
+        sections: Vec::new(),
+    };
 
     for overlay in overlays {
         let rel_path = rel(&overlay.path, scope);
 
-        let _ = writeln!(out);
-
         if overlay.is_binary {
-            let _ = writeln!(out, "## {rel_path} (binary)");
+            doc.sections
+                .push(Section::new(format!("\n## {rel_path} (binary)\n"), "  "));
             continue;
         }
 
         if overlay.is_generated {
             let changed_lines = overlay.added + overlay.removed;
-            let _ = writeln!(
-                out,
-                "## {rel_path} (generated, {changed_lines} {} changed — summarized)",
+            let heading = format!(
+                "\n## {rel_path} (generated, {changed_lines} {} changed — summarized)\n",
                 noun(changed_lines, "line", "lines")
             );
+            doc.sections.push(Section::new(heading, "  "));
             continue;
         }
 
         if let Some(error) = &overlay.read_error {
-            let _ = writeln!(out, "## {rel_path} (symbols unavailable: {error})");
+            let heading = format!("\n## {rel_path} (symbols unavailable: {error})\n");
+            doc.sections.push(Section::new(heading, "  "));
             continue;
         }
 
@@ -108,38 +119,27 @@ pub(crate) fn format_overview(
 
         let sym_count = visible.len();
         let symbols = noun(sym_count, "symbol", "symbols");
-        let _ = writeln!(out, "## {rel_path} ({sym_count} {symbols})");
-
-        for change in &visible {
-            let line = format_symbol_line(change);
-            let _ = writeln!(out, "  {line}");
-        }
+        let mut section = Section::new(format!("\n## {rel_path} ({sym_count} {symbols})\n"), "  ");
+        section.entries = visible
+            .iter()
+            .map(|change| format!("  {}", format_symbol_line(change)))
+            .collect();
+        doc.sections.push(section);
     }
 
     // Warnings at the bottom, then the expanded symbols.
-    write_warnings(&mut out, warnings);
-    write_expanded(&mut out, overlays, scope, expand);
+    doc.sections.extend(warnings_section(warnings));
+    doc.sections
+        .extend(expanded_sections(overlays, scope, expand));
 
-    // Patch in the token count now that we know the full size.
-    let token_count = estimate_tokens(out.len() as u64);
-    if let Some(nl) = out.find('\n') {
-        let new_header = format!(
-            "# Diff: {} — {} {}, {} modified, {} added (~{} tokens)",
-            source_label,
-            file_count,
-            noun(file_count, "file", "files"),
-            fn_modified,
-            fn_added,
-            token_count,
-        );
-        out.replace_range(..nl, &new_header);
-    }
-
-    if let Some(b) = budget {
-        budget::apply(&out, b)
-    } else {
-        out
-    }
+    // The header counts the tokens of the whole diff, whatever a budget keeps.
+    let tokens = estimate_tokens(doc.render().len() as u64);
+    doc.head = header(Some(tokens));
+    fit(
+        &doc,
+        budget,
+        "Narrow with search or scope, or pass a larger budget.",
+    )
 }
 
 /// Format detailed view of a single file's diff, with per-symbol sections.
@@ -181,43 +181,46 @@ pub(crate) fn format_file_detail(
         },
         |error| format!("symbols unavailable: {error}"),
     );
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "# Diff: {rel_path} — {symbols}, +{}/\u{2212}{} lines",
-        overlay.added, overlay.removed
-    );
+    let mut doc = Sections {
+        head: format!(
+            "# Diff: {rel_path} — {symbols}, +{}/\u{2212}{} lines\n",
+            overlay.added, overlay.removed
+        ),
+        sections: Vec::new(),
+    };
 
     for change in &overlay.symbol_changes {
         let (line, end_line) = change.span();
         let name = change.qualified_name();
 
-        if matches!(change.change, ChangeType::Unchanged) {
-            let _ = writeln!(out, "\n## [ ] {name} (L{line}-{end_line}, unchanged)");
-            continue;
-        }
-
-        write_change(&mut out, &name, change);
+        doc.sections
+            .push(if matches!(change.change, ChangeType::Unchanged) {
+                Section::new(
+                    format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n"),
+                    "  ",
+                )
+            } else {
+                change_section(&name, change)
+            });
     }
 
     // Lines no symbol holds: all of a text file, or imports and comments
     // between symbols. A file with no symbols needs no heading for them.
     if !overlay.other_lines.is_empty() {
-        if overlay.symbol_changes.is_empty() {
-            out.push('\n');
+        let heading = if overlay.symbol_changes.is_empty() {
+            "\n"
         } else {
-            out.push_str("\n## outside symbols\n");
-        }
-        write_diff_lines(&mut out, &overlay.other_lines);
+            "\n## outside symbols\n"
+        };
+        let mut section = Section::new(heading, "  ");
+        section.entries = diff_entries(&overlay.other_lines).collect();
+        doc.sections.push(section);
     }
 
-    write_warnings(&mut out, warnings);
+    doc.sections.extend(warnings_section(warnings));
 
-    if let Some(b) = budget {
-        budget::apply(&out, b)
-    } else {
-        out
-    }
+    let how = format!("Scope to {rel_path}:<symbol> for one symbol, or pass a larger budget.");
+    fit(&doc, budget, &how)
 }
 
 /// Format detailed view of a single named function within a file's diff.
@@ -225,7 +228,11 @@ pub(crate) fn format_file_detail(
 /// `fn_name` is a qualified name (`Type::method`, or `Type.method`) or a bare
 /// one. A bare name that several changed symbols share is ambiguous. An
 /// unchanged symbol of the name is shown only when no changed one has it.
-pub(crate) fn format_function_detail(overlay: &FileOverlay, fn_name: &str) -> String {
+pub(crate) fn format_function_detail(
+    overlay: &FileOverlay,
+    fn_name: &str,
+    budget: Option<u64>,
+) -> String {
     let wanted = fn_name.replace('.', "::");
     let qualified: Vec<&SymbolChange> = overlay
         .symbol_changes
@@ -277,17 +284,19 @@ pub(crate) fn format_function_detail(overlay: &FileOverlay, fn_name: &str) -> St
     let (line, end_line) = change.span();
     let name = change.qualified_name();
 
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "# Diff: {} — {marker} {name} (L{line}-{end_line})",
-        shown::path(&overlay.path)
-    );
-    let _ = writeln!(out, "  {name} ({label})");
-    write_signatures(&mut out, change);
-    write_diff_lines(&mut out, &change.lines);
-
-    out
+    let path = shown::path(&overlay.path);
+    let mut section = Section::new(format!("  {name} ({label})\n"), "  ");
+    section.entries = signature_entries(change)
+        .into_iter()
+        .chain(diff_entries(&change.lines))
+        .collect();
+    let doc = Sections {
+        head: format!("# Diff: {path} — {marker} {name} (L{line}-{end_line})\n"),
+        sections: vec![section],
+    };
+    let how =
+        format!("Read L{line}-{end_line} of {path} with tilth_read, or pass a larger budget.");
+    fit(&doc, budget, &how)
 }
 
 /// Format merge conflict blocks for a file.
@@ -347,14 +356,15 @@ pub(crate) fn format_log(summaries: &[CommitSummary], scope: &str, budget: Optio
         .count();
 
     let n_commits = summaries.len();
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "# Log: {scope} — {n_commits} {}, {total_files} {}, {total_fns} {} touched",
-        noun(n_commits, "commit", "commits"),
-        noun(total_files, "file", "files"),
-        noun(total_fns, "function", "functions"),
-    );
+    let mut doc = Sections {
+        head: format!(
+            "# Log: {scope} — {n_commits} {}, {total_files} {}, {total_fns} {} touched\n",
+            noun(n_commits, "commit", "commits"),
+            noun(total_files, "file", "files"),
+            noun(total_fns, "function", "functions"),
+        ),
+        sections: Vec::new(),
+    };
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -364,10 +374,12 @@ pub(crate) fn format_log(summaries: &[CommitSummary], scope: &str, budget: Optio
     for summary in summaries {
         let short_hash = &summary.hash[..summary.hash.len().min(7)];
         let age = format_age(now - summary.timestamp);
-        let _ = writeln!(
-            out,
-            "\n## {short_hash} — \"{}\" ({age}, @{})",
-            summary.message, summary.author
+        let mut section = Section::new(
+            format!(
+                "\n## {short_hash} — \"{}\" ({age}, @{})\n",
+                summary.message, summary.author
+            ),
+            "  ",
         );
 
         for overlay in &summary.overlays {
@@ -392,15 +404,18 @@ pub(crate) fn format_log(summaries: &[CommitSummary], scope: &str, budget: Optio
                     )
                 })
                 .collect();
-            let _ = writeln!(out, "  {rel_path}:  {}", markers.join(", "));
+            section
+                .entries
+                .push(format!("  {rel_path}:  {}", markers.join(", ")));
         }
+        doc.sections.push(section);
     }
 
-    if let Some(b) = budget {
-        budget::apply(&out, b)
-    } else {
-        out
-    }
+    fit(
+        &doc,
+        budget,
+        "Narrow the range or scope, or pass a larger budget.",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -491,63 +506,73 @@ fn change_type_label(change: &ChangeType) -> &'static str {
 
 /// One changed symbol's section, under `name`: its heading, any signature
 /// change, and its patch lines.
-fn write_change(out: &mut String, name: &str, change: &SymbolChange) {
+fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (line, end_line) = change.span();
     let marker = format_marker(&change.change, &change.match_confidence);
     let label = change_type_label(&change.change);
-    let _ = writeln!(out, "\n## {marker} {name} — {label} (L{line}-{end_line})");
-    write_signatures(out, change);
-    write_diff_lines(out, &change.lines);
+    let mut section = Section::new(
+        format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
+        "  ",
+    );
+    section.entries = signature_entries(change)
+        .into_iter()
+        .chain(diff_entries(&change.lines))
+        .collect();
+    section
 }
 
 /// The sections of the first `n` changed symbols in overview order, each
 /// named `path:symbol` as a scope names it. A symbol whose changed lines all
 /// sit in smaller changed symbols, such as an `impl` around changed methods,
 /// has nothing of its own to show and is passed over.
-fn write_expanded(out: &mut String, overlays: &[FileOverlay], scope: &Path, n: usize) {
-    let changes = overlays
+fn expanded_sections(overlays: &[FileOverlay], scope: &Path, n: usize) -> Vec<Section> {
+    overlays
         .iter()
         .flat_map(|o| o.symbol_changes.iter().map(move |c| (o, c)))
         .filter(|(_, c)| !matches!(c.change, ChangeType::Unchanged) && !c.lines.is_empty())
-        .take(n);
-    for (overlay, change) in changes {
-        let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
-        write_change(out, &name, change);
-    }
+        .take(n)
+        .map(|(overlay, change)| {
+            let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
+            change_section(&name, change)
+        })
+        .collect()
 }
 
 /// BEFORE and AFTER lines for a signature change.
-fn write_signatures(out: &mut String, change: &SymbolChange) {
-    if matches!(change.change, ChangeType::SignatureChanged) {
-        if let Some(old_sig) = &change.old_sig {
-            let _ = writeln!(out, "  BEFORE: {old_sig}");
-        }
-        if let Some(new_sig) = &change.new_sig {
-            let _ = writeln!(out, "  AFTER:  {new_sig}");
-        }
+fn signature_entries(change: &SymbolChange) -> Vec<String> {
+    if !matches!(change.change, ChangeType::SignatureChanged) {
+        return Vec::new();
     }
+    let before = change.old_sig.iter().map(|sig| format!("  BEFORE: {sig}"));
+    let after = change.new_sig.iter().map(|sig| format!("  AFTER:  {sig}"));
+    before.chain(after).collect()
 }
 
-/// Write diff lines with +/-/space prefixes and their file line numbers: the
+/// Diff lines with +/-/space prefixes and their file line numbers: the
 /// old file's for a removed line, the new file's otherwise.
-fn write_diff_lines(out: &mut String, lines: &[DiffLine]) {
-    for dl in lines {
+fn diff_entries(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
+    lines.iter().map(|dl| {
         let prefix = match dl.kind {
             DiffLineKind::Added => '+',
             DiffLineKind::Removed => '-',
             DiffLineKind::Context => ' ',
         };
-        let _ = writeln!(out, "  {prefix}{:>4}| {}", dl.line, dl.content);
-    }
+        format!("  {prefix}{:>4}| {}", dl.line, dl.content)
+    })
 }
 
-fn write_warnings(out: &mut String, warnings: &[String]) {
-    if !warnings.is_empty() {
-        let _ = writeln!(out);
-        for w in warnings {
-            let _ = writeln!(out, "⚠ {w}");
-        }
-    }
+/// The warnings, after a blank line, or no section when there are none.
+fn warnings_section(warnings: &[String]) -> Option<Section> {
+    (!warnings.is_empty()).then(|| {
+        let mut section = Section::new("\n", "");
+        section.entries = warnings.iter().map(|w| format!("⚠ {w}")).collect();
+        section
+    })
+}
+
+/// The whole of `doc`, or `doc` fitted to `budget` when there is one.
+fn fit(doc: &Sections, budget: Option<u64>, how: &str) -> String {
+    budget.map_or_else(|| doc.render(), |budget| doc.fit(budget, how))
 }
 
 /// Format a duration in seconds as a human-readable age string.
@@ -850,7 +875,7 @@ mod tests {
         let mut change = make_change("my_fn", ChangeType::BodyChanged);
         change.lines = vec![line(DiffLineKind::Added, 43, "new code")];
         let overlay = make_overlay("src/lib.rs", vec![change]);
-        let out = format_function_detail(&overlay, "my_fn");
+        let out = format_function_detail(&overlay, "my_fn", None);
         assert!(out.contains("my_fn"), "missing fn name:\n{out}");
         assert!(out.contains("new code"), "missing diff content:\n{out}");
         assert!(!out.contains("not found"), "unexpected 'not found':\n{out}");
@@ -867,13 +892,13 @@ mod tests {
         b.parent = "B".to_string();
         b.lines = vec![line(DiffLineKind::Added, 9, "in B")];
         let overlay = make_overlay("src/s.ts", vec![a, b]);
-        let out = format_function_detail(&overlay, "run");
+        let out = format_function_detail(&overlay, "run", None);
         assert!(
             out.contains("ambiguous") && out.contains("A::run, B::run"),
             "{out}"
         );
         for name in ["B::run", "B.run"] {
-            let out = format_function_detail(&overlay, name);
+            let out = format_function_detail(&overlay, name, None);
             assert!(
                 out.contains("in B") && !out.contains("in A"),
                 "{name}:\n{out}"
@@ -881,11 +906,28 @@ mod tests {
         }
     }
 
+    // 14c. Function detail — a budget fits its lines; it ignored one (#422)
+    #[test]
+    fn test_function_detail_budget() {
+        let mut change = make_change("big", ChangeType::BodyChanged);
+        change.lines = (1..=2000)
+            .map(|i| line(DiffLineKind::Added, i, "let value = compute(i);"))
+            .collect();
+        let overlay = make_overlay("src/lib.rs", vec![change]);
+        let out = format_function_detail(&overlay, "big", Some(500));
+        assert!(crate::budget::fits(&out, 500), "{out}");
+        assert!(out.contains("  +   1| let value"), "{out}");
+        assert!(
+            out.ends_with("(budget: 500). Read L42-53 of src/lib.rs with tilth_read, or pass a larger budget."),
+            "{out}"
+        );
+    }
+
     // 15. Function detail — "not found" message
     #[test]
     fn test_function_detail_not_found() {
         let overlay = make_overlay("src/lib.rs", vec![]);
-        let out = format_function_detail(&overlay, "nonexistent");
+        let out = format_function_detail(&overlay, "nonexistent", None);
         assert!(out.contains("not found"), "expected 'not found':\n{out}");
         assert!(out.contains("nonexistent"), "missing fn name:\n{out}");
     }

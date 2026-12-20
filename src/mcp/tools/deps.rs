@@ -25,24 +25,24 @@ pub(in crate::mcp) fn tool_deps(
     let budget = args
         .get("budget")
         .and_then(serde_json::Value::as_u64)
-        .map(|b| b as usize);
+        .unwrap_or(crate::budget::DEFAULT_BUDGET);
     let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
 
     let deps_result =
         tilth_core::analyze_deps(&path, &scope, bloom, walk).map_err(|e| e.to_string())?;
-    let mut output = scope_warning.unwrap_or_default();
-    output.push_str(&crate::search::deps::format_deps(
+    Ok(crate::search::deps::format_deps(
         &deps_result,
         &scope,
-        budget,
+        &scope_warning.unwrap_or_default(),
+        Some(budget as usize),
         full,
-    ));
-    Ok(output)
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     fn bloom() -> Arc<BloomFilterCache> {
         Arc::new(BloomFilterCache::new())
@@ -132,6 +132,31 @@ mod tests {
         .unwrap();
         assert_eq!(rows(&full), 7, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
+    }
+
+    /// #422: one dependent with 3,000 calling functions answered with
+    /// ~56,000 tokens. With no `budget` it fits the default cap, keeps whole
+    /// rows, lists the rows that fit and says what it left out.
+    #[test]
+    fn deps_without_budget_fits_the_default_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("lib.rs");
+        std::fs::write(&target, "pub fn shared_helper() {}\n").unwrap();
+        let mut user = String::new();
+        for i in 0..3000 {
+            let _ = writeln!(user, "fn user_function_number_{i}() {{ shared_helper(); }}");
+        }
+        std::fs::write(tmp.path().join("user.rs"), user).unwrap();
+        let args = serde_json::json!({ "path": target.to_str().unwrap() });
+        let capped = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path())).unwrap();
+        let result =
+            tilth_core::analyze_deps(&target, tmp.path(), &bloom(), WalkConfig::default()).unwrap();
+        let full = crate::search::deps::format_deps(&result, tmp.path(), "", None, false);
+        // Both end in a `[~N tokens]` line whose count differs.
+        let body = |out: &str| out.rsplit_once("\n\n[~").unwrap().0.to_string();
+        assert!(crate::budget::fits(&capped, crate::budget::DEFAULT_BUDGET));
+        super::super::assert_fitted(&body(&capped), &body(&full));
+        assert!(capped.contains("\nuser.rs:2 "), "{capped:.400}");
     }
 
     /// #195: a file passed as `scope` used to fall back to the whole root.

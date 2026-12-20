@@ -30,14 +30,43 @@ pub(in crate::mcp) fn tool_grok(
 
     let result = crate::search::grok::grok(target, &scope, bloom, caps, config)
         .map_err(|e| e.to_string())?;
-    let mut output = scope_warning.unwrap_or_default();
-    output.push_str(&crate::search::grok::format_grok(&result, &scope));
-    Ok(output)
+    Ok(crate::search::grok::format_grok_within(
+        &result,
+        &scope,
+        &scope_warning.unwrap_or_default(),
+        crate::budget::DEFAULT_BUDGET,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+
+    /// #422: the body cap counts lines, not bytes, so a function of long
+    /// lines in a file under the size gate answered with ~96,000 tokens.
+    /// With no `budget` it fits the default cap, keeps whole lines and says
+    /// what it left out.
+    #[test]
+    fn grok_without_budget_fits_the_default_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "x".repeat(7000);
+        let mut src = String::from("// a\n// b\nfunction huge(a) {\n");
+        for i in 0..55 {
+            let _ = writeln!(src, "  const v{i} = \"{long}\";");
+        }
+        src.push_str("  return a;\n}\nfunction caller() { return huge(1); }\n");
+        std::fs::write(dir.path().join("big.js"), src).unwrap();
+        let args = serde_json::json!({ "target": "huge" });
+        let bloom = Arc::new(BloomFilterCache::new());
+        let config = Config::default();
+        let capped = tool_grok(&args, &bloom, &config, Some(dir.path())).unwrap();
+        let caps = crate::search::grok::GrokCaps::default();
+        let result = crate::search::grok::grok("huge", dir.path(), &bloom, caps, &config).unwrap();
+        let full = crate::search::grok::format_grok(&result, dir.path());
+        super::super::assert_fitted(&capped, &full);
+        assert!(capped.contains("\n## callers (1)\n"), "{capped:.400}");
+    }
 
     /// #195: a file passed as `scope` used to fall back to the whole root.
     /// `tilth_grok` has no glob parameter, so the hint names only the directory.
