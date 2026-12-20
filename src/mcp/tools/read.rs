@@ -52,6 +52,8 @@ pub(in crate::mcp) fn tool_read(
     let full_cap = force_full.then_some(config.full_size_cap);
     let force_signature = mode_str == "signature";
     let force_stripped = mode_str == "stripped";
+    let section = args.get("section").and_then(|v| v.as_str());
+    let sections_arr = args.get("sections").and_then(|v| v.as_array());
 
     // Multi-file batch read (capped at 20 to bound I/O)
     if let Some(paths_arr) = args.get("paths").and_then(|v| v.as_array()) {
@@ -59,6 +61,32 @@ pub(in crate::mcp) fn tool_read(
             return Err(format!(
                 "batch read limited to 20 files (got {})",
                 paths_arr.len()
+            ));
+        }
+        // `paths` names every file of a batch, so a `path` beside it would
+        // be dropped, and the caller not told. An empty or null `path` names
+        // no file, and some callers send one for every optional argument.
+        let also_path = args.get("path").and_then(Value::as_str);
+        if also_path.is_some_and(|path| !path.is_empty()) {
+            return Err(
+                "`path` cannot be combined with `paths`: put every file in `paths`.".to_string(),
+            );
+        }
+        // A section names lines of one file; applied to each file of a batch
+        // it is rarely what the caller means, and dropped it is a silent loss.
+        // An empty one names no lines, like the empty `path` above.
+        let with = if section.is_some_and(|section| !section.is_empty()) {
+            Some("section")
+        } else {
+            sections_arr
+                .filter(|sections| !sections.is_empty())
+                .map(|_| "sections")
+        };
+        if let Some(name) = with {
+            return Err(format!(
+                "`paths` cannot be combined with `{name}`: a section names lines of one file. \
+                 Read each file with its own `path` and `section`, or several ranges of one \
+                 file with `path` and `sections`."
             ));
         }
 
@@ -140,8 +168,6 @@ pub(in crate::mcp) fn tool_read(
         .and_then(|v| v.as_str())
         .ok_or("missing required parameter: path (or use paths for batch read)")?;
     let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
-    let section = args.get("section").and_then(|v| v.as_str());
-    let sections_arr = args.get("sections").and_then(|v| v.as_array());
 
     if section.is_some() && sections_arr.is_some() {
         return Err("provide either section (single) or sections (array), not both".into());
@@ -970,6 +996,53 @@ mod tests {
         }));
         let tokens = crate::types::estimate_tokens(out.len() as u64);
         assert!(tokens <= crate::budget::DEFAULT_BUDGET, "{tokens} tokens");
+    }
+
+    /// A `path` beside `paths` was dropped without a word: the call read
+    /// the files of `paths` and never said the other was left out.
+    #[test]
+    fn tool_read_refuses_path_with_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn one() {}\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "fn two() {}\n").unwrap();
+        let args = serde_json::json!({ "root": dir.path(), "path": "a.rs", "paths": ["b.rs"] });
+        let err = tool_read(&args, &OutlineCache::new(), false, &Config::default())
+            .expect_err("path with paths must be refused");
+        assert!(err.contains("`path`") && err.contains("`paths`"), "{err}");
+
+        // Arguments that name nothing are not a conflict.
+        let args = serde_json::json!({
+            "root": dir.path(), "paths": ["b.rs"], "path": "", "section": "", "sections": [],
+        });
+        let out = tool_read(&args, &OutlineCache::new(), false, &Config::default()).unwrap();
+        assert!(out.contains("fn two()"), "{out}");
+    }
+
+    /// `paths` with `section` or `sections` read every file whole and said
+    /// nothing, so a caller who asked for two lines got every line. The pair
+    /// is refused, by a message that names both arguments, for a line range
+    /// and a heading alike.
+    #[test]
+    fn tool_read_refuses_paths_with_a_section() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+        std::fs::write(dir.path().join("b.md"), "# Top\ntext\n").unwrap();
+        let cases = [
+            ("section", serde_json::json!("2-3")),
+            ("section", serde_json::json!("# Top")),
+            ("sections", serde_json::json!(["1-1", "2-2"])),
+            ("sections", serde_json::json!(["# Top"])),
+        ];
+        for (name, value) in cases {
+            let mut args = serde_json::json!({ "root": dir.path(), "paths": ["a.rs", "b.md"] });
+            args[name] = value;
+            let err = tool_read(&args, &OutlineCache::new(), false, &Config::default())
+                .expect_err("paths with a section must be refused");
+            assert!(
+                err.contains("`paths`") && err.contains(&format!("`{name}`")),
+                "{name}: {err}"
+            );
+        }
     }
 
     fn tail(out: &str) -> &str {

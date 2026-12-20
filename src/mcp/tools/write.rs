@@ -18,10 +18,16 @@ use serde_json::Value;
 
 use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
+use crate::mcp::write::Overwrite;
 use crate::timeout::TimeLimit;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
+
+/// What an overwrite says when the file already holds its content, in the
+/// words a hash edit that changes nothing uses.
+const OVERWRITE_UNCHANGED: &str =
+    "unchanged: the content is what the file holds; nothing was written";
 
 /// Parse one `files[]` entry into a hash-mode edit task. Parse errors are
 /// deferred onto the task so a malformed entry surfaces as a per-file failure
@@ -156,13 +162,14 @@ fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> (String,
         pre_count
     }
     .min(total);
-    let tail = after_lines[start_idx..].join("\n");
     let start_line = (start_idx + 1) as u32;
     let mut echo = format!(
         "append: {bytes} (echoing last {} of {total} {})\n{}",
         total - start_idx,
         noun(total, "line", "lines"),
-        crate::format::hashlines(&tail, start_line),
+        // The counted lines themselves: joined and split again, a final
+        // empty line would be counted and not shown.
+        crate::format::hashlines_of(after_lines[start_idx..].iter().copied(), start_line),
     );
     if show_diff {
         echo.push_str(&render_text_diff(Some(before), Some(&after)));
@@ -454,25 +461,26 @@ pub(in crate::mcp) fn tool_write(
                     )));
                     continue;
                 };
-                let pre_existed = path.try_exists().unwrap_or(false);
-                let before = if show_diff && pre_existed {
-                    earlier_text(&path)
-                } else {
-                    Some(String::new())
-                };
+                // The file's text before the write, read only for the diff:
+                // an absent file reads as empty, a binary one as `None`.
+                let before = show_diff.then(|| earlier_text(&path)).flatten();
                 match crate::mcp::write::write_overwrite(&path, content, overwrite) {
-                    Ok(()) => {
+                    Ok(done) => {
                         let line_count = content.lines().count();
-                        let verb = if pre_existed { "overwrote" } else { "created" };
-                        let said = format!(
-                            "## {}\n{verb}: {} {}, {line_count} {}\n",
-                            resolved_display(&path),
+                        let size = format!(
+                            "{} {}, {line_count} {}",
                             content.len(),
                             noun(content.len(), "byte", "bytes"),
                             noun(line_count, "line", "lines"),
                         );
+                        let said = match done {
+                            Overwrite::Created => format!("created: {size}"),
+                            Overwrite::Replaced => format!("overwrote: {size}"),
+                            Overwrite::Unchanged => OVERWRITE_UNCHANGED.to_owned(),
+                        };
+                        let said = format!("## {}\n{said}\n", resolved_display(&path));
                         let mut echo = crate::format::hashlines(content, 1);
-                        if show_diff {
+                        if show_diff && done != Overwrite::Unchanged {
                             echo.push_str(&render_text_diff(before.as_deref(), Some(content)));
                         }
                         // Warn when a relative path (no `root`) crosses a worktree boundary.
@@ -753,6 +761,50 @@ mod tests {
             "expected 'overwrote' verb: {out}"
         );
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "replaced");
+    }
+
+    /// An overwrite with the bytes the file already holds said "overwrote"
+    /// and replaced the file. It says the file is unchanged, as a hash edit
+    /// that changes nothing does, and leaves the file and its modification
+    /// time alone. Without `overwrite: true` it is still refused.
+    #[test]
+    fn overwrite_with_the_same_bytes_leaves_the_file_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("same.txt");
+        std::fs::write(&p, "same\n").unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        let write = |overwrite: bool| {
+            let args = serde_json::json!({
+                "scope": dir.path(),
+                "files": [{"path": p, "mode": "overwrite", "content": "same\n", "overwrite": overwrite}],
+            });
+            tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap()
+        };
+
+        let out = write(true);
+        let said = out.lines().nth(1).unwrap();
+        assert!(
+            said.starts_with("unchanged: ") && said.ends_with("; nothing was written"),
+            "{out}"
+        );
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), then);
+
+        let out = write(false);
+        assert!(out.contains("already exists"), "{out}");
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), then);
     }
 
     #[test]
@@ -1192,6 +1244,35 @@ mod tests {
             "appended line should be hashlined as line 4: {out}"
         );
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\nd\n");
+    }
+
+    /// The echo counted an empty last line and did not show it, so the
+    /// caller had no anchor for it: the tail was joined with `\n` and split
+    /// again, which drops a final empty line. Every counted line is shown.
+    #[test]
+    fn append_echo_shows_an_empty_last_line() {
+        let anchors = |echo: &str| -> Vec<(usize, u16)> {
+            echo.lines()
+                .skip(1)
+                .map(|line| crate::format::parse_anchor(line.split('|').next().unwrap()).unwrap())
+                .collect()
+        };
+        let empty = crate::format::line_hash(b"");
+        let (echo, _) = append_echo(Some("line1\n"), "line2\n\n", false);
+        assert!(
+            echo.starts_with("append: 7 bytes (echoing last 2 of 3 lines)\n"),
+            "{echo}"
+        );
+        assert_eq!(
+            anchors(&echo),
+            [(2, crate::format::line_hash(b"line2")), (3, empty)]
+        );
+        // Onto a last line with no break, the merged line comes first.
+        let (echo, _) = append_echo(Some("a"), "b\n\n", false);
+        assert_eq!(
+            anchors(&echo),
+            [(1, crate::format::line_hash(b"ab")), (2, empty)]
+        );
     }
 
     /// One `tilth_write` call with `diff: true` on the files in `dir`.

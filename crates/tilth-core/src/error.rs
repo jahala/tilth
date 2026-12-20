@@ -20,6 +20,10 @@ pub enum TilthError {
     AlreadyExists { path: PathBuf },
     #[error("invalid query \"{query}\": {reason}")]
     InvalidQuery { query: String, reason: String },
+    /// A `section` that names no lines of the file: malformed, a heading the
+    /// file does not hold, or a start past its end.
+    #[error("invalid section \"{section}\": {reason}")]
+    InvalidSection { section: String, reason: String },
     #[error("{}: {source}", crate::shown::path(path))]
     IoError { path: PathBuf, source: io::Error },
     #[error("parse error in {}: {reason}", crate::shown::path(path))]
@@ -57,7 +61,7 @@ impl TilthError {
             | Self::IoError { .. }
             | Self::AlreadyExists { .. }
             | Self::ConcurrentModification { .. } => 2,
-            Self::InvalidQuery { .. } | Self::ParseError { .. } => 3,
+            Self::InvalidQuery { .. } | Self::InvalidSection { .. } | Self::ParseError { .. } => 3,
             Self::PermissionDenied { .. } => 4,
         }
     }
