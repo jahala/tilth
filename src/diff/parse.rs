@@ -1,8 +1,15 @@
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk};
 use tilth_core::lang::detection::is_generated_by_name;
+
+/// A lockfile or other file a tool writes, by its name.
+pub(crate) fn is_generated(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_generated_by_name)
+}
 
 /// Parse a unified diff into a list of `FileDiff`s. A file starts at a
 /// `diff --git` line, as git writes it, or at a `--- `/`+++ ` header pair
@@ -45,11 +52,7 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
             let file_hunks = std::mem::take(&mut hunks);
             let file_old_path = old_path.take();
             if let Some(p) = path.take() {
-                let generated = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(is_generated_by_name)
-                    .unwrap_or(false);
+                let generated = is_generated(&p);
                 results.push(FileDiff {
                     path: p,
                     old_path: file_old_path,
