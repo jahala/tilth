@@ -1,5 +1,5 @@
-//! How the MCP server finds its project root, and that its start-up overview
-//! describes that root, checked on the built binary.
+//! How the MCP server finds its project root, and what its start-up
+//! overview describes and where it goes, checked on the built binary.
 //!
 //! The server resolves its root once at startup, from `--scope` or the
 //! directory it was launched in, and again when the client answers
@@ -182,29 +182,47 @@ fn an_explicit_scope_outranks_the_clients_root() {
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
 }
 
-// -- The start-up overview (#384) ---------------------------------------------
+// -- The start-up overview (#384, #437) ---------------------------------------
 
 /// How every overview starts.
 const OVERVIEW: &str = "[tilth] ";
 
-/// A directory holding one Python file, so its overview reads "Python
-/// project" where a `defining` directory's reads "Rust project".
+/// A Python project: a manifest and one Python file, so its overview reads
+/// "Python project" where a `defining` directory's would read "Rust
+/// project".
 #[expect(
     clippy::unwrap_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn python_project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n",
+    )
+    .unwrap();
     std::fs::write(dir.path().join("main.py"), "def main():\n    pass\n").unwrap();
     dir
 }
 
-/// A client with roots names its root only after `initialize`, so an
-/// overview there would describe the launch directory, which the tools stop
-/// answering from. The instructions carry none, and the first tool result
-/// after the roots answer opens with the client root's, once.
+/// Whether `instructions` open with the overview of the `lang` project in
+/// `dir`. The directory is compared by what it resolves to, since the
+/// server may name it by another path to the same place.
+fn opens_with_overview_of(instructions: &str, lang: &str, dir: &Path) -> bool {
+    instructions
+        .strip_prefix(&format!("[tilth] {lang} project in "))
+        .and_then(|rest| rest.split_once(" — "))
+        .is_some_and(|(named, _)| Path::new(named).canonicalize().ok() == dir.canonicalize().ok())
+}
+
+/// One process can answer many agents, so the overview cannot ride on the
+/// next tool result: only the agent that sent it would see it (#437). The
+/// instructions, which every agent of the session gets, open with the
+/// overview of the project the server was launched in, naming it. The
+/// client's root still decides what the tools answer for, and the same call
+/// gives the same answer each time, with no overview in it.
 #[test]
-fn with_client_roots_the_overview_describes_the_clients_root() {
+fn with_client_roots_the_overview_is_in_the_instructions_only() {
     let launch = python_project();
     let client = defining("in_client_zq");
     let search = json!({ "query": "in_client_zq" });
@@ -220,20 +238,21 @@ fn with_client_roots_the_overview_describes_the_clients_root() {
         ],
     );
     assert!(
-        !run.instructions().contains(OVERVIEW),
+        opens_with_overview_of(run.instructions(), "Python", launch.path()),
         "{}",
         run.instructions()
     );
-    assert!(
-        run.text(1).starts_with("[tilth] Rust project") && run.text(1).contains("lib.rs:1"),
-        "{}",
-        run.text(1)
+    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+    assert!(!run.text(1).contains(OVERVIEW), "{}", run.text(1));
+    assert_eq!(
+        run.text(1),
+        run.text(2),
+        "the same call gave another answer"
     );
-    assert!(!run.text(2).contains(OVERVIEW), "{}", run.text(2));
 }
 
-/// A call sent before the roots answer waits for it, and answers for the
-/// client's root, opened by that root's overview. The next call gets none.
+/// A call sent before the roots answer waits for it and answers for the
+/// client's root, just as the same call sent after it does.
 #[test]
 fn a_call_before_the_roots_answer_waits_for_it() {
     let launch = python_project();
@@ -250,16 +269,41 @@ fn a_call_before_the_roots_answer_waits_for_it() {
             call(2, "tilth_search", &search),
         ],
     );
-    assert!(
-        run.text(1).starts_with("[tilth] Rust project") && run.text(1).contains("lib.rs:1"),
-        "{}",
-        run.text(1)
+    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+    assert!(!run.text(1).contains(OVERVIEW), "{}", run.text(1));
+    assert_eq!(
+        run.text(1),
+        run.text(2),
+        "the same call gave another answer"
     );
-    assert!(
-        !run.text(2).contains(OVERVIEW) && run.text(2).contains("lib.rs:1"),
-        "{}",
-        run.text(2)
-    );
+}
+
+/// A server started outside any project (no `.git` and no manifest at or
+/// above it, as when a host starts it in `/` or the home folder) has no
+/// project to describe, so there is no overview, whether or not the client
+/// names a root.
+#[test]
+fn outside_any_project_there_is_no_overview() {
+    let launch = defining("in_launch_zq");
+    let client = python_project();
+    for roots in [false, true] {
+        let mut messages = vec![initialize(roots)];
+        if roots {
+            messages.push(roots_answer(1, client.path()));
+        }
+        messages.push(call(1, "tilth_search", &json!({ "query": "main" })));
+        let run = serve(launch.path(), &[], true, &messages);
+        assert!(
+            !run.instructions().contains(OVERVIEW),
+            "roots: {roots}: {}",
+            run.instructions()
+        );
+        assert!(
+            !run.text(1).contains(OVERVIEW),
+            "roots: {roots}: {}",
+            run.text(1)
+        );
+    }
 }
 
 /// Whether `text` opens by saying that the client has not answered
@@ -455,10 +499,10 @@ fn a_roots_change_is_asked_for_and_later_calls_use_the_new_root() {
     assert!(run.text(3).contains("0 matches"), "{}", run.text(3));
 }
 
-/// With `--scope` the root is known at `initialize`, so the overview stays
-/// in the instructions and no tool result repeats it.
+/// `--scope` names the project, so the overview describes it, wherever
+/// the server was launched, and no tool result repeats it.
 #[test]
-fn with_a_scope_the_overview_stays_in_the_instructions() {
+fn with_a_scope_the_overview_describes_the_scope() {
     let launch = python_project();
     let scope = defining("in_scope_zq");
     let run = serve(
@@ -471,14 +515,14 @@ fn with_a_scope_the_overview_stays_in_the_instructions() {
         ],
     );
     assert!(
-        run.instructions().starts_with("[tilth] Rust project"),
+        opens_with_overview_of(run.instructions(), "Rust", scope.path()),
         "{}",
         run.instructions()
     );
     assert!(!run.text(1).contains(OVERVIEW), "{}", run.text(1));
 }
 
-/// A client without roots leaves the launch directory as the root, so the
+/// A client without roots leaves the launch project as the root, so the
 /// overview describes it in the instructions and no tool result repeats it.
 #[test]
 fn without_client_roots_the_overview_stays_in_the_instructions() {
@@ -493,7 +537,7 @@ fn without_client_roots_the_overview_stays_in_the_instructions() {
         ],
     );
     assert!(
-        run.instructions().starts_with("[tilth] Python project"),
+        opens_with_overview_of(run.instructions(), "Python", launch.path()),
         "{}",
         run.instructions()
     );

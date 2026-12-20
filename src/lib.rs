@@ -159,12 +159,10 @@ fn scope_hint(
     // stale network mount, blocks. A desktop MCP server often runs in `/`
     // or the home directory, which hold every path, so neither counts.
     let home = home.and_then(|h| h.canonicalize().ok());
-    let scannable = |frame: &Path| frame.parent().is_some() && home.as_deref() != Some(frame);
     let in_project = base.canonicalize().is_ok_and(|base| {
-        project
-            .canonicalize()
-            .is_ok_and(|project| scannable(&project) && base.starts_with(project))
-            || in_a_checkout(&base, scannable)
+        project.canonicalize().is_ok_and(|project| {
+            bounds_a_project(&project, home.as_deref()) && base.starts_with(project)
+        }) || in_a_checkout(&base, home.as_deref())
     });
     let close = if in_project {
         close_directories(&base, &wanted, walk)
@@ -184,12 +182,21 @@ fn scope_hint(
     format!("Did you mean {}?", named.join(" or "))
 }
 
-/// Is `dir` inside a checkout: below a `scannable` directory that holds
-/// `.git` or a package manifest?
-fn in_a_checkout(dir: &Path, scannable: impl Fn(&Path) -> bool) -> bool {
+/// Is `dir` inside a checkout: at or below a directory that holds `.git`
+/// or a package manifest, other than the filesystem root and `home`? A
+/// desktop host often starts tilth in `/` or the home directory, which hold
+/// every path, so neither makes a project. `dir` and `home` are canonical.
+pub(crate) fn in_a_checkout(dir: &Path, home: Option<&Path>) -> bool {
+    let bounds = |d: &Path| bounds_a_project(d, home);
     dir.ancestors()
-        .any(|d| scannable(d) && d.join(".git").exists())
-        || tilth_core::lang::package_root(dir).is_some_and(scannable)
+        .any(|d| bounds(d) && d.join(".git").exists())
+        || tilth_core::lang::package_root(dir).is_some_and(bounds)
+}
+
+/// Whether `dir` can bound a project: it is neither the filesystem root
+/// nor `home`.
+fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
+    dir.parent().is_some() && home != Some(dir)
 }
 
 /// Directories under `base` (relative to it) whose name is within a small

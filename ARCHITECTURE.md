@@ -283,11 +283,13 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   `Config::overview` is on (no `TILTH_NO_OVERVIEW`, no `--no-overview`),
   `overview::fingerprint(root, walk, deadline)` is prepended — a project
   summary that stops at a 250 ms deadline and leaves out what it had not
-  finished. It describes the root the tools answer from, so it is prepended
-  only when that root is known at `initialize`: with `--scope`, or for a
-  client without roots. A client with roots gets it at the start of the
-  first tool result after its roots answer instead, so the instructions,
-  which open every prompt the host sends, stay the same all session.
+  finished, and names the directory it describes. It describes what the
+  server knows at `initialize`: `--scope` when given, else the project
+  the server was launched in, when the launch directory is inside a
+  checkout (`lib::in_a_checkout`: a `.git` or a package manifest at or
+  above it, other than `/` and the home directory). Launched outside any
+  project, there is no overview, even when the client names a root later.
+  No tool result carries it (#437).
 - `tools/list` — returns the tool schemas. `tools/call` is the workhorse
   and goes through `handle_tool_call`.
 
@@ -792,15 +794,17 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
    tree-sitter-md `section` nodes — the same parser the search-side
    `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). Single-section reads stay
-   shape-identical (no delimiter); multiple ranges share one `[section]`
+   never surface as headings). The `[section]` header names the lines
+   shown and the file's length (`lines 40-89 of 940`, or `3 sections of
+   940 lines`), with the token estimate of the lines shown. A
+   single-section read has no delimiter; multiple ranges share one
    header followed by per-block `─── lines X-Y ───` delimiters and are
    emitted in user-supplied order — overlap is honored verbatim, no
    coalescing. Returns the verbatim slice regardless of file size.
    Line ranges stream through `LineSelector`, which copies the requested
-   lines out of each chunk, only counts the others and stops at the last
-   requested line. A heading needs the whole text to find its lines. An
-   empty file shows as empty, whatever its well-formed ranges; a
+   lines out of each chunk and only counts the others, to the end of the
+   file, for its length. A heading needs the whole text to find its
+   lines. An empty file shows as empty, whatever its well-formed ranges; a
    malformed range fails there as on any file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
@@ -1043,11 +1047,14 @@ strings, and comments by the markers each language has (its
 shell's `${p%/*}` holds a `/*`. It reads
 the code in a string's holes (a JavaScript template's `${…}`, Ruby's
 `#{…}`, a Python f-string's `{…}`) as code, by the language's
-`Interpolation` in the spec table. A regex literal (`/'/g`, Ruby's
-`%r{…}`, Elixir's `~r/…/`, Swift's `#/…/#`) is read by the language's
-`RegexLiterals`: a quote or a `/*` in its body opens nothing, and its
-names are still read. A bare `/` opens one only where an operand may
-start, so after a name, a number or a closing bracket it divides.
+`Interpolation` in the spec table. A regex literal (`/'/g`, Swift's
+`#/…/#`) and a sigil (Ruby's `%w(…)` and `%r{…}`, Elixir's `~s(…)` and
+`~r/…/`) are read by the language's `DelimitedLiterals`: a quote or a
+`/*` in a body opens nothing. A regex's names are still read; a text
+sigil's are hidden, as a string's are, and its holes are code. A bare
+`/` opens a regex, and Ruby's `%` a sigil, only where an operand may
+start, so after a name, a number or a closing bracket they divide and
+take a remainder.
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses
@@ -1169,15 +1176,26 @@ Hash mode's `Edit` struct carries a start line
 and hash (`<line>:<hash>`), an end line and hash (equal to the start
 for single-line edits — `tool_write`'s parser fills these in
 when the JSON payload omits `end`), and a content string (empty =
-delete). `apply_edits` reads the file, hashes each line, validates
-that the supplied anchors match, and rewrites the file with the
+delete). `Edit::lines` is the one rule for the lines a content string
+puts in place: a line break ends a line, as in a file, so a final `\n`
+adds no empty line (`"}\n"` is the one line `}`) and `"}\n\n"` adds
+one. The other rule, a final `\n` meaning an empty line after, would
+add a blank line to every edit whose content ends with a line break out
+of habit, and would read `content` unlike overwrite and append, where a
+final `\n` ends the file's last line. `apply_edits` reads the file,
+hashes each line, validates that the supplied anchors match, and
+rewrites the file with the
 substituted content. The hash mismatch case is the primary safety: if
 the file changed since `tilth_read`, the agent gets a `HashMismatch`
 back with hashlined context around each failing site, and is forced
 to re-read.
 
-`EditResult` is the two-armed enum
-`Applied { diff, context, parse } | HashMismatch(String)` — `diff` is a
+`EditResult` is the enum
+`Applied { diff, context, parse } | Unchanged { context } |
+HashMismatch(String)`. `Unchanged` is edits that leave every byte as it
+was: nothing is written, no blast radius runs, and the section says so
+first, with a note on the final-`\n` rule when an edit's content ends in
+a line break. In `Applied`, `diff` is a
 compact `-`/`+` rendering of every edit site, `context` is the
 hashlined window around each rewrite, and `parse` is a `── parse ──`
 block when the edit introduced tree-sitter `ERROR` or `MISSING` nodes
@@ -1228,17 +1246,18 @@ one; nothing is shared that could change under it. This is what makes
 tilth work correctly with hosts that launch it from a non-project
 directory. A `notifications/roots/list_changed` from such a client makes
 the server ask again; only the newest request counts, and an answer to an
-older one is dropped. When the answer names a root the overview has not
-described, the next tool result opens with that root's overview.
+older one is dropped. The overview stays what `initialize` said; a
+client root elsewhere is told apart by the directory each result names.
 
 When the answer names a root the server cannot enter, the server keeps
 its old root, and stderr and every tool result say so, until a newer
 answer names another root. The warning is state, not an event: one
 process can answer many agents (#434), so a message said once reaches
-only the agent that sends the next call. The overview is the one message
-still said once (#437): no protocol slot reaches every reader after the
-roots answer, since `instructions` are fixed at `initialize`, and on
-every result it would cost each call 100 to 200 tokens.
+only the agent that sends the next call. For the same reason the
+overview is never said on a tool result (#437): `instructions` are the
+one text every agent of a session gets, and they are fixed at
+`initialize`, before the roots answer. On every result it would cost each
+call 100 to 200 tokens.
 
 A tool call that arrives while the newest roots request is unanswered
 waits for the answer, for at most `Config::roots_wait` after the request
@@ -1293,9 +1312,10 @@ strategic guidance every host gets at `initialize`. It lives in
 agents kept reaching for those despite earlier "DO NOT use
 Grep/Read/Glob" rules. Edit mode appends an `EDIT_MODE_EXTRA` block
 from `prompts/mcp-edit.md` with the `tilth_write` instructions.
-`overview::fingerprint(root, walk, deadline)` is prepended unless `Config::overview` is
-off, or the root waits on the client's roots — a brief summary of
-language counts, manifests, hot files, and git context.
+`overview::fingerprint(dir, walk, deadline)` is prepended unless `Config::overview` is
+off, or the server was launched outside any project with no `--scope` —
+a brief summary of language counts, manifests, hot files, and git
+context, opened by the directory it describes.
 
 `AGENTS.md` at the repo root is the user-facing copy of these
 instructions for hosts that read prompts from disk rather than via
@@ -1361,7 +1381,8 @@ A handful of small files cut across every subsystem.
 Three modules sit outside the search/read flow but are still
 user-facing.
 
-- **`overview.rs`** — `fingerprint(root, walk, deadline)` counts source files
+- **`overview.rs`** — `fingerprint(root, walk, deadline)` names `root` in
+  its first line, and counts source files
   with the shared walker, up to 10,000 walk entries (a count cut short
   reads "N+ source files"), and takes the primary language from that
   count. A second walk of the top two directory levels feeds the
@@ -1375,8 +1396,8 @@ user-facing.
   A step that blocks (a slow read or stat) can still run past it. When
   the overview stops at its deadline, stderr says so and how far past it
   ended. Wrapped in `catch_unwind`. Output is the project
-  summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, or to
-  the first tool result after a client's roots answer.
+  summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, and
+  that `tilth overview` prints for its working directory.
 - **`map.rs`** — `tilth --map` generates a structural codebase tree:
   per-directory token estimates, top-level symbols per file, depth
   control. CLI-only — the MCP boundary doesn't expose it (no schema

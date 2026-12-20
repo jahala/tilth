@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
-use crate::lang::spec::{Comments, Interpolation, NameRule, RegexLiterals};
+use crate::lang::spec::{Comments, DelimitedLiterals, Interpolation, NameRule, SigilBody, Sigils};
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
@@ -194,9 +194,9 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
 /// only in the languages that have them. Read quote by quote, a quote or an
 /// apostrophe inside a triple-quoted string would swallow the identifiers
 /// that follow it; read as a comment, so would Python's floor division or a
-/// shell's `${p%/*}`. A regex literal is read by the language's
-/// [`RegexLiterals`]: a quote or a `/*` in its body opens nothing, as in
-/// `s.replace(/'/g, "")`.
+/// shell's `${p%/*}`. A regex literal and a sigil are read by the
+/// language's [`DelimitedLiterals`]: a quote or a `/*` in a body opens
+/// nothing, as in `s.replace(/'/g, "")` or Ruby's `%w(don't stop)`.
 fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item = &str> {
     IdentifierIter::new(content, lang)
 }
@@ -217,12 +217,18 @@ enum ScanState {
 }
 
 /// A string literal: double-quoted, single-quoted, backtick (a JavaScript
-/// template, a Go raw string) or triple-quoted.
+/// template, a Go raw string), triple-quoted, or a sigil's text
+/// (`%w(…)` in Ruby, `~s(…)` in Elixir).
 #[derive(Clone, Copy)]
 struct Quoted {
-    /// The quote that closes it.
-    quote: u8,
-    /// Whether three of `quote` close it.
+    /// The byte that closes it.
+    closes: u8,
+    /// The opening bracket that nests inside it, when it is delimited by
+    /// a bracket that nests: Ruby's `%w(a (b))`.
+    opens: Option<u8>,
+    /// The brackets of `opens` opened inside it and not yet closed.
+    depth: usize,
+    /// Whether three of `closes` close it.
     triple: bool,
     /// Whether its holes are code, by the language's [`Interpolation`].
     holds_code: bool,
@@ -235,9 +241,12 @@ struct Quoted {
 struct RegexBody {
     /// The byte that closes it.
     closes: u8,
+    /// The opening bracket that nests inside it, when it is delimited by
+    /// a bracket that nests: Ruby's `%r{a{2}}`.
+    opens: Option<u8>,
     /// How many `#`s must follow `closes` to close it (Swift's `#/…/#`).
     hashes: usize,
-    /// The brackets of the closing kind opened inside it and not yet closed.
+    /// The brackets of `opens` opened inside it and not yet closed.
     depth: usize,
     /// Whether the end of its line ends it, as it does a bare `/…/`.
     one_line: bool,
@@ -290,10 +299,10 @@ struct IdentifierIter<'a> {
     triple_quotes: bool,
     comments: Comments,
     interpolation: Option<Interpolation>,
-    regex_literals: Option<RegexLiterals>,
-    /// Whether a `/` here divides, after an operand, rather than opens a
-    /// regex literal.
-    slash_divides: bool,
+    literals: Option<DelimitedLiterals>,
+    /// Whether the scan is just after an operand, where a `/` divides and
+    /// Ruby's `%` takes a remainder, rather than open a literal.
+    after_operand: bool,
     /// Whether a backtick in code opens a hole, as a shell's command
     /// substitution does inside a string and out.
     code_backticks: bool,
@@ -316,8 +325,8 @@ impl<'a> IdentifierIter<'a> {
             triple_quotes: lang.is_some_and(Lang::has_triple_quoted_strings),
             comments: lang.map_or(Comments::NONE, Lang::comments),
             interpolation,
-            regex_literals: lang.and_then(Lang::regex_literals),
-            slash_divides: false,
+            literals: lang.and_then(Lang::delimited_literals),
+            after_operand: false,
             code_backticks: interpolation
                 .is_some_and(|rule| rule.holes.iter().any(|hole| hole.opens == b"`")),
             holes: Vec::new(),
@@ -352,7 +361,9 @@ impl<'a> IdentifierIter<'a> {
             rule.quotes.contains(&quote) && rule.marked.is_none_or(|marked| marked(before))
         });
         self.state = ScanState::Str(Quoted {
-            quote,
+            closes: quote,
+            opens: None,
+            depth: 0,
             triple,
             holds_code,
         });
@@ -369,43 +380,82 @@ impl<'a> IdentifierIter<'a> {
         }
     }
 
-    /// Open the regex literal that starts at `at`, if one does, by the
-    /// language's [`RegexLiterals`], leaving `pos` in its body. Returns
-    /// whether one opened. A prefixed literal delimited by a quote is left
-    /// to the string rule, which reads a heredoc (`~r"""`).
-    fn open_regex(&mut self, at: usize) -> bool {
-        let Some(rule) = self.regex_literals else {
+    /// Open the regex literal or sigil that starts at `at`, if one does, by
+    /// the language's [`DelimitedLiterals`], leaving `pos` in its body.
+    /// Returns whether one opened.
+    fn open_literal(&mut self, at: usize) -> bool {
+        let Some(rule) = self.literals else {
             return false;
         };
         let rest = &self.bytes[at..];
+        if let Some(sigils) = rule
+            .sigils
+            .filter(|sigils| rest.first() == Some(&sigils.marker))
+        {
+            return self.open_sigil(at, sigils);
+        }
         let hashes = if rule.hashes {
             rest.iter().take_while(|&&b| b == b'#').count()
         } else {
             0
         };
-        // A bare `/…/` ends at its line's end; the other forms may span lines.
-        let bare = hashes == 0 && rule.slash && !self.slash_divides;
-        let (opener, delimiter, one_line) =
-            if rest.get(hashes) == Some(&b'/') && (hashes > 0 || bare) {
-                (hashes + 1, b'/', hashes == 0)
-            } else if let Some(prefix) = rule.prefixes.iter().find(|p| rest.starts_with(p)) {
-                match rest.get(prefix.len()) {
-                    Some(&d) if d.is_ascii_punctuation() && d != b'"' && d != b'\'' => {
-                        (prefix.len() + 1, d, false)
-                    }
-                    _ => return false,
-                }
-            } else {
-                return false;
-            };
+        // A bare `/…/` ends at its line's end; `#/…/#` may span lines.
+        let bare = hashes == 0 && rule.slash && !self.after_operand;
+        if rest.get(hashes) != Some(&b'/') || !(hashes > 0 || bare) {
+            return false;
+        }
         self.state = ScanState::Regex(RegexBody {
-            closes: closing_bracket(delimiter).unwrap_or(delimiter),
+            closes: b'/',
+            opens: None,
             hashes,
             depth: 0,
-            one_line,
+            one_line: hashes == 0,
             in_class: false,
         });
-        self.pos = at + opener;
+        self.pos = at + hashes + 1;
+        true
+    }
+
+    /// Open the sigil whose marker is at `at`, if the bytes after it open
+    /// one, leaving `pos` in its body. Returns whether one opened. After an
+    /// operand, a marker that is also an operator (Ruby's `%`) is that
+    /// operator. A sigil delimited by three quotes is a heredoc (`~s"""`),
+    /// left to the string rule, which reads it.
+    fn open_sigil(&mut self, at: usize, sigils: Sigils) -> bool {
+        if sigils.operator && self.after_operand {
+            return false;
+        }
+        let after = &self.bytes[at + 1..];
+        let Some((body, offset)) = (sigils.opens)(after) else {
+            return false;
+        };
+        let Some(&delimiter) = after.get(offset) else {
+            return false;
+        };
+        let quote = matches!(delimiter, b'"' | b'\'');
+        if quote && self.triple_quotes && after[offset..].starts_with(&[delimiter; 3]) {
+            return false;
+        }
+        let closes = closing_bracket(delimiter).unwrap_or(delimiter);
+        let opens = (sigils.nests && closes != delimiter).then_some(delimiter);
+        self.state = match body {
+            SigilBody::Regex => ScanState::Regex(RegexBody {
+                closes,
+                opens,
+                hashes: 0,
+                depth: 0,
+                one_line: false,
+                in_class: false,
+            }),
+            SigilBody::Text { holds_code } => ScanState::Str(Quoted {
+                closes,
+                opens,
+                depth: 0,
+                triple: false,
+                holds_code,
+            }),
+        };
+        self.pos = at + 1 + offset + 1;
         true
     }
 
@@ -433,7 +483,7 @@ impl<'a> IdentifierIter<'a> {
             depth: 0,
         });
         self.state = ScanState::Code;
-        self.slash_divides = false;
+        self.after_operand = false;
         self.pos = at + hole.opens.len();
         true
     }
@@ -566,50 +616,60 @@ impl<'a> Iterator for IdentifierIter<'a> {
                         }
                     }
 
-                    if self.open_regex(i) {
+                    if self.open_literal(i) {
                         continue;
                     }
 
                     // A name, or a character to step over. In code the scan
                     // stops only on a character boundary; stepping one byte
-                    // keeps a position inside a character total. A `/` after
-                    // a name, a number or a closing bracket divides, unless
-                    // the name is a word an operand follows (`return /x/`).
-                    // So does one after a `<`, where `</` closes a JSX tag.
+                    // keeps a position inside a character total. After a
+                    // name, a number or a closing bracket a `/` divides and
+                    // Ruby's `%` takes a remainder, unless the name is a word
+                    // an operand follows (`return /x/`), or a line break
+                    // ends the expression in the language. So does a `/`
+                    // after a `<`, where `</` closes a JSX tag.
                     let Some(c) = self.char_at(i) else {
                         self.pos += 1;
                         continue;
                     };
                     if self.names.starts(c) {
                         let name = self.read_name(i, self.names);
-                        self.slash_divides = self
-                            .regex_literals
+                        self.after_operand = self
+                            .literals
                             .is_none_or(|rule| !rule.operand_words.contains(&name));
                         return Some(name);
                     }
-                    if !c.is_whitespace() {
-                        self.slash_divides = c.is_ascii_digit() || matches!(c, ')' | ']' | '<');
+                    if c == '\n' {
+                        self.after_operand &=
+                            self.literals.is_none_or(|rule| !rule.line_ends_expression);
+                    } else if !c.is_whitespace() {
+                        self.after_operand = c.is_ascii_digit() || matches!(c, ')' | ']' | '<');
                     }
                     self.pos += c.len_utf8();
                 }
 
-                ScanState::Str(string) => {
+                ScanState::Str(mut string) => {
                     if string.holds_code && self.enter_hole(i) {
                         continue;
                     }
                     if b == b'\\' && i + 1 < len {
                         self.pos += 2; // skip escaped character
-                    } else if b == string.quote && !string.triple {
-                        self.state = ScanState::Code;
-                        self.slash_divides = true;
-                        self.pos += 1;
-                    } else if b == string.quote && bytes[i..].starts_with(&[b, b, b]) {
-                        self.state = ScanState::Code;
-                        self.slash_divides = true;
-                        self.pos += 3;
-                    } else {
-                        self.pos += 1;
+                        continue;
                     }
+                    if Some(b) == string.opens {
+                        string.depth += 1;
+                    } else if b == string.closes && string.depth > 0 {
+                        string.depth -= 1;
+                    } else if b == string.closes
+                        && (!string.triple || bytes[i..].starts_with(&[b, b, b]))
+                    {
+                        self.state = ScanState::Code;
+                        self.after_operand = true;
+                        self.pos += if string.triple { 3 } else { 1 };
+                        continue;
+                    }
+                    self.state = ScanState::Str(string);
+                    self.pos += 1;
                 }
 
                 ScanState::LineComment => {
@@ -649,12 +709,12 @@ impl<'a> Iterator for IdentifierIter<'a> {
                     {
                         if body.depth == 0 {
                             self.state = ScanState::Code;
-                            self.slash_divides = true;
+                            self.after_operand = true;
                             self.pos = i + 1 + body.hashes;
                             continue;
                         }
                         body.depth -= 1;
-                    } else if Some(b) == opening_bracket(body.closes) {
+                    } else if Some(b) == body.opens {
                         body.depth += 1;
                     }
                     self.state = ScanState::Regex(body);
@@ -1369,6 +1429,94 @@ mod tests {
             assert!(
                 !idents.contains(&"hidden"),
                 "{lang:?}: a division in {src:?} was read as a regex: {idents:?}"
+            );
+        }
+    }
+
+    /// A sigil's body is text: a quote, a comment marker and its own closing
+    /// delimiter, nested where the language nests it and escaped where it
+    /// does not, open nothing and close nothing early, so every name after
+    /// it is kept (#459). Its text is hidden, as a string's is, but for a
+    /// regex's, whose names are read.
+    #[test]
+    fn a_sigil_hides_no_code() {
+        const PAIRS: [(&str, &str); 8] = [
+            ("(", ")"),
+            ("[", "]"),
+            ("{", "}"),
+            ("<", ">"),
+            ("|", "|"),
+            ("/", "/"),
+            ("'", "'"),
+            ("\"", "\""),
+        ];
+        let ruby = ["q", "Q", "w", "W", "i", "I", "s", "x", "r", ""];
+        let elixir = ["s", "S", "w", "W", "c", "C", "r", "R", "HTML", "D2"];
+        for (lang, marker, types, nests) in [
+            (Lang::Ruby, "%", &ruby[..], true),
+            (Lang::Elixir, "~", &elixir[..], false),
+        ] {
+            for ty in types {
+                for (open, close) in PAIRS {
+                    let nested = if nests && open != close {
+                        format!("{open}text{close}")
+                    } else {
+                        format!("\\{close}")
+                    };
+                    // The language escapes a delimiter in the body.
+                    let escaped = |text: &str| text.replace(close, &format!("\\{close}"));
+                    let (apostrophe, double, comment) =
+                        (escaped("'"), escaped("\""), escaped("/*"));
+                    let src = format!(
+                        "x = {marker}{ty}{open}text {apostrophe} {double} {comment} # {nested} text{close}; kept\n"
+                    );
+                    let idents: Vec<&str> = extract_identifiers(&src, Some(lang)).collect();
+                    assert!(
+                        idents.contains(&"kept"),
+                        "{lang:?}: the sigil in {src:?} hid code: {idents:?}"
+                    );
+                    let regex = matches!(*ty, "r" | "R");
+                    assert!(
+                        regex || !idents.contains(&"text"),
+                        "{lang:?}: the text of {src:?} leaked: {idents:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A sigil that interpolates holds code in its holes, and one written
+    /// as a heredoc is read by the string rule. An Elixir sigil closes at
+    /// its first closing delimiter. Ruby's `%` after an operand on its line
+    /// takes a remainder, and the strings after it still hide their text;
+    /// at the start of a line it opens a sigil.
+    #[test]
+    fn a_sigil_is_read_by_its_languages_rule() {
+        for (lang, src) in [
+            (Lang::Ruby, "x = %W[text #{code(y)} text]; kept\n"),
+            (Lang::Ruby, "x = %(text #{ {k: code}[:k] } (text)); kept\n"),
+            (Lang::Elixir, "x = ~s(text #{code(y)} text) |> kept()\n"),
+            (
+                Lang::Elixir,
+                "x = ~s\"\"\"\ntext ' #{code(y)}\n\"\"\"\nkept(~S'''\ntext \" '' text\n''')\n",
+            ),
+            (Lang::Elixir, "x = ~s(text ( text) |> code(kept)\n"),
+            (Lang::Ruby, "n = a % b; q = \"text\"; code(kept)\n"),
+            (Lang::Ruby, "def code(x)\n  %w(text don't)\nend\nkept\n"),
+            (Lang::Ruby, "s = \"%d\" %(kept); q = 'text'; code\n"),
+            (Lang::Ruby, "m = (n) %[kept].size; q = \"text\"; code\n"),
+            (Lang::Elixir, "m = ~~~n; q = \"text\" |> code(kept)\n"),
+        ] {
+            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
+            for name in ["code", "kept"] {
+                assert!(
+                    idents.contains(&name),
+                    "{lang:?}: {name:?} not in {idents:?} from {src:?}"
+                );
+            }
+            assert!(
+                !idents.contains(&"text"),
+                "{lang:?}: the text of {src:?} leaked: {idents:?}"
             );
         }
     }

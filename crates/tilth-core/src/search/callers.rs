@@ -726,6 +726,56 @@ mod tests {
         assert_eq!(sites, want);
     }
 
+    /// A Ruby percent literal and an Elixir sigil are delimited by a byte
+    /// of the writer's choice, and their bodies are text: a quote in one
+    /// opens no string. The bloom pre-filter once read their bodies as code,
+    /// so the quote opened a string that swallowed the names after it, and
+    /// the walk skipped the file before it was parsed (#459).
+    #[test]
+    fn a_call_after_a_percent_literal_or_sigil_is_a_call_site() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, source) in [
+            ("lib.rb", "def fzz(s)\n  s\nend\n"),
+            ("a.rb", "def main(s)\n  w = %w(don't stop)\n  fzz(s)\nend\n"),
+            ("b.rb", "def other(s)\n  %w(don't stop)\n  fzz(s)\nend\n"),
+            ("lib.ex", "defmodule L do\n  def fzz(s), do: s\nend\n"),
+            (
+                "a.ex",
+                "defmodule A do\n  def main(s) do\n    x = ~s(it's)\n    L.fzz(s)\n  end\nend\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), source).unwrap();
+        }
+        let root = dir.path().canonicalize().unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(&root, WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| {
+                        let file = crate::test_paths::relative(&m.path, &root);
+                        (file, m.line, m.calling_function)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        let mut sites: Vec<(String, u32, String)> = found.per_file.into_iter().flatten().collect();
+        sites.sort();
+        let want = [
+            ("a.ex", 4, "A.main"),
+            ("a.rb", 3, "main"),
+            ("b.rb", 3, "other"),
+        ]
+        .map(|(file, line, caller)| (file.to_string(), line, caller.to_string()));
+        assert_eq!(sites, want);
+    }
+
     /// A string may hold code: a JavaScript template's `${…}`, Ruby's
     /// `#{…}`, a Python f-string's `{…}`, a shell's `$(…)`. The bloom
     /// pre-filter once skipped such a string whole, so a file whose only

@@ -20,7 +20,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::SLASH,
     names: crate::lang::javascript::NAMES,
     interpolation: Some(crate::lang::javascript::INTERPOLATION),
-    regex_literals: Some(crate::lang::javascript::REGEX_LITERALS),
+    delimited_literals: Some(crate::lang::javascript::DELIMITED_LITERALS),
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,
     callee_filter: None,

@@ -7,7 +7,8 @@
 //! rejects.
 
 use crate::lang::spec::{
-    Comments, DefinitionOps, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule,
+    Comments, DefinitionOps, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, SigilBody,
+    Sigils, StdlibRule,
 };
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
@@ -86,14 +87,50 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
-/// The regex sigils, `~r` and `~R`, with any of their delimiters:
-/// `~r/…/`, `~r{…}`, `~R<…>`.
-const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+/// The sigils, with any of their delimiters: `~s(…)`, `~w[…]`, `~r/…/`.
+/// Elixir writes a regex only as a sigil.
+const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
     slash: false,
     operand_words: &[],
-    prefixes: &[b"~r", b"~R"],
+    line_ends_expression: false,
     hashes: false,
+    sigils: Some(Sigils {
+        marker: b'~',
+        operator: false,
+        nests: false,
+        opens: sigil,
+    }),
 };
+
+/// The sigil the bytes after a `~` open. Its name is one lower-case letter,
+/// or an upper-case letter followed by upper-case letters and digits
+/// (`~HTML`). A lower-case sigil interpolates `#{…}`; an upper-case one
+/// holds no code. `~r` and `~R` are regexes. The delimiter is one of eight:
+/// `/`, `|`, `"`, `'`, `(`, `[`, `{` and `<`.
+fn sigil(after: &[u8]) -> Option<(SigilBody, usize)> {
+    let first = *after.first()?;
+    let delimiter = if first.is_ascii_lowercase() {
+        1
+    } else if first.is_ascii_uppercase() {
+        after
+            .iter()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            .count()
+    } else {
+        return None;
+    };
+    if !b"/|\"'([{<".contains(after.get(delimiter)?) {
+        return None;
+    }
+    let body = if delimiter == 1 && matches!(first, b'r' | b'R') {
+        SigilBody::Regex
+    } else {
+        SigilBody::Text {
+            holds_code: first.is_ascii_lowercase(),
+        }
+    };
+    Some((body, delimiter))
+}
 
 /// `#{…}` in a string, a charlist and a heredoc.
 const INTERPOLATION: Interpolation = Interpolation {
@@ -123,7 +160,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     interpolation: Some(INTERPOLATION),
-    regex_literals: Some(REGEX_LITERALS),
+    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
