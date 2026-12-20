@@ -44,8 +44,8 @@ crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
 ├── types.rs         Shared types: Lang, FileType, OutlineEntry, OutlineKind
 ├── error.rs         TilthError (NotFound, PermissionDenied,
-│                    AlreadyExists, InvalidQuery, IoError, ParseError,
-│                    ConcurrentModification)
+│                    AlreadyExists, InvalidQuery, InvalidSection,
+│                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: rendered outlines + parsed
 │                    tree_sitter::Tree, both keyed by (path, mtime)
 ├── imports.rs       Imports as data (one per module named), import lines, related-file resolution
@@ -796,7 +796,8 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    is not opened. The path's metadata decides this before any open, so
    an empty file shows as empty whatever its section or permissions.
 4. **`section: Some(...)` or `sections: [...]`** → `read_ranges`.
-   Each range is either a line range (`"45-89"`) or a heading address
+   Each range is a line range (`"45-89"`), one line number (`"45"`,
+   read as `"45-45"`) or a heading address
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
    tree-sitter-md `section` nodes — the same parser the search-side
    `find_defs_markdown_buf` uses, so fenced and indented code blocks
@@ -811,7 +812,9 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    lines out of each chunk and only counts the others, to the end of the
    file, for its length. A heading needs the whole text to find its
    lines. An empty file shows as empty, whatever its well-formed ranges; a
-   malformed range fails there as on any file. A batch read (`paths`) refuses
+   malformed range fails there as on any file. A range that names no lines
+   (malformed, a heading the file lacks, a start past the end) is
+   `TilthError::InvalidSection`, which names the argument. A batch read (`paths`) refuses
    `section` and `sections`: a section names lines of one file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
@@ -1364,8 +1367,8 @@ A handful of small files cut across every subsystem.
   git's stderr, because git translates it. `tests/git_runner.rs` fails
   on a `Command::new("git")` anywhere else outside test code.
 - **`error.rs`** (`tilth-core`) — `TilthError` enum (`NotFound`, `PermissionDenied`,
-  `AlreadyExists`, `InvalidQuery`, `IoError`, `ParseError`,
-  `ConcurrentModification`) with `Display` impls that
+  `AlreadyExists`, `InvalidQuery`, `InvalidSection`, `IoError`,
+  `ParseError`, `ConcurrentModification`) with `Display` impls that
   format human-readable messages and include suggestions where
   relevant.
 - **`types.rs`** — already covered above; the type alphabet that every
