@@ -618,6 +618,7 @@ mod tests {
             is_generated: false,
             is_binary: false,
             read_error: None,
+            untracked: false,
         }
     }
 

@@ -778,9 +778,12 @@ fn git_context(root: &Path, deadline: Deadline) -> Result<Option<String>, OutOfT
         Err(_) => Ok(None),
     };
     // One command gives both the branch and the changes. Every header line
-    // starts with `# `, and every other line is one changed file.
-    let Some(status) = answer(Git::new(root, "status").args(&["--porcelain=v2", "--branch"]))?
-    else {
+    // starts with `# `, and every other line is one changed file. Each file
+    // in a new directory counts, as the uncommitted diff lists it, and the
+    // flag overrides a `status.showUntrackedFiles` that would hide them.
+    let status =
+        Git::new(root, "status").args(&["--porcelain=v2", "--branch", "--untracked-files=all"]);
+    let Some(status) = answer(status)? else {
         return Ok(None);
     };
     let Some(head) = status
