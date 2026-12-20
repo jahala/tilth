@@ -820,8 +820,13 @@ machinery:
   heuristic (`is_stdlib`) is per-language; module-path validation
   (`is_valid_module_path`) avoids treating relative paths as packages.
 - **Blast** (`blast.rs`) — symbol-level blast radius, printed after
-  every edit-mode write that touches a definition and counted by
-  `tilth_diff --blast`. A write must stay fast on any tree, so both
+  an edit-mode write and counted by `tilth_diff --blast`. A write lists
+  the callers of each function that existed before it and whose
+  signature it changed, or that it removed or renamed (by its old
+  name): `touched_symbols` pairs the functions of the text before and
+  after as `tilth_diff` does (`match_symbols`). A function new in the
+  write has no caller yet, and an edit inside a body breaks none, so
+  neither lists any. A write must stay fast on any tree, so both
   walks stop looking for each touched symbol after `BLAST_STOP_AFTER`
   (50) of its call sites, and that symbol's count reads "at least N".
   The allowance is per symbol, so a busy name such as `new` leaves the
@@ -1284,14 +1289,13 @@ also in `edit.rs`) produces the diff string itself.
 
 The callee-callers warning lives one layer up. `apply_batch` applies
 every file's edits first, takes a `search::blast::blast_query` for each
-successful `Applied` result with the same `Edit` list, then walks them
+successful `Applied` result from the file's text before and after, then walks them
 all with `blast_within` and appends each output to its file's section.
 It searches the file's package, or, for a file outside any package, the
 call's write boundary (its `scope`, else its `root`, else the server's
 root). Only that walk is bounded by the call's time limit; a walk that
 runs out of time is left behind, and the section says the callers were
-not checked. The check is
-unconditional in MCP (every successful edit gets the warning); the
+not checked. The check runs on every successful edit in MCP; the
 `diff: true` argument controls whether the per-edit `-`/`+` block is
 shown alongside the hashlined context, *not* whether the blast
 radius runs.

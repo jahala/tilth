@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -103,6 +104,9 @@ enum EditResult {
         /// Rendered `── parse ──` block when the edit introduced new
         /// tree-sitter `ERROR`/`MISSING` nodes; `None` otherwise.
         parse: Option<String>,
+        /// The file's text before and after the edits. `None` for an empty
+        /// list of edits, which reads nothing.
+        change: Option<Change>,
     },
     /// The edits leave every byte as it was, so nothing was written.
     Unchanged {
@@ -117,10 +121,10 @@ enum EditResult {
 ///
 /// 1. Read file into lines
 /// 2. Verify ALL hashes before applying ANY edit (fail-fast)
-/// 3. Sort edits by `start_line` descending (reverse preserves line numbers)
-/// 4. Splice replacements
-/// 5. Write file, unless the edits leave every byte as it was
-/// 6. Return hashlined context around edit sites
+/// 3. Splice replacements, last first: every line not replaced keeps its
+///    bytes, ending included ([`splice`])
+/// 4. Write file, unless the edits leave every byte as it was
+/// 5. Return hashlined context around edit sites
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
     if edits.is_empty() {
@@ -128,6 +132,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
             diff: String::new(),
             context: String::new(),
             parse: None,
+            change: None,
         });
     }
 
@@ -153,7 +158,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         _ => TilthError::from_io(path, e, || None),
     })?;
 
-    let lines: Vec<&str> = content.lines().collect();
+    let lines = Line::split(&content);
     let total = lines.len();
     let lines_noun = format::noun(total, "line", "lines");
 
@@ -186,12 +191,12 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
 
         // Verify start hash
         let start_idx = edit.start_line - 1;
-        let start_actual_hash = format::line_hash(lines[start_idx].as_bytes());
+        let start_actual_hash = format::line_hash(lines[start_idx].text.as_bytes());
         if start_actual_hash != edit.start_hash {
             let context_start = start_idx.saturating_sub(2);
             let context_end = (start_idx + 3).min(total);
             let hashlined = format::hashlines_of(
-                lines[context_start..context_end].iter().copied(),
+                lines[context_start..context_end].iter().map(Line::text),
                 (context_start + 1) as u32,
             );
             mismatches.push(format!(
@@ -204,12 +209,12 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         // Verify end hash if different line
         if edit.end_line != edit.start_line {
             let end_idx = edit.end_line - 1;
-            let end_actual_hash = format::line_hash(lines[end_idx].as_bytes());
+            let end_actual_hash = format::line_hash(lines[end_idx].text.as_bytes());
             if end_actual_hash != edit.end_hash {
                 let context_start = end_idx.saturating_sub(2);
                 let context_end = (end_idx + 3).min(total);
                 let hashlined = format::hashlines_of(
-                    lines[context_start..context_end].iter().copied(),
+                    lines[context_start..context_end].iter().map(Line::text),
                     (context_start + 1) as u32,
                 );
                 mismatches.push(format!(
@@ -249,39 +254,19 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
             let end_idx = edit.end_line;
             lines[start_idx..end_idx]
                 .iter()
-                .map(|&s| s.to_string())
+                .map(|line| line.text.to_string())
                 .collect()
         })
         .collect();
 
-    // Phase 2: Apply edits in reverse order
-    let mut indices: Vec<usize> = (0..edits.len()).collect();
-    indices.sort_by_key(|&i| std::cmp::Reverse(edits[i].start_line));
+    // Phase 2: Apply edits, every line they do not replace kept as it was
+    let owned = splice(&content, lines, edits);
 
-    let mut owned: Vec<String> = lines.iter().map(|&s| s.to_string()).collect();
-
-    for &idx in &indices {
-        let edit = &edits[idx];
-        let start_idx = edit.start_line - 1;
-        let end_idx = edit.end_line; // exclusive end for inclusive range
-
-        owned.splice(
-            start_idx..end_idx,
-            edit.lines().into_iter().map(String::from),
-        );
-    }
-
-    // Phase 3: Write file, preserving original line ending style
-    let line_sep = if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let has_trailing_newline = content.ends_with('\n');
-    let mut output = owned.join(line_sep);
-    if has_trailing_newline {
-        output.push_str(line_sep);
-    }
+    // Phase 3: Write file
+    let output: String = owned
+        .iter()
+        .flat_map(|line| [line.text(), line.end])
+        .collect();
 
     // Write atomically: temp file in the same directory, then rename so a
     // crash or full-disk mid-write never corrupts the original. Permissions
@@ -321,8 +306,11 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         let edit = &edits[idx];
         let adjusted = ((edit.start_line as isize - 1) + offset).max(0) as usize;
         let old_count = edit.end_line - edit.start_line + 1;
-        let new_lines: Vec<String> = edit.lines().into_iter().map(String::from).collect();
-        let new_count = new_lines.len();
+        let new_count = edit.lines().len();
+        let new_lines: Vec<String> = owned[adjusted..adjusted + new_count]
+            .iter()
+            .map(|line| line.text.to_string())
+            .collect();
 
         // Collect diff data. `-` lines use original positions; `+` lines use
         // offset-adjusted positions so line numbers match the written file.
@@ -339,7 +327,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         let context_end = (adjusted + new_count + 5).min(owned.len());
         if context_start < context_end {
             let hashlined = format::hashlines_of(
-                owned[context_start..context_end].iter().map(String::as_str),
+                owned[context_start..context_end].iter().map(Line::text),
                 (context_start + 1) as u32,
             );
             contexts.push(hashlined);
@@ -362,7 +350,108 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         diff,
         context,
         parse,
+        change: Some(Change {
+            before: content,
+            after: output,
+        }),
     })
+}
+
+/// A file's text before and after an edit.
+#[derive(Debug)]
+struct Change {
+    before: String,
+    after: String,
+}
+
+/// A line of a file: its text, as `str::lines` gives it and its anchor is
+/// hashed over, and the bytes that end it: `"\n"`, `"\r\n"`, or `""` for a
+/// last line with no break. A file may mix endings, so each line keeps its
+/// own, and an edit writes every line it does not replace back byte for
+/// byte.
+#[derive(Debug)]
+struct Line<'a> {
+    /// Owned only for a first line given back the file's byte-order mark.
+    text: Cow<'a, str>,
+    end: &'a str,
+}
+
+impl<'a> Line<'a> {
+    /// `content` as lines. A lone `\r` ends no line: it stays in the text,
+    /// as `str::lines` keeps it.
+    fn split(content: &'a str) -> Vec<Self> {
+        content
+            .split_inclusive('\n')
+            .map(|piece| {
+                let body = piece
+                    .strip_suffix('\n')
+                    .map_or(piece, |body| body.strip_suffix('\r').unwrap_or(body));
+                let (text, end) = piece.split_at(body.len());
+                Line {
+                    text: Cow::Borrowed(text),
+                    end,
+                }
+            })
+            .collect()
+    }
+
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The line break that lines put in place of `lines[idx]` end with: its
+    /// own, or for a last line with none, that of the line before it, or
+    /// `\n` in a file of one line.
+    fn break_at(lines: &[Self], idx: usize) -> &'a str {
+        lines
+            .iter()
+            .take(idx + 1)
+            .rev()
+            .map(|line| line.end)
+            .find(|end| !end.is_empty())
+            .unwrap_or("\n")
+    }
+}
+
+/// `lines`, the lines of the file `content`, with each edit's lines put in
+/// place of those it replaces. The new lines take the break of the first
+/// line they replace ([`Line::break_at`]); the endings content sends
+/// between them are dropped, as an agent on any platform sends `\n`. The
+/// file keeps its byte-order mark, and whether it ends in a line break.
+fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> Vec<Line<'a>> {
+    let ends_open = lines.last().is_none_or(|line| line.end.is_empty());
+    let first_break = Line::break_at(&lines, 0);
+    let mut by_start: Vec<&Edit> = edits.iter().collect();
+    // Last first, so the line numbers of the edits still to apply hold.
+    by_start.sort_by_key(|edit| std::cmp::Reverse(edit.start_line));
+    for edit in by_start {
+        let start = edit.start_line - 1;
+        let end = Line::break_at(&lines, start);
+        let new = edit.lines().into_iter().map(|text| Line {
+            text: Cow::Borrowed(text),
+            end,
+        });
+        lines.splice(start..edit.end_line, new);
+    }
+    match lines.last_mut() {
+        Some(last) if ends_open => last.end = "",
+        // With every line deleted, a file that ended in a line break holds
+        // one empty line, as it always has.
+        None if !ends_open => lines.push(Line {
+            text: Cow::Borrowed(""),
+            end: first_break,
+        }),
+        _ => {}
+    }
+    // The mark is invisible in the line an agent reads, so content put in
+    // place of the first line rarely holds it.
+    let mark = &content[..content.len() - tilth_core::source::strip_bom(content).len()];
+    if let Some(first) = lines.first_mut() {
+        if !first.text.starts_with(mark) {
+            first.text = Cow::Owned(format!("{mark}{}", first.text));
+        }
+    }
+    lines
 }
 
 /// What `edits` wrote where, in line order: the lines each replaced, by
@@ -671,18 +760,16 @@ fn apply_one(
         Ok(Rendered {
             body,
             brief,
-            changed,
+            change,
         }) => {
             // An edit that changed nothing has no callers to warn about.
-            let query = changed
-                .then(|| {
-                    let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    // Callers are searched in the file's package, or in the
-                    // call's scope for a file outside any package.
-                    let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
-                    crate::search::blast::blast_query(&path, &edits, scope)
-                })
-                .flatten();
+            let query = change.and_then(|change| {
+                let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                // Callers are searched in the file's package, or in the
+                // call's scope for a file outside any package.
+                let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
+                crate::search::blast::blast_query(&path, &change.before, &change.after, scope)
+            });
             Ok((AppliedFile { path, body, brief }, query))
         }
         Err(msg) => Err(format!("## {}\n{msg}", shown::path(&path))),
@@ -696,8 +783,8 @@ struct Rendered {
     /// The body without the diff and context: the line that says what each
     /// edit wrote where, and the parse block.
     brief: String,
-    /// Whether the edits changed a byte of the file.
-    changed: bool,
+    /// The file's text before and after, when the edits changed a byte.
+    change: Option<Change>,
 }
 
 /// Apply `edits` to `path` and render what they did.
@@ -707,6 +794,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             diff,
             context,
             parse,
+            change,
         } => {
             let mut brief = written(edits);
             if let Some(parse) = &parse {
@@ -732,7 +820,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             Ok(Rendered {
                 body: output,
                 brief,
-                changed: true,
+                change,
             })
         }
         EditResult::Unchanged { context } => {
@@ -750,7 +838,7 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
             Ok(Rendered {
                 body,
                 brief: said,
-                changed: false,
+                change: None,
             })
         }
         EditResult::HashMismatch(msg) => Err(format!(
@@ -1731,6 +1819,76 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
+    /// The callers after a write are for a definition that existed before
+    /// it and whose signature it changed, or that it removed or renamed: the
+    /// calls that may break (#514). A new definition has no caller yet, and
+    /// an edit inside a body or above a definition breaks none.
+    #[test]
+    fn only_a_changed_removed_or_renamed_signature_lists_callers() {
+        let lib = "fn keep(x: u8) -> u8 {\n    x\n}\n\nfn gone(x: u8) -> u8 {\n    x\n}\n";
+        let user = "fn user() {\n    keep(1);\n    gone(2);\n    fresh();\n}\n";
+        let cases: [(&str, Vec<Edit>, &[&str]); 6] = [
+            (
+                "a new function",
+                vec![edit_line(lib, 4, "\nfn fresh() {}\n")],
+                &[],
+            ),
+            (
+                "an edit inside a body",
+                vec![edit_line(lib, 2, "    x + 1")],
+                &[],
+            ),
+            (
+                "a line added above a definition",
+                vec![edit_line(lib, 1, "// keep\nfn keep(x: u8) -> u8 {")],
+                &[],
+            ),
+            (
+                "a changed signature",
+                vec![edit_line(lib, 1, "fn keep(x: u16) -> u8 {")],
+                &["keep: 1 caller"],
+            ),
+            (
+                "a removed function",
+                vec![Edit {
+                    start_line: 4,
+                    start_hash: hash_at(lib, 4),
+                    end_line: 7,
+                    end_hash: hash_at(lib, 7),
+                    content: String::new(),
+                }],
+                &["gone: 1 caller"],
+            ),
+            (
+                "a renamed function",
+                vec![edit_line(lib, 5, "fn went(x: u8) -> u8 {")],
+                &["gone: 1 caller"],
+            ),
+        ];
+        for (case, edits, want) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lib.rs");
+            std::fs::write(&path, lib).unwrap();
+            std::fs::write(dir.path().join("user.rs"), user).unwrap();
+            let out = apply_batch(
+                vec![ready_task(path, edits)],
+                &fresh_bloom(),
+                WalkConfig::default(),
+                false,
+                dir.path(),
+                &no_limit(),
+            )
+            .expect("the edit applies")
+            .output();
+            let blast: Vec<&str> = out
+                .split("── blast radius ──\n")
+                .nth(1)
+                .map(|b| b.lines().filter(|l| l.contains(": ")).collect())
+                .unwrap_or_default();
+            assert_eq!(blast, want, "{case}: {out}");
+        }
+    }
+
     /// One edit of `path`'s line `line`, anchored to `text`'s own hash.
     fn edit_line(text: &str, line: usize, content: &str) -> Edit {
         let hash = hash_at(text, line);
@@ -1871,5 +2029,193 @@ mod tests {
         };
         let empty = format!("\n3:{:03x}|\n", format::line_hash(b""));
         assert!(msg.contains(&empty), "{msg}");
+    }
+
+    /// The bytes of a file holding `text` after `edits`.
+    fn after_edits(text: &str, edits: &[Edit]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, text).unwrap();
+        apply_edits(&path, edits).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    }
+
+    /// One edit of lines `start` to `end` of `text`, anchored to its hashes.
+    fn edit_lines(text: &str, start: usize, end: usize, content: &str) -> Edit {
+        Edit {
+            start_line: start,
+            start_hash: hash_at(text, start),
+            end_line: end,
+            end_hash: hash_at(text, end),
+            content: content.into(),
+        }
+    }
+
+    /// An edit of one line of a file that mixes `\n` and `\r\n` changes that
+    /// line alone. It used to give every line the `\r\n` the file held
+    /// somewhere (#527).
+    #[test]
+    fn an_edit_keeps_the_ending_of_every_line_it_does_not_touch() {
+        let text = "line1\nline2\r\nline3\nline4\n";
+        assert_eq!(
+            after_edits(text, &[edit_line(text, 4, "LINE4")]),
+            "line1\nline2\r\nline3\nLINE4\n"
+        );
+        assert_eq!(
+            after_edits(text, &[edit_line(text, 2, "LINE2")]),
+            "line1\nLINE2\r\nline3\nline4\n"
+        );
+    }
+
+    /// Lines put in place of others take the ending of the first line they
+    /// replace, whatever endings the content sends between them.
+    #[test]
+    fn new_lines_take_the_ending_of_the_first_line_they_replace() {
+        let text = "a\r\nb\nc\r\nd\n";
+        for (start, content, after) in [
+            (2, "x\ny\nz", "a\r\nx\ny\nz\nd\n"),
+            (2, "x\r\ny\r\nz", "a\r\nx\ny\nz\nd\n"),
+            (3, "x\ny\nz", "a\r\nb\nx\r\ny\r\nz\r\n"),
+        ] {
+            assert_eq!(
+                after_edits(text, &[edit_lines(text, start, start + 1, content)]),
+                after,
+                "lines {start}-{} with {content:?}",
+                start + 1
+            );
+        }
+    }
+
+    /// A file with no line break at its end keeps none, and a line added
+    /// past its end takes the ending of the last line that has one.
+    #[test]
+    fn an_edit_of_the_last_line_keeps_a_file_without_a_final_break_so() {
+        let text = "a\r\nb\nc";
+        for (start, end, content, after) in [
+            (3, 3, "C", "a\r\nb\nC"),
+            (3, 3, "C\nD", "a\r\nb\nC\nD"),
+            (3, 3, "", "a\r\nb"),
+            (2, 3, "", "a"),
+            (1, 3, "x\ny", "x\r\ny"),
+        ] {
+            assert_eq!(
+                after_edits(text, &[edit_lines(text, start, end, content)]),
+                after,
+                "lines {start}-{end} with {content:?}"
+            );
+        }
+    }
+
+    /// A file keeps its byte-order mark through an edit of its first line.
+    /// The mark is invisible in the line an agent reads, so the content it
+    /// sends rarely holds it.
+    #[test]
+    fn an_edit_of_the_first_line_keeps_the_byte_order_mark() {
+        for (text, edit, after) in [
+            ("\u{feff}a\nb\n", (1, 1, "A"), "\u{feff}A\nb\n"),
+            ("\u{feff}a\r\nb\n", (1, 1, "A"), "\u{feff}A\r\nb\n"),
+            ("\u{feff}a\nb\n", (1, 1, "\u{feff}A"), "\u{feff}A\nb\n"),
+            ("\u{feff}a\nb\n", (1, 1, ""), "\u{feff}b\n"),
+            ("\u{feff}a\nb\n", (2, 2, "B"), "\u{feff}a\nB\n"),
+        ] {
+            let (start, end, content) = edit;
+            assert_eq!(
+                after_edits(text, &[edit_lines(text, start, end, content)]),
+                after,
+                "{text:?}, lines {start}-{end} with {content:?}"
+            );
+        }
+    }
+
+    /// The anchors an edit answers with match the file it wrote, so a second
+    /// edit of a marked first line applies.
+    #[test]
+    fn the_context_anchors_the_first_line_with_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.py");
+        let text = "\u{feff}a\nb\n";
+        std::fs::write(&path, text).unwrap();
+        let EditResult::Applied { context, .. } =
+            apply_edits(&path, &[edit_line(text, 1, "A")]).unwrap()
+        else {
+            panic!("the edit changes the file");
+        };
+        let hash = format::line_hash("\u{feff}A".as_bytes());
+        assert!(context.contains(&format!("1:{hash:03x}|")), "{context}");
+    }
+
+    /// Every file of one to five lines, each ending in `\n` or `\r\n`, with
+    /// and without a break at its end, some lines holding a lone `\r`: an
+    /// edit of any one line leaves the bytes of every other line as they
+    /// were. Every pattern is tried, so no seed is needed.
+    #[test]
+    fn an_edit_of_one_line_leaves_every_other_line_byte_for_byte() {
+        for count in 1..=5_usize {
+            for pattern in 0..1_u32 << count {
+                for open in [false, true] {
+                    let pieces: Vec<String> = (0..count)
+                        .map(|i| {
+                            let text = if i % 2 == 0 {
+                                format!("l{i}")
+                            } else {
+                                format!("l\r{i}")
+                            };
+                            let end = if open && i == count - 1 {
+                                ""
+                            } else if (pattern >> i) & 1 == 1 {
+                                "\r\n"
+                            } else {
+                                "\n"
+                            };
+                            format!("{text}{end}")
+                        })
+                        .collect();
+                    let text = pieces.concat();
+                    for line in 1..=count {
+                        let before = pieces[..line - 1].concat();
+                        let after = pieces[line..].concat();
+                        for content in ["EDIT", "E1\nE2"] {
+                            let out = after_edits(&text, &[edit_line(&text, line, content)]);
+                            assert!(
+                                out.starts_with(&before) && out.ends_with(&after),
+                                "{text:?}, line {line} with {content:?}: {out:?}"
+                            );
+                        }
+                        let old = &pieces[line - 1];
+                        let end = &old[old.trim_end_matches(['\r', '\n']).len()..];
+                        assert_eq!(
+                            after_edits(&text, &[edit_line(&text, line, "EDIT")]),
+                            format!("{before}EDIT{end}{after}"),
+                            "{text:?}, line {line}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A file with one line ending throughout comes out as it did before
+    /// each line kept its own ending: these are the bytes that code wrote.
+    #[test]
+    fn a_file_with_one_ending_throughout_is_written_as_before() {
+        for (text, edit, after) in [
+            ("a\nb\nc", (3, 3, ""), "a\nb"),
+            ("a\r\nb\r\nc", (3, 3, ""), "a\r\nb"),
+            ("a\nb", (2, 2, "x\n\n"), "a\nx\n"),
+            ("a\n", (1, 1, ""), "\n"),
+            ("a\r\n", (1, 1, ""), "\r\n"),
+            ("a", (1, 1, ""), ""),
+            ("a", (1, 1, "x\ny"), "x\ny"),
+            ("a\r\nb\r\n", (2, 2, "x\ny"), "a\r\nx\r\ny\r\n"),
+            ("a\nb\n", (2, 2, "x\r\ny"), "a\nx\ny\n"),
+            ("a\rb\nc\n", (2, 2, "C"), "a\rb\nC\n"),
+        ] {
+            let (start, end, content) = edit;
+            assert_eq!(
+                after_edits(text, &[edit_lines(text, start, end, content)]),
+                after,
+                "{text:?}, lines {start}-{end} with {content:?}"
+            );
+        }
     }
 }
