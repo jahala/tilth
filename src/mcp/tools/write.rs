@@ -1082,7 +1082,6 @@ mod tests {
         }
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             Some(server_root),
@@ -1126,7 +1125,6 @@ mod tests {
         });
         let err = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             Some(dir.path()),
