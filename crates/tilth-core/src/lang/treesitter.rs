@@ -13,9 +13,9 @@ pub(crate) const DEFINITION_KINDS: &[&str] = &[
     "method_definition",
     "method_declaration",
     "generator_function_declaration",
-    // Members declared without a body: trait and interface methods, abstract
-    // methods, TS overloads and `declare function`. Each is the declaration
-    // of its member, as a bodiless Java or C# `method_declaration` is.
+    // Members declared without a body: every kind in `BODILESS_MEMBER_KINDS`
+    // but Go's `method_elem`, which Go's own list holds. Each is the
+    // declaration of its member, as a bodiless Java or C# `method_declaration` is.
     "function_signature_item",
     "method_signature",
     "abstract_method_signature",
@@ -398,20 +398,28 @@ fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
     node_text_simple(node, lines, NodeTextMode::Full)
 }
 
-/// A member declared without a body: a trait or interface method, an
-/// abstract method, a TS overload or `declare function`, or a bodiless Java
-/// or C# `method_declaration`. It names a member but holds no code a call
-/// could run.
+/// The node kinds of a member declared without a body, in every grammar:
+/// a Rust trait method, a TS interface method, abstract method, overload or
+/// `declare function`, a Swift protocol method and a Go interface method.
+/// Each names a member but holds no code a call could run. A Java or C#
+/// `method_declaration` without a body is one too, though its kind is not
+/// here: the same kind has a body on a class.
+pub(crate) const BODILESS_MEMBER_KINDS: &[&str] = &[
+    "function_signature_item",
+    "method_signature",
+    "abstract_method_signature",
+    "function_signature",
+    "protocol_function_declaration",
+    "method_elem",
+];
+
+/// A member declared without a body: one of [`BODILESS_MEMBER_KINDS`], or a
+/// bodiless Java or C# `method_declaration`.
 #[must_use]
 pub fn is_bodiless_declaration(node: tree_sitter::Node) -> bool {
     match node.kind() {
-        "function_signature_item"
-        | "method_signature"
-        | "abstract_method_signature"
-        | "function_signature"
-        | "protocol_function_declaration" => true,
         "method_declaration" => node.child_by_field_name("body").is_none(),
-        _ => false,
+        kind => BODILESS_MEMBER_KINDS.contains(&kind),
     }
 }
 
@@ -710,6 +718,22 @@ pub fn compiled_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outline lists a bodiless member because symbol search counts it
+    /// as a definition: each kind is one in some language.
+    #[test]
+    fn every_bodiless_member_kind_is_a_definition_kind() {
+        for kind in BODILESS_MEMBER_KINDS {
+            assert!(
+                crate::lang::mod_all_langs_for_test()
+                    .iter()
+                    .any(|&lang| crate::lang::spec::spec(lang)
+                        .definition_kinds
+                        .contains(kind)),
+                "{kind} is no definition kind in any language"
+            );
+        }
+    }
 
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
