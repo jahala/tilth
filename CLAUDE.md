@@ -27,6 +27,7 @@ crates/tilth-core/src/
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
   imports.rs           Imports as data, one Import per module a statement names: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
+  manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   cache.rs             OutlineCache — DashMap of path → (mtime, outline) and parsed trees. Shared across tools.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display elsewhere.
@@ -43,6 +44,7 @@ src/
       mod.rs           Tool dispatch hub — path/scope resolution under the absolute-path discipline (anchor_path, resolve_scope), budget application.
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
+      unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
       search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support, scope-warning integration.
       read.rs          tool_read — smart file reads, batch/section/sections slicing.
       write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.

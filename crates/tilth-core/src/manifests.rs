@@ -1,0 +1,274 @@
+//! The project manifests that name a project's own modules: a Go module's
+//! `go.mod`, and the `Cargo.toml` files of a Cargo workspace. Import
+//! resolution reads them to tell an import of the project's own code from
+//! an import of another project's.
+
+use std::ops::ControlFlow;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use dashmap::DashMap;
+
+use crate::imports::normalize_path;
+
+/// A Go module: the directory holding its `go.mod`, and the module path
+/// that file declares.
+#[derive(Debug)]
+pub(crate) struct GoModule {
+    pub(crate) root: PathBuf,
+    pub(crate) path: String,
+}
+
+/// The library of a Cargo package: the name Rust paths call it by, and its
+/// root file.
+#[derive(Debug)]
+pub(crate) struct RustLibrary {
+    pub(crate) name: String,
+    pub(crate) root: PathBuf,
+}
+
+/// The manifests above the directories asked about, each found and read
+/// once for the life of the value. One value serves every resolution of a
+/// call, across threads: a deps call makes one and resolves every import
+/// it reads through it, so a thousand imports cost one `go.mod` read.
+#[derive(Debug, Default)]
+pub(crate) struct Manifests {
+    /// Per directory, the module of the nearest `go.mod` at or above it.
+    go: DashMap<PathBuf, Option<Arc<GoModule>>>,
+    /// Per directory, the libraries of the members of the nearest Cargo
+    /// workspace at or above it.
+    workspaces: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
+    /// Per directory, the library of the nearest Cargo package at or above
+    /// it, for a package no workspace above claims.
+    packages: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
+}
+
+impl Manifests {
+    /// The Go module `dir` belongs to: the one the nearest `go.mod` at or
+    /// above it declares. `None` outside any module, or when that `go.mod`
+    /// declares no module path.
+    pub(crate) fn go_module(&self, dir: &Path) -> Option<Arc<GoModule>> {
+        nearest(&self.go, dir, read_go_module)
+    }
+
+    /// The root file of the library called `name` in Rust paths from code
+    /// in `dir`, when one of the project's own packages has it.
+    pub(crate) fn rust_library(&self, dir: &Path, name: &str) -> Option<PathBuf> {
+        self.rust_libraries(dir)?
+            .iter()
+            .find(|library| library.name == name)
+            .map(|library| library.root.clone())
+    }
+
+    /// The name Rust paths call the library whose root file is `root`, when
+    /// `root` is the root of one of the project's own libraries.
+    pub(crate) fn rust_library_name(&self, root: &Path) -> Option<String> {
+        self.rust_libraries(root.parent()?)?
+            .iter()
+            .find(|library| library.root == root)
+            .map(|library| library.name.clone())
+    }
+
+    /// The libraries code in `dir` can name: those of the members of its
+    /// workspace. By Cargo's rule a package that no workspace above claims
+    /// is the root of its own, with itself as the one member.
+    fn rust_libraries(&self, dir: &Path) -> Option<Arc<[RustLibrary]>> {
+        nearest(&self.workspaces, dir, read_workspace)
+            .or_else(|| nearest(&self.packages, dir, read_package))
+    }
+}
+
+/// What `read` finds in the nearest directory at or above `dir` where it
+/// stops the climb, `None` when it stops nowhere. Each directory climbed
+/// through keeps the answer in `memo`, so no directory is read twice.
+fn nearest<T: ?Sized>(
+    memo: &DashMap<PathBuf, Option<Arc<T>>>,
+    dir: &Path,
+    read: fn(&Path) -> ControlFlow<Option<Arc<T>>>,
+) -> Option<Arc<T>> {
+    let mut climbed = Vec::new();
+    let mut found = None;
+    for ancestor in dir.ancestors() {
+        if let Some(known) = memo.get(ancestor) {
+            found.clone_from(known.value());
+            break;
+        }
+        climbed.push(ancestor);
+        if let ControlFlow::Break(value) = read(ancestor) {
+            found = value;
+            break;
+        }
+    }
+    for dir in climbed {
+        memo.insert(dir.to_path_buf(), found.clone());
+    }
+    found
+}
+
+/// The module `dir/go.mod` declares. A `go.mod` ends the climb whether or
+/// not it names a module: a nested module is a module of its own.
+fn read_go_module(dir: &Path) -> ControlFlow<Option<Arc<GoModule>>> {
+    let manifest = dir.join("go.mod");
+    if !manifest.is_file() {
+        return ControlFlow::Continue(());
+    }
+    let path = crate::source::read_source(&manifest)
+        .ok()
+        .flatten()
+        .and_then(|text| module_directive(&text));
+    ControlFlow::Break(path.map(|path| {
+        Arc::new(GoModule {
+            root: dir.to_path_buf(),
+            path,
+        })
+    }))
+}
+
+/// The module path of a `go.mod`'s `module` directive, which may be quoted
+/// and followed by a comment.
+fn module_directive(go_mod: &str) -> Option<String> {
+    go_mod.lines().find_map(|line| {
+        let line = line.split_once("//").map_or(line, |(code, _)| code);
+        let path = line
+            .trim()
+            .strip_prefix("module")
+            .filter(|rest| rest.starts_with(char::is_whitespace))?
+            .trim()
+            .trim_matches(['"', '`']);
+        (!path.is_empty()).then(|| path.to_string())
+    })
+}
+
+/// The libraries of the workspace `dir/Cargo.toml` roots, when it has a
+/// `[workspace]` table: each member's, and the root package's if it is one.
+fn read_workspace(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
+    let Some(manifest) = read_manifest(dir) else {
+        return ControlFlow::Continue(());
+    };
+    let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) else {
+        return ControlFlow::Continue(());
+    };
+    let excluded: Vec<PathBuf> = strings(workspace, "exclude")
+        .map(|path| normalize_path(&dir.join(path)))
+        .collect();
+    let mut libraries: Vec<RustLibrary> = strings(workspace, "members")
+        .flat_map(|pattern| members(dir, pattern, &excluded))
+        .filter_map(|member| library(&member, &read_manifest(&member)?))
+        .collect();
+    libraries.extend(library(dir, &manifest));
+    ControlFlow::Break(Some(libraries.into()))
+}
+
+/// The library of the package `dir/Cargo.toml` describes, when it has a
+/// `[package]` table.
+fn read_package(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
+    match read_manifest(dir) {
+        Some(manifest) if manifest.contains_key("package") => {
+            ControlFlow::Break(Some(library(dir, &manifest).into_iter().collect()))
+        }
+        _ => ControlFlow::Continue(()),
+    }
+}
+
+/// `dir/Cargo.toml`, parsed. `None` when there is none or it is no TOML.
+fn read_manifest(dir: &Path) -> Option<toml::Table> {
+    let path = dir.join("Cargo.toml");
+    if !path.is_file() {
+        return None;
+    }
+    toml::from_str(&crate::source::read_source(&path).ok()??).ok()
+}
+
+/// The strings of the array at `key` in `table`.
+fn strings<'a>(table: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a str> {
+    table
+        .get(key)
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+}
+
+/// The package directories a workspace at `root` lists as members by
+/// `pattern`: the directory it names, or each directory its glob matches
+/// that holds a `Cargo.toml` and lies in none of `excluded`.
+fn members(root: &Path, pattern: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = vec![root.to_path_buf()];
+    let mut globbed = false;
+    for component in Path::new(pattern).components() {
+        let Component::Normal(part) = component else {
+            dirs = dirs.iter().map(|dir| dir.join(component)).collect();
+            continue;
+        };
+        let Some(glob) = part
+            .to_str()
+            .filter(|part| part.contains(['*', '?', '[']))
+            .and_then(|part| globset::Glob::new(part).ok())
+        else {
+            dirs = dirs.iter().map(|dir| dir.join(part)).collect();
+            continue;
+        };
+        globbed = true;
+        let matcher = glob.compile_matcher();
+        dirs = dirs
+            .iter()
+            .flat_map(|dir| subdirectories(dir))
+            .filter(|dir| dir.file_name().is_some_and(|name| matcher.is_match(name)))
+            .collect();
+    }
+    // Cargo excludes a member only when a glob found it.
+    dirs.into_iter()
+        .map(|dir| normalize_path(&dir))
+        .filter(|dir| !globbed || !excluded.iter().any(|ex| dir.starts_with(ex)))
+        .filter(|dir| dir.join("Cargo.toml").is_file())
+        .collect()
+}
+
+/// The directories in `dir`, sorted.
+fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The library of the package in `dir`, whose manifest is `manifest`: the
+/// `[lib]` table's name, else the package's with each `-` a `_`, and the
+/// `[lib]` table's path, else `src/lib.rs`. `None` for a package with no
+/// library.
+fn library(dir: &Path, manifest: &toml::Table) -> Option<RustLibrary> {
+    let package = manifest.get("package")?.get("name")?.as_str()?;
+    let lib = manifest.get("lib");
+    let setting = |key: &str| {
+        lib.and_then(|lib| lib.get(key))
+            .and_then(toml::Value::as_str)
+    };
+    let root = normalize_path(&dir.join(setting("path").unwrap_or("src/lib.rs")));
+    root.is_file().then(|| RustLibrary {
+        name: setting("name").map_or_else(|| package.replace('-', "_"), str::to_string),
+        root,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_module_directive_may_be_quoted_and_commented() {
+        assert_eq!(
+            module_directive("// header\nmodule example.com/m // the module\n\ngo 1.22\n"),
+            Some("example.com/m".to_string())
+        );
+        assert_eq!(
+            module_directive("module \"example.com/q\"\n"),
+            Some("example.com/q".to_string())
+        );
+        assert_eq!(module_directive("modules x\ngo 1.22\n"), None);
+    }
+}

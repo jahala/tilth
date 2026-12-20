@@ -49,6 +49,9 @@ crates/tilth-core/src/
 ├── cache.rs         OutlineCache: rendered outlines + parsed
 │                    tree_sitter::Tree, both keyed by (path, mtime)
 ├── imports.rs       Imports as data (one per module named), import lines, related-file resolution
+├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
+│                    import resolution reads, each found and read once
+│                    per value
 ├── test_structure.rs describe/it/test calls as TestEntry data
 ├── source.rs        OpenFile, the one way tilth opens a file to read
 │                    it; into_text, the one rule for text and binary;
@@ -104,6 +107,7 @@ src/
 │   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
 │   ├── tools/           One tool_* per tool; the schemas
 │   │                    (definitions.rs); argument reading (args.rs);
+│   │                    unknown argument names (unknown.rs);
 │   │                    path and scope resolution
 │   ├── write.rs         tilth_write overwrite/append primitives
 │   └── tree.rs          The directory tree tilth_list prints
@@ -781,18 +785,35 @@ machinery:
   submodule `pkg/mod.py` when there is one. A JavaScript or TypeScript
   `require("m")` call of one string literal, at any depth, is an
   import of `m` like an ES `import`, unless the file declares a
-  function `require` in a scope around it. Rust imports resolve by the
-  module tree: a bodiless `mod foo;` imports `foo.rs` or `foo/mod.rs`
-  (or its `#[path]` file), beside a crate root or `mod.rs` and under
-  `x/` for any other `x.rs`, and `self::` and `super::` start from the
-  same directories. Go, Java, Kotlin and Scala imports do not resolve
-  to files, but a file in the target's package reaches its names
-  without one: `same_package` marks a Go file of the target's
-  directory with the same `package` clause, and a Java, Kotlin or
-  Scala file that declares the same package, each read from the syntax
-  tree. `importable` says whether an import tilth resolves can name the
-  target at all: never in those languages, nor for a C or C++ source
-  file, since an include names a header. `format_deps` (binary)
+  function `require` in a scope around it. A specifier naming a
+  JavaScript file that is not there names its TypeScript source, by the
+  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`). Rust
+  imports resolve by the module tree: a bodiless `mod foo;` imports
+  `foo.rs` or `foo/mod.rs` (or its `#[path]` file), beside a crate root
+  or `mod.rs` and under `x/` for any other `x.rs`, and `self::` and
+  `super::` start from the same directories. A path that starts with
+  the name of a library of the Cargo workspace (each member's `[lib]`
+  name, else its package name with `-` as `_`; a package no workspace
+  claims is its own) resolves into that library's module tree, and to
+  its root file for a name that is no module. A Go import resolves when
+  it names a package of the module the nearest `go.mod` declares: every
+  `.go` file of the package's directory but the tests. Where a reader
+  sees what a file uses, a Go import is one `Unit::Package`, the
+  package's directory, not its files (`Reference::resolve_units`,
+  `resolve_units_with_content`): `uses_local` holds one `LocalDep` per
+  package, with the names callee resolution finds in any of its files.
+  The overview's `hot` line counts a package once per importer. Deps,
+  the `hot` line and a read's `Related:` hint show it as `dir/`. A file
+  of the target's own package stays a file of its own. One `Manifests`
+  per call reads each `go.mod` and `Cargo.toml` once. Java, Kotlin and
+  Scala imports do not resolve to files, but a file in the target's
+  package reaches its names without one: `same_package` marks a Go file
+  of the target's directory with the same `package` clause, and a
+  Java, Kotlin or Scala file that declares the same package, each read
+  from the syntax tree. `importable` says whether an import tilth
+  resolves can name the target at all: never in Java, Kotlin or Scala,
+  nor for a Go test file or a Go file outside a module, nor for a C or
+  C++ source file, since an include names a header. `format_deps` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
   alone, and each dependent's first row says which (`imports it`,
@@ -951,11 +972,13 @@ Two helpers feed the MCP layer:
 - `would_outline(path)` lets MCP decide whether to append related-file
   hints (`"Related: foo.ts, bar.ts"`) — only meaningful when the user
   is going to see an outline.
-- `tilth_core::imports::resolve_related_files` does the related-file
-  resolution for the same hint. It returns every local import; the
-  hint names the first `RELATED_HINT_LIMIT` (8) and counts the rest
+- `tilth_core::imports::resolve_related_units` does the related-file
+  resolution for the same hint. It returns every local import as a
+  `Unit`: a file, or the package a Go import names, which the hint
+  shows as its directory (`binding/`, which a read lists). The hint
+  names the first `RELATED_HINT_LIMIT` (8) and counts the rest
   (`and 4 more`). `read::related_hint` writes the line for the CLI and
-  MCP reads alike. Deps and callee resolution use the full list.
+  MCP reads alike. Callee resolution reads the same imports as files.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
@@ -1220,7 +1243,9 @@ the end. `overwrite` and `append` must land inside the call's write
 boundary (its `scope`, else its `root`, else the server's root,
 checked on canonical paths), and on Unix both refuse to write through
 a symlink (`O_NOFOLLOW`, in `src/mcp/write.rs`). One file's failure
-does not stop the others.
+does not stop the others. The call is an error (`isError: true`) when
+every file failed, however each failed; when a file was written it is
+not, and each failed file's section says why.
 
 Hash mode's `Edit` struct carries a start line
 and hash (`<line>:<hash>`), an end line and hash (equal to the start
@@ -1362,7 +1387,15 @@ shapes. Each tool's handler first reads its arguments into its own
 reader treats an argument that is absent, `null`, an empty string or an
 empty array as not given. It refuses a value of the wrong type or out
 of range with one message shape, `<name> must be <what it accepts>, got
-<what was sent>` (#350). An argument name no tool reads is ignored. The
+<what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
+name the tool's schema does not list, and `tool_write` refuses one in a
+`files` or `edits` entry as that file's failure (#513). The names come
+from the schemas themselves, read once (`tools/unknown.rs`). For each
+unknown name the refusal gives the nearest argument the object takes:
+the same name in another case, else the argument of the same meaning in
+one short list of meanings every tool shares (a revision, lines, a
+file, a directory and a few more), else the closest spelling, else
+every argument. The
 test `schemas_list_exactly_the_arguments_handlers_read` records which
 names each `Request` reads and checks them against the tool's schema.
 
@@ -1455,7 +1488,8 @@ user-facing.
   overview uses (a workspace member's `version.workspace = true`) is
   left out, and the rest is read. It reads `git` context
   (branch and uncommitted file count from one `git status`), and emits a
-  few hot-file lines. Every part takes one deadline, 250 ms
+  few hot-file lines (a Go package counts as one, shown as its
+  directory). Every part takes one deadline, 250 ms
   (`overview::LIMIT`) from the call, and checks it between its steps: a
   count cut short reads as a lower bound, and any other part not done in
   time is left out, so a deadline already past gives an empty overview.

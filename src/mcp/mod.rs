@@ -21,7 +21,7 @@ pub(crate) mod write;
 
 use tools::{
     tool_definitions, tool_deps, tool_diff, tool_grok, tool_list, tool_read, tool_search,
-    tool_write,
+    tool_takes, tool_write,
 };
 
 /// Shared dependencies passed through the request → dispatch pipeline.
@@ -619,10 +619,15 @@ fn handle_request(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse 
 }
 
 /// Execute a tool by name with the given arguments. Returns formatted output or error string.
-/// No classifier involved — the caller specifies the tool explicitly.
+/// No classifier involved — the caller specifies the tool explicitly. A
+/// name the tool's schema does not list is refused before the tool runs.
 fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String, String> {
     let config = services.config();
     let edit_mode = services.edit_mode();
+    let Some(takes) = tool_takes(tool, edit_mode) else {
+        return Err(format!("unknown tool: {tool}"));
+    };
+    takes.refuse_unknown(args)?;
     let walk = config.walk;
     let root = services.root();
     match tool {
@@ -1054,11 +1059,11 @@ mod tests {
         ]
     }
 
-    /// #407: a tool reads only the arguments its schema lists, so a per-call
-    /// `gitignore`, of any value, leaves the answer of every tool that does
-    /// not list it as the server's setting makes it.
+    /// #407: the server's setting decides what the walk of a tool that does
+    /// not advertise `gitignore` sees, and (#513) a per-call `gitignore`, of
+    /// any value, is refused as an argument the tool does not take.
     #[test]
-    fn tools_that_do_not_advertise_gitignore_ignore_it() {
+    fn tools_that_do_not_advertise_gitignore_refuse_it() {
         let tmp = tree_with_an_ignored_caller();
         let answer = |tool: &str, args: &Value, server: bool| {
             std::fs::write(tmp.path().join("src/lib.rs"), LIB).unwrap();
@@ -1073,16 +1078,15 @@ mod tests {
                 walks,
                 "{tool}: the server's setting must decide what a walk sees"
             );
-            for (server, expected) in [(false, off), (true, on)] {
-                for call in [Value::Bool(!server), Value::Bool(server), "yes".into()] {
-                    let mut args = args.clone();
-                    args["gitignore"] = call.clone();
-                    assert_eq!(
-                        answer(tool, &args, server).as_ref(),
-                        Ok(&expected),
-                        "{tool} with gitignore {call} on a server set to {server}"
-                    );
-                }
+            for call in [Value::Bool(false), Value::Bool(true), "yes".into()] {
+                let mut args = args.clone();
+                args["gitignore"] = call.clone();
+                let refusal = answer(tool, &args, false).unwrap_err();
+                assert!(
+                    refusal
+                        .starts_with(&format!("unknown argument \"gitignore\"; {tool} takes \"")),
+                    "{tool} with gitignore {call}: {refusal}"
+                );
             }
         }
     }
@@ -1394,5 +1398,193 @@ mod tests {
         });
         assert!(text.contains("user.rs:2"), "{text}");
         assert!(!text.contains("not checked"), "{text}");
+    }
+
+    // -- an argument a tool does not take (#513) ------------------------------
+
+    /// The arguments a refusal says `tool` takes: the quoted names after
+    /// its `takes`, on each line.
+    fn named_in(refusal: &str, tool: &str) -> Vec<String> {
+        refusal
+            .lines()
+            .flat_map(|line| {
+                let (_, takes) = line
+                    .split_once(&format!("; {tool} takes "))
+                    .unwrap_or_else(|| panic!("not a refusal of {tool}: {line}"));
+                takes
+                    .split(", ")
+                    .map(|name| name.trim_matches('"').to_string())
+            })
+            .collect()
+    }
+
+    /// Every tool refuses a name its schema does not list, before it does
+    /// anything else, and names arguments the tool takes: the nearest of the
+    /// same meaning, or every one when none is near.
+    #[test]
+    fn every_tool_refuses_an_argument_its_schema_does_not_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::new(Config::default(), true, Some(dir.path().to_path_buf()));
+        for tool in tool_definitions(true) {
+            let name = tool["name"].as_str().unwrap();
+            let takes: Vec<&String> = tool["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect();
+            for sent in ["zzz", "file", "ref", "type", "dir", "offset", "q"] {
+                let arguments = serde_json::json!({ sent: "x" });
+                let (text, is_error) = call_tool(&services, name, &arguments);
+                assert!(is_error, "{name} {arguments}: {text}");
+                assert!(
+                    text.starts_with(&format!("unknown argument \"{sent}\"; {name} takes \"")),
+                    "{name} {arguments}: {text}"
+                );
+                for named in named_in(&text, name) {
+                    assert!(
+                        takes.contains(&&named),
+                        "{name} does not take {named}: {text}"
+                    );
+                }
+            }
+        }
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "a refused call wrote a file"
+        );
+    }
+
+    /// The reproductions of #513, each refused with the argument it meant.
+    #[test]
+    fn each_reproduction_is_refused_with_the_argument_it_meant() {
+        let services = Services::new(Config::default(), true, None);
+        let rows = [
+            (
+                "tilth_diff",
+                serde_json::json!({ "ref": "HEAD~1" }),
+                "unknown argument \"ref\"; tilth_diff takes \"source\"",
+            ),
+            (
+                "tilth_read",
+                serde_json::json!({ "path": "/x/context.go", "offset": 100, "limit": 10 }),
+                "unknown arguments \"limit\", \"offset\"; tilth_read takes \"section\"",
+            ),
+            (
+                "tilth_search",
+                serde_json::json!({ "query": "ServeHTTP", "type": "callers" }),
+                "unknown argument \"type\"; tilth_search takes \"kind\"",
+            ),
+            (
+                "tilth_search",
+                serde_json::json!({ "query": "x", "path": "gin.go" }),
+                "unknown argument \"path\"; tilth_search takes \"glob\"",
+            ),
+        ];
+        for (tool, arguments, refusal) in rows {
+            assert_eq!(
+                call_tool(&services, tool, &arguments),
+                (refusal.to_string(), true),
+                "{tool} {arguments}"
+            );
+        }
+    }
+
+    /// Two unknown names with different nearest arguments, and one with
+    /// none near, are refused in one answer, a line each.
+    #[test]
+    fn every_unknown_argument_is_refused_in_one_answer() {
+        let services = Services::new(Config::default(), true, None);
+        let arguments =
+            serde_json::json!({ "query": "x", "type": "regex", "path": "a.go", "zzz": 1 });
+        assert_eq!(
+            call_tool(&services, "tilth_search", &arguments).0,
+            "unknown argument \"path\"; tilth_search takes \"glob\"\n\
+             unknown argument \"type\"; tilth_search takes \"kind\"\n\
+             unknown argument \"zzz\"; tilth_search takes \"budget\", \"context\", \
+             \"expand\", \"full\", \"gitignore\", \"glob\", \"kind\", \"query\", \"root\", \"scope\""
+        );
+    }
+
+    /// A tool a mode does not offer is unknown, whatever its arguments.
+    #[test]
+    fn a_tool_the_mode_does_not_offer_is_unknown_before_its_arguments() {
+        let services = Services::new(Config::default(), false, None);
+        let arguments = serde_json::json!({ "zzz": 1 });
+        assert_eq!(
+            call_tool(&services, "tilth_write", &arguments),
+            ("unknown tool: tilth_write".to_string(), true)
+        );
+    }
+
+    /// An unknown name in a `files` entry, or in one of its `edits`, fails
+    /// that file alone, in its own section.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the test reads the files it checks directly"
+    )]
+    fn an_unknown_name_in_an_entry_fails_that_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("e.txt"), "one\n").unwrap();
+        let services = Services::new(Config::default(), true, Some(root.clone()));
+        let hash = crate::format::line_hash(b"one");
+        let arguments = serde_json::json!({
+            "files": [
+                { "path": "a.txt", "mode": "overwrite", "contents": "a\n" },
+                { "path": "e.txt", "edits": [{ "line": format!("1:{hash:03x}"), "content": "two" }] },
+                { "file": "b.txt", "mode": "overwrite", "content": "b\n" },
+                { "path": "c.txt", "mode": "overwrite", "content": "c\n" },
+            ],
+        });
+        let (text, is_error) = call_tool(&services, "tilth_write", &arguments);
+        assert!(!is_error, "{text}");
+        for section in [
+            "## e.txt\nerror: edit[0]: unknown argument \"line\"; edits[] takes \"start\"",
+            "## a.txt\nerror: unknown argument \"contents\"; files[] takes \"content\"",
+            "## files[2]\nerror: unknown argument \"file\"; files[] takes \"path\"",
+        ] {
+            assert!(text.contains(section), "no {section:?} in:\n{text}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "c\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("e.txt")).unwrap(),
+            "one\n"
+        );
+        assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
+    }
+
+    /// `tilth_write` is an error when every file failed, whatever the way
+    /// each failed, and not when one file was written.
+    #[test]
+    fn a_write_is_an_error_when_every_file_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("old.txt"), "old\n").unwrap();
+        let services = Services::new(Config::default(), true, Some(root));
+        let exists = serde_json::json!({ "path": "old.txt", "mode": "overwrite", "content": "x" });
+        let no_edits = serde_json::json!({ "path": "old.txt" });
+        let outside =
+            serde_json::json!({ "path": "/elsewhere/x.txt", "mode": "append", "content": "x" });
+        let written = serde_json::json!({ "path": "new.txt", "mode": "append", "content": "x" });
+        let rows = [
+            (vec![&exists], true),
+            (vec![&no_edits], true),
+            (vec![&outside], true),
+            (vec![&no_edits, &outside], true),
+            (vec![&exists, &written], false),
+            (vec![&written], false),
+        ];
+        for (files, failed) in rows {
+            let arguments = serde_json::json!({ "files": files });
+            let (text, is_error) = call_tool(&services, "tilth_write", &arguments);
+            assert_eq!(is_error, failed, "{arguments}:\n{text}");
+            if files.contains(&&exists) {
+                assert!(
+                    text.contains("error: "),
+                    "{arguments}: no failure named in:\n{text}"
+                );
+            }
+        }
     }
 }

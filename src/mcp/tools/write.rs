@@ -22,6 +22,7 @@ use crate::mcp::write::Overwrite;
 use crate::timeout::TimeLimit;
 
 use super::args::Args;
+use super::definitions::{EDIT_TAKES, FILE_TAKES};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
@@ -80,6 +81,9 @@ pub(in crate::mcp) fn parse_file_edit(
 /// Parse a single `edits[]` entry. Errors carry the edit index so the LLM
 /// can fix exactly the right entry instead of guessing.
 fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
+    EDIT_TAKES
+        .refuse_unknown(e)
+        .map_err(|msg| format!("edit[{i}]: {msg}"))?;
     let start_str = e
         .get("start")
         .and_then(|v| v.as_str())
@@ -428,9 +432,19 @@ pub(in crate::mcp) fn tool_write(
     // cross-worktree warning can fire after apply_batch.
     let mut hash_given: Vec<(PathBuf, &str)> = Vec::new();
     let mut direct_results: Vec<WriteReport> = Vec::new();
+    // Whether a file was written, or already held what was asked: a call
+    // in which none was is an error.
+    let mut done_any = false;
 
     for (i, f) in files_val.iter().enumerate() {
-        let Some(path_str) = f.get("path").and_then(|v| v.as_str()) else {
+        let given_path = f.get("path").and_then(|v| v.as_str());
+        if let Err(e) = FILE_TAKES.refuse_unknown(f) {
+            let label =
+                given_path.map_or_else(|| format!("files[{i}]"), |p| shown::path(p).to_string());
+            direct_results.push(plain(format!("## {label}\nerror: {e}")));
+            continue;
+        }
+        let Some(path_str) = given_path else {
             direct_results.push(plain(format!("## files[{i}]\nerror: missing 'path'")));
             continue;
         };
@@ -515,6 +529,7 @@ pub(in crate::mcp) fn tool_write(
                         }
                         // Warn when a relative path (no `root`) crosses a worktree boundary.
                         let warn = crossed_worktree(path_str, &path).unwrap_or_default();
+                        done_any = true;
                         direct_results.push(WriteReport {
                             full: format!("{said}{echo}{warn}"),
                             brief: Some(format!("{}{warn}", said.trim_end())),
@@ -553,6 +568,7 @@ pub(in crate::mcp) fn tool_write(
                         let (echo, said) = append_echo(before.as_deref(), content, show_diff);
                         // Warn when a relative path (no `root`) crosses a worktree boundary.
                         let warn = crossed_worktree(path_str, &path).unwrap_or_default();
+                        done_any = true;
                         direct_results.push(WriteReport {
                             full: format!("{heading}{echo}{warn}"),
                             brief: Some(format!("{heading}{}{warn}", said.trim_end())),
@@ -574,6 +590,7 @@ pub(in crate::mcp) fn tool_write(
     if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
         match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
             Ok(batch) => {
+                done_any = true;
                 // Cross-worktree warning for the hash-mode relative paths whose
                 // edits applied.
                 let warns: String = batch
@@ -589,15 +606,9 @@ pub(in crate::mcp) fn tool_write(
                 }
                 pieces.push(("", plain(warns)));
             }
-            // apply_batch returns Err only when every hash file failed. Hard-
-            // fail only if there were no direct writes either; otherwise fold
-            // the failure text in so successful direct writes aren't discarded.
-            Err(msg) => {
-                if direct_results.is_empty() {
-                    return Err(msg);
-                }
-                pieces.push(("", plain(msg)));
-            }
+            // apply_batch returns Err only when every hash file failed: its
+            // sections go in with the direct writes', which may have landed.
+            Err(msg) => pieces.push(("", plain(msg))),
         }
     }
     if !direct_results.is_empty() {
@@ -611,7 +622,14 @@ pub(in crate::mcp) fn tool_write(
             pieces.push((before, result));
         }
     }
-    Ok(within_cap(&pieces, crate::budget::DEFAULT_BUDGET))
+    let response = within_cap(&pieces, crate::budget::DEFAULT_BUDGET);
+    // One rule for every way a file fails: the call is an error when every
+    // file failed, and otherwise its sections name each failure.
+    if done_any {
+        Ok(response)
+    } else {
+        Err(response)
+    }
 }
 
 /// A piece with no echo to leave out, such as a failure or a warning.
@@ -760,7 +778,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("already exists") && out.contains("overwrite: true"),
             "expected create-only guard message: {out}"
@@ -824,10 +842,9 @@ mod tests {
                 None,
                 &no_limit(),
             )
-            .unwrap()
         };
 
-        let out = write(true);
+        let out = write(true).unwrap();
         let said = out.lines().nth(1).unwrap();
         assert!(
             said.starts_with("unchanged: ") && said.ends_with("; nothing was written"),
@@ -835,7 +852,7 @@ mod tests {
         );
         assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), then);
 
-        let out = write(false);
+        let out = write(false).unwrap_err();
         assert!(out.contains("already exists"), "{out}");
         assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), then);
     }
@@ -980,7 +997,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains(
                 "error: mode must be one of hash, h, overwrite, w, append, a, got \"bogus\""
@@ -1039,7 +1056,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("outside scope"),
             "expected scope refusal: {out}"
@@ -1068,7 +1085,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("outside scope"),
             "hash mode must honor the scope guard: {out}"
@@ -1098,7 +1115,7 @@ mod tests {
             Some(server_root.path()),
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("refusing write outside scope")
                 && out.contains("pass root: <dir containing this path>"),
@@ -1140,7 +1157,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("pass a scope that contains this path"),
             "refusal under an explicit scope must say to widen it: {out}"
@@ -1636,7 +1653,7 @@ mod tests {
             None,
             &no_limit(),
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
             out.contains("## tilth-no-root-probe.txt") && out.contains(super::super::NO_ROOT),
             "{out}"
