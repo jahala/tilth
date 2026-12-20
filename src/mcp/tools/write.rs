@@ -220,6 +220,25 @@ fn path_within_scope(path: &Path, scope: &Path) -> bool {
     full.starts_with(&scope_canon)
 }
 
+/// The directory every write of a call must land inside, given the call's
+/// `scope` and its `base`: the call's `root`, else the server's root.
+///
+/// An explicit `scope` sets it, a relative one anchored under `base` the way
+/// every tool anchors a scope (`anchor_path`). Without a `scope` it is `base`:
+/// `root` names the caller's checkout, and the server's root in its place
+/// would refuse every write there when the server runs for another directory.
+/// With no `base`, an absolute `scope` still sets it; otherwise there is no
+/// boundary, and the call's writes are refused with that cause ([`NO_ROOT`]).
+///
+/// [`NO_ROOT`]: super::NO_ROOT
+fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, String> {
+    match scope {
+        Some(scope) if scope.is_absolute() => Ok(scope.to_path_buf()),
+        Some(scope) => super::anchor_path(scope, Some(super::require_root(base)?), "scope"),
+        None => super::require_root(base).map(Path::to_path_buf),
+    }
+}
+
 /// Resolve a write path: a relative `path_str` is anchored under `base` (the
 /// call's `root`, else the server's root); absolute paths are used as-is.
 fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, String> {
@@ -337,35 +356,18 @@ pub(in crate::mcp) fn tool_write(
         None => None,
     };
 
-    // Containment root for the overwrite/append scope guard. This is the write
-    // sandbox boundary, NOT a path-resolution channel: an explicit `scope`
-    // anchors it. When `scope` is absent, default to `root` if one was
-    // supplied — `root` names the caller's actual checkout, so it is the
-    // correct containment boundary for a root-anchored write; falling back to
-    // the server's root here would refuse a legitimate root-only write
-    // whenever the server was started for a different directory than `root`
-    // (the headline cross-worktree scenario `root` exists to solve). Only
-    // when BOTH `scope` and `root` are absent does this fall back to the
-    // server's root. A relative `scope` resolves against the server's root
-    // too. A server without a root leaves those without a boundary, so their
-    // writes are refused with that cause.
+    // A relative path or scope is anchored under `root` when supplied, else
+    // under the server's root.
+    let base = root.as_deref().or(server_root);
+    // Containment root for the scope guard. This is the write sandbox
+    // boundary, NOT a path-resolution channel: it never anchors file paths.
     let scope_arg = args.get("scope").and_then(Value::as_str).map(Path::new);
-    let scope_root: Result<PathBuf, String> = match (scope_arg, &root) {
-        (Some(scope), _) if scope.is_relative() => {
-            super::require_root(server_root).map(|r| r.join(scope))
-        }
-        (Some(scope), _) => Ok(scope.to_path_buf()),
-        (None, Some(root)) => Ok(root.clone()),
-        (None, None) => super::require_root(server_root).map(Path::to_path_buf),
-    };
+    let scope_root = write_boundary(scope_arg, base);
     // Canonicalize the scope once for the overwrite/append containment check.
     // Fail closed on canonicalize failure: an unresolvable scope refuses
     // writes rather than silently disabling the guard.
     let scope_canon: Result<PathBuf, String> =
         scope_root.and_then(|scope| scope.canonicalize().map_err(|e| e.to_string()));
-    // A relative path is anchored under `root` when supplied, else under the
-    // server's root.
-    let base = root.as_deref().or(server_root);
     // The cross-worktree warning for a write that landed at `path`: only a
     // relative path with no `root` can land somewhere the caller did not
     // name, so only those are checked, against the server's root.
@@ -1055,6 +1057,112 @@ mod tests {
         assert!(
             out.contains("pass a scope that contains this path"),
             "refusal under an explicit scope must say to widen it: {out}"
+        );
+    }
+
+    /// Writes `src/x.rs` and `other/x.rs` in one call with `scope: "src"`,
+    /// and checks that the call writes `dir/src/x.rs` and refuses
+    /// `dir/other/x.rs`, `dir` being where the call should anchor `src`.
+    /// `src` exists under the server's root too, so a boundary anchored
+    /// there refuses the first write as outside scope.
+    fn assert_src_scope_is_anchored_in(dir: &Path, root: Option<&Path>, server_root: &Path) {
+        for d in [server_root, dir] {
+            std::fs::create_dir_all(d.join("src")).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let mut args = serde_json::json!({
+            "scope": "src",
+            "files": [
+                {"path": "src/x.rs", "mode": "overwrite", "content": "inside\n"},
+                {"path": "other/x.rs", "mode": "overwrite", "content": "outside\n"},
+            ],
+        });
+        if let Some(root) = root {
+            args["root"] = root.to_str().unwrap().into();
+        }
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            Some(server_root),
+            &no_limit(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/x.rs")).ok(),
+            Some("inside\n".to_string()),
+            "{out}"
+        );
+        assert!(out.contains("refusing write outside scope"), "{out}");
+        assert!(!dir.join("other/x.rs").exists(), "{out}");
+    }
+
+    /// #409: a relative `scope` is anchored under the call's `root`, as every
+    /// other tool anchors it, not under the server's root.
+    #[test]
+    fn relative_scope_is_anchored_under_root() {
+        let server_root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        assert_src_scope_is_anchored_in(root.path(), Some(root.path()), server_root.path());
+    }
+
+    #[test]
+    fn relative_scope_without_root_is_anchored_under_the_server_root() {
+        let server_root = tempfile::tempdir().unwrap();
+        assert_src_scope_is_anchored_in(server_root.path(), None, server_root.path());
+    }
+
+    /// A relative `root` is refused for the whole call before the scope is
+    /// read, so a relative scope never gets anchored under it.
+    #[test]
+    fn relative_scope_with_relative_root_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.rs");
+        let args = serde_json::json!({
+            "root": "relative/root",
+            "scope": "src",
+            "files": [{"path": p.to_str().unwrap(), "mode": "overwrite", "content": "x\n"}],
+        });
+        let err = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            Some(dir.path()),
+            &no_limit(),
+        )
+        .unwrap_err();
+        assert!(err.contains("must be an absolute path"), "{err}");
+        assert!(!p.exists());
+    }
+
+    /// The boundary as a value, one row of #409's table per assertion.
+    #[test]
+    fn write_boundary_rows() {
+        let scope = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let (scope, base) = (scope.path(), base.path());
+        let src = Path::new("src");
+        // An absolute scope is used as given, with or without a base.
+        assert_eq!(
+            write_boundary(Some(scope), Some(base)),
+            Ok(scope.to_path_buf())
+        );
+        assert_eq!(write_boundary(Some(scope), None), Ok(scope.to_path_buf()));
+        // A relative scope is anchored under the base.
+        assert_eq!(write_boundary(Some(src), Some(base)), Ok(base.join("src")));
+        // With no base it is refused for that cause, as every tool refuses
+        // a call that needs a root the server does not have.
+        assert_eq!(
+            write_boundary(Some(src), None),
+            Err(super::super::NO_ROOT.to_string())
+        );
+        // Without a scope the boundary is the base, and with no base there is none.
+        assert_eq!(write_boundary(None, Some(base)), Ok(base.to_path_buf()));
+        assert_eq!(
+            write_boundary(None, None),
+            Err(super::super::NO_ROOT.to_string())
         );
     }
 
