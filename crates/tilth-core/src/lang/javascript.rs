@@ -1,7 +1,7 @@
 //! JavaScript language spec. Shares callee/sibling queries with TS/TSX.
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, StripFamily,
+    Comments, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, StdlibRule, StripFamily,
     DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
@@ -33,7 +33,7 @@ pub(crate) const INTERPOLATION: Interpolation = Interpolation {
 };
 
 /// Regex literals shared by JavaScript, TypeScript, and TSX: `/…/flags`.
-pub(crate) const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+pub(crate) const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
     slash: true,
     operand_words: &[
         "await",
@@ -51,8 +51,9 @@ pub(crate) const REGEX_LITERALS: RegexLiterals = RegexLiterals {
         "void",
         "yield",
     ],
-    prefixes: &[],
+    line_ends_expression: false,
     hashes: false,
+    sigils: None,
 };
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -70,7 +71,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::SLASH,
     names: NAMES,
     interpolation: Some(INTERPOLATION),
-    regex_literals: Some(REGEX_LITERALS),
+    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,
     callee_filter: None,
