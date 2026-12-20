@@ -66,8 +66,8 @@ pub(in crate::mcp) fn tool_read(
 
         // The deadline is checked between files, so a single massive file can
         // still exceed it. The per-request timeout (handle_tool_call) catches
-        // that case.
-        let deadline = std::time::Instant::now() + config.batch_timeout;
+        // that case. A deadline beyond the range of Instant means no batch limit.
+        let deadline = std::time::Instant::now().checked_add(config.batch_timeout);
 
         // Every file is read at its own size first. Only when the batch is
         // over the budget do the biggest files shrink, each to a fair share
@@ -77,7 +77,7 @@ pub(in crate::mcp) fn tool_read(
         let mut fitted: Vec<(usize, PathBuf)> = Vec::new();
         for (i, p) in paths_arr.iter().enumerate() {
             // Check deadline before each file
-            if std::time::Instant::now() > deadline {
+            if deadline.is_some_and(|end| std::time::Instant::now() > end) {
                 results.push(format!(
                     "# batch read stopped — deadline exceeded after {i}/{} {}. \
                      Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
@@ -894,6 +894,19 @@ mod tests {
 
         let (line, shown) = related_line(&helpers[..8]);
         assert_eq!(line, format!("> Related: {shown}"));
+    }
+
+    #[test]
+    fn tool_read_batch_with_the_largest_timeout_reads_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn first() {}\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "fn second() {}\n").unwrap();
+        let args = serde_json::json!({ "root": dir.path(), "paths": ["a.rs", "b.rs"] });
+        let config =
+            Config::from_env(|name| (name == "TILTH_BATCH_TIMEOUT").then(|| u64::MAX.to_string()));
+        let out = tool_read(&args, &OutlineCache::new(), &Session::new(), false, &config).unwrap();
+        assert!(out.contains("fn first()"), "{out}");
+        assert!(out.contains("fn second()"), "{out}");
     }
 
     /// A batch gave each file the whole budget, so the first big file used

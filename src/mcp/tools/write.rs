@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
 use crate::session::Session;
 use crate::timeout::TimeLimit;
@@ -129,14 +130,18 @@ fn render_text_diff(before: Option<&str>, after: Option<&str>) -> String {
 /// (`None` for a binary file). A text file echoes the appended region's
 /// hashlines alone, so a log-shaped file does not balloon the response; a
 /// binary file has no lines to number, so it echoes none.
-fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> String {
+///
+/// Also returns the same without the echo: the line that says what was
+/// appended where.
+fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> (String, String) {
     let bytes = format!("{} {}", content.len(), noun(content.len(), "byte", "bytes"));
     let Some(before) = before else {
-        let mut echo = format!("append: {bytes} to a binary file, not echoed\n");
+        let said = format!("append: {bytes} to a binary file, not echoed\n");
+        let mut echo = said.clone();
         if show_diff {
             echo.push_str(&render_text_diff(None, None));
         }
-        return echo;
+        return (echo, said);
     };
     let after = format!("{before}{content}");
     // No trailing newline on the prior content means the first appended line
@@ -163,7 +168,16 @@ fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> String {
     if show_diff {
         echo.push_str(&render_text_diff(Some(before), Some(&after)));
     }
-    echo
+    let said = if start_idx == total {
+        format!("append: {bytes}, no new line of the file's {total}\n")
+    } else {
+        format!(
+            "append: {bytes}, {} {}-{total} of {total}\n",
+            noun(total - start_idx, "line", "lines"),
+            start_idx + 1,
+        )
+    };
+    (echo, said)
 }
 
 /// The text of the file at `path` before a write, by the one rule of
@@ -375,13 +389,13 @@ pub(in crate::mcp) fn tool_write(
     // The path each hash-mode file was given as, by resolved path, so the
     // cross-worktree warning can fire after apply_batch.
     let mut hash_given: Vec<(PathBuf, &str)> = Vec::new();
-    let mut direct_results: Vec<String> = Vec::new();
+    let mut direct_results: Vec<WriteReport> = Vec::new();
     let mut direct_applied: Vec<PathBuf> = Vec::new();
 
     for (i, f) in files_val.iter().enumerate() {
         let mode = f.get("mode").and_then(|v| v.as_str()).unwrap_or("hash");
         let Some(path_str) = f.get("path").and_then(|v| v.as_str()) else {
-            direct_results.push(format!("## files[{i}]\nerror: missing 'path'"));
+            direct_results.push(plain(format!("## files[{i}]\nerror: missing 'path'")));
             continue;
         };
         // A relative path is anchored under `root` when supplied; absolute
@@ -391,7 +405,7 @@ pub(in crate::mcp) fn tool_write(
         let path = match resolve_write_path(path_str, base) {
             Ok(path) => path,
             Err(e) => {
-                direct_results.push(format!("## {path_str}\nerror: {e}"));
+                direct_results.push(plain(format!("## {path_str}\nerror: {e}")));
                 continue;
             }
         };
@@ -404,19 +418,19 @@ pub(in crate::mcp) fn tool_write(
         match scope_canon.as_ref() {
             Ok(root) => {
                 if !path_within_scope(&path, root) {
-                    direct_results.push(format!(
+                    direct_results.push(plain(format!(
                         "## {}\nerror: refusing write outside scope ({}); {widen_hint}",
                         shown::path(&path),
                         shown::path(root)
-                    ));
+                    )));
                     continue;
                 }
             }
             Err(e) => {
-                direct_results.push(format!(
+                direct_results.push(plain(format!(
                     "## {}\nerror: scope unresolvable ({e}); refusing write",
                     shown::path(&path),
-                ));
+                )));
                 continue;
             }
         }
@@ -428,17 +442,17 @@ pub(in crate::mcp) fn tool_write(
             }
             "overwrite" | "w" => {
                 let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
-                    direct_results.push(format!(
+                    direct_results.push(plain(format!(
                         "## {}\nerror: 'content' must be a string",
                         shown::path(&path)
-                    ));
+                    )));
                     continue;
                 };
                 let Some(overwrite) = parse_overwrite_flag(f) else {
-                    direct_results.push(format!(
+                    direct_results.push(plain(format!(
                         "## {}\nerror: 'overwrite' must be a boolean",
                         shown::path(&path)
-                    ));
+                    )));
                     continue;
                 };
                 let pre_existed = path.try_exists().unwrap_or(false);
@@ -451,40 +465,44 @@ pub(in crate::mcp) fn tool_write(
                     Ok(()) => {
                         let line_count = content.lines().count();
                         let verb = if pre_existed { "overwrote" } else { "created" };
-                        let mut block = format!(
-                            "## {}\n{verb}: {} {}, {line_count} {}\n{}",
+                        let said = format!(
+                            "## {}\n{verb}: {} {}, {line_count} {}\n",
                             resolved_display(&path),
                             content.len(),
                             noun(content.len(), "byte", "bytes"),
                             noun(line_count, "line", "lines"),
-                            crate::format::hashlines(content, 1),
                         );
+                        let mut echo = crate::format::hashlines(content, 1);
                         if show_diff {
-                            block.push_str(&render_text_diff(before.as_deref(), Some(content)));
+                            echo.push_str(&render_text_diff(before.as_deref(), Some(content)));
                         }
                         // Warn when a relative path (no `root`) crosses a worktree boundary.
-                        if let Some(warn) = crossed_worktree(path_str, &path) {
-                            block.push_str(&warn);
-                        }
-                        direct_results.push(block);
+                        let warn = crossed_worktree(path_str, &path).unwrap_or_default();
+                        direct_results.push(WriteReport {
+                            full: format!("{said}{echo}{warn}"),
+                            brief: Some(format!("{}{warn}", said.trim_end())),
+                        });
                         direct_applied.push(path);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        direct_results.push(format!(
+                        direct_results.push(plain(format!(
                             "## {}\nerror: {}",
                             shown::path(&path),
                             tilth_core::error::TilthError::AlreadyExists { path: path.clone() }
-                        ));
+                        )));
                     }
-                    Err(e) => direct_results.push(format!("## {}\nerror: {e}", shown::path(&path))),
+                    Err(e) => {
+                        direct_results
+                            .push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
+                    }
                 }
             }
             "append" | "a" => {
                 let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
-                    direct_results.push(format!(
+                    direct_results.push(plain(format!(
                         "## {}\nerror: 'content' must be a string",
                         shown::path(&path)
-                    ));
+                    )));
                     continue;
                 };
                 // Snapshot the file BEFORE appending. The echo is computed from
@@ -495,29 +513,31 @@ pub(in crate::mcp) fn tool_write(
                 let before = earlier_text(&path);
                 match crate::mcp::write::write_append(&path, content) {
                     Ok(()) => {
-                        let mut block = format!(
-                            "## {}\n{}",
-                            resolved_display(&path),
-                            append_echo(before.as_deref(), content, show_diff)
-                        );
+                        let heading = format!("## {}\n", resolved_display(&path));
+                        let (echo, said) = append_echo(before.as_deref(), content, show_diff);
                         // Warn when a relative path (no `root`) crosses a worktree boundary.
-                        if let Some(warn) = crossed_worktree(path_str, &path) {
-                            block.push_str(&warn);
-                        }
-                        direct_results.push(block);
+                        let warn = crossed_worktree(path_str, &path).unwrap_or_default();
+                        direct_results.push(WriteReport {
+                            full: format!("{heading}{echo}{warn}"),
+                            brief: Some(format!("{heading}{}{warn}", said.trim_end())),
+                        });
                         direct_applied.push(path);
                     }
-                    Err(e) => direct_results.push(format!("## {}\nerror: {e}", shown::path(&path))),
+                    Err(e) => {
+                        direct_results
+                            .push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
+                    }
                 }
             }
-            other => direct_results.push(format!(
+            other => direct_results.push(plain(format!(
                 "## {}\nerror: unknown mode '{other}' (use hash, overwrite, append)",
                 shown::path(&path)
-            )),
+            ))),
         }
     }
 
-    let mut output = String::new();
+    // Each piece of the response, after the text that comes before it.
+    let mut pieces: Vec<(&str, WriteReport)> = Vec::new();
     // A hash task exists only once its path passed the containment check
     // against `scope_canon`, so there are none unless that resolved.
     if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
@@ -530,15 +550,20 @@ pub(in crate::mcp) fn tool_write(
         }
         match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
             Ok(batch) => {
-                output.push_str(&batch.output);
                 // Cross-worktree warning for the hash-mode relative paths whose
                 // edits applied.
-                for path in &batch.applied {
-                    let given = hash_given.iter().find(|(p, _)| p == path);
-                    if let Some(warn) = given.and_then(|(_, s)| crossed_worktree(s, path)) {
-                        output.push_str(&warn);
-                    }
+                let warns: String = batch
+                    .applied
+                    .iter()
+                    .filter_map(|path| {
+                        let given = hash_given.iter().find(|(p, _)| p == path);
+                        given.and_then(|(_, s)| crossed_worktree(s, path))
+                    })
+                    .collect();
+                for (i, section) in batch.sections.into_iter().enumerate() {
+                    pieces.push((if i == 0 { "" } else { SECTION_SEPARATOR }, section));
                 }
+                pieces.push(("", plain(warns)));
             }
             // apply_batch returns Err only when every hash file failed. Hard-
             // fail only if there were no direct writes either; otherwise fold
@@ -547,20 +572,80 @@ pub(in crate::mcp) fn tool_write(
                 if direct_results.is_empty() {
                     return Err(msg);
                 }
-                output.push_str(&msg);
+                pieces.push(("", plain(msg)));
             }
         }
     }
     if !direct_results.is_empty() {
-        if !output.is_empty() {
-            output.push_str("\n\n---\n\n");
+        let after_hash = pieces.iter().any(|(_, piece)| !piece.full.is_empty());
+        for (i, result) in direct_results.into_iter().enumerate() {
+            let before = if i > 0 || after_hash {
+                SECTION_SEPARATOR
+            } else {
+                ""
+            };
+            pieces.push((before, result));
         }
-        output.push_str(&direct_results.join("\n\n---\n\n"));
         for p in &direct_applied {
             session.record_read(p);
         }
     }
-    Ok(output)
+    Ok(within_cap(&pieces, crate::budget::DEFAULT_BUDGET))
+}
+
+/// A piece with no echo to leave out, such as a failure or a warning.
+const fn plain(full: String) -> WriteReport {
+    WriteReport { full, brief: None }
+}
+
+/// The response the `pieces` make, each after the text before it. Over
+/// `budget`, the largest pieces show their brief form, which leaves out
+/// the echo of what was written, until the response fits, and the last
+/// line says so. What a write did is never left out: a response whose
+/// brief forms alone run over the budget goes out whole.
+fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
+    let render = |brief: &[bool]| {
+        let mut out = String::new();
+        for ((before, piece), &brief) in pieces.iter().zip(brief) {
+            out.push_str(before);
+            out.push_str(
+                piece
+                    .brief
+                    .as_ref()
+                    .filter(|_| brief)
+                    .unwrap_or(&piece.full),
+            );
+        }
+        out
+    };
+    let mut brief = vec![false; pieces.len()];
+    let full = render(&brief);
+    if crate::budget::fits(&full, budget) {
+        return full;
+    }
+    let mut largest: Vec<usize> = (0..pieces.len())
+        .filter(|&i| pieces[i].1.brief.is_some())
+        .collect();
+    largest.sort_by_key(|&i| std::cmp::Reverse(pieces[i].1.full.len()));
+    let mut out = full;
+    for (shortened, i) in largest.into_iter().enumerate() {
+        brief[i] = true;
+        let files = shortened + 1;
+        let note = crate::budget::left_out(
+            &format!("the echo of {files} {}", noun(files, "file", "files")),
+            budget,
+            "Read a file with tilth_read for its anchors.",
+        );
+        let shown = render(&brief);
+        // One blank line before the note, whether or not the last section
+        // ends in a newline.
+        let gap = if shown.ends_with('\n') { "\n" } else { "\n\n" };
+        out = format!("{shown}{gap}{note}");
+        if crate::budget::fits(&out, budget) {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -705,6 +790,87 @@ mod tests {
         .unwrap();
         assert!(out.contains("append"), "expected 'append' summary: {out}");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line1\n");
+    }
+
+    /// #422: a write echoes what it wrote, so a large write answered far
+    /// over the host's limit. Over the default cap the echoes of the largest
+    /// files go, every byte is still written, and each file's section says
+    /// what was written where. A small file keeps its echo.
+    #[test]
+    fn write_over_the_cap_writes_everything_and_says_what() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = String::new();
+        for i in 0..20_000 {
+            let _ = writeln!(content, "generated line {i}");
+        }
+        let lines = content.lines().count();
+        let [new, log, edited, small] =
+            ["new.txt", "app.log", "edit.txt", "small.txt"].map(|f| dir.path().join(f));
+        std::fs::write(&log, "first\n").unwrap();
+        std::fs::write(&edited, "keep\nreplace me\n").unwrap();
+        let anchor = format!("2:{:03x}", crate::format::line_hash(b"replace me"));
+        let path = |p: &Path| p.to_str().unwrap().to_string();
+        let args = serde_json::json!({
+            "scope": path(dir.path()),
+            "diff": true,
+            "files": [
+                {"path": path(&new), "mode": "overwrite", "content": content},
+                {"path": path(&log), "mode": "append", "content": content},
+                {"path": path(&edited), "edits": [{"start": anchor, "content": content}]},
+                {"path": path(&small), "mode": "overwrite", "content": "tiny\n"},
+            ],
+        });
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            None,
+            &no_limit(),
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), content);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("first\n{content}")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&edited).unwrap(),
+            format!("keep\n{content}")
+        );
+        assert_eq!(std::fs::read_to_string(&small).unwrap(), "tiny\n");
+
+        assert!(
+            crate::budget::fits(&out, crate::budget::DEFAULT_BUDGET),
+            "~{} tokens",
+            crate::types::estimate_tokens(out.len() as u64)
+        );
+        let bytes = content.len();
+        for said in [
+            format!("created: {bytes} bytes, {lines} lines"),
+            format!(
+                "append: {bytes} bytes, lines 2-{} of {}",
+                lines + 1,
+                lines + 1
+            ),
+            format!("edited: L2 replaced with {lines} lines, {bytes} bytes"),
+            "created: 5 bytes, 1 line".to_string(),
+        ] {
+            assert!(
+                out.lines().any(|l| l == said),
+                "missing {said:?} in {out:.600}"
+            );
+        }
+        assert!(!out.contains("\n\n\n"), "{out:.600}");
+        assert!(
+            out.contains("|tiny\n"),
+            "the small file keeps its echo: {out:.600}"
+        );
+        assert!(
+            out.lines().any(|l| l.starts_with("... truncated: ")),
+            "no note: {out:.600}"
+        );
     }
 
     #[test]

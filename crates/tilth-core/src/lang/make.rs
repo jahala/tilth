@@ -19,6 +19,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::HASH,
     names: NameRule::PLAIN,
     interpolation: None,
+    regex_literals: None,
     strip_family: None,
     extract_receiver: None,
     callee_filter: None,

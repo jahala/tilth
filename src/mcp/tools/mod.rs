@@ -161,6 +161,32 @@ pub(super) fn apply_budget(output: &str, budget: Option<u64>) -> String {
     crate::budget::apply(output, budget.unwrap_or(crate::budget::DEFAULT_BUDGET))
 }
 
+/// Check that `capped`, a response to a call with no `budget`, is `full`
+/// fitted to `DEFAULT_BUDGET`: within it by tilth's own estimate, built of
+/// whole lines of `full` and lines that count what was left out, and
+/// holding the line that says what was left out.
+#[cfg(test)]
+fn assert_fitted(capped: &str, full: &str) {
+    use crate::budget::{fits, DEFAULT_BUDGET};
+    assert!(!fits(full, DEFAULT_BUDGET), "the case must exceed the cap");
+    assert!(
+        fits(capped, DEFAULT_BUDGET),
+        "~{} tokens over a cap of {DEFAULT_BUDGET}",
+        crate::types::estimate_tokens(capped.len() as u64)
+    );
+    let whole: std::collections::HashSet<&str> = full.lines().collect();
+    for line in capped.lines() {
+        assert!(
+            whole.contains(line) || line.trim_start().starts_with("... "),
+            "not a whole line of the full response: {line:.120?}"
+        );
+    }
+    assert!(
+        capped.lines().any(|l| l.starts_with("... truncated: ")),
+        "no note of what was left out: {capped:.400}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

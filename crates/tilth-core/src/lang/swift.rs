@@ -1,7 +1,8 @@
 //! Swift language spec.
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
@@ -35,6 +36,16 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
 const SIBLING_QUERY: &str =
     "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
 
+/// `/…/` and the extended `#/…/#`.
+const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+    slash: true,
+    operand_words: &[
+        "await", "case", "else", "in", "return", "throw", "try", "where",
+    ],
+    prefixes: &[],
+    hashes: true,
+};
+
 /// `\(…)` in a string, single-line or multi-line.
 const INTERPOLATION: Interpolation = Interpolation {
     quotes: b"\"",
@@ -60,6 +71,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::SLASH,
     names: NameRule::PLAIN,
     interpolation: Some(INTERPOLATION),
+    regex_literals: Some(REGEX_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

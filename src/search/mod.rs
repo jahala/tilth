@@ -78,53 +78,6 @@ fn parse_pattern(query: &str) -> (&str, bool) {
     }
 }
 
-/// Does a file over the size limit hold a match of `check`? The walkers
-/// skip such a file without parsing it, and this check is what lets the
-/// result name it instead of leaving it out in silence. It streams the
-/// file through [`tilth_core::source::file_holds`]. `check` comes from
-/// [`size_check_matcher`], so it matches within a line, as the line search
-/// does; a match longer than `REGEX_OVERLAP` across a window's cut is not
-/// seen.
-pub(crate) fn oversized_holds(path: &Path, check: &grep_regex::RegexMatcher) -> bool {
-    use grep_matcher::Matcher as _;
-    tilth_core::source::file_holds(path, REGEX_OVERLAP, |window, from| {
-        let found = check.find_at(window, from).ok().flatten()?;
-        Some(found.start()..found.end())
-    })
-}
-
-/// The longest regex match the size check finds across a window's cut.
-const REGEX_OVERLAP: usize = 64 << 10;
-
-/// `pattern` as the size check runs it: over a window of many lines, with
-/// `^` and `$` at each line's ends and no match across a newline, which is
-/// how the line search reads it. `None` when the pattern needs a newline,
-/// which no line holds.
-pub(crate) fn size_check_matcher(pattern: &str) -> Option<grep_regex::RegexMatcher> {
-    grep_regex::RegexMatcherBuilder::new()
-        .multi_line(true)
-        .line_terminator(Some(b'\n'))
-        .build(pattern)
-        .ok()
-}
-
-/// Add `path` to a walker's shared list.
-pub(crate) fn record(list: &std::sync::Mutex<Vec<PathBuf>>, path: &Path) {
-    list.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(path.to_path_buf());
-}
-
-/// A walker's shared list, taken and sorted so the output does not depend on
-/// thread timing.
-pub(crate) fn sorted(list: std::sync::Mutex<Vec<PathBuf>>) -> Vec<PathBuf> {
-    let mut paths = list
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    paths.sort();
-    paths
-}
-
 /// A result's header, by the one rule both renderers share.
 fn result_header(result: &SearchResult) -> String {
     format::search_header(
@@ -772,8 +725,11 @@ fn format_single_match(
     // reprint m.text byte-for-byte inside the fence below. Only the
     // structural outline_context (neighboring entries' signatures, not the
     // matched line's own source) survives alongside an expansion.
-    let fence_will_follow =
-        *expand_remaining > 0 && !deduped && !(multi_file && expanded_files.contains(&m.path));
+    let read_whole = within_parse_limit(&m.path);
+    let fence_will_follow = *expand_remaining > 0
+        && read_whole
+        && !deduped
+        && !(multi_file && expanded_files.contains(&m.path));
 
     // Skip outline for small files — the expanded code speaks for itself
     if m.file_lines < 50 {
@@ -805,7 +761,7 @@ fn format_single_match(
             }
         } else {
             let skip = multi_file && expanded_files.contains(&m.path);
-            if !skip {
+            if read_whole && !skip {
                 if let Some((code, content)) = expand_match(m, scope) {
                     let file_type =
                         tilth_core::lang::detect_file_type_with_content(&m.path, &content);
@@ -1095,7 +1051,8 @@ fn basename_file_outline(
 
     // Find the best candidate among existing matches whose basename matches the query
     let matched_path = find_basename_candidate(matches, &query_lower)
-        .or_else(|| find_basename_fallback(walk, &query_lower))?;
+        .or_else(|| find_basename_fallback(walk, &query_lower))
+        .filter(|path| within_parse_limit(path))?;
 
     // Read file and generate outline
     let content = tilth_core::source::read_source(&matched_path)
@@ -1343,6 +1300,14 @@ fn format_search_result(
     Ok(out)
 }
 
+/// Whether the file at `path` is within the parse limit, so the renderer
+/// may read and parse it whole: to expand a match, label the markdown
+/// section around it, or outline the file. Text search also finds matches
+/// in bigger files, and those show only their matched line.
+fn within_parse_limit(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
+}
+
 /// Inline the actual code for a match. Returns `(formatted_block, raw_content)`.
 /// The raw content is returned so the caller can reuse it (e.g. for related-file hints)
 /// without a redundant file read.
@@ -1551,7 +1516,7 @@ fn enclosing_scope_label(
 /// indented code block is NOT a heading — the tree-sitter-md block grammar
 /// owns that distinction, so we don't need our own fence pre-pass.
 fn markdown_enclosing_scope(path: &std::path::Path, match_line: u32) -> Option<String> {
-    if match_line == 0 {
+    if match_line == 0 || !within_parse_limit(path) {
         return None;
     }
     let content = tilth_core::source::read_source(path).ok().flatten()?;
@@ -2760,9 +2725,83 @@ mod tests {
         }
     }
 
+    /// The size limit is for parsing. Text and regex search stream a file,
+    /// so they search one over the limit and find its line; symbol search
+    /// parses, so it still skips the file and names it in `skipped_large`.
+    #[test]
+    fn text_search_reads_a_file_over_the_parse_limit_and_symbol_search_skips_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let filler = "2026-12-20 09:00:00 INFO an ordinary log line\n";
+        let pad = filler.repeat(2_000_000 / filler.len());
+        let big = tmp.path().join("big.log");
+        std::fs::write(&big, format!("{pad}needle_target_fn failed\n")).unwrap();
+        let needle_line = u32::try_from(pad.lines().count() + 1).unwrap();
+        let walk = || Walk::new(tmp.path(), WalkConfig::default());
+
+        for (pattern, is_regex) in [("needle_target_fn", false), ("needle_t.rget_fn", true)] {
+            let result = content::search(pattern, walk(), is_regex, None, false).unwrap();
+            let found: Vec<_> = result
+                .matches
+                .iter()
+                .map(|m| (m.path.clone(), m.line, m.text.clone()))
+                .collect();
+            assert_eq!(
+                found,
+                [(
+                    big.clone(),
+                    needle_line,
+                    "needle_target_fn failed".to_string()
+                )],
+                "{pattern}"
+            );
+            assert_eq!(result.total_found, 1, "{pattern}");
+            assert_eq!(result.skipped_large, Vec::<PathBuf>::new(), "{pattern}");
+        }
+
+        let symbol = symbol::search("needle_target_fn", walk(), None, false).unwrap();
+        assert!(symbol.matches.is_empty());
+        assert_eq!(symbol.skipped_large, [big]);
+    }
+
+    /// Text search finds a match in a file over the parse limit, and the
+    /// renderer must not read that file whole: no expansion, no markdown
+    /// section label and no file overview, which all read and parse the
+    /// whole file. The match line itself is shown.
+    #[test]
+    fn a_match_in_a_file_over_the_parse_limit_is_shown_without_reading_the_file_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let filler = "An ordinary line of prose in a long guide.\n";
+        let pad = filler.repeat(2_000_000 / filler.len());
+        std::fs::write(
+            tmp.path().join("needle_target.md"),
+            format!("# Guide\n\n{pad}needle_target here\n"),
+        )
+        .unwrap();
+        let line = pad.lines().count() + 3;
+        let out = search_content_expanded(
+            "needle_target",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &OutlineCache::new(),
+            2,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(
+            out.contains(&format!(
+                "### needle_target.md:{line} [usage]\n-> [{line}]   needle_target here"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("```"), "{out}");
+        assert!(!out.contains("File overview"), "{out}");
+    }
+
     /// A file over the size limit that contains the query used to vanish:
-    /// "0 matches" and no word about the file. Search names it now, and
-    /// stays quiet about big files that do not contain the query.
+    /// "0 matches" and no word about the file. Symbol search names it now,
+    /// and stays quiet about big files that do not contain the query. Text
+    /// and regex search read the file, so they show the match and no note.
     #[test]
     fn a_file_over_the_size_limit_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2777,42 +2816,38 @@ mod tests {
         std::fs::write(tmp.path().join("other_big.rs"), &pad).unwrap();
         std::fs::write(tmp.path().join("small.rs"), "fn unrelated() {}\n").unwrap();
         let cache = OutlineCache::new();
-        for (query, out) in [
-            (
+        let symbol = search_symbol(
+            "needle_target_fn",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &cache,
+            false,
+        )
+        .unwrap();
+        let note =
+            "\n> 1 file over 500 KB contains `needle_target_fn` and was not searched: big.rs";
+        assert!(
+            symbol.contains(note),
+            "the skipped file must be named: {symbol}"
+        );
+        assert!(!symbol.contains("other_big.rs"), "{symbol}");
+        for out in [
+            search_content(
                 "needle_target_fn",
-                search_symbol(
-                    "needle_target_fn",
-                    Walk::new(tmp.path(), WalkConfig::default()),
-                    &cache,
-                    false,
-                )
-                .unwrap(),
-            ),
-            (
-                "needle_target_fn",
-                search_content(
-                    "needle_target_fn",
-                    Walk::new(tmp.path(), WalkConfig::default()),
-                    &cache,
-                    false,
-                )
-                .unwrap(),
-            ),
-            (
+                Walk::new(tmp.path(), WalkConfig::default()),
+                &cache,
+                false,
+            )
+            .unwrap(),
+            search_regex(
                 "needle_t.rget_fn",
-                search_regex(
-                    "needle_t.rget_fn",
-                    Walk::new(tmp.path(), WalkConfig::default()),
-                    &cache,
-                    false,
-                )
-                .unwrap(),
-            ),
+                Walk::new(tmp.path(), WalkConfig::default()),
+                &cache,
+                false,
+            )
+            .unwrap(),
         ] {
-            let note =
-                format!("\n> 1 file over 500 KB contains `{query}` and was not searched: big.rs");
-            assert!(out.contains(&note), "the skipped file must be named: {out}");
-            assert!(!out.contains("other_big.rs"), "{out}");
+            assert!(out.contains("pub fn needle_target_fn() {}"), "{out}");
+            assert!(!out.contains("not searched"), "{out}");
         }
         let quiet = search_symbol(
             "unrelated",
@@ -2860,6 +2895,8 @@ mod tests {
     /// A minified bundle is one line. The check held a line of at most
     /// 1 MiB, so a 2 MB one-line file that holds the query near its start
     /// errored, the error was dropped, and the file was no longer named.
+    /// Text and regex search skip a minified file at any size, so they
+    /// neither match in it nor name it.
     #[test]
     fn a_big_one_line_file_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2867,36 +2904,26 @@ mod tests {
         bytes.resize(2_000_000, b'a');
         std::fs::write(tmp.path().join("bundle.js"), bytes).unwrap();
         let cache = OutlineCache::new();
-        for out in [
-            search_symbol(
-                "needle_target_fn",
-                Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-            )
-            .unwrap(),
-            search_content(
-                "needle_target_fn",
-                Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-            )
-            .unwrap(),
-            search_regex(
-                "needle_t.rget_fn",
-                Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-            )
-            .unwrap(),
-        ] {
-            assert!(out.contains("not searched: bundle.js"), "{out}");
+        let symbol = search_symbol(
+            "needle_target_fn",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &cache,
+            false,
+        )
+        .unwrap();
+        assert!(symbol.contains("not searched: bundle.js"), "{symbol}");
+        for (pattern, is_regex) in [("needle_target_fn", false), ("needle_t.rget_fn", true)] {
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            let result = content::search(pattern, walk, is_regex, None, false).unwrap();
+            assert!(result.matches.is_empty(), "{pattern}");
+            assert_eq!(result.skipped_large, Vec::<PathBuf>::new(), "{pattern}");
         }
     }
 
     /// A text file is binary to tilth only when a NUL byte sits in its
     /// first 512 bytes, the rule the read path uses. The check stopped at
     /// any NUL, so a big log with one stray NUL in the middle was not named.
+    /// Text search reads the log as text and finds the line past the NUL.
     #[test]
     fn a_big_log_with_a_stray_nul_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2909,24 +2936,19 @@ mod tests {
         )
         .unwrap();
         let cache = OutlineCache::new();
-        for out in [
-            search_symbol(
-                "needle_target_fn",
-                Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-            )
-            .unwrap(),
-            search_content(
-                "needle_target_fn",
-                Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-            )
-            .unwrap(),
-        ] {
-            assert!(out.contains("not searched: app.log"), "{out}");
-        }
+        let symbol = search_symbol(
+            "needle_target_fn",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &cache,
+            false,
+        )
+        .unwrap();
+        assert!(symbol.contains("not searched: app.log"), "{symbol}");
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let content = content::search("needle_target_fn", walk, false, None, false).unwrap();
+        let lines: Vec<_> = content.matches.iter().map(|m| m.line).collect();
+        assert_eq!(lines, [2 * u32::try_from(pad.lines().count()).unwrap() + 2]);
+        assert_eq!(content.skipped_large, Vec::<PathBuf>::new());
     }
 
     /// The caller walk skipped big files with no word, so callers, grok and

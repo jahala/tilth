@@ -4,7 +4,8 @@
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -150,6 +151,17 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     }
 }
 
+/// `/…/` and `%r` with any delimiter: `%r{…}`, `%r|…|`.
+const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+    slash: true,
+    operand_words: &[
+        "and", "case", "elsif", "if", "in", "not", "or", "return", "then", "unless", "until",
+        "when", "while", "yield",
+    ],
+    prefixes: &[b"%r"],
+    hashes: false,
+};
+
 /// `#{…}` in a double-quoted string and in a backtick command.
 const INTERPOLATION: Interpolation = Interpolation {
     quotes: b"\"`",
@@ -178,6 +190,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     interpolation: Some(INTERPOLATION),
+    regex_literals: Some(REGEX_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

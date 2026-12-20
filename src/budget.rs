@@ -1,11 +1,149 @@
-use crate::format::noun;
+use crate::format::{and_more, noun};
 use crate::types::estimate_tokens;
 
-/// Default cap on a `tilth_read`, `tilth_search` or `tilth_list` response
-/// when the call gives no `budget`. Sits just under the host's ~25K-token
-/// tool-response limit so a broad `tilth_read full:true` or regex search
-/// can't blow the host budget. The other tools have no default cap (#422).
+/// Default cap on every MCP tool response when the call gives no `budget`.
+/// Sits just under the host's ~25K-token tool-response limit, which cuts or
+/// refuses a larger response. `tilth_read`, `tilth_search` and `tilth_list`
+/// cut with [`apply`]; `tilth_diff` and `tilth_grok` fit their
+/// [`Sections`]; `tilth_deps` degrades its sections in steps; `tilth_write`
+/// leaves out the echo of what it wrote, never the write or the statement
+/// of it. The CLI has no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
+
+/// Whether `text` fits in `budget` tokens, by tilth's own estimate.
+pub(crate) fn fits(text: &str, budget: u64) -> bool {
+    estimate_tokens(text.len() as u64) <= budget
+}
+
+/// The last line of a response a budget cut: what was left out, and how to
+/// get it.
+pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
+    format!("... truncated: {what} left out (budget: {budget}). {how}")
+}
+
+/// The largest `n` in `0..=max` for which `fits(n)` holds, or `None` when
+/// `fits(0)` does not. A binary search: the `n` it returns always fits, and
+/// it is the largest one when `fits` holds for every `n` below one that does.
+pub(crate) fn largest_fitting(max: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+    if !fits(0) {
+        return None;
+    }
+    let (mut lo, mut hi) = (0, max);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(lo)
+}
+
+/// A response as a budget fits it: a head kept whole, then sections, each a
+/// heading kept whole and entries a budget takes from the end. An entry is
+/// one rendered line (or one multi-line item, such as a signature), shown
+/// whole or not at all, so a fitted response never ends inside one.
+pub(crate) struct Sections {
+    /// The first line or lines, ending in a newline.
+    pub head: String,
+    pub sections: Vec<Section>,
+}
+
+/// One section of [`Sections`].
+pub(crate) struct Section {
+    /// Rendered as is, so it carries its own blank line and newline.
+    pub heading: String,
+    /// Each rendered followed by a newline.
+    pub entries: Vec<String>,
+    /// The indent of the line that counts the entries a budget left out.
+    pub indent: &'static str,
+}
+
+impl Section {
+    pub(crate) fn new(heading: impl Into<String>, indent: &'static str) -> Self {
+        Self {
+            heading: heading.into(),
+            entries: Vec::new(),
+            indent,
+        }
+    }
+}
+
+impl Sections {
+    /// Every section with every entry.
+    pub(crate) fn render(&self) -> String {
+        let mut out = self.head.clone();
+        for section in &self.sections {
+            out.push_str(&section.heading);
+            for entry in &section.entries {
+                out.push_str(entry);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The whole response when it fits `budget`; otherwise the most entries
+    /// that fit, the same number from each section, and when no entry fits,
+    /// the most sections. Each section that lost entries says how many, and
+    /// the last line says what was left out and `how` to get it.
+    pub(crate) fn fit(&self, budget: u64, how: &str) -> String {
+        let full = self.render();
+        if fits(&full, budget) {
+            return full;
+        }
+        let all = self.sections.len();
+        let most = self.sections.iter().map(|s| s.entries.len()).max();
+        let per_section = |n| self.cut(n, all, budget, how);
+        if let Some(n) = largest_fitting(most.unwrap_or(0), |n| fits(&per_section(n), budget)) {
+            return per_section(n);
+        }
+        let kept = largest_fitting(all, |kept| fits(&self.cut(0, kept, budget, how), budget));
+        // Below the size of the head and the note no budget holds; they
+        // still go out, so the caller learns what was asked for.
+        self.cut(0, kept.unwrap_or(0), budget, how)
+    }
+
+    /// The first `kept` sections with at most `per_section` entries each,
+    /// and the note that says what that left out.
+    fn cut(&self, per_section: usize, kept: usize, budget: u64, how: &str) -> String {
+        let mut out = self.head.clone();
+        let mut lines_left_out = 0;
+        for section in &self.sections[..kept] {
+            out.push_str(&section.heading);
+            let shown = section.entries.len().min(per_section);
+            for entry in &section.entries[..shown] {
+                out.push_str(entry);
+                out.push('\n');
+            }
+            if let Some(more) = and_more(section.entries.len(), shown) {
+                out.push_str(section.indent);
+                out.push_str("... ");
+                out.push_str(&more);
+                out.push('\n');
+                lines_left_out += section.entries.len() - shown;
+            }
+        }
+        let sections_left_out = self.sections.len() - kept;
+        let mut what = Vec::new();
+        if lines_left_out > 0 {
+            what.push(format!(
+                "{lines_left_out} {}",
+                noun(lines_left_out, "line", "lines")
+            ));
+        }
+        if sections_left_out > 0 {
+            what.push(format!(
+                "{sections_left_out} {}",
+                noun(sections_left_out, "section", "sections")
+            ));
+        }
+        out.push('\n');
+        out.push_str(&left_out(&what.join(" and "), budget, how));
+        out
+    }
+}
 
 /// Apply token budget to output. Works backwards from the cap:
 /// 1. Reserve 50 tokens for header
@@ -70,6 +208,65 @@ pub(crate) fn retained_prefix_len(output: &str, budget: u64) -> usize {
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+
+    fn sections(sizes: &[usize]) -> Sections {
+        let sections = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| Section {
+                heading: format!("\n## part {i}\n"),
+                entries: (0..n).map(|j| format!("entry {j} of part {i}")).collect(),
+                indent: "  ",
+            })
+            .collect();
+        Sections {
+            head: "# head\n".to_string(),
+            sections,
+        }
+    }
+
+    /// Under a budget every section keeps its heading and the same number
+    /// of its first entries; a short section keeps all of its own.
+    #[test]
+    fn fit_keeps_every_heading_and_an_equal_share_of_entries() {
+        let doc = sections(&[400, 3, 400]);
+        let out = doc.fit(1000, "how.");
+        assert!(fits(&out, 1000), "{out}");
+        let shown = |part: usize| {
+            out.lines()
+                .filter(|l| l.ends_with(&format!(" of part {part}")))
+                .count()
+        };
+        assert_eq!(shown(1), 3, "{out}");
+        assert_eq!(shown(0), shown(2), "{out}");
+        assert!(shown(0) > 3, "{out}");
+        for part in 0..3 {
+            assert!(out.contains(&format!("\n## part {part}\n")), "{out}");
+        }
+        let left = 800 - 2 * shown(0);
+        assert!(
+            out.ends_with(&format!(
+                "... truncated: {left} lines left out (budget: 1000). how."
+            )),
+            "{out}"
+        );
+        assert_eq!(doc.fit(1_000_000, "how."), doc.render());
+    }
+
+    /// When the headings alone do not fit, the first ones that do are kept.
+    #[test]
+    fn fit_keeps_the_first_headings_when_not_all_fit() {
+        let out = sections(&[1; 400]).fit(300, "how.");
+        assert!(fits(&out, 300), "{out}");
+        assert!(
+            out.contains("\n## part 0\n") && !out.contains("\n## part 399\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(" sections left out (budget: 300). how."),
+            "{out}"
+        );
+    }
 
     #[test]
     fn apply_roomy_budget_returns_input_unchanged() {

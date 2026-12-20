@@ -64,6 +64,13 @@ impl Lang {
     pub(crate) fn interpolation(self) -> Option<crate::lang::spec::Interpolation> {
         crate::lang::spec::spec(self).interpolation
     }
+
+    /// How a regex literal is written in this language, or `None` when it
+    /// has none. A lexer that reads a regex's body as code opens a string at
+    /// the quote in `/'/` and never holds the names after it.
+    pub(crate) fn regex_literals(self) -> Option<crate::lang::spec::RegexLiterals> {
+        crate::lang::spec::spec(self).regex_literals
+    }
 }
 
 /// File type as detected by extension. Determines outline strategy.

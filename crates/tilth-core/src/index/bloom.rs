@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
-use crate::lang::spec::{Comments, Interpolation, NameRule};
+use crate::lang::spec::{Comments, Interpolation, NameRule, RegexLiterals};
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
@@ -194,7 +194,9 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
 /// only in the languages that have them. Read quote by quote, a quote or an
 /// apostrophe inside a triple-quoted string would swallow the identifiers
 /// that follow it; read as a comment, so would Python's floor division or a
-/// shell's `${p%/*}`.
+/// shell's `${p%/*}`. A regex literal is read by the language's
+/// [`RegexLiterals`]: a quote or a `/*` in its body opens nothing, as in
+/// `s.replace(/'/g, "")`.
 fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item = &str> {
     IdentifierIter::new(content, lang)
 }
@@ -210,6 +212,8 @@ enum ScanState {
     LineComment,
     /// Inside a block comment (`/* ... */`, where the language has it).
     BlockComment,
+    /// Inside a regex literal.
+    Regex(RegexBody),
 }
 
 /// A string literal: double-quoted, single-quoted, backtick (a JavaScript
@@ -222,6 +226,23 @@ struct Quoted {
     triple: bool,
     /// Whether its holes are code, by the language's [`Interpolation`].
     holds_code: bool,
+}
+
+/// A regex literal's body. Its quotes and comment markers are text, but its
+/// names are read: telling a regex's `/` from a division's takes a parser,
+/// and a division misread as a regex then loses no name.
+#[derive(Clone, Copy)]
+struct RegexBody {
+    /// The byte that closes it.
+    closes: u8,
+    /// How many `#`s must follow `closes` to close it (Swift's `#/…/#`).
+    hashes: usize,
+    /// The brackets of the closing kind opened inside it and not yet closed.
+    depth: usize,
+    /// Whether the end of its line ends it, as it does a bare `/…/`.
+    one_line: bool,
+    /// Whether the scan is in a `[…]` class, where a `/` is text.
+    in_class: bool,
 }
 
 /// A hole the scan is in: code inside a string, up to the byte that
@@ -242,6 +263,19 @@ const fn opening_bracket(close: u8) -> Option<u8> {
     match close {
         b'}' => Some(b'{'),
         b')' => Some(b'('),
+        b']' => Some(b'['),
+        b'>' => Some(b'<'),
+        _ => None,
+    }
+}
+
+/// The closing bracket of `open`, when it is an opening bracket.
+const fn closing_bracket(open: u8) -> Option<u8> {
+    match open {
+        b'{' => Some(b'}'),
+        b'(' => Some(b')'),
+        b'[' => Some(b']'),
+        b'<' => Some(b'>'),
         _ => None,
     }
 }
@@ -256,6 +290,10 @@ struct IdentifierIter<'a> {
     triple_quotes: bool,
     comments: Comments,
     interpolation: Option<Interpolation>,
+    regex_literals: Option<RegexLiterals>,
+    /// Whether a `/` here divides, after an operand, rather than opens a
+    /// regex literal.
+    slash_divides: bool,
     /// Whether a backtick in code opens a hole, as a shell's command
     /// substitution does inside a string and out.
     code_backticks: bool,
@@ -278,6 +316,8 @@ impl<'a> IdentifierIter<'a> {
             triple_quotes: lang.is_some_and(Lang::has_triple_quoted_strings),
             comments: lang.map_or(Comments::NONE, Lang::comments),
             interpolation,
+            regex_literals: lang.and_then(Lang::regex_literals),
+            slash_divides: false,
             code_backticks: interpolation
                 .is_some_and(|rule| rule.holes.iter().any(|hole| hole.opens == b"`")),
             holes: Vec::new(),
@@ -289,9 +329,8 @@ impl<'a> IdentifierIter<'a> {
     /// that ends in a mark is returned with it, and the next call returns it
     /// without: the mark may be the first character of an operator
     /// (`count!=0`), which only a parser can tell.
-    fn read_name(&mut self, start: usize) -> &'a str {
+    fn read_name(&mut self, start: usize, names: NameRule) -> &'a str {
         let src = self.src;
-        let names = self.names;
         let end = src[start..]
             .char_indices()
             .skip(1)
@@ -320,6 +359,56 @@ impl<'a> IdentifierIter<'a> {
         self.pos = at + if triple { 3 } else { 1 };
     }
 
+    /// The character that starts at `at`, or `None` inside a character.
+    fn char_at(&self, at: usize) -> Option<char> {
+        let b = self.bytes[at];
+        if b.is_ascii() {
+            Some(char::from(b))
+        } else {
+            self.src.get(at..).and_then(|rest| rest.chars().next())
+        }
+    }
+
+    /// Open the regex literal that starts at `at`, if one does, by the
+    /// language's [`RegexLiterals`], leaving `pos` in its body. Returns
+    /// whether one opened. A prefixed literal delimited by a quote is left
+    /// to the string rule, which reads a heredoc (`~r"""`).
+    fn open_regex(&mut self, at: usize) -> bool {
+        let Some(rule) = self.regex_literals else {
+            return false;
+        };
+        let rest = &self.bytes[at..];
+        let hashes = if rule.hashes {
+            rest.iter().take_while(|&&b| b == b'#').count()
+        } else {
+            0
+        };
+        // A bare `/…/` ends at its line's end; the other forms may span lines.
+        let bare = hashes == 0 && rule.slash && !self.slash_divides;
+        let (opener, delimiter, one_line) =
+            if rest.get(hashes) == Some(&b'/') && (hashes > 0 || bare) {
+                (hashes + 1, b'/', hashes == 0)
+            } else if let Some(prefix) = rule.prefixes.iter().find(|p| rest.starts_with(p)) {
+                match rest.get(prefix.len()) {
+                    Some(&d) if d.is_ascii_punctuation() && d != b'"' && d != b'\'' => {
+                        (prefix.len() + 1, d, false)
+                    }
+                    _ => return false,
+                }
+            } else {
+                return false;
+            };
+        self.state = ScanState::Regex(RegexBody {
+            closes: closing_bracket(delimiter).unwrap_or(delimiter),
+            hashes,
+            depth: 0,
+            one_line,
+            in_class: false,
+        });
+        self.pos = at + opener;
+        true
+    }
+
     /// Step over the hole opener at `at` in the current string, if one
     /// starts there, and read what follows as code. A one-byte opener
     /// written twice is that byte as text (`{{` in a Python f-string), and
@@ -344,6 +433,7 @@ impl<'a> IdentifierIter<'a> {
             depth: 0,
         });
         self.state = ScanState::Code;
+        self.slash_divides = false;
         self.pos = at + hole.opens.len();
         true
     }
@@ -476,20 +566,29 @@ impl<'a> Iterator for IdentifierIter<'a> {
                         }
                     }
 
+                    if self.open_regex(i) {
+                        continue;
+                    }
+
                     // A name, or a character to step over. In code the scan
                     // stops only on a character boundary; stepping one byte
-                    // keeps a position inside a character total.
-                    let at = if b.is_ascii() {
-                        Some(char::from(b))
-                    } else {
-                        self.src.get(i..).and_then(|rest| rest.chars().next())
-                    };
-                    let Some(c) = at else {
+                    // keeps a position inside a character total. A `/` after
+                    // a name, a number or a closing bracket divides, unless
+                    // the name is a word an operand follows (`return /x/`).
+                    // So does one after a `<`, where `</` closes a JSX tag.
+                    let Some(c) = self.char_at(i) else {
                         self.pos += 1;
                         continue;
                     };
                     if self.names.starts(c) {
-                        return Some(self.read_name(i));
+                        let name = self.read_name(i, self.names);
+                        self.slash_divides = self
+                            .regex_literals
+                            .is_none_or(|rule| !rule.operand_words.contains(&name));
+                        return Some(name);
+                    }
+                    if !c.is_whitespace() {
+                        self.slash_divides = c.is_ascii_digit() || matches!(c, ')' | ']' | '<');
                     }
                     self.pos += c.len_utf8();
                 }
@@ -502,9 +601,11 @@ impl<'a> Iterator for IdentifierIter<'a> {
                         self.pos += 2; // skip escaped character
                     } else if b == string.quote && !string.triple {
                         self.state = ScanState::Code;
+                        self.slash_divides = true;
                         self.pos += 1;
                     } else if b == string.quote && bytes[i..].starts_with(&[b, b, b]) {
                         self.state = ScanState::Code;
+                        self.slash_divides = true;
                         self.pos += 3;
                     } else {
                         self.pos += 1;
@@ -525,6 +626,52 @@ impl<'a> Iterator for IdentifierIter<'a> {
                     } else {
                         self.pos += 1;
                     }
+                }
+
+                ScanState::Regex(mut body) => {
+                    if b == b'\n' && body.one_line {
+                        self.state = ScanState::Code;
+                        self.pos += 1;
+                        continue;
+                    }
+                    if b == b'\\' && bytes.get(i + 1).is_some_and(|&next| next != b'\n') {
+                        self.pos += 2;
+                        continue;
+                    }
+                    if body.in_class {
+                        body.in_class = b != b']';
+                    } else if b == b'[' && body.closes == b'/' {
+                        body.in_class = true;
+                    } else if b == body.closes
+                        && bytes
+                            .get(i + 1..i + 1 + body.hashes)
+                            .is_some_and(|after| after.iter().all(|&h| h == b'#'))
+                    {
+                        if body.depth == 0 {
+                            self.state = ScanState::Code;
+                            self.slash_divides = true;
+                            self.pos = i + 1 + body.hashes;
+                            continue;
+                        }
+                        body.depth -= 1;
+                    } else if Some(b) == opening_bracket(body.closes) {
+                        body.depth += 1;
+                    }
+                    self.state = ScanState::Regex(body);
+                    // A name ends at a mark the language allows, which may be
+                    // the closing delimiter (`%r!a!`), so a mark is not read.
+                    let Some(c) = self.char_at(i) else {
+                        self.pos += 1;
+                        continue;
+                    };
+                    if self.names.starts(c) {
+                        let bare = NameRule {
+                            marks: &[],
+                            ..self.names
+                        };
+                        return Some(self.read_name(i, bare));
+                    }
+                    self.pos += c.len_utf8();
                 }
             }
         }
@@ -1155,6 +1302,73 @@ mod tests {
                 idents.iter().filter(|&&name| name == "kept").count(),
                 src.matches("kept").count(),
                 "{lang:?}: code of {src:?} was read as a comment: {idents:?}"
+            );
+        }
+    }
+
+    /// A regex literal's body is text: a quote or a comment marker in it
+    /// opens nothing, so every name after it is kept (#445). A `/` after an
+    /// operand divides, and the strings and comments after it still hide
+    /// their text.
+    #[test]
+    fn a_regex_literal_hides_no_code() {
+        const SLASH: &str = concat!(
+            "s.replace(/\\/*$/, \"\"); kept();\n",
+            "s.split(/[//]/); kept();\n",
+            "x = /'/g; kept();\n",
+            "if (!/\"/.test(s)) kept();\n",
+            "return /`/; kept();\n",
+            "t = `${s.replace(/'/g, \"\")}`; kept();\n",
+            "n = a / 2; q = \"hidden\"; // hidden\n",
+            "m = (n) / 3; q = 'hidden';\n",
+            "m = x[0] / `${n}` / 4; q = \"hidden\";\n",
+            "kept();\n",
+        );
+        for (lang, src) in [
+            (Lang::JavaScript, SLASH),
+            (Lang::TypeScript, SLASH),
+            (Lang::Tsx, SLASH),
+            (
+                Lang::Ruby,
+                concat!(
+                    "s.gsub(/'/, \"\"); kept\n",
+                    "s.gsub(%r{\"}, \"\"); kept\n",
+                    "s =~ %r{a{2}'}; kept\n",
+                    "if /\"/ =~ s then kept end\n",
+                    "n = a / 2; q = \"hidden\" # hidden\n",
+                    "kept\n",
+                ),
+            ),
+            (
+                Lang::Elixir,
+                concat!(
+                    "Regex.replace(~r/'/, s, \"\") |> kept()\n",
+                    "~r{\"} |> kept()\n",
+                    "~R<'> |> kept()\n",
+                    "n = a / 2; q = \"hidden\" # hidden\n",
+                    "kept()\n",
+                ),
+            ),
+            (
+                Lang::Swift,
+                concat!(
+                    "let r = /'/; kept()\n",
+                    "let t = #/\"/#; kept()\n",
+                    "let u = /\\/*$/; kept()\n",
+                    "let n = a / 2; let q = \"hidden\" // hidden\n",
+                    "kept()\n",
+                ),
+            ),
+        ] {
+            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
+            assert_eq!(
+                idents.iter().filter(|&&name| name == "kept").count(),
+                src.matches("kept").count(),
+                "{lang:?}: a regex literal in {src:?} hid code: {idents:?}"
+            );
+            assert!(
+                !idents.contains(&"hidden"),
+                "{lang:?}: a division in {src:?} was read as a regex: {idents:?}"
             );
         }
     }

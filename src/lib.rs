@@ -353,6 +353,7 @@ pub fn run_deps(
     Ok(search::deps::format_deps(
         &result,
         scope,
+        "",
         budget_usize,
         full,
     ))

@@ -54,7 +54,8 @@ crates/tilth-core/src/
 │                    it; into_text, the one rule for text and binary;
 │                    read_source: reads a file's text for parsing or
 │                    search without its byte-order mark; MAX_FILE_SIZE,
-│                    the one size limit every parse and search walk shares
+│                    the one size limit every parse shares; LineBlocks,
+│                    the streamed text that text and regex search read
 ├── shown.rs         shown::path, the one way a path becomes text: prints
 │                    `/` between components on every platform, and quotes
 │                    and escapes a name holding a control character, so
@@ -112,7 +113,7 @@ src/
 │                    SearchResult, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── budget.rs        Token cap (truncate output to a token budget)
+├── budget.rs        Token cap (fit or truncate output to a token budget)
 ├── session.rs       Per-MCP-process counters: reads, searches, top
 │                    queries, hot dirs
 ├── overview.rs      Project fingerprint that opens an MCP session
@@ -588,7 +589,17 @@ strings, …) means teaching the helpers, not chasing copies.
 Both layers use the ripgrep crates (`grep-regex`, `grep-searcher`).
 Content search escapes the query into a regex literal and runs a
 case-sensitive search by default; regex search passes through verbatim
-with the `/pattern/` wrapper stripped. Both paths return a
+with the `/pattern/` wrapper stripped. Both read a file of any size: it
+streams through `tilth_core::source::LineBlocks` in blocks of whole
+lines (1 MiB, so a smaller file is one block), and the searcher runs on
+each block, so a file costs a block of memory per thread. A line longer
+than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
+file is cut) is searched and shown in its first 500 KB; a match past
+that in the same line is not seen. A match in a file over the parse
+limit shows its line only: the renderer expands a match, labels its
+markdown section or outlines a file only within the limit
+(`within_parse_limit`). Binary files (a NUL in the first 512 bytes) and
+minified ones are skipped at any size. Both paths return a
 `SearchResult` with `definitions = 0` and all matches in `usages`. They
 do not populate `FacetTotals` (the `Default` zero-value is correct here
 because the renderer suppresses facet headers on zero totals).
@@ -727,7 +738,10 @@ machinery:
   `same package`, `by name`). It lists the first 15 of the first kind
   and 5 of the second, or all of them with `--full` (`full` on
   `tilth_deps`), and says how many of each it left out, under a budget
-  too. Where the target is not `importable`, it lists every dependent
+  too. Over a budget it leaves out the tests first, then the "Used by"
+  rows past the ones that fit, then every dependent, then the external
+  imports, then the local imports' symbols; the budget counts the
+  closing notes, and a line says what was left out. Where the target is not `importable`, it lists every dependent
   found by name, since nothing tells them from real ones.
   The header counts the dependents found by a call alone, and the note
   that explains them stays with it under any budget. The external-dep stdlib
@@ -952,16 +966,16 @@ The ceiling on `get_or_parse` (`tilth_core::source::MAX_FILE_SIZE`,
 500 KB) keeps tree-sitter parses from blowing up memory on generated
 TypeScript bundles or vendored single-file libraries. Above the cap,
 `get_or_parse` returns `None` and callers fall back to text-based
-heuristics. The search walkers skip files over the same limit; a
-skipped file that contains what the walk looked for is named under the
-result (``> 1 file over 500 KB contains `run` and was not searched: …``).
-The check (`tilth_core::source::file_holds`) streams the file in 64 KB
-chunks and stops at the first match, so a multi-gigabyte file in the
-scope costs a few chunks of memory whatever its line length. A NUL byte
-in the first 512 bytes makes the file binary, which holds nothing.
-Symbol search, callers, grok and deps look for whole identifiers
-(`file_mentions`); content and regex search for the query's match.
-Deps checks a big file for the target's names and its module's name,
+heuristics. The walkers of symbol search, callers, grok and deps skip
+files over the same limit; a skipped file that contains what the walk
+looked for is named under the result (``> 1 file over 500 KB contains
+`run` and was not searched: …``). The check (`file_mentions`) looks for
+whole identifiers. It streams the file in 64 KB chunks and stops at the
+first match, so a multi-gigabyte file in the scope costs a few chunks
+of memory whatever its line length. A NUL byte in the first 512 bytes
+makes the file binary, which holds nothing. Text and regex search need
+no parse, so they have no size limit and no note (see Content / regex
+search). Deps checks a big file for the target's names and its module's name,
 which for a package's entry file (`mod.rs`, `index.ts`, `__init__.py`)
 is its directory's name. grok names each imported file over the limit
 that holds an extern callee's name: those callees may be defined there.
@@ -1022,7 +1036,11 @@ strings, and comments by the markers each language has (its
 shell's `${p%/*}` holds a `/*`. It reads
 the code in a string's holes (a JavaScript template's `${…}`, Ruby's
 `#{…}`, a Python f-string's `{…}`) as code, by the language's
-`Interpolation` in the spec table.
+`Interpolation` in the spec table. A regex literal (`/'/g`, Ruby's
+`%r{…}`, Elixir's `~r/…/`, Swift's `#/…/#`) is read by the language's
+`RegexLiterals`: a quote or a `/*` in its body opens nothing, and its
+names are still read. A bare `/` opens one only where an operand may
+start, so after a name, a number or a closing bracket it divides.
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses
@@ -1107,10 +1125,12 @@ single tool each.
     `format::format_file_detail` (one file) or
     `format::format_function_detail` (`file:fn`, where `fn` may be
     qualified as `Type::fn`). Marker line prefixes are
-    `[+]`/`[-]`/`[~]`/`[~:sig]`; output is budgeted via `budget::apply`.
+    `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds `budget::Sections` and fits
+    them to the budget, so a cut keeps every file's (or symbol's, or
+    commit's) heading and the first lines of each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
-    own, so a budget cut takes those sections before any file.
+    own.
 12. **Conflict detection** — only on `DiffSource::GitUncommitted`,
     `overlay::detect_conflicts` scans each affected file for git
     merge-conflict markers and `format::format_conflicts` appends the
@@ -1171,6 +1191,15 @@ unconditional in MCP (every successful edit gets the warning); the
 `diff: true` argument controls whether the per-edit `-`/`+` block is
 shown alongside the hashlined context, *not* whether the blast
 radius runs.
+
+Every file's section is an `edit::WriteReport`: the whole section, and a
+brief form without the echo (the hashlines, diff and context). The brief
+form keeps the line that says what was written where (`created: N bytes,
+M lines`, `append: N bytes, lines A-B of T`, `edited: L3-4 replaced with
+2 lines, 40 bytes`), the parse block, the blast radius and any warning.
+A response over `DEFAULT_BUDGET` shows the brief form of the largest
+sections until it fits, and its last line says how many echoes it left
+out. The write itself never depends on the cap.
 
 ## MCP server (`src/mcp/`)
 
@@ -1276,12 +1305,19 @@ A handful of small files cut across every subsystem.
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
-  output string to a token budget. The CLI applies it when `--budget`
-  is given. Over MCP, `tilth_read`, `tilth_search` and `tilth_list`
-  apply it to every response, at `DEFAULT_BUDGET` (24,000 tokens) when
-  the call passes no `budget`. `tilth_deps` and `tilth_diff` cut only
-  at a `budget` the call passes, and `tilth_grok` and `tilth_write`
-  take none (#422).
+  output string to a token budget. `Sections` holds a response as a
+  head, then sections of a heading and entries; `fit` keeps every
+  heading and the same number of each section's first entries, as many
+  as fit, and only when the headings alone do not fit, the first
+  sections. Each section that lost entries counts them, and the last
+  line (`left_out`) says what the budget left out and how to get it.
+  The CLI applies a budget only when `--budget` is given. Over MCP,
+  every tool caps its response at `DEFAULT_BUDGET` (24,000 tokens) when
+  the call passes no `budget` (#422): `tilth_read`, `tilth_search` and
+  `tilth_list` cut with `apply`, `tilth_diff` and `tilth_grok` fit
+  their `Sections`, `tilth_deps` degrades in steps (see Deps), and
+  `tilth_write` leaves out the echo of the largest files (see Edit).
+  A response under the cap is the same bytes as without one.
 - **`git.rs`** — the one way tilth runs git, used by the diff and the
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's
