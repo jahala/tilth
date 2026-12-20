@@ -237,11 +237,17 @@ pub(crate) fn rel(path: &Path, scope: &Path) -> String {
     shown::path(path.strip_prefix(scope).unwrap_or(path)).to_string()
 }
 
-/// `unit` relative to `scope`, as [`rel`] shows a path: a file as its path,
-/// and a package as its directory and a `/`, so it reads as no file. The
-/// package at `scope` itself is `./`.
+/// `unit` relative to `scope`, as [`rel`] shows a path (see [`shown_unit`]).
 pub(crate) fn rel_unit(unit: &Unit, scope: &Path) -> String {
-    let path = rel(unit.path(), scope);
+    let path = unit.path();
+    shown_unit(unit, path.strip_prefix(scope).unwrap_or(path))
+}
+
+/// `unit` shown at `path`, its path as the reader sees it: a file as the
+/// path, and a package as the directory and a `/`, so it reads as no file.
+/// A package at the empty path, the directory it is relative to, is `./`.
+pub(crate) fn shown_unit(unit: &Unit, path: &Path) -> String {
+    let path = shown::path(path).to_string();
     match unit {
         Unit::File(_) => path,
         Unit::Package(_) if path.is_empty() => "./".to_string(),

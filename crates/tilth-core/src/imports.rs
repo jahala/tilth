@@ -11,13 +11,14 @@ use crate::lang::treesitter::compiled_query;
 use crate::manifests::Manifests;
 use crate::types::{FileType, Lang};
 
-/// The local files a code file's imports resolve to, read through `cache`'s
-/// parsed tree so an outlined read does not parse the file a second time.
-/// A Rust file's `mod` declarations count as imports of their files.
-/// Returns empty for non-code files, files with no imports, or when all
-/// imports are external.
+/// The local units a code file's imports name (see
+/// [`resolve_units_with_content`]), read through `cache`'s parsed tree so
+/// an outlined read does not parse the file a second time. A Rust file's
+/// `mod` declarations count as imports of their files. Returns empty for
+/// non-code files, files with no imports, or when all imports are
+/// external.
 #[must_use]
-pub fn resolve_related_files(file_path: &Path, cache: &crate::cache::OutlineCache) -> Vec<PathBuf> {
+pub fn resolve_related_units(file_path: &Path, cache: &crate::cache::OutlineCache) -> Vec<Unit> {
     // The path alone says whether a file is code, so a log or data file of
     // any size is never read just to find it names no imports.
     if !matches!(crate::lang::detect_file_type(file_path), FileType::Code(_)) {
@@ -25,17 +26,19 @@ pub fn resolve_related_files(file_path: &Path, cache: &crate::cache::OutlineCach
     }
     if let Some(parsed) = cache.get_or_parse(file_path) {
         let references = references_in_tree(parsed.tree.root_node(), &parsed.content, parsed.lang);
-        return resolve_references(file_path, parsed.lang, &references, &Manifests::default());
+        return resolve_reference_units(file_path, parsed.lang, &references);
     }
     // The cache holds no tree for this file (no grammar, or over its size
     // cap): read it and parse here.
     let Ok(Some(content)) = crate::source::read_source(file_path) else {
         return Vec::new();
     };
-    resolve_related_files_with_content(file_path, &content)
+    resolve_units_with_content(file_path, &content)
 }
 
-/// Same as `resolve_related_files` but takes pre-read content to avoid a redundant file read.
+/// The local files the imports of the file at `file_path`, holding
+/// `content`, resolve to, each once, in the order they are named. A Rust
+/// file's `mod` declarations count as imports of their files.
 #[must_use]
 pub fn resolve_related_files_with_content(file_path: &Path, content: &str) -> Vec<PathBuf> {
     let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
@@ -58,9 +61,15 @@ pub fn resolve_units_with_content(file_path: &Path, content: &str) -> Vec<Unit> 
     let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
         return Vec::new();
     };
+    resolve_reference_units(file_path, lang, &references(content, lang))
+}
+
+/// The units `references` of the file at `file_path` name, each once, in
+/// the order they are named.
+fn resolve_reference_units(file_path: &Path, lang: Lang, references: &[Reference]) -> Vec<Unit> {
     let manifests = Manifests::default();
     first_of_each(
-        references(content, lang)
+        references
             .iter()
             .flat_map(|reference| reference.resolve_units(file_path, lang, &manifests)),
     )
@@ -1708,10 +1717,10 @@ mod tests {
             let pipe = dir.path().join(name);
             make_pipe(&pipe);
             let cache = crate::cache::OutlineCache::new();
-            let related = unless_blocked_on(&pipe, || resolve_related_files(&pipe, &cache));
+            let related = unless_blocked_on(&pipe, || resolve_related_units(&pipe, &cache));
             assert_eq!(
                 related.expect("the imports lookup blocked on a pipe"),
-                Vec::<PathBuf>::new(),
+                Vec::<Unit>::new(),
                 "{name}"
             );
         }

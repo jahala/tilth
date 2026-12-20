@@ -773,10 +773,10 @@ machinery:
   sees what a file uses, a Go import is one `Unit::Package`, the
   package's directory, not its files (`Reference::resolve_units`,
   `resolve_units_with_content`): `uses_local` holds one `LocalDep` per
-  package, with the names a callee resolution finds in any of its files,
-  and the overview's `hot` line counts a package once per importer and
-  shows it as `dir/`. A file of the target's own package stays a file
-  of its own. One `Manifests`
+  package, with the names callee resolution finds in any of its files.
+  The overview's `hot` line counts a package once per importer. Deps,
+  the `hot` line and a read's `Related:` hint show it as `dir/`. A file
+  of the target's own package stays a file of its own. One `Manifests`
   per call reads each `go.mod` and `Cargo.toml` once. Java, Kotlin and
   Scala imports do not resolve to files, but a file in the target's
   package reaches its names without one: `same_package` marks a Go file
@@ -944,11 +944,13 @@ Two helpers feed the MCP layer:
 - `would_outline(path)` lets MCP decide whether to append related-file
   hints (`"Related: foo.ts, bar.ts"`) — only meaningful when the user
   is going to see an outline.
-- `tilth_core::imports::resolve_related_files` does the related-file
-  resolution for the same hint. It returns every local import; the
-  hint names the first `RELATED_HINT_LIMIT` (8) and counts the rest
+- `tilth_core::imports::resolve_related_units` does the related-file
+  resolution for the same hint. It returns every local import as a
+  `Unit`: a file, or the package a Go import names, which the hint
+  shows as its directory (`binding/`, which a read lists). The hint
+  names the first `RELATED_HINT_LIMIT` (8) and counts the rest
   (`and 4 more`). `read::related_hint` writes the line for the CLI and
-  MCP reads alike. Deps and callee resolution use the full list.
+  MCP reads alike. Callee resolution reads the same imports as files.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
