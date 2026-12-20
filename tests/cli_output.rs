@@ -196,7 +196,8 @@ fn run(args: &[&str], cwd: &Path) -> (Option<i32>, String, String) {
 fn a_file_scope_searches_that_file_on_every_search_path() {
     let dir = project();
     let file = dir.path().canonicalize().unwrap().join("src/main.rs");
-    let in_file = format!(" in {} — ", file.to_str().unwrap());
+    // A printed path uses `/` on every platform.
+    let in_file = format!(" in {} — ", file.to_str().unwrap().replace('\\', "/"));
     for args in [
         &["shared_helper", "--scope", "src/main.rs"][..],
         &["shared_helper", "--callers", "--scope", "src/main.rs"],

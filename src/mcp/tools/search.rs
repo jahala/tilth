@@ -558,15 +558,18 @@ mod tests {
     #[test]
     fn file_scope_with_glob_characters_in_its_name_is_matched_literally() {
         let tmp = tempfile::tempdir().unwrap();
-        for name in ["a[1]*.py", "a1.py", "a1b.py"] {
+        // Windows allows no `*` in a file name, so there the name holds
+        // `[1]` alone; as a glob it would still match `a1.py`.
+        let file = if cfg!(windows) { "a[1].py" } else { "a[1]*.py" };
+        for name in [file, "a1.py", "a1b.py"] {
             std::fs::write(tmp.path().join(name), "def needle():\n    pass\n").unwrap();
         }
         let out = run_search(&serde_json::json!({
             "query": "needle",
-            "scope": "a[1]*.py",
+            "scope": file,
             "root": tmp.path().to_str().unwrap(),
         }));
-        assert!(out.contains("a[1]*.py:1"), "{out}");
+        assert!(out.contains(&format!("{file}:1")), "{out}");
         assert!(!out.contains("a1.py") && !out.contains("a1b.py"), "{out}");
     }
 
