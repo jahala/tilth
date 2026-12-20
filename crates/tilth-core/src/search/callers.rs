@@ -1137,10 +1137,13 @@ mod tests {
         );
     }
 
-    /// Each row is one way Scala writes a call with parentheses: `(form,
-    /// target, line, label)`. Type arguments (`fzz[Int]()`) wrap the called
-    /// name in a `generic_function`, and the call names the function as
-    /// plainly as one without them does (#444).
+    /// Each row is one way Scala writes a call: `(form, target, line,
+    /// label)`. Type arguments (`fzz[Int]()`) wrap the called name in a
+    /// `generic_function`, and the call names the function as plainly as one
+    /// without them does (#444). A method declared without a parameter list
+    /// is called without one (`subtotal + 1`, `order.subtotal`); a local
+    /// `val` or a parameter of the same name is read, not called, and so is
+    /// the declaration's own name (#406).
     #[test]
     fn scala_calls_in_every_written_form_are_call_sites() {
         let scala = "object M {\n\
@@ -1152,6 +1155,22 @@ mod tests {
                      \x20   M.fzz[Int, String]()\n\
                      \x20   o.fzz()\n\
                      \x20 }\n\
+                     }\n\
+                     class Order(price: Int) {\n\
+                     \x20 def subtotal: Int = price\n\
+                     \x20 def total: Int = subtotal + 1\n\
+                     \x20 def touch(): Unit = {\n\
+                     \x20   subtotal\n\
+                     \x20 }\n\
+                     \x20 def viaThis: Int = this.subtotal\n\
+                     \x20 def shadowed: Int = {\n\
+                     \x20   val subtotal = 3\n\
+                     \x20   subtotal\n\
+                     \x20 }\n\
+                     \x20 def param(subtotal: Int): Int = subtotal\n\
+                     }\n\
+                     object Shop {\n\
+                     \x20 def run(order: Order): Int = order.subtotal\n\
                      }\n";
         assert_call_forms(
             "M.scala",
@@ -1162,8 +1181,23 @@ mod tests {
                 ("type argument through a value", "fzz", 6, "M.run"),
                 ("type arguments through the object", "fzz", 7, "M.run"),
                 ("through a value", "fzz", 8, "M.run"),
+                ("bare in an expression", "subtotal", 13, "Order.total"),
+                ("bare as a statement", "subtotal", 15, "Order.touch"),
+                ("through this", "subtotal", 17, "Order.viaThis"),
+                (
+                    "without parentheses through a value",
+                    "subtotal",
+                    25,
+                    "Shop.run",
+                ),
             ],
         );
+        // A selection of a name the file declares as a field reads it.
+        let fields = "class Line(val qty: Int) { val price = 1 }
+                      object Till { def sum(l: Line): Int = l.qty + l.price }
+";
+        assert_eq!(caller_labels("Line.scala", fields, "qty"), labels(&[]));
+        assert_eq!(caller_labels("Line.scala", fields, "price"), labels(&[]));
     }
 
     /// Every target's call sites in `source` are exactly its rows' `(line,

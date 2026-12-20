@@ -586,17 +586,17 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_ruby_elixir_cpp_and_swift_filter_callee_captures() {
+    fn only_rust_ruby_elixir_cpp_swift_and_scala_filter_callee_captures() {
         for &lang in mod_all_langs_for_test() {
             assert_eq!(
                 spec(lang).callee_filter.is_some(),
                 matches!(
                     lang,
-                    Lang::Rust | Lang::Ruby | Lang::Elixir | Lang::Cpp | Lang::Swift
+                    Lang::Rust | Lang::Ruby | Lang::Elixir | Lang::Cpp | Lang::Swift | Lang::Scala
                 ),
                 "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's, \
-                 Elixir's, C++'s and Swift's callee queries have a pattern loose \
-                 enough to need one"
+                 Elixir's, C++'s, Swift's and Scala's callee queries have a pattern \
+                 loose enough to need one"
             );
         }
     }
