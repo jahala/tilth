@@ -478,12 +478,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join(".git")).unwrap();
         std::fs::create_dir(tmp.path().join("sub")).unwrap();
-        for rel in ["a[1]*.rs", "a1.rs", "a1b.rs", "sub/a[1]*.rs"] {
+        // Windows allows no `*` in a file name, so there the name holds
+        // `[1]` alone; as a glob it would still match `a1.rs`.
+        let name = if cfg!(windows) { "a[1].rs" } else { "a[1]*.rs" };
+        let nested = format!("sub/{name}");
+        for rel in [name, "a1.rs", "a1b.rs", nested.as_str()] {
             std::fs::write(tmp.path().join(rel), "fn a() {}\n").unwrap();
         }
         std::fs::write(tmp.path().join(".tilthignore"), "a[[]1]*.rs\n").unwrap();
         std::fs::write(tmp.path().join(".gitignore"), "*.rs\n").unwrap();
-        let file = tmp.path().join("a[1]*.rs");
+        let file = tmp.path().join(name);
         assert!(
             !walk_paths(tmp.path(), None).contains(&file),
             "the fixture's .tilthignore must hide the file from a directory walk"
