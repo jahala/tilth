@@ -151,6 +151,22 @@ pub(super) fn resolve_scope(
     Ok((resolved, None))
 }
 
+/// The walk settings for one call: the server's `walk`, with the call's
+/// `gitignore` argument, when it has one, deciding for this call alone.
+///
+/// Only a tool whose schema lists `gitignore` calls this, so no other tool
+/// honours or refuses the argument.
+pub(super) fn walk_for_call(args: &Value, walk: WalkConfig) -> Result<WalkConfig, String> {
+    let Some(value) = args.get("gitignore") else {
+        return Ok(walk);
+    };
+    let respect_gitignore = value.as_bool().ok_or("gitignore must be a boolean")?;
+    Ok(WalkConfig {
+        respect_gitignore,
+        ..walk
+    })
+}
+
 /// Resolve a relative read path under the absolute-path discipline
 /// (`anchor_path`). Absolute paths are used as-is; a relative path requires an
 /// absolute `root`, otherwise it is unresolvable (the server cannot see the

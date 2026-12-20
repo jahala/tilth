@@ -401,21 +401,13 @@ mod tests {
 
     /// `(tool, argument)` pairs the handler reads and the schema leaves out.
     /// Each row must still be a gap, so the fix for one deletes its row.
-    const KNOWN_UNLISTED: &[(&str, &str)] = &[
-        // #407: `dispatch_tool` honours a per-call `gitignore` on every tool,
-        // and only tilth_search and tilth_list advertise it.
-        ("tilth_deps", "gitignore"),
-        ("tilth_diff", "gitignore"),
-        ("tilth_grok", "gitignore"),
-        ("tilth_read", "gitignore"),
-        ("tilth_write", "gitignore"),
-    ];
+    const KNOWN_UNLISTED: &[(&str, &str)] = &[];
 
     /// Tools `dispatch_tool` runs that no schema advertises (#408).
     const KNOWN_UNADVERTISED: &[&str] = &["tilth_session"];
 
-    /// The body of `dispatch_tool`, which reads arguments for every tool
-    /// before it picks a handler.
+    /// The body of `dispatch_tool`. An argument it read would apply to every
+    /// tool, since it reads before it picks a handler.
     fn dispatcher_source() -> &'static str {
         let source = include_str!("../mod.rs");
         let start = source
@@ -427,8 +419,12 @@ mod tests {
         &source[start..start + len]
     }
 
+    /// The shared helpers that read an argument, each with the one it reads.
+    const HELPER_READS: [(&str, &str); 2] =
+        [("resolve_scope", "scope"), ("walk_for_call", "gitignore")];
+
     /// The top-level argument names `code` reads. A read is
-    /// `args.get("name")`, and `resolve_scope(args, ..)` reads `scope`.
+    /// `args.get("name")`, or `args` handed to a helper in [`HELPER_READS`].
     /// Handing `args` to a `tool_*` handler reads nothing by itself. Any other
     /// use of `args` fails the test, so a new way of reading an argument has
     /// to be taught here before it can hide a name from the check.
@@ -456,12 +452,12 @@ mod tests {
                 continue;
             }
             if after.starts_with([',', ')']) {
-                if before.ends_with("resolve_scope(") {
-                    reads.insert("scope".to_string());
-                    continue;
-                }
                 let callee = before.strip_suffix('(').unwrap_or_default();
                 let callee = &callee[callee.trim_end_matches(is_ident).len()..];
+                if let Some(&(_, arg)) = HELPER_READS.iter().find(|(helper, _)| *helper == callee) {
+                    reads.insert(arg.to_string());
+                    continue;
+                }
                 if callee.starts_with("tool_") {
                     continue;
                 }

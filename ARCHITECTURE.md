@@ -180,8 +180,8 @@ shell with its own concurrency model.
 (`Config::from_env`) and the flags that override it
 (`--respect-gitignore`, `--no-overview`). It passes the `Config`, or the
 one field a function needs, down as a parameter; the MCP server keeps it
-in `Services`, and each tool call works on its own copy, which the call's
-`gitignore` argument may change. The field docs on `Config` list each
+in `Services`. A `tilth_search` or `tilth_list` call's `gitignore`
+argument changes the walk settings for that call alone. The field docs on `Config` list each
 `TILTH_*` variable and what it does. A value that does not parse falls
 back to its default.
 
@@ -491,8 +491,9 @@ every walk visits files by the same policy:
   files are off by default**, because grep-style queries need to see
   gitignored but locally relevant files (docs, configs, generated code,
   per-engineer agent state). `WalkConfig::respect_gitignore` turns them
-  on (`TILTH_RESPECT_GITIGNORE` or `--respect-gitignore`), and an MCP
-  call's `gitignore` argument overrides it for that call.
+  on (`TILTH_RESPECT_GITIGNORE` or `--respect-gitignore`), and the
+  `gitignore` argument of a `tilth_search` or `tilth_list` call overrides
+  it for that call.
 - **Symlinks are followed** (`follow_links(true)`). This is the
   upstream `feat: follow symlinks in all file walkers (#46)` change
   and creates a known duplicate-match problem when a path is reachable
