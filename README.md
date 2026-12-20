@@ -123,20 +123,19 @@ See what a file uses and what uses it. This is worth a look before you rename or
 
 ```
 $ tilth recovery.go --deps
-# Deps: recovery.go — 5 local, 1 external, 3 dependents
+# Deps: recovery.go — 6 local, 0 external, 5 dependents
 
 ## Uses (local)
 context.go                     Abort, AbortWithStatus, Error, Next
 debug.go                       IsDebugging
 fs.go                          Open
 gin.go                         New
+internal/bytesconv/            BytesToString
 routergroup.go                 handle
-
-## Uses (external)
-github.com/gin-gonic/gin/internal/bytesconv
 
 ## Used by
 gin.go:239                     Default              → Recovery (same package)
+ginS/gins.go:7                 imports it
 
 ## Used by (tests)
 benchmarks_test.go:22          BenchmarkRecoveryMiddleware → Recovery (same package)
@@ -145,7 +144,9 @@ recovery_test.go:22            TestPanicClean       → RecoveryWithWriter (same
 ...
 ```
 
-"Used by" lists the files that call the file's names, and the files that import it without a call (`imports it`), also through a re-exporting `index.ts`, `__init__.py`, CommonJS `module.exports = require(…)` or `Object.assign(module.exports, require(…))`, or TypeScript `export = require(…)` (`imports it through …`). The dependents an import confirms come first, marked `imports it` on their first row, together with the files in the file's package, which reach it without an import (`same package`: a Go file of its directory with the same `package` clause, or a Java, Kotlin or Scala file that declares the same package). Then come the dependents found by a call alone, marked `by name`, since such a call may reach another function of the same name. It lists the first 15 confirmed dependents and the first 5 found by name, and counts the rest. Where no import tilth resolves can name the file, it lists every dependent found by name, since nothing tells them from real ones: in Go, Java, Kotlin, Scala, Ruby, PHP, C#, Swift and Elixir, and for a C or C++ source file, which an include never names. `--full` lists them all, and so does `full` on `tilth_deps`. The header counts the dependents found by name (`3 dependents, 1 of them by name only`), and the note under it stays under any budget.
+"Uses (local)" lists each file the file imports or calls into, with the names it uses from it. A Go import names a package, so a package of the module shows once, as its directory (`internal/bytesconv/`), with the names used from any of its files.
+
+"Used by" lists the files that call the file's names, and the files that import it without a call (`imports it`), also through a re-exporting `index.ts`, `__init__.py`, CommonJS `module.exports = require(…)` or `Object.assign(module.exports, require(…))`, or TypeScript `export = require(…)` (`imports it through …`). The dependents an import confirms come first, marked `imports it` on their first row, together with the files in the file's package, which reach it without an import (`same package`: a Go file of its directory with the same `package` clause, or a Java, Kotlin or Scala file that declares the same package). Then come the dependents found by a call alone, marked `by name`, since such a call may reach another function of the same name. It lists the first 15 confirmed dependents and the first 5 found by name, and counts the rest. Where no import tilth resolves can name the file, it lists every dependent found by name, since nothing tells them from real ones: in Java, Kotlin, Scala, Ruby, PHP, C#, Swift and Elixir, for a Go test file or a Go file outside a module, and for a C or C++ source file, which an include never names. `--full` lists them all, and so does `full` on `tilth_deps`. The header counts the dependents found by name (`3 dependents, 1 of them by name only`), and the note under it stays under any budget.
 
 In MCP mode, use the `tilth_deps` tool.
 

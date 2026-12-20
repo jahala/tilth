@@ -10,10 +10,11 @@ use std::sync::Mutex;
 use crate::error::TilthError;
 use crate::imports::{
     can_be_imported, declared_package, is_external, references, resolves_imports, CommonJsExport,
-    Reference,
+    Reference, Unit,
 };
 use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::get_outline_entries;
+use crate::manifests::Manifests;
 use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::find_callers_batch;
 use crate::search::walk::{Walk, WalkConfig};
@@ -52,10 +53,11 @@ pub struct DepsResult {
     pub importable: bool,
 }
 
-/// A local file dependency with the symbols used from it.
+/// A local file or package the target uses, with the names it uses from it.
 #[derive(Debug)]
 pub struct LocalDep {
-    pub path: PathBuf,
+    /// A file, or the package a Go import names.
+    pub unit: Unit,
     pub symbols: Vec<String>,
 }
 
@@ -107,6 +109,9 @@ pub fn analyze_deps(
         source: e,
     })?;
     let walk = Walk::new(scope, config);
+    // Every resolution of this call reads `go.mod` and `Cargo.toml` through
+    // this one value, so each is found and read once.
+    let manifests = &Manifests::default();
 
     let text = crate::source::read_source(path).map_err(|e| TilthError::IoError {
         path: path.clone(),
@@ -184,38 +189,27 @@ pub fn analyze_deps(
     let mut skipped_importers = Vec::new();
     let direct = importers_of(
         std::slice::from_ref(path),
-        walk,
-        &|_| true,
-        false,
+        Search {
+            walk,
+            manifests,
+            keep: &|_| true,
+            through: false,
+        },
         &mut skipped_importers,
     )?;
     let (searched, unsearched) = choose_names(all_names, &direct, &declared_only);
 
     // ── Phase 2: Forward dependencies ────────────────────────────────────────
 
-    // Local deps via callee resolution
-    let callee_names = extract_callee_names(&content, lang, None);
-    let resolved = resolve_callees(&callee_names, path, &content, bloom);
-
-    // Group resolved callees by file
-    let mut local_by_file: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for callee in resolved {
-        if callee.file != *path {
-            local_by_file
-                .entry(callee.file)
-                .or_default()
-                .push(callee.name);
-        }
-    }
-
-    // Merge in import-resolved files (may not have resolved callees if symbols
-    // weren't matched, but the import relationship itself is meaningful)
+    // What the imports name, whether or not a name is used from it: a file,
+    // or the package a Go import names.
+    let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
     let mut external_set: HashSet<String> = HashSet::new();
     for reference in references(&content, lang) {
-        let local = reference.resolve(path, lang);
-        if !local.is_empty() {
-            for import_path in local {
-                local_by_file.entry(import_path).or_default();
+        let units = reference.resolve_units(path, lang, manifests);
+        if !units.is_empty() {
+            for unit in units {
+                local.entry(unit).or_default();
             }
         } else if let Reference::Import { import, .. } = reference {
             if is_external(&import.source, lang)
@@ -227,19 +221,33 @@ pub fn analyze_deps(
         }
     }
 
+    // The names used from them, by callee resolution. A name defined in a
+    // file of an imported package is used from the package; any other is
+    // used from its file, as one of the target's own package is.
+    let callee_names = extract_callee_names(&content, lang, None);
+    for callee in resolve_callees(&callee_names, path, &content, bloom) {
+        if callee.file == *path {
+            continue;
+        }
+        let package = callee
+            .file
+            .parent()
+            .map(|dir| Unit::Package(dir.to_path_buf()))
+            .filter(|package| local.contains_key(package));
+        let unit = package.unwrap_or(Unit::File(callee.file));
+        local.entry(unit).or_default().push(callee.name);
+    }
+
     // Sort symbols within each dep, then build the list sorted by path
-    let mut uses_local: Vec<LocalDep> = local_by_file
+    let mut uses_local: Vec<LocalDep> = local
         .into_iter()
-        .map(|(dep_path, mut syms)| {
-            syms.sort();
-            syms.dedup();
-            LocalDep {
-                path: dep_path,
-                symbols: syms,
-            }
+        .map(|(unit, mut symbols)| {
+            symbols.sort();
+            symbols.dedup();
+            LocalDep { unit, symbols }
         })
         .collect();
-    uses_local.sort_by(|a, b| a.path.cmp(&b.path));
+    uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
 
     // External deps: one per module the imports name that is not local
     let mut uses_external: Vec<String> = external_set.into_iter().collect();
@@ -289,8 +297,14 @@ pub fn analyze_deps(
     // does not depend on the target.
     let mut every_name = searched;
     every_name.extend(unsearched.iter().cloned());
-    let importers =
-        with_reexport_importers(path, direct, walk, &every_name, &mut skipped_importers)?;
+    let importers = with_reexport_importers(
+        path,
+        direct,
+        walk,
+        manifests,
+        &every_name,
+        &mut skipped_importers,
+    )?;
     // A big file that names the target's module was not read for imports.
     let mut skipped_large = skipped_large;
     skipped_large.extend(skipped_importers);
@@ -341,7 +355,7 @@ pub fn analyze_deps(
         skipped_large,
         exported_count,
         unsearched,
-        importable: can_be_imported(path, lang),
+        importable: can_be_imported(path, lang, manifests),
     })
 }
 
@@ -438,6 +452,7 @@ fn with_reexport_importers(
     target: &Path,
     direct: Vec<Importer>,
     walk: Walk<'_>,
+    manifests: &Manifests,
     names: &[String],
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
@@ -446,14 +461,20 @@ fn with_reexport_importers(
     let mut next = Barrels::default();
     next.admit(direct, true, &mut seen, &mut out);
     let names_one = |text: &str| names.iter().any(|n| mentions(text.as_bytes(), n));
+    let through = |keep| Search {
+        walk,
+        manifests,
+        keep,
+        through: true,
+    };
     while !next.is_empty() {
         let Barrels { whole, named } = std::mem::take(&mut next);
         if !whole.is_empty() {
-            let found = importers_of(&whole, walk, &|_| true, true, skipped_large)?;
+            let found = importers_of(&whole, through(&|_| true), skipped_large)?;
             next.admit(found, true, &mut seen, &mut out);
         }
         if !named.is_empty() {
-            let found = importers_of(&named, walk, &names_one, true, skipped_large)?;
+            let found = importers_of(&named, through(&names_one), skipped_large)?;
             next.admit(found, false, &mut seen, &mut out);
         }
     }
@@ -504,30 +525,51 @@ impl Barrels {
     }
 }
 
-/// The files `walk` visits whose imports resolve to one of `targets`
-/// (canonical paths) by a statement whose text `keep` accepts, sorted by
-/// path. A file is parsed only when its text names a target's module and
-/// passes `keep`, so the walk parses few files. With `through`, the
-/// targets are re-exporting files, and each importer records the one it
-/// imports as its `via`. Files over the size cap whose text holds a
-/// target's `module_name` as a word are added to `skipped_large`.
+/// How an importer walk looks for importers.
+#[derive(Clone, Copy)]
+struct Search<'a> {
+    walk: Walk<'a>,
+    /// The project manifests every resolution of the call reads.
+    manifests: &'a Manifests,
+    /// Whether an import statement's text counts.
+    keep: &'a (dyn Fn(&str) -> bool + Sync),
+    /// The targets are re-exporting files, and each importer records the
+    /// one it imports as its `via`.
+    through: bool,
+}
+
+/// The files `search` walks whose imports resolve to one of `targets`
+/// (canonical paths) by a statement whose text its `keep` accepts, sorted
+/// by path. A file is parsed only when its text names a target's module
+/// and passes `keep`, so the walk parses few files. Files over the size
+/// cap whose text holds a target's `module_name` as a word are added to
+/// `skipped_large`.
 fn importers_of(
     targets: &[PathBuf],
-    walk: Walk<'_>,
-    keep: &(dyn Fn(&str) -> bool + Sync),
-    through: bool,
+    search: Search<'_>,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
-    let stems: Vec<String> = targets.iter().flat_map(|t| module_stems(t)).collect();
+    let modules: Vec<String> = targets
+        .iter()
+        .filter_map(|t| module_name(t, search.manifests))
+        .collect();
+    let stems: Vec<String> = targets
+        .iter()
+        .flat_map(|t| module_stems(t, search.manifests))
+        .collect();
     let names: HashSet<&std::ffi::OsStr> = targets.iter().filter_map(|t| t.file_name()).collect();
     let found: Mutex<Vec<Importer>> = Mutex::new(Vec::new());
     let too_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let walker = super::walk::walker(walk)?;
+    let walker = super::walk::walker(search.walk)?;
     walker.run(|| {
         let found = &found;
         let too_large = &too_large;
-        let stems = &stems;
-        let names = &names;
+        let wanted = Wanted {
+            targets,
+            modules: &modules,
+            stems: &stems,
+            names: &names,
+        };
         Box::new(move |entry| {
             let Ok(entry) = entry else {
                 return ignore::WalkState::Continue;
@@ -536,7 +578,7 @@ fn importers_of(
                 return ignore::WalkState::Continue;
             }
             let file = entry.path();
-            match imports_one_of(file, targets, stems, names, keep, through) {
+            match imports_one_of(file, &wanted, search) {
                 ImportScan::Importer(importer) => found
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -570,15 +612,21 @@ enum ImportScan {
     No,
 }
 
-/// `file` as an `Importer` of one of `targets`, if its imports name one.
-fn imports_one_of(
-    file: &Path,
-    targets: &[PathBuf],
-    stems: &[String],
-    names: &HashSet<&std::ffi::OsStr>,
-    keep: &(dyn Fn(&str) -> bool + Sync),
-    through: bool,
-) -> ImportScan {
+/// The files an importer walk looks for, and the words that pre-filter it.
+struct Wanted<'a> {
+    /// Canonical paths.
+    targets: &'a [PathBuf],
+    /// Each target's `module_name`.
+    modules: &'a [String],
+    /// Each target's `module_stems`.
+    stems: &'a [String],
+    /// Each target's file name.
+    names: &'a HashSet<&'a std::ffi::OsStr>,
+}
+
+/// `file` as an `Importer` of one of the `wanted` targets, if its imports
+/// name one.
+fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> ImportScan {
     let resolvable = matches!(
         crate::lang::detect_file_type(file),
         FileType::Code(lang) if resolves_imports(lang)
@@ -590,26 +638,31 @@ fn imports_one_of(
         return ImportScan::No;
     };
     if meta.len() > crate::source::MAX_FILE_SIZE {
-        let modules: Vec<&str> = targets.iter().filter_map(|t| module_name(t)).collect();
+        let modules: Vec<&str> = wanted.modules.iter().map(String::as_str).collect();
         return if crate::source::file_mentions(file, &modules) {
             ImportScan::TooLarge
         } else {
             ImportScan::No
         };
     }
-    importer_from(file, targets, stems, names, keep, through)
-        .map_or(ImportScan::No, ImportScan::Importer)
+    importer_from(file, wanted, search).map_or(ImportScan::No, ImportScan::Importer)
 }
 
-/// `file`, under the size cap, as an `Importer` of one of `targets`.
-fn importer_from(
-    file: &Path,
-    targets: &[PathBuf],
-    stems: &[String],
-    names: &HashSet<&std::ffi::OsStr>,
-    keep: &(dyn Fn(&str) -> bool + Sync),
-    through: bool,
-) -> Option<Importer> {
+/// `file`, under the size cap, as an `Importer` of one of the `wanted`
+/// targets.
+fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option<Importer> {
+    let Search {
+        manifests,
+        keep,
+        through,
+        ..
+    } = search;
+    let Wanted {
+        targets,
+        stems,
+        names,
+        ..
+    } = *wanted;
     let content = crate::source::read_source(file).ok().flatten()?;
     if !stems
         .iter()
@@ -645,7 +698,7 @@ fn importer_from(
     let own_path = file.canonicalize().ok()?;
     for reference in references(&content, lang) {
         let target = reference
-            .resolve(file, lang)
+            .resolve(file, lang, manifests)
             .into_iter()
             .filter(|r| r.file_name().is_some_and(|n| names.contains(n)))
             .map(|r| r.canonicalize().unwrap_or(r))
@@ -752,13 +805,15 @@ fn is_reexporting_file(file: &Path) -> bool {
 
 /// The words an import of `path` contains one of: its module's name, and
 /// its file stem, by which a file beside a package's entry file can import
-/// it (`./index`).
-fn module_stems(path: &Path) -> Vec<String> {
-    let stem = path.file_stem().and_then(|s| s.to_str());
-    let mut stems: Vec<String> = module_name(path)
+/// it (`./index`). A Go import names a package, never a file.
+fn module_stems(path: &Path, manifests: &Manifests) -> Vec<String> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|_| path.extension().is_none_or(|e| e != "go"));
+    let mut stems: Vec<String> = module_name(path, manifests)
         .into_iter()
-        .chain(stem)
-        .map(str::to_string)
+        .chain(stem.map(str::to_string))
         .collect();
     stems.dedup();
     stems
@@ -767,16 +822,36 @@ fn module_stems(path: &Path) -> Vec<String> {
 /// The name an import gives `path`'s module: its file stem, or for a
 /// package's entry file (`mod.rs`, `index.ts`, `__init__.py`) its
 /// directory's name. The entry's own stem names no one package, and
-/// nearly every big file holds it as a word, as in `mod tests`.
-fn module_name(path: &Path) -> Option<&str> {
+/// nearly every big file holds it as a word, as in `mod tests`. A Go file's
+/// module is its package, named by the last part of its import path, and
+/// a Rust library's root file is named by the library's name.
+fn module_name(path: &Path, manifests: &Manifests) -> Option<String> {
+    let dir = path.parent()?;
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("go") => {
+            if let Some(module) = manifests.go_module(dir) {
+                return if dir == module.root {
+                    module.path.rsplit('/').next().map(str::to_string)
+                } else {
+                    dir.file_name()?.to_str().map(str::to_string)
+                };
+            }
+        }
+        Some("rs") => {
+            if let Some(library) = manifests.rust_library_name(path) {
+                return Some(library);
+            }
+        }
+        _ => {}
+    }
     let is_package_entry =
         is_reexporting_file(path) || path.file_name().is_some_and(|n| n == "mod.rs");
     let name = if is_package_entry {
-        path.parent()?.file_name()
+        dir.file_name()
     } else {
         path.file_stem()
     };
-    name?.to_str()
+    name?.to_str().map(str::to_string)
 }
 
 // ---------------------------------------------------------------------------
@@ -868,7 +943,14 @@ mod tests {
         let mut local: Vec<String> = deps
             .uses_local
             .iter()
-            .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|d| {
+                d.unit
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         local.sort();
         assert_eq!(local, ["b.h", "c.h"]);
@@ -1016,7 +1098,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = result
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         assert_eq!(
             local,
@@ -1077,7 +1159,7 @@ mod tests {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("index.ts"), &root, &bloom, WalkConfig::default()).unwrap();
-        let local: Vec<&Path> = result.uses_local.iter().map(|d| d.path.as_path()).collect();
+        let local: Vec<&Path> = result.uses_local.iter().map(|d| d.unit.path()).collect();
         assert_eq!(local, [root.join("y.ts"), root.join("z.ts")]);
     }
 
@@ -1537,7 +1619,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = main
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         assert_eq!(
             local,
@@ -1588,7 +1670,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = app
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         let taken = ["forge", "settle", "tally"].map(String::from);
         assert_eq!(local, [(root.join("ledger.js").as_path(), &taken[..])]);
@@ -2079,6 +2161,275 @@ mod tests {
             "Target.scala",
         );
         assert_eq!(found, pairs(&[("Far.scala", false), ("Same.scala", true)]));
+    }
+
+    /// `unit` relative to `root`: a file as its path, a package as its
+    /// directory and a `/`, the root's as `./`.
+    fn shown_unit(unit: &Unit, root: &Path) -> String {
+        let path = crate::test_paths::relative(unit.path(), root);
+        match unit {
+            Unit::File(_) => path,
+            Unit::Package(_) if path.is_empty() => "./".to_string(),
+            Unit::Package(_) => format!("{path}/"),
+        }
+    }
+
+    /// The local units `rel` uses, relative to `root` (see `shown_unit`),
+    /// and the external modules it uses.
+    fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
+        let root = &root.canonicalize().unwrap();
+        let local = result
+            .uses_local
+            .iter()
+            .map(|d| shown_unit(&d.unit, root))
+            .collect();
+        (local, result.uses_external)
+    }
+
+    /// #314: TypeScript's ESM output keeps the specifier it was given, so
+    /// a source imports `./types.js` and the compiler finds `types.ts`
+    /// (`.jsx` → `.tsx`, `.mjs` → `.mts`, `.cjs` → `.cts`). Read as a path
+    /// on disk, the import named no file: `main.ts` used nothing local and
+    /// `types.ts` had no importer.
+    #[test]
+    fn a_js_specifier_resolves_to_its_typescript_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "types.ts", "export function makeT() { return 1; }\n");
+        write(
+            &root,
+            "lib/index.ts",
+            "export function libFn() { return 2; }\n",
+        );
+        write(&root, "view.tsx", "export function View() { return 3; }\n");
+        write(&root, "esm.mts", "export function esm() { return 4; }\n");
+        write(&root, "plain.js", "export function plain() { return 5; }\n");
+        write(
+            &root,
+            "plain.ts",
+            "export function plainTs() { return 6; }\n",
+        );
+        write(
+            &root,
+            "main.ts",
+            "import { makeT } from \"./types.js\";\n\
+             import { libFn } from \"./lib/index.js\";\n\
+             import { View } from \"./view.jsx\";\n\
+             import { esm } from \"./esm.mjs\";\n\
+             import { plain } from \"./plain.js\";\n\
+             export function run() { return makeT() + libFn() + View() + esm() + plain(); }\n",
+        );
+        let (local, external) = uses_of(&root, "main.ts");
+        assert_eq!(
+            local,
+            [
+                "esm.mts",
+                "lib/index.ts",
+                "plain.js",
+                "types.ts",
+                "view.tsx"
+            ]
+        );
+        assert_eq!(external, Vec::<String>::new());
+        assert_eq!(
+            links_of(&root, "types.ts"),
+            [("main.ts".to_string(), true, None)]
+        );
+        assert_eq!(
+            links_of(&root, "lib/index.ts"),
+            [("main.ts".to_string(), true, None)]
+        );
+    }
+
+    /// #314: a Go import names a package by its import path, which for the
+    /// module's own packages is the path `go.mod` declares followed by the
+    /// package's directory. Read without `go.mod`, every such import was
+    /// external, and a file of the package had no importer. A package is
+    /// every `.go` file of its directory but the tests.
+    #[test]
+    fn a_go_import_of_the_modules_own_path_is_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "go.mod", "module example.com/shop\n\ngo 1.22\n");
+        write(
+            &root,
+            "cart/cart.go",
+            "package cart\n\nfunc Total() int { return 1 }\n",
+        );
+        write(
+            &root,
+            "cart/item.go",
+            "package cart\n\ntype Item struct{}\n",
+        );
+        write(
+            &root,
+            "cart/cart_test.go",
+            "package cart\n\nfunc TestTotal() { Total() }\n",
+        );
+        write(
+            &root,
+            "shop.go",
+            "package shop\n\nfunc Open() int { return 2 }\n",
+        );
+        write(
+            &root,
+            "cmd/main.go",
+            "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/shop\"\n\t\"example.com/shop/cart\"\n\t\"example.com/shopping/other\"\n)\n\nfunc main() { fmt.Println(cart.Total() + shop.Open()) }\n",
+        );
+        let (local, external) = uses_of(&root, "cmd/main.go");
+        assert_eq!(local, ["./", "cart/"]);
+        assert_eq!(external, ["example.com/shopping/other"]);
+        assert_eq!(
+            links_of(&root, "cart/cart.go"),
+            [
+                ("cart/cart_test.go".to_string(), false, None),
+                ("cmd/main.go".to_string(), true, None),
+            ]
+        );
+        assert_eq!(
+            links_of(&root, "shop.go"),
+            [("cmd/main.go".to_string(), true, None)]
+        );
+    }
+
+    /// The local units `rel` uses (see `shown_unit`), each with the names
+    /// it uses from the unit.
+    fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
+        let root = &root.canonicalize().unwrap();
+        result
+            .uses_local
+            .into_iter()
+            .map(|d| (shown_unit(&d.unit, root), d.symbols))
+            .collect()
+    }
+
+    /// #314: a Go import names a package, a directory, and the reader opens
+    /// it as one. Resolved to each file of the package, `cmd/main.go` used
+    /// four files of `store/`, two of them with no name beside them, and
+    /// counted each. A file of its own package is still a file it uses.
+    #[test]
+    fn a_go_package_is_used_as_one_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "go.mod", "module example.com/shop\n\ngo 1.22\n");
+        write(
+            &root,
+            "store/cart.go",
+            "package store\n\nfunc Total() int { return 1 }\n",
+        );
+        write(
+            &root,
+            "store/item.go",
+            "package store\n\nfunc NewItem() int { return 2 }\n",
+        );
+        write(
+            &root,
+            "store/tax.go",
+            "package store\n\nfunc Rate() int { return 3 }\n",
+        );
+        write(
+            &root,
+            "store/doc.go",
+            "// Package store keeps carts.\npackage store\n",
+        );
+        write(
+            &root,
+            "store/cart_test.go",
+            "package store\n\nfunc TestTotal() { Total() }\n",
+        );
+        write(
+            &root,
+            "cmd/flags.go",
+            "package main\n\nfunc parseFlags() int { return 4 }\n",
+        );
+        write(
+            &root,
+            "cmd/main.go",
+            "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() { _ = store.Total() + store.NewItem() + parseFlags() }\n",
+        );
+        assert_eq!(
+            units_used_by(&root, "cmd/main.go"),
+            [
+                ("cmd/flags.go".to_string(), vec!["parseFlags".to_string()]),
+                (
+                    "store/".to_string(),
+                    vec!["NewItem".to_string(), "Total".to_string()]
+                ),
+            ]
+        );
+    }
+
+    /// #314: a crate of a Cargo workspace names another member by its
+    /// library's name (`app_core` for the package `app-core`, or the name
+    /// its `[lib]` table gives). Read as another crate, `app_core::…` was
+    /// external, and the member's files had no importer. A crate that is
+    /// no member stays external.
+    #[test]
+    fn a_rust_path_into_a_workspace_member_is_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/outside\"]\n",
+        );
+        write(
+            &root,
+            "crates/app-core/Cargo.toml",
+            "[package]\nname = \"app-core\"\n",
+        );
+        write(
+            &root,
+            "crates/app-core/src/lib.rs",
+            "pub mod error;\npub use error::Failure;\n",
+        );
+        write(
+            &root,
+            "crates/app-core/src/error.rs",
+            "pub struct Failure;\npub fn fail_now() -> Failure { Failure }\n",
+        );
+        write(
+            &root,
+            "crates/util/Cargo.toml",
+            "[package]\nname = \"util\"\n\n[lib]\nname = \"helpers\"\npath = \"lib/root.rs\"\n",
+        );
+        write(&root, "crates/util/lib/root.rs", "pub fn help_out() {}\n");
+        write(
+            &root,
+            "crates/outside/Cargo.toml",
+            "[package]\nname = \"outside\"\n",
+        );
+        write(&root, "crates/outside/src/lib.rs", "pub fn away() {}\n");
+        write(
+            &root,
+            "src/main.rs",
+            "use app_core::error::fail_now;\nuse app_core::Failure;\nuse helpers::help_out;\nuse outside::away;\nuse serde::Serialize;\n\nfn main() {\n    fail_now();\n    help_out();\n}\n",
+        );
+        let (local, external) = uses_of(&root, "src/main.rs");
+        assert_eq!(
+            local,
+            [
+                "crates/app-core/src/error.rs",
+                "crates/app-core/src/lib.rs",
+                "crates/util/lib/root.rs",
+            ]
+        );
+        assert_eq!(external, ["outside::away", "serde::Serialize"]);
+        assert_eq!(
+            links_of(&root, "crates/app-core/src/error.rs"),
+            [
+                ("crates/app-core/src/lib.rs".to_string(), true, None),
+                ("src/main.rs".to_string(), true, None),
+            ]
+        );
+        assert_eq!(
+            links_of(&root, "crates/app-core/src/lib.rs"),
+            [("src/main.rs".to_string(), true, None)]
+        );
     }
 
     /// An include names a header, so a C source file is one no import can

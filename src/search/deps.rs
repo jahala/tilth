@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::format::{and_more, noun, rel};
+use crate::format::{and_more, noun, rel, rel_unit};
 use tilth_core::search::deps::{Dependent, DepsResult, LocalDep, MAX_EXPORTED_SYMBOLS};
 
 /// Dependents an import or the target's package confirms listed before the
@@ -248,7 +248,7 @@ fn format_uses_local(deps: &[LocalDep], scope: &Path, with_symbols: bool) -> Str
     }
     let mut out = String::from("## Uses (local)");
     for dep in deps {
-        let rel = rel(&dep.path, scope);
+        let rel = rel_unit(&dep.unit, scope);
         if with_symbols && !dep.symbols.is_empty() {
             let _ = write!(out, "\n{:<30} {}", rel, dep.symbols.join(", "));
         } else {
