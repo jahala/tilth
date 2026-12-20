@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::format::{self, noun};
-use crate::git::Git;
+use crate::git::{Git, GitError};
 use tilth_core::lang::detect_file_type;
 use tilth_core::search::walk::{base_walk_builder, WalkConfig};
 use tilth_core::shown;
@@ -34,56 +34,168 @@ const SAMPLE_DEPTH: usize = 3;
 /// arrive, so the session waits on it.
 pub const LIMIT: Duration = Duration::from_millis(250);
 
-/// The first words of the stderr line that says the overview ended after
-/// its deadline. Whether that line appears depends on the machine's speed,
-/// so a check of what else reaches stderr sets the line aside by these.
+/// The first words of the stderr line that names the parts the overview's
+/// deadline cut short. Whether a part is cut depends on the machine's
+/// speed, so a check of what else reaches stderr sets the line aside by
+/// these.
 pub const DEADLINE_NOTE: &str = "[tilth] the overview stopped at its deadline";
 
-/// Compute a project fingerprint for the start of an MCP session, walking
+/// A part of the overview its deadline can cut short, named as the
+/// overview's own lines name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The header's count of source files, then shown as a lower bound
+    /// (`N+ source files`).
+    SourceFiles,
+    /// The `dirs:` line and the header's count of directories.
+    Dirs,
+    /// The `deps:` and `manifest:` lines.
+    Manifest,
+    /// The `hot` line.
+    Hot,
+    /// The `git:` line.
+    Git,
+    /// The `tests:` line.
+    Tests,
+}
+
+impl Part {
+    /// Every part, in the order the overview shows them.
+    const ALL: [Self; 6] = [
+        Self::SourceFiles,
+        Self::Dirs,
+        Self::Manifest,
+        Self::Hot,
+        Self::Git,
+        Self::Tests,
+    ];
+
+    /// The part's name, in the words its line uses.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SourceFiles => "source files",
+            Self::Dirs => "dirs",
+            Self::Manifest => "manifest",
+            Self::Hot => "hot",
+            Self::Git => "git",
+            Self::Tests => "tests",
+        }
+    }
+}
+
+/// The project overview, and the parts its deadline cut short.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Overview {
+    /// The overview itself, empty when nothing was ready by the deadline.
+    pub text: String,
+    /// The parts the deadline cut short, in the order the overview shows
+    /// them.
+    pub cut: Vec<Part>,
+}
+
+impl Overview {
+    /// The stderr line that names the parts the deadline cut short, or
+    /// `None` when it cut none.
+    #[must_use]
+    pub fn deadline_note(&self) -> Option<String> {
+        if self.cut.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self.cut.iter().map(|part| part.name()).collect();
+        Some(format!(
+            "{DEADLINE_NOTE} and cut short: {}",
+            names.join(", ")
+        ))
+    }
+}
+
+/// A part's deadline passed before it was done, so its line is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutOfTime;
+
+/// The overview's deadline and the clock it is read by. The overview reads
+/// [`Instant::now`]; a test passes a clock it controls.
+#[derive(Clone, Copy)]
+struct Deadline<'a> {
+    at: Instant,
+    now: &'a dyn Fn() -> Instant,
+}
+
+impl Deadline<'static> {
+    /// `at`, read by the system clock.
+    fn new(at: Instant) -> Self {
+        Self {
+            at,
+            now: &Instant::now,
+        }
+    }
+}
+
+impl Deadline<'_> {
+    /// Whether the deadline has passed, so no new step may start.
+    fn passed(self) -> bool {
+        (self.now)() >= self.at
+    }
+}
+
+/// Compute a project overview for the start of an MCP session, walking
 /// `root` by the `walk` settings every search uses. Its first line names
 /// `root`, which callers pass as an absolute path.
 ///
-/// Every part stops at `deadline`, and a part that has not finished by then
-/// is left out: a file count cut short reads as a lower bound (`N+`), and a
-/// deadline already past gives an empty string. A part checks the deadline
-/// between its steps, so one step that blocks (a slow read or stat) can
-/// still run past it.
+/// Every part stops at `deadline`, and [`Overview::cut`] names each part
+/// that had not finished by then: a file count cut short reads as a lower
+/// bound (`N+`), any other part is left out, and a deadline already past
+/// gives an empty text. A part checks the deadline between its steps, so
+/// one step that blocks (a slow read or stat) can still run past it.
 ///
-/// Returns empty string on any failure (no error propagation).
+/// A panic gives an empty overview that names no part.
 #[must_use]
-pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> String {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> Overview {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(feature = "panic-probe")]
         assert!(
             !root.ends_with("tilth-panic-probe"),
             "the overview panics on purpose"
         );
-        fingerprint_inner(root, walk, COUNT_CAP, deadline)
-    }));
-    if let Some(over) = Instant::now().checked_duration_since(deadline) {
-        crate::diag::emit(format_args!(
-            "{DEADLINE_NOTE} ({}ms over) and left out what it had not finished",
-            over.as_millis()
-        ));
-    }
-    result.unwrap_or_default()
+        fingerprint_inner(root, walk, COUNT_CAP, Deadline::new(deadline))
+    }))
+    .unwrap_or_default()
 }
 
-/// Whether `deadline` has passed, so no new step may start.
-fn past(deadline: Instant) -> bool {
-    Instant::now() >= deadline
+/// The line a part gives, or `None`; a part cut short is added to `cut`.
+fn kept(
+    cut: &mut Vec<Part>,
+    part: Part,
+    line: Result<Option<String>, OutOfTime>,
+) -> Option<String> {
+    line.unwrap_or_else(|OutOfTime| {
+        cut.push(part);
+        None
+    })
 }
 
-fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Instant) -> String {
+fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadline) -> Overview {
     let mut lines: Vec<String> = Vec::new();
+    let mut cut: Vec<Part> = Vec::new();
 
     // Out of time before the walk began, so there is nothing to describe.
-    let Some(count) = count_sources(root, walk, cap, deadline) else {
-        return String::new();
+    let Ok(count) = count_sources(root, walk, cap, deadline) else {
+        return Overview {
+            text: String::new(),
+            cut: Part::ALL.to_vec(),
+        };
     };
+    if count.end == WalkEnd::Deadline {
+        cut.push(Part::SourceFiles);
+    }
     // The `dirs`, `hot` and `tests` lines and the header's directory count
     // describe this sample, so each is left out when it is cut short.
-    let sample = sample_files(root, walk, deadline);
+    let sampled = sample_files(root, walk, deadline);
+    let sample = sampled.as_ref().map_err(|&out| out);
+    if sample.is_err() {
+        cut.push(Part::Dirs);
+    }
 
     // Primary language: the most files, and on a tie the name first in
     // alphabetical order, since the map iterates in a random order.
@@ -102,9 +214,19 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Instan
         .and_then(|l| count.by_lang.get(&l))
         .copied()
         .unwrap_or_else(|| count.by_lang.values().sum::<usize>());
-    let at_least = if count.capped { "+" } else { "" };
+    let at_least = if count.end == WalkEnd::Finished {
+        ""
+    } else {
+        "+"
+    };
 
-    let modules = sample.as_ref().map(|sample| modules(sample, primary_lang));
+    let modules = sample.ok().map(|sample| modules(sample, primary_lang));
+    // A count the deadline cut short may have stopped before the first
+    // source file, so a missing language there does not mean no `hot` line.
+    let hot_lang = match primary_lang {
+        None if count.end == WalkEnd::Deadline => Err(OutOfTime),
+        lang => Ok(lang),
+    };
 
     // Header line. It names the directory it describes, since a reader may
     // work in another one: a worktree, or a client root elsewhere.
@@ -134,8 +256,24 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Instan
         lines.push(format!("  dirs: {}", dirs.join(" ")));
     }
 
+    // The hot files, git context and test style, in that order.
+    let hot_git_tests = |lines: &mut Vec<String>, cut: &mut Vec<Part>| {
+        let hot = hot_files(root, sample, hot_lang, deadline);
+        if let Some(hot) = kept(cut, Part::Hot, hot) {
+            lines.push(format!("  hot (× = importers): {hot}"));
+        }
+        if let Some(git) = kept(cut, Part::Git, git_context(root, deadline)) {
+            lines.push(format!("  git: {git}"));
+        }
+        let tests = test_style(root, sample, primary_lang, deadline);
+        if let Some(tests) = kept(cut, Part::Tests, tests) {
+            lines.push(format!("  tests: {tests}"));
+        }
+    };
+
     // Manifest — name, version, deps
-    let manifest = if past(deadline) {
+    let manifest = if deadline.passed() {
+        cut.push(Part::Manifest);
         None
     } else {
         find_manifest(root)
@@ -148,46 +286,17 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Instan
                 lines.push(format!("  deps: {dep_str}"));
             }
 
-            // Hot files (only for projects with local imports)
-            if let Some(hot) = hot_files(root, sample.as_ref(), primary_lang, deadline) {
-                lines.push(format!("  hot (× = importers): {hot}"));
-            }
-
-            // Git context
-            if let Some(git) = git_context(root, deadline) {
-                lines.push(format!("  git: {git}"));
-            }
-
-            // Test style
-            if let Some(tests) = test_style(root, sample.as_ref(), primary_lang, deadline) {
-                lines.push(format!("  tests: {tests}"));
-            }
-
-            // Manifest line
-            let mut manifest_line = format!("  manifest: {manifest}");
-            if let Some(name) = &info.name {
-                let _ = write!(manifest_line, " ({name}");
-                if let Some(version) = &info.version {
-                    let _ = write!(manifest_line, " v{version}");
-                }
-                manifest_line.push(')');
-            }
-            lines.push(manifest_line);
+            hot_git_tests(&mut lines, &mut cut);
+            lines.push(manifest_line(&manifest, &info));
         }
     } else {
-        // No manifest — still show hot, git, tests
-        if let Some(hot) = hot_files(root, sample.as_ref(), primary_lang, deadline) {
-            lines.push(format!("  hot (× = importers): {hot}"));
-        }
-        if let Some(git) = git_context(root, deadline) {
-            lines.push(format!("  git: {git}"));
-        }
-        if let Some(tests) = test_style(root, sample.as_ref(), primary_lang, deadline) {
-            lines.push(format!("  tests: {tests}"));
-        }
+        hot_git_tests(&mut lines, &mut cut);
     }
 
-    lines.join("\n")
+    Overview {
+        text: lines.join("\n"),
+        cut,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -326,34 +435,49 @@ fn lang_display_name(lang: Lang) -> &'static str {
 /// at its cap or its deadline.
 struct SourceCount {
     by_lang: HashMap<Lang, usize>,
-    /// Whether the walk stopped with entries left, so the tree may hold
-    /// more files than were counted.
-    capped: bool,
+    /// Why the walk stopped.
+    end: WalkEnd,
+}
+
+/// Why the walk of the file count stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkEnd {
+    /// It looked at every entry, so the count is exact.
+    Finished,
+    /// It reached its cap with entries left, so the count is a lower bound,
+    /// as it is on every run over a tree that large.
+    Cap,
+    /// Its deadline passed with entries left, so the count is a lower bound
+    /// a faster run would have raised.
+    Deadline,
 }
 
 /// Count the source files under `root` by the walk policy every search
 /// uses. The walk looks at no more than `cap` entries and stops at
 /// `deadline`, so a huge tree stays within the overview's time limit and
-/// its count reads as a lower bound. `None` when the deadline had passed
+/// its count reads as a lower bound. `Err` when the deadline had passed
 /// before the walk began.
 fn count_sources(
     root: &Path,
     walk: WalkConfig,
     cap: usize,
-    deadline: Instant,
-) -> Option<SourceCount> {
-    if past(deadline) {
-        return None;
+    deadline: Deadline,
+) -> Result<SourceCount, OutOfTime> {
+    if deadline.passed() {
+        return Err(OutOfTime);
     }
     let mut by_lang: HashMap<Lang, usize> = HashMap::new();
     let mut entries = base_walk_builder(root, walk).build().flatten();
     let mut seen = 0;
-    let capped = loop {
+    let end = loop {
         let Some(entry) = entries.next() else {
-            break false;
+            break WalkEnd::Finished;
         };
-        if seen == cap || past(deadline) {
-            break true;
+        if seen == cap {
+            break WalkEnd::Cap;
+        }
+        if deadline.passed() {
+            break WalkEnd::Deadline;
         }
         seen += 1;
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -363,7 +487,7 @@ fn count_sources(
             *by_lang.entry(lang).or_insert(0) += 1;
         }
     };
-    Some(SourceCount { by_lang, capped })
+    Ok(SourceCount { by_lang, end })
 }
 
 #[expect(
@@ -385,16 +509,16 @@ struct Sample {
 
 /// The top of the tree the `dirs`, `hot` and `tests` lines describe: files
 /// up to two directories below the root, and directories down to that depth.
-/// `None` when `deadline` passes before the walk is done.
-fn sample_files(root: &Path, walk: WalkConfig, deadline: Instant) -> Option<Sample> {
+/// `Err` when `deadline` passes before the walk is done.
+fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sample, OutOfTime> {
     let mut sample = Sample::default();
     let entries = base_walk_builder(root, walk)
         .max_depth(Some(SAMPLE_DEPTH))
         .build()
         .flatten();
     for entry in entries {
-        if past(deadline) {
-            return None;
+        if deadline.passed() {
+            return Err(OutOfTime);
         }
         let Some(ft) = entry.file_type() else {
             continue;
@@ -445,7 +569,7 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Instant) -> Option<Samp
             }
         }
     }
-    Some(sample)
+    Ok(sample)
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +584,20 @@ fn find_manifest(root: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The `manifest:` line: the manifest's file name, then the package's name
+/// and version when it gives them.
+fn manifest_line(manifest: &str, info: &ManifestInfo) -> String {
+    let mut line = format!("  manifest: {manifest}");
+    if let Some(name) = &info.name {
+        let _ = write!(line, " ({name}");
+        if let Some(version) = &info.version {
+            let _ = write!(line, " v{version}");
+        }
+        line.push(')');
+    }
+    line
 }
 
 struct ManifestInfo {
@@ -617,34 +755,39 @@ fn parse_pyproject_toml(root: &Path) -> Option<ManifestInfo> {
 /// The `git:` line: the branch, or the short commit id on a detached HEAD,
 /// and how many files have uncommitted changes.
 ///
-/// `None` unless git answered in full by `deadline`. A count git could not
+/// `Err` unless git answered in full by `deadline`. A count git could not
 /// finish is left out with the rest of the line rather than shown as
-/// `clean` (#356). Every failure is swallowed: git context is a cosmetic
-/// fingerprint and must never break the primary read/search path.
-fn git_context(root: &Path, deadline: Instant) -> Option<String> {
+/// `clean` (#356). Every other failure gives no line: git context is a
+/// cosmetic fingerprint and must never break the primary read/search path.
+fn git_context(root: &Path, deadline: Deadline) -> Result<Option<String>, OutOfTime> {
+    // What git printed; `None` when it failed, and `Err` when it ran out of time.
+    let answer = |git: Git| match git.deadline(deadline.at).run() {
+        Ok(out) => Ok(Some(out)),
+        Err(GitError::TimedOut { .. }) => Err(OutOfTime),
+        Err(_) => Ok(None),
+    };
     // One command gives both the branch and the changes. Every header line
     // starts with `# `, and every other line is one changed file.
-    let status = Git::new(root, "status")
-        .args(&["--porcelain=v2", "--branch"])
-        .deadline(deadline)
-        .run()
-        .ok()?;
-    let head = status
+    let Some(status) = answer(Git::new(root, "status").args(&["--porcelain=v2", "--branch"]))?
+    else {
+        return Ok(None);
+    };
+    let Some(head) = status
         .lines()
-        .find_map(|line| line.strip_prefix("# branch.head "))?;
+        .find_map(|line| line.strip_prefix("# branch.head "))
+    else {
+        return Ok(None);
+    };
     let changes = status
         .lines()
         .filter(|line| !line.starts_with("# "))
         .count();
 
     let branch = if head == "(detached)" {
-        Git::new(root, "rev-parse")
-            .args(&["--short", "HEAD"])
-            .deadline(deadline)
-            .run()
-            .ok()?
-            .trim()
-            .to_string()
+        let Some(commit) = answer(Git::new(root, "rev-parse").args(&["--short", "HEAD"]))? else {
+            return Ok(None);
+        };
+        commit.trim().to_string()
     } else {
         head.to_string()
     };
@@ -658,22 +801,25 @@ fn git_context(root: &Path, deadline: Instant) -> Option<String> {
         )
     };
 
-    Some(format!("branch {branch}, {dirty_str}"))
+    Ok(Some(format!("branch {branch}, {dirty_str}")))
 }
 
 // ---------------------------------------------------------------------------
 // Test style detection
 // ---------------------------------------------------------------------------
 
-/// The test conventions the sample shows. `None` when there are none, or
-/// when `deadline` passes first.
+/// The test conventions the sample shows, `None` when there are none.
+/// `Err` when `deadline` passes first, or passed before the sample was done.
 fn test_style(
     root: &Path,
-    sample: Option<&Sample>,
+    sample: Result<&Sample, OutOfTime>,
     primary_lang: Option<Lang>,
-    deadline: Instant,
-) -> Option<String> {
-    let sample = sample.filter(|_| !past(deadline))?;
+    deadline: Deadline,
+) -> Result<Option<String>, OutOfTime> {
+    let sample = sample?;
+    if deadline.passed() {
+        return Err(OutOfTime);
+    }
     let mut styles: Vec<String> = Vec::new();
 
     // Directory-based test detection
@@ -727,8 +873,8 @@ fn test_style(
             .take(5);
         let mut has_cfg_test = false;
         for (path, _) in rust_files {
-            if past(deadline) {
-                return None;
+            if deadline.passed() {
+                return Err(OutOfTime);
             }
             let full = root.join(path);
             if tilth_core::source::read_source(&full)
@@ -743,11 +889,7 @@ fn test_style(
         }
     }
 
-    if styles.is_empty() {
-        None
-    } else {
-        Some(styles.join(", "))
-    }
+    Ok((!styles.is_empty()).then(|| styles.join(", ")))
 }
 
 // ---------------------------------------------------------------------------
@@ -755,16 +897,19 @@ fn test_style(
 // ---------------------------------------------------------------------------
 
 /// The most imported local files, from the imports of the 100 smallest code
-/// files. The file limit is a count, so a loaded machine reads the same
+/// files, `None` when no file is hot or the project has no primary
+/// language. The file limit is a count, so a loaded machine reads the same
 /// files as an idle one (#281); a `deadline` that passes before they are
-/// all read leaves the line out rather than show a partial count.
+/// all read gives `Err` rather than a partial count.
 fn hot_files(
     root: &Path,
-    sample: Option<&Sample>,
-    primary_lang: Option<Lang>,
-    deadline: Instant,
-) -> Option<String> {
-    primary_lang?; // require a detected language
+    sample: Result<&Sample, OutOfTime>,
+    primary_lang: Result<Option<Lang>, OutOfTime>,
+    deadline: Deadline,
+) -> Result<Option<String>, OutOfTime> {
+    if primary_lang?.is_none() {
+        return Ok(None);
+    }
     let sample = sample?;
 
     // Sort by size (smallest first) and take first 100
@@ -779,8 +924,8 @@ fn hot_files(
     let mut all_import_sources: Vec<String> = Vec::new();
 
     for (rel_path, _) in &files {
-        if past(deadline) {
-            return None;
+        if deadline.passed() {
+            return Err(OutOfTime);
         }
         let full = root.join(rel_path);
         let Ok(Some(content)) = tilth_core::source::read_source(&full) else {
@@ -815,7 +960,7 @@ fn hot_files(
         .filter(|(_, count)| *count >= 2)
         .collect();
     if sorted.is_empty() {
-        return None;
+        return Ok(None);
     }
     sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
@@ -866,7 +1011,7 @@ fn hot_files(
         )
     });
 
-    Some(format::capped_list(parts, HOT_SHOWN))
+    Ok(Some(format::capped_list(parts, HOT_SHOWN)))
 }
 
 // ---------------------------------------------------------------------------
@@ -877,12 +1022,13 @@ fn hot_files(
 mod tests {
     use super::*;
     use crate::git::tests::git;
+    use std::cell::Cell;
     use std::fs;
 
     #[test]
     fn test_fingerprint_on_tilth() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let output = fingerprint(root, WalkConfig::default(), far_off());
+        let output = fingerprint(root, WalkConfig::default(), far_off()).text;
 
         assert!(!output.is_empty(), "fingerprint should not be empty");
         assert!(
@@ -917,11 +1063,14 @@ mod tests {
             )
             .unwrap();
         }
-        let sample = sample_files(tmp.path(), WalkConfig::default(), far_off());
-        let hot = hot_files(tmp.path(), sample.as_ref(), Some(Lang::Rust), far_off());
+        let deadline = Deadline::new(far_off());
+        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
+        let hot = hot_files(tmp.path(), Ok(&sample), Ok(Some(Lang::Rust)), deadline);
         assert_eq!(
-            hot.as_deref(),
-            Some("src/other.rs ×2, src/types.rs(Outline) ×2")
+            hot,
+            Ok(Some(
+                "src/other.rs ×2, src/types.rs(Outline) ×2".to_string()
+            ))
         );
     }
 
@@ -955,7 +1104,7 @@ mod tests {
         );
         for _ in 0..10 {
             assert_eq!(
-                fingerprint(tmp.path(), WalkConfig::default(), far_off()),
+                fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
                 expected
             );
         }
@@ -984,7 +1133,7 @@ mod tests {
             python_header(tmp.path(), "22 source files, 11 directories")
         );
         assert_eq!(
-            fingerprint(tmp.path(), WalkConfig::default(), far_off()),
+            fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
             expected
         );
 
@@ -994,7 +1143,7 @@ mod tests {
             python_header(tmp.path(), "20 source files, 10 directories")
         );
         assert_eq!(
-            fingerprint(tmp.path(), WalkConfig::default(), far_off()),
+            fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
             expected
         );
     }
@@ -1022,7 +1171,7 @@ mod tests {
             "pkg/mod/sub/deeper/d.py",
         ]);
         assert_eq!(
-            fingerprint(tmp.path(), WalkConfig::default(), far_off()),
+            fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
             format!(
                 "{}\n  dirs: pkg/mod/",
                 python_header(tmp.path(), "4 source files, 1 directory")
@@ -1037,7 +1186,7 @@ mod tests {
         let tmp = tree_of_files(&["app/a.py", "app/b.py", "gen/x.py", "gen/y.py", "gen/z.py"]);
         fs::write(tmp.path().join(".tilthignore"), "gen/\n").unwrap();
         assert_eq!(
-            fingerprint(tmp.path(), WalkConfig::default(), far_off()),
+            fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
             format!(
                 "{}\n  dirs: app/",
                 python_header(tmp.path(), "2 source files, 1 directory")
@@ -1056,6 +1205,7 @@ mod tests {
                 ..WalkConfig::default()
             };
             fingerprint(tmp.path(), walk, far_off())
+                .text
                 .lines()
                 .next()
                 .map(str::to_string)
@@ -1073,22 +1223,34 @@ mod tests {
     /// A walk that stops at its cap shows its count as a lower bound,
     /// never as an exact size (#383). The walk's entries are the root, the
     /// directory and its files, so a cap of four counts two of three files.
+    /// The cap holds on every run, so it cuts nothing a faster run would
+    /// have shown, and no deadline note names the count.
     #[test]
     fn a_count_cut_short_says_so() {
         let tmp = tree_of_files(&["app/a.py", "app/b.py", "app/c.py"]);
-        let header = |cap| {
-            fingerprint_inner(tmp.path(), WalkConfig::default(), cap, far_off())
-                .lines()
-                .next()
-                .map(str::to_string)
+        let overview = |cap| {
+            let overview = fingerprint_inner(
+                tmp.path(),
+                WalkConfig::default(),
+                cap,
+                Deadline::new(far_off()),
+            );
+            let header = overview.text.lines().next().map(str::to_string);
+            (header, overview.cut)
         };
         assert_eq!(
-            header(4),
-            Some(python_header(tmp.path(), "2+ source files, 1 directory"))
+            overview(4),
+            (
+                Some(python_header(tmp.path(), "2+ source files, 1 directory")),
+                vec![]
+            )
         );
         assert_eq!(
-            header(5),
-            Some(python_header(tmp.path(), "3 source files, 1 directory"))
+            overview(5),
+            (
+                Some(python_header(tmp.path(), "3 source files, 1 directory")),
+                vec![]
+            )
         );
     }
 
@@ -1101,7 +1263,7 @@ mod tests {
             format!("{{\"dependencies\": {{{}}}}}", deps.join(", ")),
         )
         .unwrap();
-        let summary = fingerprint(tmp.path(), WalkConfig::default(), far_off());
+        let summary = fingerprint(tmp.path(), WalkConfig::default(), far_off()).text;
         summary
             .lines()
             .find(|line| line.starts_with("  deps: "))
@@ -1141,8 +1303,9 @@ mod tests {
             )
             .unwrap();
         }
-        let sample = sample_files(tmp.path(), WalkConfig::default(), far_off());
-        hot_files(tmp.path(), sample.as_ref(), Some(Lang::Rust), far_off())
+        let deadline = Deadline::new(far_off());
+        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
+        hot_files(tmp.path(), Ok(&sample), Ok(Some(Lang::Rust)), deadline).unwrap()
     }
 
     /// The summary listed five hot files and said nothing of the rest
@@ -1189,7 +1352,9 @@ mod tests {
             )
             .unwrap();
         }
-        let line = git_context(repo.path(), far_off()).expect("a git line");
+        let line = git_context(repo.path(), Deadline::new(far_off()))
+            .unwrap()
+            .expect("a git line");
         assert!(line.ends_with(", 2500 uncommitted files"), "{line}");
     }
 
@@ -1223,15 +1388,15 @@ mod tests {
         );
         let branch = git(dir, &["branch", "--show-current"]);
         assert_eq!(
-            git_context(dir, far_off()),
-            Some(format!("branch {branch}, clean"))
+            git_context(dir, Deadline::new(far_off())),
+            Ok(Some(format!("branch {branch}, clean")))
         );
 
         git(dir, &["checkout", "-q", "--detach"]);
         let commit = git(dir, &["rev-parse", "--short", "HEAD"]);
         assert_eq!(
-            git_context(dir, far_off()),
-            Some(format!("branch {commit}, clean"))
+            git_context(dir, Deadline::new(far_off())),
+            Ok(Some(format!("branch {commit}, clean")))
         );
     }
 
@@ -1241,9 +1406,14 @@ mod tests {
     fn a_git_line_out_of_time_is_left_out() {
         let repo = crate::git::tests::repo();
         fs::write(repo.path().join("new.txt"), "").unwrap();
-        let line = git_context(repo.path(), far_off()).expect("a git line");
+        let line = git_context(repo.path(), Deadline::new(far_off()))
+            .unwrap()
+            .expect("a git line");
         assert!(line.ends_with(", 1 uncommitted file"), "{line}");
-        assert_eq!(git_context(repo.path(), Instant::now()), None);
+        assert_eq!(
+            git_context(repo.path(), Deadline::new(Instant::now())),
+            Err(OutOfTime)
+        );
     }
 
     /// The 250 ms budget was a log line: the overview measured its time,
@@ -1255,25 +1425,161 @@ mod tests {
     fn a_deadline_already_past_gives_no_overview() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let walk = WalkConfig::default();
-        let past = Instant::now();
+        let past = Deadline::new(Instant::now());
+        let ahead = Deadline::new(far_off());
 
-        assert!(count_sources(root, walk, COUNT_CAP, far_off()).is_some());
-        assert!(count_sources(root, walk, COUNT_CAP, past).is_none());
+        assert!(count_sources(root, walk, COUNT_CAP, ahead).is_ok());
+        assert!(count_sources(root, walk, COUNT_CAP, past).is_err());
 
-        let sample = sample_files(root, walk, far_off());
-        assert!(sample.is_some());
-        assert!(sample_files(root, walk, past).is_none());
+        let sample = sample_files(root, walk, ahead).unwrap();
+        assert!(sample_files(root, walk, past).is_err());
 
         let rust = Some(Lang::Rust);
-        assert!(hot_files(root, sample.as_ref(), rust, far_off()).is_some());
-        assert_eq!(hot_files(root, sample.as_ref(), rust, past), None);
-        assert!(test_style(root, sample.as_ref(), rust, far_off()).is_some());
-        assert_eq!(test_style(root, sample.as_ref(), rust, past), None);
+        assert!(hot_files(root, Ok(&sample), Ok(rust), ahead).is_ok_and(|hot| hot.is_some()));
+        assert_eq!(hot_files(root, Ok(&sample), Ok(rust), past), Err(OutOfTime));
+        let tests = test_style(root, Ok(&sample), rust, ahead);
+        assert!(tests.is_ok_and(|tests| tests.is_some()));
+        assert_eq!(test_style(root, Ok(&sample), rust, past), Err(OutOfTime));
         // Without Rust the line reads no files, and still starts no later.
-        assert!(test_style(root, sample.as_ref(), None, far_off()).is_some());
-        assert_eq!(test_style(root, sample.as_ref(), None, past), None);
+        let tests = test_style(root, Ok(&sample), None, ahead);
+        assert!(tests.is_ok_and(|tests| tests.is_some()));
+        assert_eq!(test_style(root, Ok(&sample), None, past), Err(OutOfTime));
 
-        assert_eq!(fingerprint(root, walk, past), "");
+        assert_eq!(
+            fingerprint(root, walk, past.at),
+            Overview {
+                text: String::new(),
+                cut: Part::ALL.to_vec(),
+            }
+        );
+    }
+
+    /// A clock for a deadline at `at`: its first `before` reads fall before
+    /// `at`, and every read from then on falls on it. It counts its reads
+    /// in `reads`. Git's runner reads the system clock, so `at` decides
+    /// whether git has time.
+    fn clock(at: Instant, before: usize, reads: &Cell<usize>) -> impl Fn() -> Instant + '_ {
+        move || {
+            let read = reads.get();
+            reads.set(read + 1);
+            if read < before {
+                at.checked_sub(Duration::from_secs(1))
+                    .expect("an instant a second before the deadline")
+            } else {
+                at
+            }
+        }
+    }
+
+    /// The overview of `root` with a deadline at `at` that the overview's
+    /// clock reaches on its read number `before`, and how many times the
+    /// clock was read.
+    fn overview_by(root: &Path, at: Instant, before: usize) -> (Overview, usize) {
+        let reads = Cell::new(0);
+        let now = clock(at, before, &reads);
+        let overview = fingerprint_inner(
+            root,
+            WalkConfig::default(),
+            COUNT_CAP,
+            Deadline { at, now: &now },
+        );
+        (overview, reads.get())
+    }
+
+    /// A Python project whose overview has a line of every kind but `git:`.
+    fn project_of_every_line() -> tempfile::TempDir {
+        let tmp = tree_of_files(&["app/a.py", "app/b.py", "app/c.py", "tests/test_a.py"]);
+        // Two files import app/a.py, so the `hot` line has a file to show.
+        for user in ["app/b.py", "app/c.py"] {
+            fs::write(tmp.path().join(user), "from . import a\n").unwrap();
+        }
+        fs::write(
+            tmp.path().join("pyproject.toml"),
+            "[project]\nname = \"app\"\ndependencies = [\"requests\"]\n",
+        )
+        .unwrap();
+        tmp
+    }
+
+    /// The note was written whenever the clock was past the deadline at the
+    /// end, so a last part that started in time and ended late got it,
+    /// though it left nothing out (#433). Here the deadline falls at every
+    /// read of the clock in turn, from before the first check to after the
+    /// last one, and the note comes exactly when the overview lacks a line
+    /// or shows a lower bound.
+    #[test]
+    fn the_note_comes_only_when_the_overview_lacks_something() {
+        let tmp = project_of_every_line();
+        let at = far_off();
+        let (whole, reads) = overview_by(tmp.path(), at, usize::MAX);
+        assert_eq!(whole.cut, []);
+        for line in [
+            "  dirs: ",
+            "  deps: ",
+            "  hot ",
+            "  tests: ",
+            "  manifest: ",
+        ] {
+            assert!(whole.text.contains(line), "{}", whole.text);
+        }
+
+        for before in 0..=reads {
+            let (overview, _) = overview_by(tmp.path(), at, before);
+            assert_eq!(
+                overview.deadline_note().is_some(),
+                overview.text != whole.text,
+                "deadline at read {before} of {reads}: {overview:?}"
+            );
+        }
+    }
+
+    /// A deadline that cuts the `git:` line and nothing else gives a note
+    /// that names it (#433).
+    #[test]
+    fn a_deadline_that_cuts_the_git_line_names_it() {
+        let repo = crate::git::tests::repo();
+        fs::write(repo.path().join("a.py"), "x = 1\n").unwrap();
+        // Past on the system clock, which git reads; the overview's own
+        // clock never reaches it.
+        let (overview, _) = overview_by(repo.path(), Instant::now(), usize::MAX);
+        assert_eq!(overview.cut, [Part::Git]);
+        let note = overview.deadline_note().expect("a deadline note");
+        assert!(note.ends_with(Part::Git.name()), "{note}");
+    }
+
+    /// Wherever the deadline falls, the overview names each part it cut:
+    /// an earlier deadline cuts every part a later one cut, every part is
+    /// cut by some deadline, and a file count cut short reads as a lower
+    /// bound.
+    #[test]
+    fn every_part_the_deadline_cuts_is_named() {
+        let tmp = project_of_every_line();
+        let at = far_off();
+        let (whole, checks) = overview_by(tmp.path(), at, usize::MAX);
+        assert_eq!(whole.cut, []);
+
+        let mut named = Vec::new();
+        let mut cut_later: Vec<Part> = Vec::new();
+        for before in (0..=checks).rev() {
+            let (overview, _) = overview_by(tmp.path(), at, before);
+            assert!(
+                cut_later.iter().all(|part| overview.cut.contains(part)),
+                "a deadline at read {before} cut {:?}, one read later {cut_later:?}",
+                overview.cut
+            );
+            if overview.cut.contains(&Part::SourceFiles) && !overview.text.is_empty() {
+                let header = overview.text.lines().next().unwrap_or_default();
+                assert!(header.contains("+ source"), "{header}");
+            }
+            for part in &overview.cut {
+                if !named.contains(part) {
+                    named.push(*part);
+                }
+            }
+            cut_later = overview.cut;
+        }
+        named.sort_by_key(|part| Part::ALL.iter().position(|p| p == part));
+        assert_eq!(named, Part::ALL);
     }
 
     /// The overview of a tree of 100,000 small files, all within the
@@ -1291,7 +1597,7 @@ mod tests {
             }
         }
         let start = Instant::now();
-        let summary = fingerprint(tmp.path(), WalkConfig::default(), start + LIMIT);
+        let summary = fingerprint(tmp.path(), WalkConfig::default(), start + LIMIT).text;
         let elapsed = start.elapsed();
         println!("{}ms\n{summary}", elapsed.as_millis());
         assert!(elapsed < LIMIT + Duration::from_millis(50), "{elapsed:?}");
@@ -1300,7 +1606,7 @@ mod tests {
     #[test]
     fn test_fingerprint_empty_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let output = fingerprint(tmp.path(), WalkConfig::default(), far_off());
+        let output = fingerprint(tmp.path(), WalkConfig::default(), far_off()).text;
 
         // Empty dir: should produce minimal output or empty
         // With 0 files and 0 modules, the header will say "0 source files"

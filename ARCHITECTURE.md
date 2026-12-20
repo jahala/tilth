@@ -1393,9 +1393,14 @@ user-facing.
   (`overview::LIMIT`) from the call, and checks it between its steps: a
   count cut short reads as a lower bound, and any other part not done in
   time is left out, so a deadline already past gives an empty overview.
-  A step that blocks (a slow read or stat) can still run past it. When
-  the overview stops at its deadline, stderr says so and how far past it
-  ended. Wrapped in `catch_unwind`. Output is the project
+  A step that blocks (a slow read or stat) can still run past it. It
+  returns an `Overview`: the text, and the `Part`s the deadline cut
+  short; it writes nothing itself. Its caller writes one stderr line
+  naming those parts, in the words the lines use (`git`, `hot`, `tests`),
+  and none when no part was cut, however late the last part ended. A
+  count stopped by its 10,000-entry cap is not a cut: every run over that
+  tree shows the same lower bound. Wrapped in `catch_unwind`: a panic
+  gives an empty overview that names no part. Output is the project
   summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, and
   that `tilth overview` prints for its working directory.
 - **`map.rs`** — `tilth --map` generates a structural codebase tree:

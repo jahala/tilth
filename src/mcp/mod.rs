@@ -92,7 +92,10 @@ impl Services {
         }
         let deadline = Instant::now() + crate::overview::LIMIT;
         let overview = crate::overview::fingerprint(dir, self.config().walk, deadline);
-        (!overview.is_empty()).then_some(overview)
+        if let Some(note) = overview.deadline_note() {
+            crate::diag::emit(format_args!("{note}"));
+        }
+        (!overview.text.is_empty()).then_some(overview.text)
     }
 
     /// Make the client's `root` the server's root. A root the server cannot
