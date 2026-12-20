@@ -80,6 +80,7 @@ src/
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
+    locations.rs       Every match's place, grouped by file: the `## Locations` list an answer gives when it does not show every match, cut last under a budget, stopped at 200 files.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
     alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
     glob.rs            File glob search.

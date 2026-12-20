@@ -75,7 +75,7 @@ An expanded definition ends with a `-- calls --` footer. It lists the functions 
 
 A qualified name such as `Engine::handleHTTPRequest` or `Context.reset` finds the definition that type holds, in search and in grok. A qualifier that names a module or package (`gin.New`, `crate::search::symbol::search`) finds the function at the top level of that module, and `Self::new`, `self.run` or `this.handle` find the name in whichever type holds it. Its usages are the lines that spell the qualified name, and the header says so: a call through a receiver, such as `e.run()`, is found by `--callers`.
 
-When a search finds more than it shows, the header says so, for example `10 of 43 matches`. The total counts every match in scope, and the same search gives the same answer every time. Add `--full` to raise the limit from 10 to 100.
+A search shows its first 10 matches with their context. When it finds more, it lists every match as a location under `## Locations`, one row per file (`src/app.rs:12,40-42`), and the header says so, for example `43 matches: all listed, 10 shown`. The total counts every match in scope, and the same search gives the same answer every time. Add `--full` to show 100 matches with their context. Under a token budget the context goes first and the locations last. A list stops at 200 files and says how many files and matches it left out, so the search can be narrowed with a scope or glob.
 
 ### Expanded search
 
@@ -113,7 +113,7 @@ $ tilth isTrustedProxy --callers --scope .
 -> if (i == 0) || (!engine.isTrustedProxy(ip)) {
 ```
 
-Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so the header says the calls were matched by name and what each is called on is not checked. A top-level function is called for certain by its bare name or through its module, so `errors.New()` leaves a `New` of another package open. `tilth grok` notes its callers and its tests the same way, and so does the blast radius after an edit. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
+Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so the header says the calls were matched by name and what each is called on is not checked. A top-level function is called for certain by its bare name or through its module, so `errors.New()` leaves a `New` of another package open. `tilth grok` notes its callers and its tests the same way, and so does the blast radius after an edit. When there are more than 10 call sites, every one is listed as a location, the first 10 are shown with their call, and the header says `N call sites: all listed, 10 shown`. `--full` shows 100.
 
 In MCP mode, use `kind: "callers"` on `tilth_search`.
 

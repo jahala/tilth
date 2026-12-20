@@ -329,8 +329,13 @@ pub fn run_callers(
 ) -> Result<String, TilthError> {
     let bloom = tilth_core::BloomFilterCache::new();
     let expand = if expand > 0 { expand } else { 2 };
-    let output =
-        search::callers::search_callers_expanded(target, walk, &bloom, expand, None, full)?;
+    let options = search::Options {
+        expand,
+        context: None,
+        full,
+        budget: budget_tokens,
+    };
+    let output = search::callers::search_callers_expanded(target, walk, &bloom, options)?;
     match budget_tokens {
         Some(b) => Ok(budget::apply(&output, b)),
         None => Ok(output),
@@ -866,17 +871,22 @@ mod tests {
         ("widget,WidgetThing", "multi-symbol branch"),
     ];
 
-    /// Every `# Search: ...` header count in the output. Each reports one
-    /// result's `matches.len()` after the cap; multi-symbol emits one header
-    /// per symbol, every other shape exactly one.
+    /// Every `# Search: ...` header's count of shown matches in the output:
+    /// the `N shown` of `: all listed, N shown`, or the bare total when the
+    /// answer shows every match. Each reports one result's `matches.len()`
+    /// after the cap; multi-symbol emits one header per symbol, every other
+    /// shape exactly one.
     fn header_match_counts(output: &str) -> Vec<usize> {
         let counts: Vec<usize> = output
             .lines()
             .filter(|line| line.starts_with("# Search:"))
             .map(|line| {
                 let (_, tail) = line.rsplit_once("— ").expect("header count separator");
-                tail.split_whitespace()
-                    .next()
+                let count = tail.strip_suffix(" shown").map_or_else(
+                    || tail.split_whitespace().next(),
+                    |listed| listed.rsplit(' ').next(),
+                );
+                count
                     .expect("count token")
                     .parse()
                     .expect("numeric match count")

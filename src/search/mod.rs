@@ -6,6 +6,7 @@ pub mod deps;
 pub mod facets;
 pub mod glob;
 pub mod grok;
+pub mod locations;
 pub mod rank;
 pub mod siblings;
 pub mod strip;
@@ -80,13 +81,15 @@ fn parse_pattern(query: &str) -> (&str, bool) {
     }
 }
 
-/// A result's header, by the one rule both renderers share.
-fn result_header(result: &SearchResult) -> String {
+/// A result's header, by the one rule both renderers share. `coverage` says
+/// how much of the result the answer lists and shows, or is empty when it
+/// shows every match.
+fn result_header(result: &SearchResult, coverage: &str) -> String {
     format::search_header(
         &result.query,
         &result.scope,
-        result.matches.len(),
         result.total_found,
+        coverage,
         result.definitions,
         result.usages,
         result.usages_by_qualified_text,
@@ -264,7 +267,7 @@ pub fn search_multi_symbol_expanded(
 
     for query in queries {
         let result = symbol::search(query, walk, context, full)?;
-        let mut out = result_header(&result);
+        let mut body = String::new();
         let mut segments: Vec<alloc::Block> = Vec::new();
         format_matches(
             &result.matches,
@@ -275,22 +278,16 @@ pub fn search_multi_symbol_expanded(
             bloom,
             &mut expand_remaining,
             &mut expanded_files,
-            &mut out,
+            &mut body,
             &mut segments,
         );
-        if result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
-        }
-        out.push_str(&skipped_large_note(&result));
-        // budget.unwrap_or(DEFAULT_BUDGET): keeps the no-budget path byte-
-        // identical to before this fix (see format_search_result's own comment).
+        body.push_str(&skipped_large_note(&result));
         let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-        out = alloc::fit_to_budget(&out, &mut segments, budget_tokens);
+        // Each answer gets its share of the budget, so a later one keeps its
+        // list through the cut too.
+        let share = budget_tokens / queries.len() as u64;
+        let header = |coverage: &str| result_header(&result, coverage);
+        let out = fit_answer(&result_parts(&result, &header), &body, &mut segments, share);
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
         }
@@ -407,17 +404,6 @@ fn count_label(shown: usize, total: usize) -> String {
         format!("{shown}")
     } else {
         format!("{shown}/{total}")
-    }
-}
-
-/// Emit a per-facet hidden-count tail line after a truncated facet's entries.
-/// Wording mirrors the linear-path global tail so a reader sees a single
-/// consistent shape — only the noun changes per facet kind.
-fn write_hidden_tail(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
-    if shown < total {
-        let hidden = total - shown;
-        let kind = format::noun(hidden, one, many);
-        let _ = write!(out, "\n\n... and {hidden} more {kind}. Narrow with scope.");
     }
 }
 
@@ -557,7 +543,7 @@ fn format_grouped_usages(group: &[&Match], scope: &Path, cache: &OutlineCache, o
 
     // Build comma-separated line list, collapsing consecutive runs (e.g. 55,56,57 → 55-57)
     let lines: Vec<u32> = group.iter().map(|m| m.line).collect();
-    let line_str = format_line_list(&lines);
+    let line_str = locations::line_list(&lines);
 
     let scope_label = enclosing_scope_label(&first.path, first.line, cache);
 
@@ -571,40 +557,6 @@ fn format_grouped_usages(group: &[&Match], scope: &Path, cache: &OutlineCache, o
     if let Some(context) = outline_context_for_match(&first.path, first.line, cache) {
         out.push_str(&context);
     }
-}
-
-/// Format a comma-separated line list, collapsing consecutive runs.
-/// e.g. [50, 55, 56, 57, 58, 63, 67] → "50,55-58,63,67"
-fn format_line_list(lines: &[u32]) -> String {
-    if lines.is_empty() {
-        return String::new();
-    }
-    let mut parts: Vec<String> = Vec::new();
-    let mut run_start = lines[0];
-    let mut run_end = lines[0];
-    for &line in &lines[1..] {
-        if line == run_end + 1 {
-            run_end = line;
-        } else {
-            if run_end > run_start + 1 {
-                parts.push(format!("{run_start}-{run_end}"));
-            } else if run_end > run_start {
-                parts.push(format!("{run_start},{run_end}"));
-            } else {
-                parts.push(format!("{run_start}"));
-            }
-            run_start = line;
-            run_end = line;
-        }
-    }
-    if run_end > run_start + 1 {
-        parts.push(format!("{run_start}-{run_end}"));
-    } else if run_end > run_start {
-        parts.push(format!("{run_start},{run_end}"));
-    } else {
-        parts.push(format!("{run_start}"));
-    }
-    parts.join(",")
 }
 
 /// The symbol to feed query-aware truncation when expanding a match's body.
@@ -1107,7 +1059,9 @@ fn format_search_result(
     expand: usize,
     budget: Option<u64>,
 ) -> Result<String, TilthError> {
-    let mut out = result_header(result);
+    // The shown matches; `fit_answer` puts the header and the location list
+    // above them.
+    let mut out = String::new();
     let mut shown = ShownBodies::default();
     let mut expand_remaining = expand;
     let mut expanded_files = HashSet::new();
@@ -1124,12 +1078,8 @@ fn format_search_result(
         let faceted = facets::facet_matches(result.matches.clone(), &result.scope);
         let totals = &result.facet_totals;
 
-        // Format each non-empty facet with section headers. After a truncated
-        // facet's entries, emit a per-facet hidden-count line (`write_hidden_tail`)
-        // so the reader sees which facet got cut. The global tail used to live
-        // at the end of `format_search_result`; on the facet path we suppress
-        // it to avoid double-counting hidden matches across two surfaces —
-        // unless there are no per-facet totals to disclose (see below).
+        // Format each non-empty facet with a heading that counts what it
+        // shows of its total. The location list holds the rest.
         if !faceted.definitions.is_empty() {
             let _ = write!(
                 out,
@@ -1147,12 +1097,6 @@ fn format_search_result(
                 &mut expanded_files,
                 &mut out,
                 &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.definitions.len(),
-                totals.definitions,
-                ("definition", "definitions"),
             );
         }
 
@@ -1174,12 +1118,6 @@ fn format_search_result(
                 &mut out,
                 &mut segments,
             );
-            write_hidden_tail(
-                &mut out,
-                faceted.implementations.len(),
-                totals.implementations,
-                ("implementation", "implementations"),
-            );
         }
 
         if !faceted.tests.is_empty() {
@@ -1198,12 +1136,6 @@ fn format_search_result(
                     window::line(m.text.trim(), Some(&result.hits))
                 );
             }
-            write_hidden_tail(
-                &mut out,
-                faceted.tests.len(),
-                totals.tests,
-                ("test", "tests"),
-            );
         }
 
         if !faceted.usages_local.is_empty() {
@@ -1223,12 +1155,6 @@ fn format_search_result(
                 &mut expanded_files,
                 &mut out,
                 &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.usages_local.len(),
-                totals.usages_local,
-                ("usage", "usages"),
             );
         }
 
@@ -1250,30 +1176,6 @@ fn format_search_result(
                 &mut out,
                 &mut segments,
             );
-            write_hidden_tail(
-                &mut out,
-                faceted.usages_cross.len(),
-                totals.usages_cross,
-                ("usage", "usages"),
-            );
-        }
-
-        // Content/regex results carry no per-facet totals (all-zero), so the
-        // per-facet hidden tails above cannot disclose the display cap — emit
-        // the global tail for them. Faceted symbol results disclose per-facet.
-        let facet_totals_present = totals.definitions
-            + totals.implementations
-            + totals.tests
-            + totals.usages_local
-            + totals.usages_cross
-            > 0;
-        if !facet_totals_present && result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
         }
     } else {
         // Linear display for ≤5 matches
@@ -1289,35 +1191,83 @@ fn format_search_result(
             &mut out,
             &mut segments,
         );
-
-        // The faceted path emits a per-facet line for each truncated facet
-        // above; printing both there would double-count the same hidden
-        // matches.
-        if result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
-        }
     }
 
     out.push_str(&skipped_large_note(result));
 
-    // Apply value-based budget allocation before appending the token footer.
-    // Under-budget: byte-identical. Over-budget: drops lowest-value match blocks.
-    // budget.unwrap_or(DEFAULT_BUDGET) keeps the no-budget path byte-identical
-    // to before this fix — DEFAULT_BUDGET remains the default, it is simply no
-    // longer a hardcode that shadows a real caller-supplied budget.
     let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-    out = alloc::fit_to_budget(&out, &mut segments, budget_tokens);
+    let header = |coverage: &str| result_header(result, coverage);
+    let mut out = fit_answer(
+        &result_parts(result, &header),
+        &out,
+        &mut segments,
+        budget_tokens,
+    );
 
     let tokens = estimate_tokens(out.len() as u64);
     let token_str = format_token_count(tokens);
     let _ = write!(out, "\n\n({token_str} tokens)");
 
     Ok(out)
+}
+
+/// What one answer holds besides its shown matches: how it heads itself
+/// and what it can list.
+struct Parts<'a> {
+    /// The header, given the clause that says what the answer lists and
+    /// shows, or `""` when it shows every match.
+    header: &'a dyn Fn(&str) -> String,
+    /// Every match, counted.
+    total: usize,
+    /// The matches the body shows.
+    shown: usize,
+    locations: &'a locations::Locations,
+    /// What the list's paths are relative to.
+    scope: &'a Path,
+}
+
+/// An answer within `budget` tokens: its header, its location list when it
+/// does not show every match whole, and `body`, the shown matches whose
+/// blocks are `segments`, fitted to what is left. Symbol, text and caller
+/// search answer through it, each answer of a several-name search with its
+/// share of the response's budget.
+///
+/// The list comes right after the header and fits in what `budget::apply`
+/// keeps of a response over budget, so that cut keeps it too. The body's
+/// blocks lose their expansions, then themselves; each block's place stays
+/// in the list.
+fn fit_answer(parts: &Parts<'_>, body: &str, segments: &mut [alloc::Block], budget: u64) -> String {
+    let plain = (parts.header)("");
+    let whole = format!("{plain}{body}");
+    if parts.total <= parts.shown && crate::budget::fits(&whole, budget) {
+        return whole;
+    }
+    // The header gains a clause that names how many are listed, at most
+    // all of them; four bytes more for the `\n\n##` the position cut ends
+    // on after the list.
+    let clause = [None, Some(parts.total)]
+        .map(|listed| locations::coverage(listed, parts.shown).len())
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    let room =
+        crate::budget::kept_after_first_line(budget).saturating_sub(plain.len() + clause + 4);
+    let listing = locations::list(parts.locations, parts.scope, room, budget);
+    let header = (parts.header)(&listing.coverage(parts.shown));
+    let used = estimate_tokens((header.len() + listing.text.len()) as u64);
+    let body = alloc::fit_to_budget(body, segments, budget.saturating_sub(used));
+    format!("{header}{}{body}", listing.text)
+}
+
+/// The parts of a symbol or text search's answer.
+fn result_parts<'a>(result: &'a SearchResult, header: &'a dyn Fn(&str) -> String) -> Parts<'a> {
+    Parts {
+        header,
+        total: result.total_found,
+        shown: result.matches.len(),
+        locations: &result.locations,
+        scope: &result.scope,
+    }
 }
 
 /// Whether the file at `path` is within the parse limit, so the renderer
@@ -2105,24 +2055,26 @@ mod tests {
         assert_eq!(boost_query(&base), None);
     }
 
+    /// The location list is for the matches an answer does not show: an
+    /// answer that shows every match whole has none, and its header counts
+    /// them bare.
     #[test]
-    fn write_hidden_tail_emits_only_when_truncated() {
-        let mut out = String::new();
-        let definitions = ("definition", "definitions");
-        write_hidden_tail(&mut out, 3, 3, definitions);
-        assert!(out.is_empty(), "no truncation → no tail line, got {out:?}");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 10, 14, definitions);
-        assert_eq!(out, "\n\n... and 4 more definitions. Narrow with scope.");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 3, 4, definitions);
-        assert_eq!(out, "\n\n... and 1 more definition. Narrow with scope.");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 3, 27, ("usage", "usages"));
-        assert_eq!(out, "\n\n... and 24 more usages. Narrow with scope.");
+    fn an_answer_that_shows_every_match_has_no_location_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("a.rs"),
+            "fn few_k() {}\nfn b() { few_k(); }\n",
+        )
+        .unwrap();
+        let out = search_content_expanded(
+            "few_k",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &OutlineCache::new(),
+            Options::default(),
+        )
+        .unwrap();
+        assert!(!out.contains("## Locations"), "{out}");
+        assert!(out.contains("— 2 matches\n"), "{out}");
     }
 
     #[test]
@@ -2628,10 +2580,9 @@ mod tests {
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted
-    /// path (>5 matches) neither the facet headings nor their per-facet
-    /// hidden tails can disclose the display cap. 15 hits must render as
-    /// "10 of 15 matches" plus the global tail — not a bare "10" that reads
-    /// as the whole truth.
+    /// path (>5 matches) the facet headings cannot disclose the display cap.
+    /// 15 hits must count 15 in the header, say 10 are shown, and list all
+    /// 15 — not a bare "10" that reads as the whole truth.
     #[test]
     fn content_search_discloses_the_display_cap() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2657,12 +2608,12 @@ mod tests {
         .unwrap();
 
         assert!(
-            out.contains("10 of 15 matches"),
+            out.contains("— 15 matches: all listed, 10 shown"),
             "header must disclose the display cap: {out}"
         );
         assert!(
-            out.contains("... and 5 more matches"),
-            "faceted content results must emit the global hidden tail: {out}"
+            out.contains("\n## Locations\na.rs:1-5\nb.rs:1-5\nc.rs:1-5\n"),
+            "every match is listed: {out}"
         );
     }
 
@@ -2711,9 +2662,8 @@ mod tests {
     }
     /// Two things the disclosure must get right on the SYMBOL path, which
     /// carries real per-facet totals: every per-query section header states its
-    /// own cap (including the multi-symbol one), and the global "more matches"
-    /// tail stays off — a symbol facet already says "more usages", and printing
-    /// both would count the same hidden matches twice.
+    /// own cap (including the multi-symbol one), and no line counts hidden
+    /// matches as if they were left out — the location list holds them.
     #[test]
     fn capped_symbol_results_disclose_in_the_header_and_never_globally() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2743,16 +2693,16 @@ mod tests {
         .unwrap();
 
         assert!(
-            single.contains("10 of 15 matches"),
+            single.contains("— 15 matches (1 definition, 14 usages): all listed, 10 shown"),
             "capped symbol header must disclose the cap: {single}"
         );
         assert!(
-            single.contains("more usages. Narrow with scope."),
-            "the truncated facet must still carry its own tail: {single}"
+            single.contains("## Usages — other (9/14)"),
+            "the truncated facet counts what it shows: {single}"
         );
         assert!(
-            !single.contains("more matches."),
-            "the global tail belongs to content/regex results only: {single}"
+            !single.contains("... and"),
+            "no line counts listed matches as left out: {single}"
         );
 
         let multi = search_multi_symbol_expanded(
@@ -2769,7 +2719,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            multi.contains("10 of 15 matches"),
+            multi.contains("— 15 matches (1 definition, 14 usages): all listed, 10 shown"),
             "each multi-symbol section header must disclose its own cap: {multi}"
         );
     }
@@ -3067,18 +3017,14 @@ mod tests {
             "big_callee",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         let multi = callers::search_callers_multi_expanded(
             &["big_callee", "small_caller"],
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         let grok = crate::run_grok(
@@ -3202,9 +3148,7 @@ mod tests {
             &["A.run", "start", "B::run"],
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(out.contains("not searched: big.rs"), "{out}");
@@ -3556,5 +3500,184 @@ mod tests {
                 .and_then(|rest| rest.split(" (").next());
             assert_eq!(shown, want, "{query:?} with {walk:?}: {out}");
         }
+    }
+
+    /// Every `file.rs:lines` an answer names, ranges expanded: the places a
+    /// reader can go to without another call.
+    pub(crate) fn named_locations(out: &str) -> std::collections::BTreeSet<(String, u32)> {
+        let mut named = std::collections::BTreeSet::new();
+        for token in out.split(|c: char| c.is_whitespace() || c == '[' || c == ']') {
+            let Some((path, lines)) = token.split_once(".rs:") else {
+                continue;
+            };
+            let path = format!(
+                "{}.rs",
+                path.trim_start_matches(|c: char| !c.is_alphanumeric())
+            );
+            let lines: String = lines
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '-')
+                .collect();
+            for part in lines.split(',').filter(|p| !p.is_empty()) {
+                let (from, to) = part.split_once('-').unwrap_or((part, part));
+                if let (Ok(from), Ok(to)) = (from.parse::<u32>(), to.parse::<u32>()) {
+                    named.extend((from..=to).map(|line| (path.clone(), line)));
+                }
+            }
+        }
+        named
+    }
+
+    /// 25 matches of `needle_k`: its one-line definition in `def.rs`, and
+    /// six calls in each of `u0.rs` to `u3.rs`. Returns every location.
+    fn twenty_five_matches(dir: &Path) -> std::collections::BTreeSet<(String, u32)> {
+        std::fs::write(dir.join("def.rs"), "pub fn needle_k() {}\n").unwrap();
+        let mut want = std::collections::BTreeSet::from([("def.rs".to_string(), 1)]);
+        for file in 0..4 {
+            let mut body = String::new();
+            for i in 0..6 {
+                let _ = write!(body, "fn user_{file}_{i}() {{\n    needle_k();\n}}\n\n");
+                want.insert((format!("u{file}.rs"), 4 * i + 2));
+            }
+            std::fs::write(dir.join(format!("u{file}.rs")), body).unwrap();
+        }
+        want
+    }
+
+    fn missing(want: &std::collections::BTreeSet<(String, u32)>, out: &str) -> Vec<(String, u32)> {
+        want.difference(&named_locations(out)).cloned().collect()
+    }
+
+    /// A search that finds 25 matches answered "10 of 25" and named ten;
+    /// agents left for grep to find the rest (#311). Every search kind, for
+    /// one name or several, names all 25.
+    #[test]
+    fn a_search_with_25_matches_lists_25_locations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let want = twenty_five_matches(tmp.path());
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let cache = OutlineCache::new();
+        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let options = Options {
+            expand: 2,
+            ..Options::default()
+        };
+
+        let symbol = search_symbol_expanded("needle_k", walk, &cache, &bloom, options).unwrap();
+        assert_eq!(missing(&want, &symbol), [], "symbol: {symbol}");
+        let multi =
+            search_multi_symbol_expanded(&["needle_k", "user_0_0"], walk, &cache, &bloom, options)
+                .unwrap();
+        assert_eq!(missing(&want, &multi), [], "several names: {multi}");
+        let content = search_content_expanded("needle_k", walk, &cache, options).unwrap();
+        assert_eq!(missing(&want, &content), [], "content: {content}");
+        let regex = search_regex_expanded("needle_[k]", walk, &cache, options).unwrap();
+        assert_eq!(missing(&want, &regex), [], "regex: {regex}");
+        let cli = search_symbol("needle_k", walk, &cache, false).unwrap();
+        assert_eq!(missing(&want, &cli), [], "CLI: {cli}");
+    }
+
+    /// Under a budget too small for the bodies, the bodies go and every
+    /// location stays, as the MCP tool cuts the answer.
+    #[test]
+    fn a_budget_too_small_for_the_bodies_keeps_every_location() {
+        const BUDGET: u64 = 200;
+        let tmp = tempfile::tempdir().unwrap();
+        let want = twenty_five_matches(tmp.path());
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let cache = OutlineCache::new();
+        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let options = Options {
+            expand: 2,
+            budget: Some(BUDGET),
+            ..Options::default()
+        };
+        let roomy =
+            search_symbol_expanded("needle_k", walk, &cache, &bloom, Options::default()).unwrap();
+        assert!(
+            !crate::budget::fits(&roomy, BUDGET),
+            "the bodies overrun it"
+        );
+
+        let out = crate::budget::apply(
+            &search_symbol_expanded("needle_k", walk, &cache, &bloom, options).unwrap(),
+            BUDGET,
+        );
+        assert_eq!(missing(&want, &out), [], "{out}");
+
+        // Several names share the budget, so the later answer's list stays
+        // too: `needle_k` comes second here, after a name whose definition
+        // and callers are enough to fill the whole budget alone.
+        let mut heavy = String::from("pub fn heavy_k() {\n");
+        for i in 0..300 {
+            let _ = writeln!(heavy, "    let v{i} = {i};");
+        }
+        heavy.push_str("}\n\nfn heavy_user() {\n    heavy_k();\n");
+        for i in 0..300 {
+            let _ = writeln!(heavy, "    let w{i} = {i};");
+        }
+        heavy.push_str("}\n");
+        for i in 0..40 {
+            let _ = writeln!(
+                heavy,
+                "fn heavy_user_{i}() {{ let padding_to_fill_the_budget = {i}; heavy_k(); }}"
+            );
+        }
+        std::fs::write(tmp.path().join("heavy.rs"), heavy).unwrap();
+        let several = Options {
+            budget: Some(2 * BUDGET),
+            ..options
+        };
+        let multi = crate::budget::apply(
+            &search_multi_symbol_expanded(&["heavy_k", "needle_k"], walk, &cache, &bloom, several)
+                .unwrap(),
+            2 * BUDGET,
+        );
+        assert_eq!(missing(&want, &multi), [], "{multi}");
+
+        let callers = crate::budget::apply(
+            &callers::search_callers_multi_expanded(
+                &["heavy_k", "needle_k"],
+                walk,
+                &bloom,
+                several,
+            )
+            .unwrap(),
+            2 * BUDGET,
+        );
+        let calls: std::collections::BTreeSet<_> = want
+            .iter()
+            .filter(|(file, _)| file != "def.rs")
+            .cloned()
+            .collect();
+        assert_eq!(missing(&calls, &callers), [], "{callers}");
+    }
+
+    /// A list of thousands of files is no answer: past its ceiling the list
+    /// stops and says how many files and locations it left out.
+    #[test]
+    fn the_location_ceiling_says_what_it_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = locations::FILES_LISTED + 50;
+        for i in 0..files {
+            std::fs::write(tmp.path().join(format!("f{i:04}.rs")), "needle_c\n").unwrap();
+        }
+        let out = search_content_expanded(
+            "needle_c",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &OutlineCache::new(),
+            Options::default(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            named_locations(&out).len(),
+            locations::FILES_LISTED,
+            "{out}"
+        );
+        assert!(
+            out.contains("... 50 more files (50 locations) not listed"),
+            "{out}"
+        );
     }
 }

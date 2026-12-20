@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use super::file_metadata;
 
+use crate::search::locations::Locations;
 use crate::search::rank;
 use crate::types::{FacetTotals, Match, SearchResult};
 use grep_regex::RegexMatcher;
@@ -56,6 +57,7 @@ fn search_capped(
     })?;
 
     let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
+    let locations: Mutex<Locations> = Mutex::new(Locations::default());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
 
@@ -67,6 +69,7 @@ fn search_capped(
     walker.run(|| {
         let matcher = &matcher;
         let matches = &matches;
+        let locations = &locations;
         let total_found = &total_found;
         let mut blocks = LineBlocks::new();
 
@@ -102,7 +105,7 @@ fn search_capped(
             let (file_lines, mtime) = file_metadata(path);
 
             let mut file_matches = Vec::new();
-            let mut file_found = 0;
+            let mut hit_lines: Vec<u32> = Vec::new();
             let mut searcher = Searcher::new();
 
             // The file streams in blocks of whole lines, so a file of any
@@ -119,10 +122,11 @@ fn search_capped(
                     matcher,
                     text.as_bytes(),
                     UTF8(|line_num, line| {
-                        file_found += 1;
+                        let line_num = (lines_before as u64 + line_num) as u32;
+                        hit_lines.push(line_num);
                         file_matches.push(Match {
                             path: path.to_path_buf(),
-                            line: (lines_before as u64 + line_num) as u32,
+                            line: line_num,
                             text: line.trim_end().to_string(),
                             is_definition: false,
                             exact: false,
@@ -153,12 +157,16 @@ fn search_capped(
                 ControlFlow::Continue(())
             });
 
-            if file_found > 0 {
-                total_found.fetch_add(file_found, Ordering::Relaxed);
-                let mut all = matches
+            if !hit_lines.is_empty() {
+                total_found.fetch_add(hit_lines.len(), Ordering::Relaxed);
+                matches
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                all.extend(file_matches);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(file_matches);
+                locations
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .add(path, hit_lines);
             }
 
             ignore::WalkState::Continue
@@ -182,6 +190,9 @@ fn search_capped(
         query: pattern.to_string(),
         scope: walk.scope.to_path_buf(),
         matches: all_matches,
+        locations: locations
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         total_found: total,
         definitions: 0,
         code_definitions: 0,

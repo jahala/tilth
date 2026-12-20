@@ -131,6 +131,8 @@ src/
 │   ├── facets.rs        Group matches into definitions /
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
+│   ├── locations.rs     Every match's place, grouped by file: the
+│   │                    `## Locations` list a budget cuts last
 │   ├── truncate.rs      Diverse-line selection inside long expanded bodies
 │   ├── window.rs        A long line as a window around its first hit
 │   ├── strip.rs         Cognitive-load stripping in expanded source
@@ -652,9 +654,26 @@ display behaviors worth knowing:
 
 - `FacetTotals` on `SearchResult` lets the renderer print
   `displayed/total` headers (`Definitions (10/24)`).
-- Per-facet hidden-count tails appear under each facet
-  (`... and 14 more definitions. Narrow with scope.`); the global
-  "more matches" tail is suppressed when faceting is active.
+- The matches past the cap are not counted under their facet: the
+  location list holds them (see below).
+
+### Location lists (`locations.rs`)
+
+A search keeps whole only the matches it shows, but it keeps every
+match's place: `SearchResult::locations` for symbol and text search,
+and each caller bucket's `locations` for caller search. When an answer
+does not show every match whole, `fit_answer` in `search/mod.rs` puts a
+`## Locations` section right under the header, one row per file in path
+order (`src/a.rs:12,40-42`), and the header gains `: all listed, 10
+shown`. Symbol, text and caller answers all go through it, and each
+answer of a several-name search gets an equal share of the budget. The
+list is what a budget cuts last: it fits in what `budget::apply` keeps
+after the first line (`kept_after_first_line`), and the shown matches
+get what is left, so `budget::apply`'s position cut falls after the
+list. A list stops at
+`FILES_LISTED` (200) files, or at the budget, and its last line counts
+the files and locations it left out and says to narrow with scope or
+glob.
 
 `strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,

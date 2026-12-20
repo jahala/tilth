@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::format::{noun, rel};
+use crate::search::locations::Locations;
 use crate::search::symbol::word_matcher;
-use crate::search::window;
+use crate::search::{window, Options};
 use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
@@ -38,6 +39,8 @@ struct TargetSites {
     named_owners: HashSet<Option<String>>,
     /// The first sites in `rank_callers` order.
     kept: Vec<CallerMatch>,
+    /// Every site's place.
+    locations: Locations,
 }
 
 impl TargetSites {
@@ -51,8 +54,8 @@ impl TargetSites {
     }
 }
 
-/// The call sites of each of `targets`, counted in full, with each target's
-/// first `keep` sites in `rank_callers` order kept.
+/// The call sites of each of `targets`, counted in full and placed, with
+/// each target's first `keep` sites in `rank_callers` order kept whole.
 ///
 /// Each file offers its first `keep` sites per target by line, and they are
 /// merged into the running first `keep`. That loses nothing: `rank_callers`
@@ -81,6 +84,7 @@ fn collect_sites(
             entry
                 .named_owners
                 .insert(m.named_owner().map(str::to_string));
+            entry.locations.add(&m.path, [m.line]);
             if entry.kept.len() < keep {
                 entry.kept.push(m);
             }
@@ -93,6 +97,7 @@ fn collect_sites(
             entry.total += file.total;
             entry.caller_names.extend(file.caller_names);
             entry.named_owners.extend(file.named_owners);
+            entry.locations.extend(file.locations);
             entry.kept.extend(file.kept);
             rank_callers(&mut entry.kept, walk.scope, context);
             entry.kept.truncate(keep);
@@ -158,15 +163,18 @@ pub fn search_callers_expanded(
     target: &str,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
     let scope = walk.scope;
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let max_matches = if options.full {
+        FULL_MAX_MATCHES
+    } else {
+        MAX_MATCHES
+    };
     let name = called_name(target);
     let single: HashSet<String> = std::iter::once(name.to_string()).collect();
-    let (mut by_target, skipped_large) = collect_sites(&single, walk, bloom, context, max_matches)?;
+    let (mut by_target, skipped_large) =
+        collect_sites(&single, walk, bloom, options.context, max_matches)?;
     let sites = by_target.remove(name).unwrap_or_default();
     let held = crate::search::names_phrase([name]);
     let skipped_note = crate::search::skipped_files_note(&skipped_large, &held, scope)
@@ -182,7 +190,16 @@ pub fn search_callers_expanded(
 
     let hits = word_matcher(target, name)?;
     let mut output = String::new();
-    write_caller_bucket(&mut output, target, &sites, &hits, scope, expand);
+    let budget = options.budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
+    write_caller_bucket(
+        &mut output,
+        target,
+        &sites,
+        &hits,
+        scope,
+        options.expand,
+        budget,
+    );
     write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
 
     output.push_str(&skipped_note);
@@ -212,13 +229,15 @@ pub(crate) fn matched_by_name_note(name: &str) -> String {
 
 /// Render one target's caller bucket in the canonical shape shared by both
 /// the single-target and multi-target callers search: a
-/// `# Callers of "<target>" in <scope> — N call site(s)` header, then one
-/// `## <path>:<line> [caller: <fn>]` block per call site (with an optional
-/// expanded source excerpt). Multi-target search calls this once per target
-/// so a bucket inside a comma query renders byte-identically to what a lone
-/// single-target search of the same symbol, scope, and hits would produce.
-/// `hits` is the called name as a word, which places the window of a call
-/// line longer than the line width.
+/// `# Callers of "<target>" in <scope> — N call site(s)` header, then the
+/// location list when the bucket does not show every site whole, then one
+/// `## <path>:<line> [caller: <fn>]` block per shown site (with an optional
+/// expanded source excerpt), all fitted to `budget` tokens as
+/// `search::fit_answer` fits a search's answer. Multi-target search calls
+/// this once per target, each with its share of the budget, so a bucket
+/// inside a comma query renders as a lone single-target search of the same
+/// symbol, scope, hits and budget would. `hits` is the called name as a
+/// word, which places the window of a call line longer than the line width.
 fn write_caller_bucket(
     output: &mut String,
     target: &str,
@@ -226,29 +245,32 @@ fn write_caller_bucket(
     hits: &RegexMatcher,
     scope: &Path,
     expand: usize,
+    budget: u64,
 ) {
     let (total, sorted_callers) = (sites.total, &sites.kept);
-    let shown = if sorted_callers.len() < total {
-        format!("{} of ", sorted_callers.len())
+    let note = if sites.matched_by_name(target) {
+        format!("\n{}", matched_by_name_note(called_name(target)))
     } else {
         String::new()
     };
-    let _ = writeln!(
-        output,
-        "# Callers of \"{}\" in {} — {shown}{} {}",
-        target,
-        shown::path(scope),
-        total,
-        noun(total, "call site", "call sites")
-    );
-    if sites.matched_by_name(target) {
-        let _ = writeln!(output, "{}", matched_by_name_note(called_name(target)));
-    }
+    let header = |coverage: &str| {
+        format!(
+            "# Callers of \"{target}\" in {} — {total} {}{coverage}{note}",
+            shown::path(scope),
+            noun(total, "call site", "call sites"),
+        )
+    };
 
+    // The header's line ends here, so each block below starts on a blank
+    // line. A block's value falls with its rank, so a budget keeps the
+    // first sites longest.
+    let mut body = String::from("\n");
+    let mut segments: Vec<super::alloc::Block> = Vec::new();
     for (i, caller) in sorted_callers.iter().enumerate() {
+        let start = body.len();
         // Header: file:line [caller: calling_function]
         let _ = write!(
-            output,
+            body,
             "\n## {}:{} [caller: {}]\n",
             rel(&caller.path, scope),
             caller.line,
@@ -256,7 +278,8 @@ fn write_caller_bucket(
         );
 
         // Show the call text
-        let _ = writeln!(output, "-> {}", window::line(&caller.call_text, Some(hits)));
+        let _ = writeln!(body, "-> {}", window::line(&caller.call_text, Some(hits)));
+        let body_start = body.len();
 
         // Expand if requested and we have the range
         if i < expand {
@@ -266,8 +289,8 @@ fn write_caller_bucket(
                 let start_idx = (start as usize).saturating_sub(1);
                 let end_idx = (end as usize).min(lines.len());
 
-                output.push('\n');
-                output.push_str("```\n");
+                body.push('\n');
+                body.push_str("```\n");
 
                 for (idx, line) in lines[start_idx..end_idx].iter().enumerate() {
                     let line_num = start_idx + idx + 1;
@@ -277,25 +300,32 @@ fn write_caller_bucket(
                         "  "
                     };
                     let _ = writeln!(
-                        output,
+                        body,
                         "{prefix}{line_num:4} | {}",
                         window::line(line, Some(hits))
                     );
                 }
 
-                output.push_str("```\n");
+                body.push_str("```\n");
             }
         }
+        segments.push(super::alloc::Block {
+            value: -i64::try_from(i).unwrap_or(i64::MAX),
+            start,
+            body_start,
+            end: body.len(),
+            shown: None,
+        });
     }
 
-    let hidden = total.saturating_sub(sorted_callers.len());
-    if hidden > 0 {
-        let _ = writeln!(
-            output,
-            "\n... and {hidden} more {}. Narrow with scope.",
-            noun(hidden, "call site", "call sites")
-        );
-    }
+    let parts = super::Parts {
+        header: &header,
+        total,
+        shown: sorted_callers.len(),
+        locations: &sites.locations,
+        scope,
+    };
+    output.push_str(&super::fit_answer(&parts, &body, &mut segments, budget));
 }
 
 /// One file's part of the second hop. Which method names several types
@@ -513,12 +543,14 @@ pub fn search_callers_multi_expanded(
     targets: &[&str],
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
     let scope = walk.scope;
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let max_matches = if options.full {
+        FULL_MAX_MATCHES
+    } else {
+        MAX_MATCHES
+    };
 
     // Dedupe targets, preserving first-seen order: a repeated target (e.g.
     // query "foo,foo") must not render an empty no-callers section on its
@@ -540,8 +572,12 @@ pub fn search_callers_multi_expanded(
         }
     }
     let target_set: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
-    let (by_target, skipped_large) = collect_sites(&target_set, walk, bloom, context, max_matches)?;
+    let (by_target, skipped_large) =
+        collect_sites(&target_set, walk, bloom, options.context, max_matches)?;
 
+    // Each bucket gets its share of the budget, so a later one keeps its
+    // list through the cut too.
+    let share = options.budget.unwrap_or(crate::budget::DEFAULT_BUDGET) / ordered.len() as u64;
     // Render in the caller-supplied target order so output is deterministic.
     // Two targets can share a name (`A.run,B.run`), so each reads its sites.
     let none = TargetSites::default();
@@ -558,7 +594,15 @@ pub fn search_callers_multi_expanded(
         }
 
         let hits = word_matcher(target, name)?;
-        write_caller_bucket(&mut output, target, sites, &hits, scope, expand);
+        write_caller_bucket(
+            &mut output,
+            target,
+            sites,
+            &hits,
+            scope,
+            options.expand,
+            share,
+        );
         write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
         output.push('\n');
     }
@@ -672,13 +716,11 @@ mod tests {
             "hot",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(
-            first.contains("— 10 of 625 call sites"),
+            first.contains("— 625 call sites: all listed, 10 shown"),
             "header must give the exact total:\n{first}"
         );
         for _ in 0..4 {
@@ -686,9 +728,7 @@ mod tests {
                 "hot",
                 Walk::new(dir.path(), WalkConfig::default()),
                 &bloom,
-                0,
-                None,
-                false,
+                Options::default(),
             )
             .unwrap();
             assert_eq!(again, first, "same output every run");
@@ -697,37 +737,47 @@ mod tests {
             "hot",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            true,
+            Options {
+                full: true,
+                ..Options::default()
+            },
         )
         .unwrap();
-        assert!(full.contains("— 100 of 625 call sites"), "{full}");
+        assert!(
+            full.contains("— 625 call sites: all listed, 100 shown"),
+            "{full}"
+        );
     }
 
-    /// A list cut short must say so: 12 call sites with 10 shown said
-    /// nothing about the other two.
+    /// A caller search lists every call site: 13 sites with 10 shown named
+    /// only those ten, and agents left for grep to find the rest (#311).
     #[test]
-    fn a_capped_caller_list_says_how_many_are_not_shown() {
+    fn a_caller_search_lists_every_call_site() {
         let dir = tempfile::tempdir().unwrap();
         let bloom = BloomFilterCache::new();
         let mut body = String::from("pub fn target_fn() {}\n");
-        for i in 0..12 {
+        for i in 0..13 {
             let _ = writeln!(body, "fn c{i}() {{ target_fn(); }}");
         }
         std::fs::write(dir.path().join("lib.rs"), body).unwrap();
-        let out = search_callers_expanded(
-            "target_fn",
-            Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
-            0,
-            None,
-            false,
-        )
-        .unwrap();
-        assert!(out.contains("— 10 of 12 call sites"), "{out}");
-        assert!(out.contains("... and 2 more call sites."), "{out}");
-        assert_eq!(out.matches("\n## ").count(), 10);
+        let want: std::collections::BTreeSet<(String, u32)> =
+            (2..=14).map(|line| ("lib.rs".to_string(), line)).collect();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+
+        let out = search_callers_expanded("target_fn", walk, &bloom, Options::default()).unwrap();
+        let named = crate::search::tests::named_locations(&out);
+        assert_eq!(want.difference(&named).count(), 0, "{out}");
+        assert!(
+            out.contains("— 13 call sites: all listed, 10 shown"),
+            "{out}"
+        );
+        assert_eq!(out.matches("\n## lib.rs:").count(), 10, "{out}");
+
+        let multi =
+            search_callers_multi_expanded(&["target_fn", "c0"], walk, &bloom, Options::default())
+                .unwrap();
+        let named = crate::search::tests::named_locations(&multi);
+        assert_eq!(want.difference(&named).count(), 0, "{multi}");
     }
 
     /// A call on a line longer than the line width shows as a window around
@@ -748,9 +798,10 @@ mod tests {
             "target_fn",
             Walk::new(dir.path(), WalkConfig::default()),
             &BloomFilterCache::new(),
-            1,
-            None,
-            false,
+            Options {
+                expand: 1,
+                ..Options::default()
+            },
         )
         .unwrap();
         let cut: Vec<&str> = out.lines().filter(|l| l.ends_with(" chars]")).collect();
@@ -829,9 +880,7 @@ mod tests {
             "alpha",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
 
@@ -877,9 +926,7 @@ mod tests {
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
 
@@ -929,9 +976,7 @@ mod tests {
             "target_fn",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
 
@@ -979,9 +1024,7 @@ mod tests {
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
 
@@ -1023,9 +1066,7 @@ mod tests {
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
 
@@ -1065,9 +1106,7 @@ mod tests {
             "handle",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(bare.contains("[caller: Engine.ServeHTTP]"), "{bare}");
@@ -1076,9 +1115,7 @@ mod tests {
                 target,
                 Walk::new(dir.path(), WalkConfig::default()),
                 &bloom,
-                0,
-                None,
-                false,
+                Options::default(),
             )
             .unwrap();
             assert!(out.contains(&format!("# Callers of \"{target}\"")), "{out}");
@@ -1093,9 +1130,7 @@ mod tests {
             &["Engine.handle", "ServeHTTP"],
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(
@@ -1129,9 +1164,7 @@ mod tests {
                 target,
                 Walk::new(dir.path(), WalkConfig::default()),
                 &bloom,
-                0,
-                None,
-                false,
+                Options::default(),
             )
             .unwrap();
             assert!(out.contains("— 2 call sites"), "{out}");
@@ -1141,9 +1174,7 @@ mod tests {
             &["Engine::helper", "Other.helper"],
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         let other = multi.find("# Callers of \"Other.helper\"").unwrap();
@@ -1169,9 +1200,7 @@ mod tests {
             "fetch",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(out.contains("[caller: Cache.get]"), "{out}");
@@ -1191,9 +1220,7 @@ mod tests {
             "leaf",
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
-            0,
-            None,
-            false,
+            Options::default(),
         )
         .unwrap();
         assert!(

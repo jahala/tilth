@@ -74,7 +74,11 @@ pub struct Match {
 pub struct SearchResult {
     pub query: String,
     pub scope: PathBuf,
+    /// The first matches in display order: the ones an answer shows with
+    /// their context.
     pub matches: Vec<Match>,
+    /// Every match's place, `matches` among them.
+    pub locations: crate::search::locations::Locations,
     pub total_found: usize,
     pub definitions: usize,
     /// The definitions in code files: `definitions` without the Markdown
