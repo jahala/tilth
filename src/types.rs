@@ -98,6 +98,10 @@ pub struct SearchResult {
     /// even though they contain the query, sorted. The renderer names them,
     /// so a match that lives in a big file is never silently missing.
     pub skipped_large: Vec<PathBuf>,
+    /// Files with a hit that ends more than `tilth_core::source::MAX_LINE_LEN`
+    /// bytes into its line, past the part a text search reads, sorted. The
+    /// renderer names them.
+    pub past_line_bound: Vec<PathBuf>,
     /// What the walk looked for in the files it skipped for size: the
     /// query, or for a qualified symbol query its bare name, which a
     /// definition carries.

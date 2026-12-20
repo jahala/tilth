@@ -619,12 +619,19 @@ streams through `tilth_core::source::LineBlocks` in blocks of whole
 lines (1 MiB, so a smaller file is one block), and the searcher runs on
 each block, so a file costs a block of memory per thread. A line longer
 than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
-file is cut) is searched and shown in its first 500 KB; a match past
-that in the same line is not seen. A match in a file over the parse
-limit shows its line only: the renderer expands a match, labels its
-markdown section or outlines a file only within the limit
-(`within_parse_limit`). Binary files (a NUL in the first 512 bytes) and
-minified ones are skipped at any size. Both paths return a
+file is cut) is searched in its first 500 KB, and the renderer shows a
+matched line as a 400-character window around its first hit
+(`window.rs`). A file whose line search cut a line is checked for a hit
+that ends past a line's first 500 KB (`hit_past_bound`: one more
+streamed read in 64 KB windows that stops at the first such hit), and
+one that holds such a hit is named under the result, beside any matches
+it has (``> 1 file holds `q` past the first 500 KB of a line, which a
+text search does not read: …``). A match in a
+file over the parse limit shows its line only: the renderer expands a
+match, labels its markdown section or outlines a file only within the
+limit (`within_parse_limit`). Binary files (a NUL in the first 512
+bytes) are skipped at any size. Minified and generated files are
+searched like any other. Both paths return a
 `SearchResult` with `definitions = 0` and all matches in `usages`. They
 do not populate `FacetTotals` (the `Default` zero-value is correct here
 because the renderer suppresses facet headers on zero totals).
@@ -1070,8 +1077,8 @@ whole identifiers. It streams the file in 64 KB chunks and stops at the
 first match, so a multi-gigabyte file in the scope costs a few chunks
 of memory whatever its line length. A NUL byte in the first 512 bytes
 makes the file binary, which holds nothing. Text and regex search need
-no parse, so they have no size limit and no note (see Content / regex
-search). Deps checks a big file for the target's names and its module's name,
+no parse, so they have no size limit; their one note is for a line over
+`MAX_LINE_LEN` (see Content / regex search). Deps checks a big file for the target's names and its module's name,
 which for a package's entry file (`mod.rs`, `index.ts`, `__init__.py`)
 is its directory's name. grok names each imported file over the limit
 that holds an extern callee's name: those callees may be defined there.

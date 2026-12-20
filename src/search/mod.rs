@@ -93,15 +93,29 @@ fn result_header(result: &SearchResult) -> String {
     )
 }
 
-/// The notes under a result: where else a qualified name is defined, and
-/// the files the walk skipped for size although they hold what it looked
-/// for. Empty when there is nothing to say.
+/// The notes under a result: where else a qualified name is defined, the
+/// files the walk skipped for size although they hold what it looked for,
+/// and the files with a hit past the part of a line a text search reads.
+/// Empty when there is nothing to say.
 fn skipped_large_note(result: &SearchResult) -> String {
     let mut note = other_owners_note(result);
     let held = names_phrase([result.skipped_for.as_str()]);
     if let Some(skipped) = skipped_files_note(&result.skipped_large, &held, &result.scope) {
         note.push_str("\n\n> ");
         note.push_str(&skipped);
+    }
+    let past = &result.past_line_bound;
+    if !past.is_empty() {
+        let _ = write!(
+            note,
+            "\n\n> {} {} {} {} past the first {} of a line, which a text search does not read: {}",
+            past.len(),
+            format::noun(past.len(), "file", "files"),
+            format::noun(past.len(), "holds", "hold"),
+            names_phrase([result.query.as_str()]),
+            tilth_core::source::max_file_size_label(),
+            format::capped_list(past.iter().map(|p| rel(p, &result.scope)), FILES_SHOWN),
+        );
     }
     note
 }
@@ -150,16 +164,18 @@ pub(crate) fn owner_candidates(
     format::capped_list(listed, SHOWN)
 }
 
+/// How many files a note names before it counts the rest.
+const FILES_SHOWN: usize = 5;
+
 /// The sentence that names the files a walk skipped for size although they
 /// contain `held`, relative to `scope`: "1 file over 500 KB contains `run`
 /// and was not searched: big.rs". `None` when there are none. Each caller
 /// sets the sentence in its own output.
 pub(crate) fn skipped_files_note(skipped: &[PathBuf], held: &str, scope: &Path) -> Option<String> {
-    const SHOWN: usize = 5;
     if skipped.is_empty() {
         return None;
     }
-    let files = format::capped_list(skipped.iter().map(|p| rel(p, scope)), SHOWN);
+    let files = format::capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN);
     let (count, contains, was) = match skipped.len() {
         1 => ("1 file".to_string(), "contains", "was"),
         n => (format!("{n} files"), "contain", "were"),
@@ -2996,8 +3012,8 @@ mod tests {
     /// A minified bundle is one line. The check held a line of at most
     /// 1 MiB, so a 2 MB one-line file that holds the query near its start
     /// errored, the error was dropped, and the file was no longer named.
-    /// Text and regex search skip a minified file at any size, so they
-    /// neither match in it nor name it.
+    /// Text and regex search read a minified file like any other and find
+    /// the query on its one line.
     #[test]
     fn a_big_one_line_file_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3016,9 +3032,37 @@ mod tests {
         for (pattern, is_regex) in [("needle_target_fn", false), ("needle_t.rget_fn", true)] {
             let walk = Walk::new(tmp.path(), WalkConfig::default());
             let result = content::search(pattern, walk, is_regex, None, false).unwrap();
-            assert!(result.matches.is_empty(), "{pattern}");
+            let found: Vec<_> = result.matches.iter().map(|m| m.line).collect();
+            assert_eq!(found, [1], "{pattern}");
             assert_eq!(result.skipped_large, Vec::<PathBuf>::new(), "{pattern}");
         }
+    }
+
+    /// A one-line file of 4 MB holds half a million hits, and a search
+    /// prints one window of its one line, which counts the other hits on
+    /// the part of the line it read. A file whose only hit lies past the
+    /// first 500 KB of a line is named instead of answering "0 matches".
+    #[test]
+    fn a_long_line_prints_one_window_and_a_hit_past_its_bound_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("big.js"), "var a=1;".repeat(500_000)).unwrap();
+        let cache = OutlineCache::new();
+        let walk = || Walk::new(tmp.path(), WalkConfig::default());
+        let out = search_content("var a=1", walk(), &cache, false).unwrap();
+        assert_eq!(out.matches("### big.js:1 ").count(), 1, "{out}");
+        assert!(out.contains(" more matches]"), "{out}");
+        assert!(out.len() < 1000, "{} bytes: {out}", out.len());
+
+        let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
+        std::fs::write(tmp.path().join("past.js"), format!("{pad}needle_past")).unwrap();
+        let out = search_content("needle_past", walk(), &cache, false).unwrap();
+        assert!(
+            out.contains(
+                "\n> 1 file holds `needle_past` past the first 500 KB of a line, \
+                 which a text search does not read: past.js"
+            ),
+            "{out}"
+        );
     }
 
     /// A text file is binary to tilth only when a NUL byte sits in its
