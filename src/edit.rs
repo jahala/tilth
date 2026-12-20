@@ -43,6 +43,13 @@ fn file_guard(path: &Path) -> Arc<Mutex<()>> {
 const NOT_UTF8: &str =
     "holds bytes that are not UTF-8, which a hash edit would rewrite as U+FFFD; nothing was written";
 
+/// What a file's section says when its edits leave every byte as it was.
+const UNCHANGED: &str = "unchanged: the edits leave the file as it was; nothing was written";
+
+/// What [`UNCHANGED`] adds when an edit's content ends in a line break,
+/// which ends its last line rather than adding an empty one.
+const FINAL_BREAK: &str = "a final \\n in content ends its last line; \\n\\n adds an empty line";
+
 /// A single edit operation targeting a line range by hash anchors.
 #[derive(Debug, Clone)]
 pub struct Edit {
@@ -51,6 +58,16 @@ pub struct Edit {
     pub end_line: usize,
     pub end_hash: u16,
     pub content: String,
+}
+
+impl Edit {
+    /// The lines [`content`](Self::content) puts in place of the ones the
+    /// edit replaces. A line break ends a line, in content as in a file, so
+    /// a final one adds no empty line: `"}\n"` is the one line `}`, and
+    /// `"}\n\n"` is `}` and an empty line. Empty content deletes.
+    fn lines(&self) -> Vec<&str> {
+        self.content.lines().collect()
+    }
 }
 
 /// One file's worth of work for a batch `tilth_write` (hash mode). Parse errors are deferred
@@ -87,6 +104,11 @@ enum EditResult {
         /// tree-sitter `ERROR`/`MISSING` nodes; `None` otherwise.
         parse: Option<String>,
     },
+    /// The edits leave every byte as it was, so nothing was written.
+    Unchanged {
+        /// Hashlined context around edit sites, as [`Self::Applied`] has.
+        context: String,
+    },
     /// One or more hashes didn't match current content.
     HashMismatch(String),
 }
@@ -97,7 +119,7 @@ enum EditResult {
 /// 2. Verify ALL hashes before applying ANY edit (fail-fast)
 /// 3. Sort edits by `start_line` descending (reverse preserves line numbers)
 /// 4. Splice replacements
-/// 5. Write file
+/// 5. Write file, unless the edits leave every byte as it was
 /// 6. Return hashlined context around edit sites
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
@@ -168,8 +190,10 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         if start_actual_hash != edit.start_hash {
             let context_start = start_idx.saturating_sub(2);
             let context_end = (start_idx + 3).min(total);
-            let context_lines: String = lines[context_start..context_end].join("\n");
-            let hashlined = format::hashlines(&context_lines, (context_start + 1) as u32);
+            let hashlined = format::hashlines_of(
+                lines[context_start..context_end].iter().copied(),
+                (context_start + 1) as u32,
+            );
             mismatches.push(format!(
                 "Hash mismatch at line {} (expected {:03x}, got {:03x}):\n{}",
                 edit.start_line, edit.start_hash, start_actual_hash, hashlined
@@ -184,8 +208,10 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
             if end_actual_hash != edit.end_hash {
                 let context_start = end_idx.saturating_sub(2);
                 let context_end = (end_idx + 3).min(total);
-                let context_lines: String = lines[context_start..context_end].join("\n");
-                let hashlined = format::hashlines(&context_lines, (context_start + 1) as u32);
+                let hashlined = format::hashlines_of(
+                    lines[context_start..context_end].iter().copied(),
+                    (context_start + 1) as u32,
+                );
                 mismatches.push(format!(
                     "Hash mismatch at line {} (expected {:03x}, got {:03x}):\n{}",
                     edit.end_line, edit.end_hash, end_actual_hash, hashlined
@@ -239,13 +265,10 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         let start_idx = edit.start_line - 1;
         let end_idx = edit.end_line; // exclusive end for inclusive range
 
-        let replacement: Vec<String> = if edit.content.is_empty() {
-            vec![]
-        } else {
-            edit.content.lines().map(String::from).collect()
-        };
-
-        owned.splice(start_idx..end_idx, replacement);
+        owned.splice(
+            start_idx..end_idx,
+            edit.lines().into_iter().map(String::from),
+        );
     }
 
     // Phase 3: Write file, preserving original line ending style
@@ -266,16 +289,22 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
     // conditional on the file still holding what Phase 1 verified, so a writer
     // this process cannot see (another tilth process) costs the caller a
     // retryable error instead of costing the other writer its edit.
-    let outcome =
-        crate::util::atomic_write_bytes_if_unchanged(path, output.as_bytes(), content.as_bytes())
-            .map_err(|e| TilthError::IoError {
+    let changed = output != content;
+    if changed {
+        let outcome = crate::util::atomic_write_bytes_if_unchanged(
+            path,
+            output.as_bytes(),
+            content.as_bytes(),
+        )
+        .map_err(|e| TilthError::IoError {
             path: path.to_path_buf(),
             source: e,
         })?;
-    if outcome == WriteOutcome::Stale {
-        return Err(TilthError::ConcurrentModification {
-            path: path.to_path_buf(),
-        });
+        if outcome == WriteOutcome::Stale {
+            return Err(TilthError::ConcurrentModification {
+                path: path.to_path_buf(),
+            });
+        }
     }
 
     // Phase 4: Build diffs and context around each edit site.
@@ -292,11 +321,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         let edit = &edits[idx];
         let adjusted = ((edit.start_line as isize - 1) + offset).max(0) as usize;
         let old_count = edit.end_line - edit.start_line + 1;
-        let new_lines: Vec<String> = if edit.content.is_empty() {
-            vec![]
-        } else {
-            edit.content.lines().map(String::from).collect()
-        };
+        let new_lines: Vec<String> = edit.lines().into_iter().map(String::from).collect();
         let new_count = new_lines.len();
 
         // Collect diff data. `-` lines use original positions; `+` lines use
@@ -313,16 +338,21 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         let context_start = adjusted.saturating_sub(5);
         let context_end = (adjusted + new_count + 5).min(owned.len());
         if context_start < context_end {
-            let context_lines: String = owned[context_start..context_end].join("\n");
-            let hashlined = format::hashlines(&context_lines, (context_start + 1) as u32);
+            let hashlined = format::hashlines_of(
+                owned[context_start..context_end].iter().map(String::as_str),
+                (context_start + 1) as u32,
+            );
             contexts.push(hashlined);
         }
 
         offset += new_count as isize - old_count as isize;
     }
 
-    let diff = format_diffs(&diffs);
     let context = contexts.join("\n---\n");
+    if !changed {
+        return Ok(EditResult::Unchanged { context });
+    }
+    let diff = format_diffs(&diffs);
 
     let parse = crate::edit_parse_check::check(path, &content, &output)
         .as_ref()
@@ -348,7 +378,7 @@ fn written(edits: &[Edit]) -> String {
             } else {
                 format!("L{}-{}", e.start_line, e.end_line)
             };
-            let (lines, bytes) = (e.content.lines().count(), e.content.len());
+            let (lines, bytes) = (e.lines().len(), e.content.len());
             format!(
                 "{span} replaced with {lines} {}, {bytes} {}",
                 format::noun(lines, "line", "lines"),
@@ -637,26 +667,40 @@ fn apply_one(
         FileEditTask::Ready { path, edits } => (path, edits),
     };
     match render_applied(&path, &edits, show_diff) {
-        Ok((body, brief)) => {
-            let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            // Callers are searched in the file's package, or in the call's
-            // scope for a file outside any package.
-            let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
-            let query = crate::search::blast::blast_query(&path, &edits, scope);
+        Ok(Rendered {
+            body,
+            brief,
+            changed,
+        }) => {
+            // An edit that changed nothing has no callers to warn about.
+            let query = changed
+                .then(|| {
+                    let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    // Callers are searched in the file's package, or in the
+                    // call's scope for a file outside any package.
+                    let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
+                    crate::search::blast::blast_query(&path, &edits, scope)
+                })
+                .flatten();
             Ok((AppliedFile { path, body, brief }, query))
         }
         Err(msg) => Err(format!("## {}\n{msg}", shown::path(&path))),
     }
 }
 
-/// The body of an applied file's section, then the same without the diff
-/// and context: the line that says what each edit wrote where, and the
-/// parse block.
-fn render_applied(
-    path: &Path,
-    edits: &[Edit],
-    show_diff: bool,
-) -> Result<(String, String), String> {
+/// An applied file's section, before its blast radius.
+struct Rendered {
+    /// The diff, context and parse blocks.
+    body: String,
+    /// The body without the diff and context: the line that says what each
+    /// edit wrote where, and the parse block.
+    brief: String,
+    /// Whether the edits changed a byte of the file.
+    changed: bool,
+}
+
+/// Apply `edits` to `path` and render what they did.
+fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Rendered, String> {
     match apply_edits(path, edits).map_err(|e| e.to_string())? {
         EditResult::Applied {
             diff,
@@ -684,7 +728,29 @@ fn render_applied(
                 }
                 output.push_str(&parse);
             }
-            Ok((output, brief))
+            Ok(Rendered {
+                body: output,
+                brief,
+                changed: true,
+            })
+        }
+        EditResult::Unchanged { context } => {
+            let mut said = UNCHANGED.to_owned();
+            if edits.iter().any(|e| e.content.ends_with('\n')) {
+                said.push_str(" (");
+                said.push_str(FINAL_BREAK);
+                said.push(')');
+            }
+            let body = if context.is_empty() {
+                said.clone()
+            } else {
+                format!("{said}\n{context}")
+            };
+            Ok(Rendered {
+                body,
+                brief: said,
+                changed: false,
+            })
         }
         EditResult::HashMismatch(msg) => Err(format!(
             "hash mismatch — file changed since last read:\n\n{msg}"
@@ -743,7 +809,7 @@ mod tests {
                 );
                 assert!(!context.is_empty(), "context should not be empty");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -776,7 +842,7 @@ mod tests {
                 assert_eq!(minus_count, 2, "should remove 2 lines");
                 assert_eq!(plus_count, 1, "should add 1 line");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -804,7 +870,7 @@ mod tests {
                 assert_eq!(minus_count, 1, "should remove 1 line");
                 assert_eq!(plus_count, 3, "should add 3 lines");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -833,7 +899,7 @@ mod tests {
                 assert_eq!(plus_count, 0, "should add 0 lines");
                 assert!(diff.contains("|bbb"), "should show deleted content: {diff}");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         // Verify file content
@@ -875,7 +941,7 @@ mod tests {
                 assert!(diff.contains("|ddd"), "should show old line 4: {diff}");
                 assert!(diff.contains("|DDD"), "should show new line 4: {diff}");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let after = std::fs::read_to_string(&path).unwrap();
@@ -895,7 +961,7 @@ mod tests {
                 assert!(diff.is_empty(), "diff should be empty for no edits");
                 assert!(context.is_empty(), "context should be empty for no edits");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -927,7 +993,7 @@ mod tests {
                     "should have line number in header: {diff}"
                 );
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -953,7 +1019,7 @@ mod tests {
                 assert!(diff.contains("|日本語テスト"), "old unicode: {diff}");
                 assert!(diff.contains("|中文测试"), "new unicode: {diff}");
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let _ = std::fs::remove_file(&path);
@@ -1008,7 +1074,7 @@ mod tests {
                     "edit 2 should show new content: {diff}"
                 );
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         // Verify final file
@@ -1053,7 +1119,7 @@ mod tests {
                     "edit 2 should show added at adjusted line 5: {diff}"
                 );
             }
-            EditResult::HashMismatch(msg) => panic!("unexpected mismatch: {msg}"),
+            other => panic!("expected an applied edit: {other:?}"),
         }
 
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1662,5 +1728,147 @@ mod tests {
             )
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    /// One edit of `path`'s line `line`, anchored to `text`'s own hash.
+    fn edit_line(text: &str, line: usize, content: &str) -> Edit {
+        let hash = hash_at(text, line);
+        Edit {
+            start_line: line,
+            start_hash: hash,
+            end_line: line,
+            end_hash: hash,
+            content: content.into(),
+        }
+    }
+
+    /// A line break ends a line, in `content` as in a file: a final one
+    /// adds no empty line after it, and an empty line needs a break of its
+    /// own. So `"}\n"` is the one line `}`, as `"}"` is.
+    #[test]
+    fn a_final_line_break_in_content_ends_its_last_line() {
+        let text = "fn a() {\n    one();\n}\n";
+        for (content, after) in [
+            ("}", text),
+            ("}\n", text),
+            ("}\n\n", "fn a() {\n    one();\n}\n\n"),
+            ("}\n\nfn b() {}\n", "fn a() {\n    one();\n}\n\nfn b() {}\n"),
+            ("\n", "fn a() {\n    one();\n\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.rs");
+            std::fs::write(&path, text).unwrap();
+            apply_edits(&path, &[edit_line(text, 3, content)]).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                after,
+                "{content:?}"
+            );
+        }
+    }
+
+    /// An edit that leaves the file as it was says so, and writes nothing:
+    /// the file keeps its inode, so no rename replaced it. It used to answer
+    /// with the file's lines alone, as a change does.
+    #[test]
+    fn an_edit_that_changes_nothing_says_so_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.rs");
+        let text = "fn a() {\n    one();\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let inode = |path: &Path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                Some(fs::metadata(path).unwrap().ino())
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = path;
+                None::<u64>
+            }
+        };
+        let before = inode(&path);
+        let out = apply_batch(
+            vec![ready_task(path.clone(), vec![edit_line(text, 3, "}\n")])],
+            &fresh_bloom(),
+            WalkConfig::default(),
+            false,
+            dir.path(),
+            &no_limit(),
+        )
+        .expect("a change of nothing is no failure")
+        .output();
+        assert!(out.contains(UNCHANGED), "{out}");
+        assert!(out.contains(FINAL_BREAK), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(inode(&path), before);
+    }
+
+    /// An edit that changes nothing, with no line break at the end of its
+    /// content, says it changed nothing without the note on line breaks.
+    #[test]
+    fn a_change_of_nothing_without_a_final_break_leaves_out_its_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.rs");
+        let text = "fn a() {\n    one();\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let out = apply_batch(
+            vec![ready_task(path, vec![edit_line(text, 2, "    one();")])],
+            &fresh_bloom(),
+            WalkConfig::default(),
+            false,
+            dir.path(),
+            &no_limit(),
+        )
+        .unwrap()
+        .output();
+        assert!(out.contains(UNCHANGED), "{out}");
+        assert!(!out.contains(FINAL_BREAK), "{out}");
+    }
+
+    /// The context an edit answers with shows an empty line it ends on,
+    /// with its anchor. Joined into one text and split again, a final
+    /// empty line was dropped, so an edit that added one at the end of the
+    /// file seemed to have added nothing.
+    #[test]
+    fn the_context_shows_an_empty_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.rs");
+        let text = "fn a() {\n    one();\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let out = apply_batch(
+            vec![ready_task(path, vec![edit_line(text, 3, "}\n\n")])],
+            &fresh_bloom(),
+            WalkConfig::default(),
+            false,
+            dir.path(),
+            &no_limit(),
+        )
+        .unwrap()
+        .output();
+        let empty = format!("\n4:{:03x}|\n", format::line_hash(b""));
+        assert!(out.contains(&empty), "{out}");
+    }
+
+    /// A hash mismatch shows the lines around the anchor, an empty last
+    /// line of the file among them.
+    #[test]
+    fn a_mismatch_shows_an_empty_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.rs");
+        std::fs::write(&path, "a\nb\n\n").unwrap();
+        let stale = Edit {
+            start_line: 2,
+            start_hash: format::line_hash(b"x"),
+            end_line: 2,
+            end_hash: format::line_hash(b"x"),
+            content: "c".into(),
+        };
+        let EditResult::HashMismatch(msg) = apply_edits(&path, &[stale]).unwrap() else {
+            panic!("a stale anchor must mismatch");
+        };
+        let empty = format!("\n3:{:03x}|\n", format::line_hash(b""));
+        assert!(msg.contains(&empty), "{msg}");
     }
 }

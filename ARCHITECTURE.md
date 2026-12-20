@@ -792,15 +792,17 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
    tree-sitter-md `section` nodes — the same parser the search-side
    `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). Single-section reads stay
-   shape-identical (no delimiter); multiple ranges share one `[section]`
+   never surface as headings). The `[section]` header names the lines
+   shown and the file's length (`lines 40-89 of 940`, or `3 sections of
+   940 lines`), with the token estimate of the lines shown. A
+   single-section read has no delimiter; multiple ranges share one
    header followed by per-block `─── lines X-Y ───` delimiters and are
    emitted in user-supplied order — overlap is honored verbatim, no
    coalescing. Returns the verbatim slice regardless of file size.
    Line ranges stream through `LineSelector`, which copies the requested
-   lines out of each chunk, only counts the others and stops at the last
-   requested line. A heading needs the whole text to find its lines. An
-   empty file shows as empty, whatever its well-formed ranges; a
+   lines out of each chunk and only counts the others, to the end of the
+   file, for its length. A heading needs the whole text to find its
+   lines. An empty file shows as empty, whatever its well-formed ranges; a
    malformed range fails there as on any file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
@@ -1172,15 +1174,26 @@ Hash mode's `Edit` struct carries a start line
 and hash (`<line>:<hash>`), an end line and hash (equal to the start
 for single-line edits — `tool_write`'s parser fills these in
 when the JSON payload omits `end`), and a content string (empty =
-delete). `apply_edits` reads the file, hashes each line, validates
-that the supplied anchors match, and rewrites the file with the
+delete). `Edit::lines` is the one rule for the lines a content string
+puts in place: a line break ends a line, as in a file, so a final `\n`
+adds no empty line (`"}\n"` is the one line `}`) and `"}\n\n"` adds
+one. The other rule, a final `\n` meaning an empty line after, would
+add a blank line to every edit whose content ends with a line break out
+of habit, and would read `content` unlike overwrite and append, where a
+final `\n` ends the file's last line. `apply_edits` reads the file,
+hashes each line, validates that the supplied anchors match, and
+rewrites the file with the
 substituted content. The hash mismatch case is the primary safety: if
 the file changed since `tilth_read`, the agent gets a `HashMismatch`
 back with hashlined context around each failing site, and is forced
 to re-read.
 
-`EditResult` is the two-armed enum
-`Applied { diff, context, parse } | HashMismatch(String)` — `diff` is a
+`EditResult` is the enum
+`Applied { diff, context, parse } | Unchanged { context } |
+HashMismatch(String)`. `Unchanged` is edits that leave every byte as it
+was: nothing is written, no blast radius runs, and the section says so
+first, with a note on the final-`\n` rule when an edit's content ends in
+a line break. In `Applied`, `diff` is a
 compact `-`/`+` rendering of every edit site, `context` is the
 hashlined window around each rewrite, and `parse` is a `── parse ──`
 block when the edit introduced tree-sitter `ERROR` or `MISSING` nodes
