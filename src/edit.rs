@@ -566,7 +566,8 @@ impl BatchApplied {
 /// Each task is processed independently — a hash mismatch, parse error, or
 /// I/O failure on one file does not block siblings. Output is a series of
 /// `## <path>` sections joined by `---`. Returns `Err` only when every file
-/// failed (so the MCP response sets `isError: true`). Output ordering
+/// failed; the call is then an error unless another of its files was
+/// written. Output ordering
 /// matches the input `tasks` — rayon's `par_iter().collect()` preserves
 /// index order even though execution order is not deterministic.
 ///
