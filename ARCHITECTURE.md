@@ -699,7 +699,10 @@ machinery:
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the
-  submodule `pkg/mod.py` when there is one. Rust imports resolve by the
+  submodule `pkg/mod.py` when there is one. A JavaScript or TypeScript
+  `require("m")` call of one string literal, at any depth, is an
+  import of `m` like an ES `import`, unless the file declares a
+  function `require` in a scope around it. Rust imports resolve by the
   module tree: a bodiless `mod foo;` imports `foo.rs` or `foo/mod.rs`
   (or its `#[path]` file), beside a crate root or `mod.rs` and under
   `x/` for any other `x.rs`, and `self::` and `super::` start from the

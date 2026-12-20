@@ -1435,6 +1435,49 @@ mod tests {
         assert_eq!(used_by, [(root.join("src/main.rs").as_path(), &[1][..])]);
     }
 
+    /// A Node module imports its neighbours with `require` (#440). Matching
+    /// ES statements alone, `app.js` used nothing and was a dependent of
+    /// `ledger.js` by name only, and its packages were not external.
+    #[test]
+    fn commonjs_requires_are_local_uses_and_importers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "ledger.js",
+            "function tally(n) { return n + 1; }\nclass Ledger {\n  static forge() { return new Ledger(); }\n  settle() { return 0; }\n}\nmodule.exports = { tally, Ledger };\n",
+        );
+        write(
+            &root,
+            "app.js",
+            "const { tally, Ledger } = require(\"./ledger\");\nconst EventEmitter = require(\"node:events\").EventEmitter;\nconst parser = require(\"body-parser\");\nfunction main() {\n  const book = Ledger.forge();\n  return tally(1) + book.settle();\n}\nmodule.exports = { main };\n",
+        );
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let app = analyze_deps(&root.join("app.js"), &root, &bloom, WalkConfig::default()).unwrap();
+        let local: Vec<(&Path, &[String])> = app
+            .uses_local
+            .iter()
+            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .collect();
+        let taken = ["forge", "settle", "tally"].map(String::from);
+        assert_eq!(local, [(root.join("ledger.js").as_path(), &taken[..])]);
+        assert_eq!(app.uses_external, ["body-parser", "node:events"]);
+
+        let ledger = analyze_deps(
+            &root.join("ledger.js"),
+            &root,
+            &bloom,
+            WalkConfig::default(),
+        )
+        .unwrap();
+        let used_by: Vec<(&Path, &[u32])> = ledger
+            .used_by
+            .iter()
+            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .collect();
+        assert_eq!(used_by, [(root.join("app.js").as_path(), &[1][..])]);
+    }
+
     /// Each dependent of `target` under a tree of `files`, with whether it is
     /// in the target's package, and whether an import can name the target.
     fn packages_of(files: &[(&str, &str)], target: &str) -> (Vec<(String, bool)>, bool) {
