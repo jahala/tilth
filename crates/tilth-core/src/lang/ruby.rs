@@ -4,7 +4,7 @@
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    Hole, Interpolation, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    Comments, Hole, Interpolation, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -172,7 +172,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: DEFAULT_DEF_KINDS,
     has_lifetimes: false,
     triple_quoted_strings: false,
-    hash_comments: true,
+    comments: Comments::HASH,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],

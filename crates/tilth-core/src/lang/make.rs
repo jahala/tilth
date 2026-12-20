@@ -1,6 +1,8 @@
 //! Makefile spec. No tree-sitter grammar shipped — outline returns `None`.
 
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    Comments, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Make",
@@ -14,7 +16,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: DEFAULT_DEF_KINDS,
     has_lifetimes: false,
     triple_quoted_strings: false,
-    hash_comments: true,
+    comments: Comments::HASH,
     names: NameRule::PLAIN,
     interpolation: None,
     strip_family: None,

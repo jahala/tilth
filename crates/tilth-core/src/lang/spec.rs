@@ -51,9 +51,8 @@ pub struct LangSpec {
     /// Whether `"""` and `'''` delimit a string that may hold bare quotes
     /// (`Lang::has_triple_quoted_strings`).
     pub triple_quoted_strings: bool,
-    /// Whether a `#` that starts a word opens a line comment
-    /// (`Lang::has_hash_comments`).
-    pub hash_comments: bool,
+    /// Which comment markers the language has (`Lang::comments`).
+    pub comments: Comments,
     /// What a name is made of (`Lang::names`).
     pub names: NameRule,
     /// How a string holds code, or `None` when no string does
@@ -63,10 +62,12 @@ pub struct LangSpec {
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
     pub extract_receiver: Option<fn(&str, &tree_sitter::Language) -> Option<String>>,
-    /// Rust, Ruby and Elixir: reject a `@callee` capture that `callee_query`
-    /// matched too loosely, given the captured node and the file's bytes:
-    /// Rust's raw macro tokens, Ruby's local variables, Elixir's function
-    /// heads. Consumers of the capture apply it when present.
+    /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
+    /// `callee_query` matched too loosely, given the captured node and the
+    /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
+    /// function heads, and the C++ and Swift names that are not the callee of
+    /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
+    /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
     /// Rust-only: whether a call site is test code by a signal only the source
     /// carries — a `#[test]` function, a `#[cfg(test)]` module, or a file under
@@ -106,6 +107,38 @@ impl StdlibRule {
             Self::GoRoots(set) => set.contains(&source.split('/').next().unwrap_or(source)),
         }
     }
+}
+
+/// The comment markers a language has. Where a language has no such
+/// comment the same bytes are code: `//` is Python's floor division, `/*`
+/// is a glob in a shell's `${p%/*}`, `#` starts a C preprocessor line.
+#[derive(Debug, Clone, Copy)]
+pub struct Comments {
+    /// Whether a `#` that starts a word opens a line comment.
+    pub hash: bool,
+    /// Whether `//` opens a line comment and `/*` a block comment.
+    pub slash: bool,
+}
+
+impl Comments {
+    /// No comment markers: a file in no known language.
+    pub const NONE: Self = Self {
+        hash: false,
+        slash: false,
+    };
+
+    /// `#` line comments alone: Python, Ruby, Elixir, a shell, a Makefile,
+    /// a Dockerfile.
+    pub const HASH: Self = Self {
+        hash: true,
+        slash: false,
+    };
+
+    /// `//` and `/* */` comments alone: the C family and its heirs.
+    pub const SLASH: Self = Self {
+        hash: false,
+        slash: true,
+    };
 }
 
 /// What a language's names are made of, as its grammar reads them: letters,
@@ -378,7 +411,7 @@ mod tests {
     fn hash_comment_languages() {
         for &lang in mod_all_langs_for_test() {
             assert_eq!(
-                spec(lang).hash_comments,
+                spec(lang).comments.hash,
                 matches!(
                     lang,
                     Lang::Python
@@ -390,6 +423,25 @@ mod tests {
                         | Lang::Php
                 ),
                 "{lang:?} hash comment flag mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn slash_comment_languages() {
+        for &lang in mod_all_langs_for_test() {
+            assert_eq!(
+                spec(lang).comments.slash,
+                !matches!(
+                    lang,
+                    Lang::Python
+                        | Lang::Ruby
+                        | Lang::Bash
+                        | Lang::Elixir
+                        | Lang::Make
+                        | Lang::Dockerfile
+                ),
+                "{lang:?} slash comment flag mismatch"
             );
         }
     }
@@ -459,13 +511,17 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_ruby_and_elixir_filter_callee_captures() {
+    fn only_rust_ruby_elixir_cpp_and_swift_filter_callee_captures() {
         for &lang in mod_all_langs_for_test() {
             assert_eq!(
                 spec(lang).callee_filter.is_some(),
-                matches!(lang, Lang::Rust | Lang::Ruby | Lang::Elixir),
-                "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's \
-                 and Elixir's callee queries have a pattern loose enough to need one"
+                matches!(
+                    lang,
+                    Lang::Rust | Lang::Ruby | Lang::Elixir | Lang::Cpp | Lang::Swift
+                ),
+                "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's, \
+                 Elixir's, C++'s and Swift's callee queries have a pattern loose \
+                 enough to need one"
             );
         }
     }

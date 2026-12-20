@@ -699,7 +699,10 @@ machinery:
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the
-  submodule `pkg/mod.py` when there is one. Rust imports resolve by the
+  submodule `pkg/mod.py` when there is one. A JavaScript or TypeScript
+  `require("m")` call of one string literal, at any depth, is an
+  import of `m` like an ES `import`, unless the file declares a
+  function `require` in a scope around it. Rust imports resolve by the
   module tree: a bodiless `mod foo;` imports `foo.rs` or `foo/mod.rs`
   (or its `#[path]` file), beside a crate root or `mod.rs` and under
   `x/` for any other `x.rs`, and `self::` and `super::` start from the
@@ -1007,9 +1010,12 @@ state machine — fast enough to run on every cache miss without needing
 a tree-sitter pass. It reads names by each language's `NameRule` in the
 spec table, the rule its grammar reads them by (Ruby's `save!`, Python's
 `größe`), so it never drops a name a parse would find. It skips
-strings and comments, but reads the code in a string's holes (a
-JavaScript template's `${…}`, Ruby's `#{…}`, a Python f-string's `{…}`)
-as code, by the language's `Interpolation` in the spec table.
+strings, and comments by the markers each language has (its
+`Comments` in the spec table): `//` is Python's floor division, and a
+shell's `${p%/*}` holds a `/*`. It reads
+the code in a string's holes (a JavaScript template's `${…}`, Ruby's
+`#{…}`, a Python f-string's `{…}`) as code, by the language's
+`Interpolation` in the spec table.
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses

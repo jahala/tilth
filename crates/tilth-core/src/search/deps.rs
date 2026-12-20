@@ -952,6 +952,26 @@ mod tests {
         );
     }
 
+    /// A shell has no `/*` comment: `${p%/*}` is a glob. Read as a comment's
+    /// opening, it hid the call that follows from the bloom pre-filter, and
+    /// the script that sources the library and calls it named no symbol
+    /// (#418).
+    #[test]
+    fn a_call_after_a_shell_glob_names_the_symbol_it_depends_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "lib.sh", "fmtx() {\n  echo \"$1\"\n}\n");
+        write(
+            &root,
+            "main.sh",
+            ". ./lib.sh\nmain() {\n  d=${p%/*}\n  fmtx 1\n}\n",
+        );
+        assert_eq!(
+            dependents_of(&root, "lib.sh"),
+            [("main.sh".to_string(), vec!["fmtx".to_string()], None)]
+        );
+    }
+
     /// A re-export is a use of the module it names (#271): a barrel that
     /// only re-exports used nothing.
     #[test]
@@ -1433,6 +1453,49 @@ mod tests {
             .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
             .collect();
         assert_eq!(used_by, [(root.join("src/main.rs").as_path(), &[1][..])]);
+    }
+
+    /// A Node module imports its neighbours with `require` (#440). Matching
+    /// ES statements alone, `app.js` used nothing and was a dependent of
+    /// `ledger.js` by name only, and its packages were not external.
+    #[test]
+    fn commonjs_requires_are_local_uses_and_importers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "ledger.js",
+            "function tally(n) { return n + 1; }\nclass Ledger {\n  static forge() { return new Ledger(); }\n  settle() { return 0; }\n}\nmodule.exports = { tally, Ledger };\n",
+        );
+        write(
+            &root,
+            "app.js",
+            "const { tally, Ledger } = require(\"./ledger\");\nconst EventEmitter = require(\"node:events\").EventEmitter;\nconst parser = require(\"body-parser\");\nfunction main() {\n  const book = Ledger.forge();\n  return tally(1) + book.settle();\n}\nmodule.exports = { main };\n",
+        );
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let app = analyze_deps(&root.join("app.js"), &root, &bloom, WalkConfig::default()).unwrap();
+        let local: Vec<(&Path, &[String])> = app
+            .uses_local
+            .iter()
+            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .collect();
+        let taken = ["forge", "settle", "tally"].map(String::from);
+        assert_eq!(local, [(root.join("ledger.js").as_path(), &taken[..])]);
+        assert_eq!(app.uses_external, ["body-parser", "node:events"]);
+
+        let ledger = analyze_deps(
+            &root.join("ledger.js"),
+            &root,
+            &bloom,
+            WalkConfig::default(),
+        )
+        .unwrap();
+        let used_by: Vec<(&Path, &[u32])> = ledger
+            .used_by
+            .iter()
+            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .collect();
+        assert_eq!(used_by, [(root.join("app.js").as_path(), &[1][..])]);
     }
 
     /// Each dependent of `target` under a tree of `files`, with whether it is
