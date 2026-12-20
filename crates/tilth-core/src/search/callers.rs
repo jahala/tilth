@@ -847,6 +847,175 @@ mod tests {
         );
     }
 
+    /// Each row is one way Rust writes a call: `(form, target, line, label)`.
+    /// A turbofish (`fzz::<u8>()`) wraps the called path in a
+    /// `generic_function`, and the call names the function as plainly as a
+    /// call without type arguments does (#444). A turbofish that is not
+    /// called (`let f = fzz::<u8>;`) is a function value, not a call site.
+    #[test]
+    fn rust_calls_in_every_written_form_are_call_sites() {
+        let rust = "pub fn fzz<T>() {}\n\
+                    pub struct L;\n\
+                    impl L {\n\
+                    \x20   pub fn gzz<T>(&self) {}\n\
+                    \x20   pub fn make<T>() -> L { L }\n\
+                    \x20   fn twice(&self) {\n\
+                    \x20       self.gzz::<u8>();\n\
+                    \x20       Self::make::<u8>();\n\
+                    \x20   }\n\
+                    }\n\
+                    fn main() {\n\
+                    \x20   fzz::<()>();\n\
+                    \x20   fzz::<u8>();\n\
+                    \x20   let b = L::make::<u8>();\n\
+                    \x20   b.gzz::<u8>();\n\
+                    \x20   crate::fzz::<u8>();\n\
+                    \x20   b.gzz();\n\
+                    \x20   L::make();\n\
+                    \x20   let f = fzz::<u8>;\n\
+                    }\n";
+        assert_call_forms(
+            "lib.rs",
+            rust,
+            &[
+                ("turbofish through self", "gzz", 7, "L.twice"),
+                ("turbofish through Self", "make", 8, "L.twice"),
+                ("free, unit type argument", "fzz", 12, "main"),
+                ("free turbofish", "fzz", 13, "main"),
+                ("turbofish through the type", "make", 14, "main"),
+                ("turbofish through a value", "gzz", 15, "main"),
+                ("turbofish through a path", "fzz", 16, "main"),
+                ("through a value", "gzz", 17, "main"),
+                ("through the type", "make", 18, "main"),
+            ],
+        );
+    }
+
+    /// Each row is one way Go writes a call: `(form, target, line, label)`.
+    /// One type argument that could be an expression (`fzz[int]`, `fzz[*T]`)
+    /// parses as an index; with one argument after it (`fzz[int](1)`) the
+    /// whole call parses as a conversion to a generic type. Either way the
+    /// call names the function (#444). An index that cannot be a type
+    /// (`fns[0]()`) calls an element, not `fns`, and a generic function that
+    /// is not called (`f := fzz[int]`) is a value.
+    #[test]
+    fn go_calls_in_every_written_form_are_call_sites() {
+        let go = "package main\n\
+                  \n\
+                  import \"example.com/pkg\"\n\
+                  \n\
+                  func fzz[T any](xs ...T) {}\n\
+                  \n\
+                  func main() {\n\
+                  \tfzz(1)\n\
+                  \tfzz[int]()\n\
+                  \tfzz[int](1)\n\
+                  \tfzz[int](1, 2)\n\
+                  \tfzz[*int]()\n\
+                  \tfzz[pkg.T]()\n\
+                  \tpkg.Fzz(1)\n\
+                  \tpkg.Fzz[int]()\n\
+                  \tpkg.Fzz[int](1)\n\
+                  \tfns := []func(){}\n\
+                  \tfns[0]()\n\
+                  \tf := fzz[int]\n\
+                  }\n";
+        assert_call_forms(
+            "main.go",
+            go,
+            &[
+                ("free", "fzz", 8, "main"),
+                ("type argument as an index", "fzz", 9, "main"),
+                ("type argument, one argument", "fzz", 10, "main"),
+                ("type argument, two arguments", "fzz", 11, "main"),
+                ("pointer type argument", "fzz", 12, "main"),
+                ("qualified type argument", "fzz", 13, "main"),
+                ("through a package", "Fzz", 14, "main"),
+                ("type argument through a package", "Fzz", 15, "main"),
+                (
+                    "type argument through a package, one argument",
+                    "Fzz",
+                    16,
+                    "main",
+                ),
+            ],
+        );
+        assert_eq!(caller_labels("main.go", go, "fns"), labels(&[]));
+    }
+
+    /// Each row is one way C# writes a call: `(form, target, line, label)`.
+    /// Type arguments wrap the name in a `generic_name`, and a
+    /// null-conditional call (`book?.Gzz()`) reaches its name through a
+    /// `member_binding_expression`; each still names the method (#444). A
+    /// method group (`System.Action f = Gzz;`) is a value, not a call site.
+    #[test]
+    fn csharp_calls_in_every_written_form_are_call_sites() {
+        let csharp = "class L {\n\
+                      \x20   public L Next;\n\
+                      \x20   public void Fzz<T>() {}\n\
+                      \x20   public void Gzz() {}\n\
+                      \x20   public static void Make<T>() {}\n\
+                      \x20   void Run(L book) {\n\
+                      \x20       Fzz<int>();\n\
+                      \x20       book.Fzz<int>();\n\
+                      \x20       book?.Gzz();\n\
+                      \x20       book?.Fzz<int>();\n\
+                      \x20       book?.Next?.Gzz();\n\
+                      \x20       book?.Next.Gzz();\n\
+                      \x20       book.Gzz();\n\
+                      \x20       Gzz();\n\
+                      \x20       L.Make<int>();\n\
+                      \x20       L.Make();\n\
+                      \x20       System.Action f = Gzz;\n\
+                      \x20   }\n\
+                      }\n";
+        assert_call_forms(
+            "L.cs",
+            csharp,
+            &[
+                ("type argument, free", "Fzz", 7, "L.Run"),
+                ("type argument through a value", "Fzz", 8, "L.Run"),
+                ("null-conditional", "Gzz", 9, "L.Run"),
+                ("null-conditional with a type argument", "Fzz", 10, "L.Run"),
+                ("null-conditional chain", "Gzz", 11, "L.Run"),
+                ("member after a null-conditional", "Gzz", 12, "L.Run"),
+                ("through a value", "Gzz", 13, "L.Run"),
+                ("free", "Gzz", 14, "L.Run"),
+                ("type argument through the type", "Make", 15, "L.Run"),
+                ("through the type", "Make", 16, "L.Run"),
+            ],
+        );
+    }
+
+    /// Each row is one way Scala writes a call with parentheses: `(form,
+    /// target, line, label)`. Type arguments (`fzz[Int]()`) wrap the called
+    /// name in a `generic_function`, and the call names the function as
+    /// plainly as one without them does (#444).
+    #[test]
+    fn scala_calls_in_every_written_form_are_call_sites() {
+        let scala = "object M {\n\
+                     \x20 def fzz[T](): Int = 1\n\
+                     \x20 def run(o: M.type): Int = {\n\
+                     \x20   fzz()\n\
+                     \x20   fzz[Int]()\n\
+                     \x20   o.fzz[Int]()\n\
+                     \x20   M.fzz[Int, String]()\n\
+                     \x20   o.fzz()\n\
+                     \x20 }\n\
+                     }\n";
+        assert_call_forms(
+            "M.scala",
+            scala,
+            &[
+                ("free", "fzz", 4, "M.run"),
+                ("type argument, free", "fzz", 5, "M.run"),
+                ("type argument through a value", "fzz", 6, "M.run"),
+                ("type arguments through the object", "fzz", 7, "M.run"),
+                ("through a value", "fzz", 8, "M.run"),
+            ],
+        );
+    }
+
     /// Every target's call sites in `source` are exactly its rows' `(line,
     /// label)`s: each form is found, and nothing else is.
     fn assert_call_forms(file: &str, source: &str, rows: &[(&str, &str, u32, &str)]) {

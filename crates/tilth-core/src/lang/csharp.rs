@@ -5,9 +5,14 @@ use crate::lang::spec::{
     DEFAULT_DEF_KINDS,
 };
 
+/// The name a call calls, bare or with type arguments (`F<T>()`, a
+/// `generic_name`): free, through a member access, or through a
+/// null-conditional access (`x?.F()`, whose name sits in a
+/// `member_binding_expression`).
 const CALLEE_QUERY: &str = concat!(
-    "(invocation_expression function: (identifier) @callee)\n",
-    "(invocation_expression function: (member_access_expression name: (identifier) @callee))\n",
+    "(invocation_expression function: [(identifier) @callee (generic_name (identifier) @callee)])\n",
+    "(invocation_expression function: (member_access_expression name: [(identifier) @callee (generic_name (identifier) @callee)]))\n",
+    "(invocation_expression function: (conditional_access_expression (member_binding_expression name: [(identifier) @callee (generic_name (identifier) @callee)])))\n",
 );
 
 const SIBLING_QUERY: &str = concat!(
