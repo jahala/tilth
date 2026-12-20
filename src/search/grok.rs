@@ -1083,6 +1083,7 @@ fn collect_siblings(entries: &[OutlineEntry], target: &ResolvedTarget) -> Vec<Si
 mod tests {
     use super::*;
     use std::io::Write;
+    use tilth_core::types::Reach;
 
     fn make_entry(kind: OutlineKind, name: &str, start: u32, end: u32) -> OutlineEntry {
         OutlineEntry {
@@ -1095,6 +1096,7 @@ mod tests {
             doc: None,
             bodiless: false,
             local_name: None,
+            reach: Reach::Public,
         }
     }
 

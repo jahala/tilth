@@ -17,12 +17,13 @@ are shared with the `tilth` binary and carry no stability promise.
 | `detect_file_type_with_content(&Path, &str) -> FileType` | The same, settled by content where the path is ambiguous: a `.h` header that holds C++ syntax is C++. Use it before parsing. |
 | `Lang`, `FileType` | The languages tilth parses and the file kinds it outlines. |
 | `get_outline_entries(&str, Lang) -> Vec<OutlineEntry>` | Definitions with kind, name, line range, signature and children. |
-| `OutlineEntry`, `OutlineKind` | The shape of an outline. A JS/TS export clause gives one `Export` entry per specifier, named as exported, with `local_name` set where it renames. |
+| `OutlineEntry`, `OutlineKind` | The shape of an outline. A JS/TS export clause gives one `Export` entry per specifier, named as exported, with `local_name` set where it renames. Each entry's `reach` says which files may use it. |
+| `Reach` | Which files may use a declaration by its name, by its language's visibility rule: its own `File`, its `Package` (a Go lower-case name, a Java declaration without a modifier, a Rust item short of `pub`), or every file (`Public`). Ruby, C, C++ and Bash declarations are all `Public`: tilth reads no rule for them. |
 | `is_test_file(&Path) -> bool` | Test files by path: `.test.`, `.spec.`, `__tests__/`, Go `*_test.go` and Python `test_*.py`. |
 | `test_entries(&str, Lang) -> Vec<TestEntry>` | `describe`/`it`/`test` structure as data, with lines and depth. |
 | `TestEntry`, `TestKind` | One suite or case. |
 | `extract_imports(&str, Lang) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named, and a JavaScript or TypeScript `require("m")` call gives one. |
-| `Import` | One module: its `source`, the `line` that names it, its statement's `start_line` and `end_line`, and for a Python `from m import a, b` the `names` it takes (each a name in `m` or a submodule of it). |
+| `Import` | One module: its `source`, the `line` that names it, its statement's `start_line` and `end_line`, and the `names` it takes by name: for a Python `from m import a, b` (each a name in `m` or a submodule of it), and for a JavaScript or TypeScript `import { a } from`, `export { a } from` or `const { a } = require(…)`. |
 | `rust_mod_declarations(&str) -> Vec<ModDecl>` | Every Rust `mod name;` in a file: the modules whose code is in a file of their own. `extract_imports` gives the `use` statements. |
 | `ModDecl` | One declaration: the module's `name`, the file a `#[path]` attribute names, the inline modules it sits `within`, and its `line`. |
 | `is_import_line(&str, Lang) -> bool` | Whether a line starts an import statement. |

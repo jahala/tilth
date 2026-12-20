@@ -667,6 +667,7 @@ fn clone_entry_shallow(entry: &OutlineEntry) -> OutlineEntry {
         doc: entry.doc.clone(),
         bodiless: entry.bodiless,
         local_name: entry.local_name.clone(),
+        reach: entry.reach,
     }
 }
 
@@ -797,6 +798,7 @@ fn trim_ascii(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::types::Reach;
 
     /// Every language: an edit inside a body is a body change, an edit to a
     /// parameter is a signature change, and re-wrapping the header changes
@@ -1145,6 +1147,7 @@ mod tests {
                 doc: None,
                 bodiless: false,
                 local_name: None,
+                reach: Reach::Public,
             },
             identity: SymbolIdentity {
                 kind,

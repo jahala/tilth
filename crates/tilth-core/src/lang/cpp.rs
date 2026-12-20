@@ -113,6 +113,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         extract_name: definition_name,
         weight: definition_weight,
     },
+    reach: None,
 };
 
 /// A token of C or C++ source, as far as [`has_cpp_syntax`] needs one.

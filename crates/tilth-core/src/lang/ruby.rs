@@ -191,4 +191,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         extract_name: definition_name,
         weight: DEFAULT_DEFS.weight,
     },
+    reach: None,
 };

@@ -745,7 +745,8 @@ machinery:
 - **Deps** (`deps.rs`, both crates) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
-  of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
+  of the names the file lets other files use (at most
+  `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
   interface only declares, then by length; the rest are named in the
   result), or imports the file: a walk resolves the imports of
@@ -759,7 +760,25 @@ machinery:
   module (`module.exports = require(…)`, or TypeScript's
   `export = require(…)`) passes on every importer, as the module does.
   An importer that reaches a name through properties of what it took
-  (`n.inner.alpha()`) stays a dependent by name. Python absolute
+  (`n.inner.alpha()`) stays a dependent by name. Which names other
+  files may use is each outline entry's `Reach`, which the language's
+  `LangSpec::reach` rule reads off the syntax tree: Rust `pub` (an item
+  short of it reaches its Cargo package), an ES module's exports (a file
+  with no `import` or `export` is a script, every name public), a Python
+  module-level name without a leading `_` or listed in `__all__`, a Go
+  capitalised name (a lower-case one its package), and the `private`
+  keywords of Java, C#, Kotlin, Swift, PHP and Scala, and Elixir's
+  `defp`. Ruby, C, C++ and Bash have no rule read, and every name stays
+  public. A Rust file's `pub use` names count as its own. A call counts
+  as a dependent's row only when its file reaches the name: a top-level
+  name its import statements name (`Takes`: `use t::A`, `from t import
+  a`, `import { a } from`), or one the language lets it reach when its
+  statements take every name (a glob, a whole module, a namespace),
+  when the call is written through the target's module (`t::f()`,
+  `t.f()`, `super::f()`), or when it imports none; a member by the rule
+  alone, since a value carries its methods anywhere. A name only its
+  own file may use is searched only when an importer's statement names
+  it (Python's `from m import _helper`). Python absolute
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the
@@ -972,8 +991,9 @@ compiler tells you every site to update:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition and declaration kinds, callee and sibling queries, and its
-  `StripFamily`.
+  definition and declaration kinds, callee and sibling queries, its
+  `StripFamily`, and its visibility rule (`reach`, or `None` when every
+  declaration is public).
 - Add the arm to `lang::spec::spec`.
 
 The set today is 19 `Lang` values: Rust, TypeScript, TSX, JavaScript,

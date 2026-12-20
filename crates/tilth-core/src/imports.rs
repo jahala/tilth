@@ -9,7 +9,7 @@ use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::outline_language;
 use crate::lang::treesitter::compiled_query;
 use crate::manifests::Manifests;
-use crate::types::{FileType, Lang};
+use crate::types::{FileType, Lang, Reach};
 
 /// The local units a code file's imports name (see
 /// [`resolve_units_with_content`]), read through `cache`'s parsed tree so
@@ -177,7 +177,8 @@ fn resolve_import_within(
         _ if is_external(&import.source, lang) => return Vec::new(),
         _ => {}
     }
-    if import.names.is_empty() {
+    // A Python name may be a submodule; a JavaScript name never is.
+    if lang != Lang::Python || import.names.is_empty() {
         return resolve(dir, &import.source, lang).into_iter().collect();
     }
     let mut files = Vec::new();
@@ -223,9 +224,13 @@ pub struct Import {
     pub start_line: u32,
     /// The 1-based last line of the statement, inclusive.
     pub end_line: u32,
-    /// What a Python `from m import a, b` takes from `m`: `a` and `b`, each
-    /// a name in `m` or a submodule of it. Empty for every other import, and
-    /// for `from m import *`.
+    /// The names the statement takes from the module, as the module calls
+    /// them: `a` and `b` of Python's `from m import a, b as c`, each a name
+    /// in `m` or a submodule of it, and of JavaScript's and TypeScript's
+    /// `import { a, b as c } from "m"`, `export { a, b as c } from "m"` and
+    /// `const { a, b: c } = require("m")`. Empty where the statement takes
+    /// the module whole (`import m`, `from m import *`, a default or
+    /// namespace import, `export * from`) and in every other language.
     pub names: Vec<String>,
 }
 
@@ -453,10 +458,14 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
                 if source.is_empty() {
                     continue;
                 }
-                let names = if lang == Lang::Python && node.kind() == "import_from_statement" {
-                    python_from_names(node, content)
-                } else {
-                    Vec::new()
+                let names = match lang {
+                    Lang::Python if node.kind() == "import_from_statement" => {
+                        python_from_names(node, content)
+                    }
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                        js_names(node, statement, content)
+                    }
+                    _ => Vec::new(),
                 };
                 let import = Import {
                     source,
@@ -830,6 +839,146 @@ fn python_from_names(node: tree_sitter::Node, src: &str) -> Vec<String> {
     node.children_by_field_name("name", &mut cursor)
         .map(|name| compact(name.child_by_field_name("name").unwrap_or(name), src))
         .collect()
+}
+
+/// JavaScript and TypeScript: what an import statement, a re-export or
+/// the `statement` a `require` call's value flows into takes from its
+/// module by name, as `Import::names` says. A statement that also takes a
+/// default or a namespace takes the module whole.
+fn js_names(node: tree_sitter::Node, statement: tree_sitter::Node, src: &str) -> Vec<String> {
+    let specifiers = |list: tree_sitter::Node| {
+        let mut cursor = list.walk();
+        list.named_children(&mut cursor)
+            .filter_map(|specifier| specifier.child_by_field_name("name"))
+            .map(|name| text(name, src).to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut cursor = node.walk();
+    let children: Vec<tree_sitter::Node> = node.named_children(&mut cursor).collect();
+    match node.kind() {
+        "import_statement" => {
+            let Some(clause) = children.iter().find(|c| c.kind() == "import_clause") else {
+                return Vec::new();
+            };
+            let mut cursor = clause.walk();
+            let parts: Vec<tree_sitter::Node> = clause.named_children(&mut cursor).collect();
+            match parts.as_slice() {
+                [named] if named.kind() == "named_imports" => specifiers(*named),
+                _ => Vec::new(),
+            }
+        }
+        "export_statement" => children
+            .iter()
+            .find(|c| c.kind() == "export_clause")
+            .map(|clause| specifiers(*clause))
+            .unwrap_or_default(),
+        // `const { a, b: c } = require("m")`: the call is the declarator's
+        // value and its name a pattern of the properties it takes.
+        _ => {
+            let mut cursor = statement.walk();
+            let pattern = statement
+                .named_children(&mut cursor)
+                .filter(|d| d.kind() == "variable_declarator")
+                .find(|d| d.child_by_field_name("value") == Some(node))
+                .and_then(|d| d.child_by_field_name("name"))
+                .filter(|name| name.kind() == "object_pattern");
+            let Some(pattern) = pattern else {
+                return Vec::new();
+            };
+            let mut cursor = pattern.walk();
+            let properties: Vec<tree_sitter::Node> = pattern.named_children(&mut cursor).collect();
+            let taken: Vec<String> = properties
+                .iter()
+                .filter_map(|property| match property.kind() {
+                    "shorthand_property_identifier_pattern" => Some(text(*property, src)),
+                    "pair_pattern" => property.child_by_field_name("key").map(|k| text(k, src)),
+                    _ => None,
+                })
+                .map(str::to_string)
+                .collect();
+            // A rest element (`...others`) takes every other name.
+            if taken.len() == properties.len() {
+                taken
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The names a Rust file's top-level `pub use` declarations, and the
+/// narrower `pub(…) use` ones, let other modules name through it, each
+/// with the reach its visibility gives: the alias of each leaf where it
+/// has one, else its last segment. `foo::{self}` passes on `foo`; a glob
+/// passes on no name of its own.
+pub(crate) fn rust_reexports(content: &str) -> Vec<(String, Reach)> {
+    let Some(language) = outline_language(Lang::Rust) else {
+        return Vec::new();
+    };
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(content, None) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    for declaration in root.named_children(&mut cursor) {
+        if declaration.kind() != "use_declaration" {
+            continue;
+        }
+        let mut parts = declaration.walk();
+        let visibility = declaration
+            .named_children(&mut parts)
+            .find(|c| c.kind() == "visibility_modifier");
+        let Some(visibility) = visibility else {
+            continue;
+        };
+        let reach = if text(visibility, content) == "pub" {
+            Reach::Public
+        } else {
+            Reach::Package
+        };
+        let mut names = Vec::new();
+        if let Some(tree) = declaration.child_by_field_name("argument") {
+            rust_use_names(tree, None, content, &mut names);
+        }
+        out.extend(names.into_iter().map(|name| (name, reach)));
+    }
+    out
+}
+
+/// Rust: the name each leaf of a use tree brings into scope, in `out`.
+/// `module` is the last segment of the path a list hangs off, which a
+/// `self` in it names.
+fn rust_use_names(node: tree_sitter::Node, module: Option<&str>, src: &str, out: &mut Vec<String>) {
+    let last_segment = |path: tree_sitter::Node| {
+        text(path.child_by_field_name("name").unwrap_or(path), src).to_string()
+    };
+    match node.kind() {
+        "scoped_use_list" => {
+            let path = node.child_by_field_name("path").map(last_segment);
+            if let Some(list) = node.child_by_field_name("list") {
+                rust_use_names(list, path.as_deref(), src, out);
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for member in node.named_children(&mut cursor) {
+                rust_use_names(member, module, src, out);
+            }
+        }
+        "use_as_clause" => {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                out.push(text(alias, src).to_string());
+            }
+        }
+        "self" => out.extend(module.map(str::to_string)),
+        "identifier" | "scoped_identifier" => out.push(last_segment(node)),
+        _ => {}
+    }
 }
 
 /// Go: `import "m"` and `import ( "a"; x "b" )`, one module per spec.

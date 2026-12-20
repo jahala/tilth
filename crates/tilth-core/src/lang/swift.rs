@@ -1,6 +1,9 @@
 //! Swift language spec.
 
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    modifier_words, LangSpec, NameRule, ReachRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
+use crate::types::Reach;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -37,6 +40,26 @@ const SIBLING_QUERY: &str =
 /// or a file is a `property_declaration`, which is a definition kind.
 const SWIFT_DECLARATION_KINDS: &[&str] = &["protocol_property_declaration"];
 
+/// Swift's visibility rule: `private` and `fileprivate` reach only their
+/// own file, and every other declaration further (the default `internal`
+/// reaches its module, whose bounds are in the build files tilth does not
+/// read).
+const REACH: ReachRule = ReachRule {
+    declared: declared_reach,
+    file: None,
+};
+
+fn declared_reach(node: tree_sitter::Node, lines: &[&str], _name: &str) -> Reach {
+    let private = modifier_words(node, lines)
+        .iter()
+        .any(|word| word == "private" || word == "fileprivate");
+    if private {
+        Reach::File
+    } else {
+        Reach::Public
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
     extensions: &["swift"],
@@ -54,4 +77,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     test_site: None,
     definitions: DEFAULT_DEFS,
+    reach: Some(REACH),
 };

@@ -4,8 +4,10 @@
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, ReachRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
+use crate::lang::treesitter::{node_text_simple, NodeTextMode};
+use crate::types::Reach;
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -371,6 +373,45 @@ const SIBLING_QUERY: &str = concat!(
     "(call_expression function: (field_expression (identifier) @obj (identifier) @ref))\n",
 );
 
+/// Scala's visibility rule: `private` and `private[this]` reach only their
+/// class and its companion, and so their file. A qualified `private[p]`
+/// reaches the enclosing package or class `p`, and any other declaration
+/// is public.
+const REACH: ReachRule = ReachRule {
+    declared: declared_reach,
+    file: None,
+};
+
+fn declared_reach(node: Node, lines: &[&str], _name: &str) -> Reach {
+    let mut cursor = node.walk();
+    let Some(modifiers) = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "modifiers")
+    else {
+        return Reach::Public;
+    };
+    let mut cursor = modifiers.walk();
+    let private = modifiers.named_children(&mut cursor).any(|access| {
+        let mut parts = access.walk();
+        let qualifier = access
+            .named_children(&mut parts)
+            .find(|part| part.kind() == "access_qualifier");
+        access.kind() == "access_modifier"
+            && node_text_simple(access, lines, NodeTextMode::Full).starts_with("private")
+            && qualifier.is_none_or(|q| {
+                node_text_simple(q, lines, NodeTextMode::Full)
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .trim()
+                    == "this"
+            })
+    });
+    if private {
+        Reach::File
+    } else {
+        Reach::Public
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Scala",
     extensions: &["scala", "sc"],
@@ -391,4 +432,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     test_site: None,
     definitions: DEFAULT_DEFS,
+    reach: Some(REACH),
 };

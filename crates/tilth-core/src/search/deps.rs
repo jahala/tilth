@@ -9,8 +9,8 @@ use std::sync::Mutex;
 
 use crate::error::TilthError;
 use crate::imports::{
-    can_be_imported, declared_package, is_external, references, resolves_imports, CommonJsExport,
-    Reference, Unit,
+    can_be_imported, declared_package, is_external, references, resolves_imports, rust_reexports,
+    CommonJsExport, Reference, Unit,
 };
 use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::get_outline_entries;
@@ -19,7 +19,7 @@ use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::find_callers_batch;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
-use crate::types::{is_test_file, FileType, Lang, OutlineKind};
+use crate::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind, Reach};
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
@@ -138,11 +138,11 @@ pub fn analyze_deps(
         });
     };
 
-    // ── Phase 1: Extract exported symbols ────────────────────────────────────
+    // ── Phase 1: The names other files can use ───────────────────────────────
 
     let entries = get_outline_entries(&content, lang);
+    let names = TargetNames::of(&entries, &content, lang);
 
-    let mut all_names: Vec<String> = Vec::new();
     // The names only declared here, without a body: an interface's or a
     // trait's methods. Past the cap they are searched last.
     let mut bodied: HashSet<&str> = HashSet::new();
@@ -158,30 +158,6 @@ pub fn analyze_deps(
         }
     }
     let declared_only: HashSet<&str> = declared.difference(&bodied).copied().collect();
-    for entry in &entries {
-        match entry.kind {
-            OutlineKind::Import => {}
-            // A clause specifier is a name other files import from here,
-            // under its exported name: `export { readPlan as parsePlan }`
-            // is used as `parsePlan`. Other export entries (`export * from`,
-            // `export default <expr>`) name nothing.
-            OutlineKind::Export => {
-                if entry.signature.is_some() && lang.names().is_name(&entry.name) {
-                    all_names.push(entry.name.clone());
-                }
-            }
-            _ => collect_symbol_names(entry, &mut all_names),
-        }
-    }
-
-    // Deduplicate
-    all_names.sort();
-    all_names.dedup();
-
-    // Filter placeholder / noise names
-    all_names.retain(|n| !is_placeholder_name(n));
-
-    let exported_count = all_names.len();
 
     // The files that import this one. What their import statements name
     // is what other files use, so past the cap those names are searched
@@ -197,6 +173,23 @@ pub fn analyze_deps(
         },
         &mut skipped_importers,
     )?;
+
+    // A name the language keeps to its own file is searched only when an
+    // importer's statement names it, as Python lets a file import
+    // `_helper`, and only that importer's calls of it count.
+    let mut all_names: Vec<String> = names
+        .all()
+        .into_iter()
+        .filter(|&(name, reach)| {
+            reach > Reach::File
+                || direct
+                    .iter()
+                    .any(|importer| mentions(importer.statements.as_bytes(), name))
+        })
+        .map(|(name, _)| name.to_string())
+        .collect();
+    all_names.sort();
+    let exported_count = all_names.len();
     let (searched, unsearched) = choose_names(all_names, &direct, &declared_only);
 
     // ── Phase 2: Forward dependencies ────────────────────────────────────────
@@ -255,39 +248,38 @@ pub fn analyze_deps(
 
     // ── Phase 3: Reverse dependencies ────────────────────────────────────────
 
-    let (mut found_by_path, skipped_large) = if searched.is_empty() {
+    // A call written through the target's module needs no import of the
+    // name it calls: Python's `fastapi.exceptions.FastAPIError()`, Rust's
+    // `types::truncate_str()`, `super::anchor_path()`, `crate::run()`.
+    let module = module_name(path, manifests);
+    let through_module = |qualifier: Option<&str>| {
+        qualifier.is_some_and(|q| {
+            Some(q) == module.as_deref() || (lang == Lang::Rust && matches!(q, "super" | "crate"))
+        })
+    };
+    let (calls, skipped_large) = if searched.is_empty() {
         (HashMap::new(), Vec::new())
     } else {
         let symbols_set: HashSet<String> = searched.iter().cloned().collect();
-        // One `Dependent` per file that calls the target's symbols. Calls from
-        // within the target file itself are self-references, not dependents.
+        // The calls of the target's names, by file. Calls from within the
+        // target file itself are self-references, not dependents.
         let found = find_callers_batch(&symbols_set, walk, bloom, None, |sites| {
             let dep_path = sites.first().map(|(_, m)| m.path.clone())?;
             if dep_path == *path {
                 return None;
             }
-            let mut pairs: Vec<(String, String, u32)> = sites
+            let calls: Vec<Call> = sites
                 .into_iter()
-                .map(|(symbol, m)| (m.calling_function, symbol, m.line))
+                .map(|(name, m)| Call {
+                    by_path: through_module(m.qualifier.as_deref()),
+                    caller: m.calling_function,
+                    name,
+                    line: m.line,
+                })
                 .collect();
-            pairs.sort();
-            pairs.dedup();
-            let is_test = is_test_file(&dep_path);
-            Some(Dependent {
-                path: dep_path,
-                symbols: pairs,
-                is_test,
-                import_lines: Vec::new(),
-                via: None,
-                same_package: false,
-            })
+            Some((dep_path, calls))
         })?;
-        let by_path: HashMap<PathBuf, Dependent> = found
-            .per_file
-            .into_iter()
-            .flatten()
-            .map(|d| (d.path.clone(), d))
-            .collect();
+        let by_path: HashMap<PathBuf, Vec<Call>> = found.per_file.into_iter().flatten().collect();
         (by_path, found.skipped_large)
     };
 
@@ -310,33 +302,59 @@ pub fn analyze_deps(
     skipped_large.extend(skipped_importers);
     skipped_large.sort();
     skipped_large.dedup();
-    for importer in importers {
-        let dependent = found_by_path
-            .entry(importer.path.clone())
-            .or_insert_with(|| Dependent {
-                is_test: is_test_file(&importer.path),
-                path: importer.path,
-                symbols: Vec::new(),
-                import_lines: Vec::new(),
-                via: None,
-                same_package: false,
-            });
-        dependent.import_lines.extend(importer.lines);
-        dependent.import_lines.sort_unstable();
-        dependent.import_lines.dedup();
-        if dependent.via.is_none() {
-            dependent.via = importer.via;
-        }
-    }
+    let mut importers: HashMap<PathBuf, Importer> = importers
+        .into_iter()
+        .map(|importer| (importer.path.clone(), importer))
+        .collect();
 
-    if let Some(package) = declared_package(&content, lang) {
-        for dependent in found_by_path.values_mut() {
-            dependent.same_package = in_package(&dependent.path, path, lang, &package);
+    // A dependent's rows are its calls of names it reaches: through its
+    // imports of the target, or by the language's rule. A file left with
+    // no row and no import of the target does not depend on it.
+    let package = declared_package(&content, lang);
+    let target_crate = cargo_package(path);
+    let mut candidates: Vec<PathBuf> = calls.keys().chain(importers.keys()).cloned().collect();
+    candidates.sort();
+    candidates.dedup();
+    let mut calls = calls;
+    let mut used_by: Vec<Dependent> = Vec::new();
+    for dep_path in candidates {
+        let same_package = package
+            .as_deref()
+            .is_some_and(|package| in_package(&dep_path, path, lang, package));
+        // Where the target's package cannot be told, a name of the package
+        // is taken to reach every file, as before.
+        let shares_package = match lang {
+            Lang::Rust => cargo_package(&dep_path) == target_crate,
+            _ => package.is_none() || same_package,
+        };
+        let importer = importers.remove(&dep_path);
+        let takes = importer.as_ref().map(|importer| &importer.takes);
+        let mut symbols: Vec<(String, String, u32)> = calls
+            .remove(&dep_path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|call| names.reaches(&call.name, takes, call.by_path, shares_package))
+            .map(|call| (call.caller, call.name, call.line))
+            .collect();
+        symbols.sort();
+        symbols.dedup();
+        let (import_lines, via) = importer.map_or((Vec::new(), None), |importer| {
+            (importer.lines, importer.via)
+        });
+        if symbols.is_empty() && import_lines.is_empty() {
+            continue;
         }
+        used_by.push(Dependent {
+            is_test: is_test_file(&dep_path),
+            path: dep_path,
+            symbols,
+            import_lines,
+            via,
+            same_package,
+        });
     }
 
     let target_dir = path.parent();
-    let mut used_by: Vec<Dependent> = found_by_path.into_values().collect();
     // Sort: same directory first, non-tests before tests, then alphabetical
     used_by.sort_by(|a, b| {
         let a_same_dir = target_dir.is_some_and(|d| a.path.parent() == Some(d));
@@ -377,6 +395,177 @@ fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
     shares && declared_package(&content, file_lang).as_deref() == Some(package)
 }
 
+/// The directory of the Cargo package `file` belongs to: the nearest one at
+/// or above it that holds a `Cargo.toml`. A crate's items short of `pub`
+/// reach the files of its package at most.
+fn cargo_package(file: &Path) -> Option<&Path> {
+    file.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("Cargo.toml").is_file())
+}
+
+/// The names of a target file that other files may use, by its language's
+/// visibility rules, each with the widest reach a declaration of it has.
+struct TargetNames {
+    /// The names of the file's own top-level declarations and re-exports,
+    /// which another file reaches through an import, or by the rule where
+    /// the language needs none.
+    top: HashMap<String, Reach>,
+    /// The names of members of its types and modules. A value of a type
+    /// carries its methods into files that never name the type, so a
+    /// member is reached by the rule alone.
+    members: HashMap<String, Reach>,
+}
+
+impl TargetNames {
+    /// The names of the outline `entries` of a file of `lang` holding
+    /// `content`, and the names a Rust file re-exports.
+    fn of(entries: &[OutlineEntry], content: &str, lang: Lang) -> Self {
+        let mut names = Self {
+            top: HashMap::new(),
+            members: HashMap::new(),
+        };
+        for entry in entries {
+            match entry.kind {
+                OutlineKind::Import => {}
+                // A clause specifier is a name other files import from here,
+                // under its exported name: `export { readPlan as parsePlan }`
+                // is used as `parsePlan`. Other export entries (`export * from`,
+                // `export default <expr>`) name nothing.
+                OutlineKind::Export => {
+                    if entry.signature.is_some() && lang.names().is_name(&entry.name) {
+                        admit(&mut names.top, &entry.name, entry.reach);
+                    }
+                }
+                _ => {
+                    admit(&mut names.top, &entry.name, entry.reach);
+                    for child in &entry.children {
+                        if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
+                            // A member is used through its type, so it
+                            // reaches no further than the type.
+                            let reach = child.reach.min(entry.reach);
+                            admit(&mut names.members, &child.name, reach);
+                        }
+                    }
+                }
+            }
+        }
+        if lang == Lang::Rust {
+            for (name, reach) in rust_reexports(content) {
+                admit(&mut names.top, &name, reach);
+            }
+        }
+        names
+    }
+
+    /// Every name, with the widest reach it has as either kind.
+    fn all(&self) -> HashMap<&str, Reach> {
+        let mut all: HashMap<&str, Reach> = HashMap::new();
+        for (name, &reach) in self.top.iter().chain(&self.members) {
+            let widest = all.entry(name).or_insert(reach);
+            *widest = (*widest).max(reach);
+        }
+        all
+    }
+
+    /// Whether a call of the target's `name`, in a file whose imports of
+    /// the target take `takes` (`None`: it imports none) and which
+    /// `shares_package` with it or not, can reach it. A top-level name its
+    /// statements name it reaches. One they do not name it reaches as far
+    /// as the language lets when they take every name, when the call is
+    /// written through the target's module (`by_path`), or when it imports
+    /// none. A member it reaches as far as the language lets.
+    fn reaches(
+        &self,
+        name: &str,
+        takes: Option<&Takes>,
+        by_path: bool,
+        shares_package: bool,
+    ) -> bool {
+        let lets = |reach: Option<&Reach>| match reach {
+            Some(Reach::Public) => true,
+            Some(Reach::Package) => shares_package,
+            Some(Reach::File) | None => false,
+        };
+        let by_rule = lets(self.top.get(name));
+        let top = takes.map_or(by_rule, |takes| {
+            takes.named.contains(name) || ((takes.every || by_path) && by_rule)
+        });
+        top || lets(self.members.get(name))
+    }
+}
+
+/// Records `name` in `names` with `reach`, or widens the reach it has,
+/// unless it is a placeholder.
+fn admit(names: &mut HashMap<String, Reach>, name: &str, reach: Reach) {
+    if is_placeholder_name(name) {
+        return;
+    }
+    let widest = names.entry(name.to_string()).or_insert(reach);
+    *widest = (*widest).max(reach);
+}
+
+/// What a file's import statements take of the file they import.
+#[derive(Default)]
+struct Takes {
+    /// Every name the imported file lets other files use: a glob, a whole
+    /// module or a namespace.
+    every: bool,
+    /// The names the statements name: `use t::{A, B}`, `from t import a`,
+    /// `import { a } from "./t"`.
+    named: HashSet<String>,
+}
+
+impl Takes {
+    /// Adds what `reference`, an import of the `lang` file `resolved`,
+    /// takes of it. A Rust path that ends in the module's own name, or in
+    /// a glob, takes the module whole; any other names an item of it. A
+    /// Python name that is the module's own name imports the module.
+    fn add(&mut self, reference: &Reference, resolved: &Path, lang: Lang, manifests: &Manifests) {
+        let Reference::Import { import, .. } = reference else {
+            // A Rust `mod` declaration makes the whole module the file's.
+            self.every = true;
+            return;
+        };
+        let module = module_name(resolved, manifests);
+        match lang {
+            Lang::Rust => match import.source.rsplit("::").next() {
+                Some(item) if item != "*" && Some(item) != module.as_deref() => {
+                    self.named.insert(item.to_string());
+                }
+                _ => self.every = true,
+            },
+            Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                let names_the_module =
+                    lang == Lang::Python && import.names.iter().any(|n| Some(n) == module.as_ref());
+                if import.names.is_empty() || names_the_module {
+                    self.every = true;
+                } else {
+                    self.named.extend(import.names.iter().cloned());
+                }
+            }
+            _ => self.every = true,
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.every |= other.every;
+        self.named.extend(other.named);
+    }
+}
+
+/// A call of one of the target's names, found by the call-site search.
+struct Call {
+    /// The function the call sits in.
+    caller: String,
+    name: String,
+    line: u32,
+    /// Written through a path that may name the target's module:
+    /// `module.name()`, and Rust's `module::name()`, `super::name()` and
+    /// `crate::name()`.
+    by_path: bool,
+}
+
 /// A file found to import one of the files it was searched for.
 struct Importer {
     path: PathBuf,
@@ -388,6 +577,8 @@ struct Importer {
     via: Option<PathBuf>,
     /// What the file passes on of what it imports to its own importers.
     passes_on: PassesOn,
+    /// What its statements take of the file they import.
+    takes: Takes,
 }
 
 /// What a file passes on, to its own importers, of a file it imports.
@@ -447,7 +638,8 @@ fn choose_names(
 /// imports one of those that pass it on, and so on up the chain. Every
 /// importer of a file whose exports are the target's (or whose exports are
 /// another such file's) is followed; an importer of a barrel is followed
-/// when its statement names one of `names`. Each file once.
+/// when its statement names one of `names`. Each file once, with what all
+/// its statements found take of the target.
 fn with_reexport_importers(
     target: &Path,
     direct: Vec<Importer>,
@@ -456,7 +648,7 @@ fn with_reexport_importers(
     names: &[String],
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
-    let mut seen: HashSet<PathBuf> = HashSet::from([target.to_path_buf()]);
+    let mut seen: Seen = HashMap::from([(target.to_path_buf(), None)]);
     let mut out = Vec::new();
     let mut next = Barrels::default();
     next.admit(direct, true, &mut seen, &mut out);
@@ -481,6 +673,10 @@ fn with_reexport_importers(
     Ok(out)
 }
 
+/// The files an importer walk has met, canonical: each importer with its
+/// place in the walk's result, and the target with none.
+type Seen = HashMap<PathBuf, Option<usize>>;
+
 /// The files that pass the target on, whose importers are looked up next.
 #[derive(Default)]
 struct Barrels {
@@ -499,12 +695,15 @@ impl Barrels {
     /// Adds each of `found` not yet `seen` to `out`, and to the barrels
     /// when it passes the target on. With `whole`, `found` import files
     /// whose exports are the target's, so a file whose exports are its
-    /// import's has the target's too.
+    /// import's has the target's too. A file met again, other than the
+    /// target, imports the target by one more statement, which may take
+    /// other names of it: `from fastapi.routing import APIRoute` and
+    /// `from fastapi import APIRouter` in one file.
     fn admit(
         &mut self,
         found: Vec<Importer>,
         whole: bool,
-        seen: &mut HashSet<PathBuf>,
+        seen: &mut Seen,
         out: &mut Vec<Importer>,
     ) {
         for importer in found {
@@ -512,9 +711,13 @@ impl Barrels {
                 .path
                 .canonicalize()
                 .unwrap_or_else(|_| importer.path.clone());
-            if !seen.insert(canonical.clone()) {
+            if let Some(&met) = seen.get(&canonical) {
+                if let Some(at) = met {
+                    out[at].takes.extend(importer.takes);
+                }
                 continue;
             }
+            seen.insert(canonical.clone(), Some(out.len()));
             match importer.passes_on {
                 PassesOn::Module if whole => self.whole.push(canonical),
                 PassesOn::Module | PassesOn::Names => self.named.push(canonical),
@@ -688,6 +891,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     };
     let mut lines = Vec::new();
     let mut statements = String::new();
+    let mut takes = Takes::default();
     let mut via = None;
     let barrel_file = is_reexporting_file(file);
     let mut passes_on = if barrel_file {
@@ -726,6 +930,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
             continue;
         }
         lines.push(start_line);
+        takes.add(&reference, &resolved, lang, manifests);
         if through {
             via.get_or_insert(resolved);
         }
@@ -751,6 +956,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         statements,
         via,
         passes_on,
+        takes,
     })
 }
 
@@ -857,17 +1063,6 @@ fn module_name(path: &Path, manifests: &Manifests) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-/// Collect symbol names from an outline entry and its children.
-fn collect_symbol_names(entry: &crate::types::OutlineEntry, out: &mut Vec<String>) {
-    out.push(entry.name.clone());
-    for child in &entry.children {
-        // Include public methods of classes/structs/impls
-        if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
-            out.push(child.name.clone());
-        }
-    }
-}
 
 /// Returns true if the name is a noise/placeholder that should be excluded
 /// from the reverse-dependency search.
@@ -2429,6 +2624,440 @@ mod tests {
         assert_eq!(
             links_of(&root, "crates/app-core/src/lib.rs"),
             [("src/main.rs".to_string(), true, None)]
+        );
+    }
+
+    /// Each dependent of `rel`, sorted: its path, the names its rows call,
+    /// and whether an import of the target confirms it.
+    fn rows_of(root: &Path, rel: &str) -> Vec<(String, Vec<String>, bool)> {
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
+        let root = &root.canonicalize().unwrap();
+        let mut rows: Vec<_> = result
+            .used_by
+            .into_iter()
+            .map(|d| {
+                let mut names: Vec<String> = d.symbols.into_iter().map(|(_, s, _)| s).collect();
+                names.dedup();
+                (
+                    crate::test_paths::relative(&d.path, root),
+                    names,
+                    !d.import_lines.is_empty(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// One dependent row: its path, the names it calls, and whether an
+    /// import confirms it.
+    fn row(path: &str, names: &[&str], imports: bool) -> (String, Vec<String>, bool) {
+        (
+            path.to_string(),
+            names.iter().map(|n| (*n).to_string()).collect(),
+            imports,
+        )
+    }
+
+    /// #526: a crate's root declares a private `mod sink;`, and another
+    /// crate of the workspace imports the first and calls its own method
+    /// `sink`. Taking every outline name of the target as usable from
+    /// outside, the method call was a confirmed use of the root. Only what
+    /// the root makes public is: its `pub fn` and its `pub use`.
+    #[test]
+    fn a_private_module_name_is_no_use_across_crates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            &root,
+            "crates/searcher/Cargo.toml",
+            "[package]\nname = \"grep-searcher\"\n",
+        );
+        write(
+            &root,
+            "crates/searcher/src/lib.rs",
+            "pub use crate::sink::SinkError;\n\nmod sink;\n\npub fn search_slice() {}\n",
+        );
+        write(
+            &root,
+            "crates/searcher/src/sink.rs",
+            "pub struct SinkError;\n",
+        );
+        write(
+            &root,
+            "crates/printer/Cargo.toml",
+            "[package]\nname = \"grep-printer\"\n",
+        );
+        write(&root, "crates/printer/src/lib.rs", "mod standard;\n");
+        write(
+            &root,
+            "crates/printer/src/standard.rs",
+            "use grep_searcher::search_slice;\n\npub struct Standard;\n\nimpl Standard {\n    pub fn sink(&self) {}\n\n    pub fn sink_with_path(&self) {\n        self.sink();\n        search_slice();\n    }\n}\n",
+        );
+        assert_eq!(
+            rows_of(&root, "crates/searcher/src/lib.rs"),
+            [row(
+                "crates/printer/src/standard.rs",
+                &["search_slice"],
+                true
+            )]
+        );
+    }
+
+    /// `rows_of` the `target` of a tree of `files`.
+    fn rows_in(files: &[(&str, &str)], target: &str) -> Vec<(String, Vec<String>, bool)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for (rel, content) in files {
+            write(&root, rel, content);
+        }
+        rows_of(&root, target)
+    }
+
+    /// A Rust item short of `pub` reaches its own crate: a file of the
+    /// crate that calls it by name may use it, a file of another crate
+    /// may not. An import that names an item confirms it; a call of a
+    /// public item the import does not name is no use of the target, unless
+    /// the call names it by its path. A public method is used wherever a
+    /// value of its type goes.
+    #[test]
+    fn rust_items_short_of_pub_reach_their_own_crate() {
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"core\", \"app\"]\n"),
+            ("core/Cargo.toml", "[package]\nname = \"core-lib\"\n"),
+            (
+                "core/src/lib.rs",
+                "pub struct Engine;\n\nimpl Engine {\n    pub fn start_engine(&self) {}\n    fn tune_engine(&self) {}\n}\n\npub fn other_public() {}\n\npub(crate) fn crate_helper() {}\n",
+            ),
+            (
+                "core/src/inner.rs",
+                "fn inner() {\n    crate::crate_helper();\n}\n",
+            ),
+            ("app/Cargo.toml", "[package]\nname = \"app\"\n"),
+            (
+                "app/src/main.rs",
+                "use core_lib::Engine;\n\nfn main() {\n    let engine = Engine;\n    engine.start_engine();\n    engine.tune_engine();\n    other_public();\n    crate_helper();\n}\n",
+            ),
+            (
+                "app/src/far.rs",
+                "fn far() {\n    other_public();\n    crate_helper();\n}\n",
+            ),
+            (
+                "app/src/paths.rs",
+                "use core_lib::Engine;\n\nfn by_path(_: Engine) {\n    core_lib::other_public();\n}\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "core/src/lib.rs"),
+            [
+                row("app/src/far.rs", &["other_public"], false),
+                row("app/src/main.rs", &["start_engine"], true),
+                row("app/src/paths.rs", &["other_public"], true),
+                row("core/src/inner.rs", &["crate_helper"], false),
+            ]
+        );
+    }
+
+    /// A Go name that starts in lower case is its package's: a file of the
+    /// package calls it, a file of another package cannot.
+    #[test]
+    fn a_lower_case_go_name_is_no_use_outside_its_package() {
+        let files = [
+            (
+                "pkg/target.go",
+                "package pkg\n\nfunc Exported() int { return helper() }\n\nfunc helper() int { return 1 }\n",
+            ),
+            (
+                "pkg/same.go",
+                "package pkg\n\nfunc useIt() int { return helper() + Exported() }\n",
+            ),
+            (
+                "other/far.go",
+                "package other\n\nfunc far() int { return helper() + Exported() }\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "pkg/target.go"),
+            [
+                row("other/far.go", &["Exported"], false),
+                row("pkg/same.go", &["Exported", "helper"], false),
+            ]
+        );
+    }
+
+    /// A module-level Python name that starts with `_` is its module's,
+    /// unless `__all__` lists it. A file that imports it by name may use
+    /// it; a call by name alone is no use. An import that names some names
+    /// confirms those, and a call written through the module. In a class,
+    /// only a mangled `__name` is private.
+    #[test]
+    fn an_underscored_python_name_is_used_only_where_imported() {
+        let files = [
+            (
+                "lib.py",
+                "__all__ = [\"run\", \"_listed\"]\n\n\ndef run():\n    pass\n\n\ndef _helper():\n    pass\n\n\ndef _listed():\n    pass\n\n\nclass Box:\n    def _peek(self):\n        pass\n\n    @property\n    def __hide(self):\n        pass\n",
+            ),
+            (
+                "by_name.py",
+                "def main(b):\n    run()\n    _helper()\n    _listed()\n    b._peek()\n    b.__hide()\n",
+            ),
+            (
+                "named.py",
+                "from lib import _helper\n\n\ndef main():\n    _helper()\n    run()\n",
+            ),
+            (
+                "qualified.py",
+                "import pkg\nfrom lib import _helper\n\n\ndef main():\n    _helper()\n    pkg.lib.run()\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "lib.py"),
+            [
+                row("by_name.py", &["_listed", "_peek", "run"], false),
+                row("named.py", &["_helper"], true),
+                row("qualified.py", &["_helper", "run"], true),
+            ]
+        );
+    }
+
+    /// An ES module's declaration reaches other files only when exported,
+    /// and a class member unless TypeScript marks it `private`. An import
+    /// that names its names confirms those of the module's own names, and
+    /// a member wherever a value of its class may go. A file with no
+    /// `import` or `export` is a script, whose every name is public.
+    #[test]
+    fn an_es_module_lets_other_files_use_what_it_exports() {
+        let files = [
+            (
+                "lib.ts",
+                "export function serve() { return helper(); }\nfunction helper() { return 1; }\nexport class Box {\n  open() { return 1; }\n  private seal() { return 2; }\n}\n",
+            ),
+            (
+                "caller.ts",
+                "function main(b: any) { serve(); helper(); b.open(); b.seal(); }\n",
+            ),
+            (
+                "named.ts",
+                "import { serve } from \"./lib\";\nexport function main(b: any) { serve(); helper(); b.open(); b.seal(); }\n",
+            ),
+            ("script.js", "function legacy() { return 1; }\n"),
+            ("old.js", "function main() { return legacy(); }\n"),
+        ];
+        assert_eq!(
+            rows_in(&files, "lib.ts"),
+            [
+                row("caller.ts", &["open", "serve"], false),
+                row("named.ts", &["open", "serve"], true),
+            ]
+        );
+        assert_eq!(
+            rows_in(&files, "script.js"),
+            [row("old.js", &["legacy"], false)]
+        );
+    }
+
+    /// A file that imports the target directly for one name and through
+    /// its package for another uses both. Admitted once, by the first
+    /// statement found, it confirmed only that statement's name.
+    #[test]
+    fn every_statement_of_an_importer_adds_the_names_it_takes() {
+        let files = [
+            (
+                "pkg/__init__.py",
+                "from .routing import APIRoute, APIRouter\n",
+            ),
+            (
+                "pkg/routing.py",
+                "class APIRoute:\n    pass\n\n\nclass APIRouter:\n    pass\n",
+            ),
+            (
+                "test_routes.py",
+                "from pkg import APIRouter\nfrom pkg.routing import APIRoute\n\n\ndef test_both():\n    APIRouter()\n    APIRoute()\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "pkg/routing.py"),
+            [
+                row("pkg/__init__.py", &[], true),
+                row("test_routes.py", &["APIRoute", "APIRouter"], true),
+            ]
+        );
+    }
+
+    /// `const { a } = require("./t")` takes `a` alone, as `import { a }`
+    /// does; `const t = require("./t")` takes the module whole.
+    #[test]
+    fn a_destructured_require_confirms_the_names_it_takes() {
+        let files = [
+            (
+                "lib.js",
+                "export function alpha() { return 1; }\nexport function beta() { return 2; }\n",
+            ),
+            (
+                "some.js",
+                "const { alpha } = require(\"./lib\");\nfunction main() { return alpha() + beta(); }\n",
+            ),
+            (
+                "whole.js",
+                "const lib = require(\"./lib\");\nfunction main() { return lib.alpha() + lib.beta(); }\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "lib.js"),
+            [
+                row("some.js", &["alpha"], true),
+                row("whole.js", &["alpha", "beta"], true),
+            ]
+        );
+    }
+
+    /// Java: `private` reaches its own file, no modifier its package, and
+    /// `public` every file.
+    #[test]
+    fn java_access_modifiers_decide_who_uses_a_name() {
+        let files = [
+            (
+                "src/com/ex/Target.java",
+                "package com.ex;\n\npublic class Target {\n    public static int open() { return 1; }\n    static int near() { return 2; }\n    private static int hidden() { return 3; }\n}\n",
+            ),
+            (
+                "src/com/ex/Same.java",
+                "package com.ex;\n\nclass Same {\n    int run() { return Target.open() + Target.near() + Target.hidden(); }\n}\n",
+            ),
+            (
+                "src/com/far/Far.java",
+                "package com.far;\n\nclass Far {\n    int run() { return Target.open() + Target.near() + Target.hidden(); }\n}\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "src/com/ex/Target.java"),
+            [
+                row("src/com/ex/Same.java", &["near", "open"], false),
+                row("src/com/far/Far.java", &["open"], false),
+            ]
+        );
+    }
+
+    /// C#: a class member without a modifier is private, as is one marked
+    /// `private`; `public` and `internal` reach other files.
+    #[test]
+    fn csharp_members_are_private_unless_marked() {
+        let files = [
+            (
+                "Target.cs",
+                "public class Target {\n    public static int Open() { return 1; }\n    static int Plain() { return 2; }\n    private static int Hidden() { return 3; }\n    internal static int Near() { return 4; }\n}\n",
+            ),
+            (
+                "Far.cs",
+                "class Far {\n    int Run() { return Target.Open() + Target.Plain() + Target.Hidden() + Target.Near(); }\n}\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "Target.cs"),
+            [row("Far.cs", &["Near", "Open"], false)]
+        );
+    }
+
+    /// Kotlin: a `private` top-level function reaches its own file only.
+    #[test]
+    fn a_private_kotlin_function_is_no_use_elsewhere() {
+        let files = [
+            (
+                "a/Target.kt",
+                "package a\n\nfun open(): Int = 1\n\nprivate fun hidden(): Int = 2\n",
+            ),
+            (
+                "b/Far.kt",
+                "package b\n\nfun far(): Int = open() + hidden()\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "a/Target.kt"),
+            [row("b/Far.kt", &["open"], false)]
+        );
+    }
+
+    /// Swift: `private` and `fileprivate` reach their own file only.
+    #[test]
+    fn a_private_swift_function_is_no_use_elsewhere() {
+        let files = [
+            (
+                "Target.swift",
+                "func open() -> Int { return 1 }\n\nprivate func hidden() -> Int { return 2 }\n\nfileprivate func near() -> Int { return 3 }\n",
+            ),
+            (
+                "Far.swift",
+                "func far() -> Int { return open() + hidden() + near() }\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "Target.swift"),
+            [row("Far.swift", &["open"], false)]
+        );
+    }
+
+    /// PHP: a `private` method reaches its class only; a method without a
+    /// modifier is public.
+    #[test]
+    fn a_private_php_method_is_no_use_elsewhere() {
+        let files = [
+            (
+                "Target.php",
+                "<?php\nclass Target {\n    public function open() { return 1; }\n    private function hidden() { return 2; }\n    function plain() { return 3; }\n}\n",
+            ),
+            (
+                "far.php",
+                "<?php\nfunction far($t) { return $t->open() + $t->hidden() + $t->plain(); }\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "Target.php"),
+            [row("far.php", &["open", "plain"], false)]
+        );
+    }
+
+    /// Scala: `private` and `private[this]` reach their own class; a
+    /// qualified `private[ex]` reaches the package `ex`.
+    #[test]
+    fn a_private_scala_member_is_no_use_elsewhere() {
+        let files = [
+            (
+                "Target.scala",
+                "object Target {\n  def open(): Int = 1\n  private def hidden(): Int = 2\n  private[this] def mine(): Int = 3\n  private[ex] def near(): Int = 4\n}\n",
+            ),
+            (
+                "Far.scala",
+                "object Far {\n  def run(): Int = Target.open() + Target.hidden() + Target.mine() + Target.near()\n}\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "Target.scala"),
+            [row("Far.scala", &["near", "open"], false)]
+        );
+    }
+
+    /// Elixir: a `defp` function is its module's own.
+    #[test]
+    fn an_elixir_defp_is_no_use_elsewhere() {
+        let files = [
+            (
+                "lib/target.ex",
+                "defmodule Target do\n  def open(x), do: x\n  defp hidden(x), do: x\nend\n",
+            ),
+            (
+                "lib/far.ex",
+                "defmodule Far do\n  def run(x), do: Target.open(x) + Target.hidden(x)\nend\n",
+            ),
+        ];
+        assert_eq!(
+            rows_in(&files, "lib/target.ex"),
+            [row("lib/far.ex", &["open"], false)]
         );
     }
 

@@ -4,8 +4,10 @@
 use std::path::Path;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, ReachRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
+use crate::lang::treesitter::{node_text_simple, NodeTextMode};
+use crate::types::Reach;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -101,6 +103,40 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
 /// same node kind is Java's field, and the same rule holds for both.
 const RUST_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
+/// Rust's visibility rule: an item marked `pub` reaches every crate, and
+/// any other (`pub(crate)`, `pub(super)`, `pub(in …)` or none) its own
+/// crate at most. An item of a trait, or of a trait's impl, carries no mark
+/// and is as public as the trait; an impl carries none either, and its
+/// items say their own.
+const REACH: ReachRule = ReachRule {
+    declared: declared_reach,
+    file: None,
+};
+
+fn declared_reach(node: tree_sitter::Node, lines: &[&str], _name: &str) -> Reach {
+    let owner = node
+        .parent()
+        .filter(|list| list.kind() == "declaration_list")
+        .and_then(|list| list.parent());
+    let of_trait = owner.is_some_and(|owner| {
+        owner.kind() == "trait_item"
+            || (owner.kind() == "impl_item" && owner.child_by_field_name("trait").is_some())
+    });
+    if of_trait || node.kind() == "impl_item" {
+        return Reach::Public;
+    }
+    let mut cursor = node.walk();
+    let public = node.children(&mut cursor).any(|child| {
+        child.kind() == "visibility_modifier"
+            && node_text_simple(child, lines, NodeTextMode::Full) == "pub"
+    });
+    if public {
+        Reach::Public
+    } else {
+        Reach::Package
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Rust",
     extensions: &["rs"],
@@ -118,4 +154,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     test_site: Some(rust_test_site),
     definitions: DEFAULT_DEFS,
+    reach: Some(REACH),
 };

@@ -191,6 +191,7 @@ pub fn find_parent_entry(entries: &[OutlineEntry], method_line: u32) -> Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::types::Reach;
 
     fn child(kind: OutlineKind, name: &str, sig: Option<&str>, line: u32) -> OutlineEntry {
         OutlineEntry {
@@ -203,6 +204,7 @@ mod tests {
             doc: None,
             bodiless: false,
             local_name: None,
+            reach: Reach::Public,
         }
     }
 
@@ -217,6 +219,7 @@ mod tests {
             doc: None,
             bodiless: false,
             local_name: None,
+            reach: Reach::Public,
         }
     }
 

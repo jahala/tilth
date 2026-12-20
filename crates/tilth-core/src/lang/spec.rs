@@ -12,9 +12,10 @@ use tree_sitter_language::LanguageFn;
 
 use crate::lang::treesitter::{
     definition_weight as default_definition_weight,
-    extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
+    extract_definition_name as default_extract_definition_name, node_text_simple, NodeTextMode,
+    DEFINITION_KINDS,
 };
-use crate::types::Lang;
+use crate::types::{Lang, OutlineEntry, Reach};
 
 /// Signature of [`LangSpec::test_site`]: the captured node, the file's bytes,
 /// the file's path, and the search scope that path is judged relative to.
@@ -73,6 +74,52 @@ pub struct LangSpec {
     pub test_site: Option<TestSiteFn>,
     /// Definition-name extraction + weight (Elixir overrides the defaults).
     pub definitions: DefinitionOps,
+    /// Which files may use a declaration by its name. `None` where tilth
+    /// reads no visibility rule, and every declaration is `Reach::Public`.
+    pub reach: Option<ReachRule>,
+}
+
+/// A language's visibility rule, read off its syntax tree.
+pub struct ReachRule {
+    /// The reach a declaration gives itself, from its node, the file's
+    /// lines and the name the outline gives it.
+    pub declared: fn(tree_sitter::Node, &[&str], &str) -> Reach,
+    /// What the file as a whole says of the reach of its top-level
+    /// entries: a JavaScript module's export clauses, a Python module's
+    /// `__all__`.
+    pub file: Option<FileReachFn>,
+}
+
+/// Signature of [`ReachRule::file`]: the file's top-level entries, its
+/// tree's root and its lines.
+pub type FileReachFn = fn(&mut [OutlineEntry], tree_sitter::Node, &[&str]);
+
+/// The words of a declaration's modifiers: the text of its direct
+/// `modifiers`, `modifier`, `visibility_modifier`, `access_modifier` and
+/// `accessibility_modifier` children, split at every character that is no
+/// letter. `@Deprecated public static` gives `Deprecated`, `public` and
+/// `static`; Scala's `private[this]` gives `private` and `this`.
+pub(crate) fn modifier_words(node: tree_sitter::Node, lines: &[&str]) -> Vec<String> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|child| {
+            matches!(
+                child.kind(),
+                "modifiers"
+                    | "modifier"
+                    | "visibility_modifier"
+                    | "access_modifier"
+                    | "accessibility_modifier"
+            )
+        })
+        .flat_map(|child| {
+            node_text_simple(child, lines, NodeTextMode::Full)
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// How an import source is recognised as standard-library (and thus noise that

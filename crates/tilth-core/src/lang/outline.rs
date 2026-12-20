@@ -1,9 +1,10 @@
 use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
+use crate::lang::spec::spec;
 use crate::lang::treesitter::{
     extract_definition_name, is_bodiless_declaration, is_or_body_of, is_type_reference,
     node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
 };
-use crate::types::{Lang, OutlineEntry, OutlineKind};
+use crate::types::{Lang, OutlineEntry, OutlineKind, Reach};
 
 /// Get the tree-sitter Language for a given Lang variant.
 pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
@@ -101,6 +102,9 @@ pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Ve
             }
         }
         push_entries(child, lines, lang, 0, &mut entries);
+    }
+    if let Some(settle) = spec(lang).reach.as_ref().and_then(|rule| rule.file) {
+        settle(&mut entries, root, lines);
     }
 
     entries
@@ -368,6 +372,7 @@ fn node_to_entry(
 
     // Extract doc comment if present
     let doc = extract_doc(node, lines);
+    let reach = declared_reach(node, lines, lang, &name);
 
     Some(OutlineEntry {
         kind,
@@ -379,7 +384,17 @@ fn node_to_entry(
         doc,
         bodiless: is_bodiless_declaration(node),
         local_name: None,
+        reach,
     })
+}
+
+/// The reach `node`, declaring `name`, gives itself by `lang`'s visibility
+/// rule: `Reach::Public` where tilth reads none.
+fn declared_reach(node: tree_sitter::Node, lines: &[&str], lang: Lang, name: &str) -> Reach {
+    spec(lang)
+        .reach
+        .as_ref()
+        .map_or(Reach::Public, |rule| (rule.declared)(node, lines, name))
 }
 
 /// The kind, name and signature of a function or method entry.
@@ -836,6 +851,7 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
             doc: doc.clone(),
             bodiless: false,
             local_name,
+            reach: Reach::Public,
         });
     }
     // `export {}` names nothing; it stays one entry, as written.
@@ -926,9 +942,11 @@ fn go_declaration_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec
             _ => Vec::new(),
         };
 
+        let name = names.join(", ");
+        let reach = declared_reach(spec, lines, Lang::Go, &name);
         entries.push(OutlineEntry {
             kind,
-            name: names.join(", "),
+            name,
             start_line: spec.start_position().row as u32 + 1,
             end_line: spec.end_position().row as u32 + 1,
             signature: None,
@@ -936,6 +954,7 @@ fn go_declaration_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec
             doc,
             bodiless: false,
             local_name: None,
+            reach,
         });
     }
 
@@ -1010,6 +1029,7 @@ fn elixir_call_to_entry(
 
     // Extract @doc / @moduledoc from previous sibling
     let doc = elixir_extract_doc(node, lines);
+    let reach = declared_reach(node, lines, lang, &name);
 
     Some(OutlineEntry {
         kind,
@@ -1021,6 +1041,7 @@ fn elixir_call_to_entry(
         doc,
         bodiless: false,
         local_name: None,
+        reach,
     })
 }
 
@@ -1038,6 +1059,7 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
         "type" | "typep" | "opaque" => {
             let name = elixir_type_name(operand, lines)?;
             let sig = node_text(node, lines);
+            let reach = declared_reach(node, lines, Lang::Elixir, &name);
             Some(OutlineEntry {
                 kind: OutlineKind::TypeAlias,
                 name,
@@ -1048,6 +1070,7 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
                 doc: None,
                 bodiless: false,
                 local_name: None,
+                reach,
             })
         }
         "callback" | "macrocallback" => {
@@ -1063,6 +1086,7 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
                 doc: None,
                 bodiless: true,
                 local_name: None,
+                reach: Reach::Public,
             })
         }
         _ => None,

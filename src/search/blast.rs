@@ -396,7 +396,7 @@ fn format_blast_radius(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tilth_core::types::OutlineKind;
+    use tilth_core::types::{OutlineKind, Reach};
 
     /// The blast radius of `edits` on `path`, walked with no time limit.
     fn blast_radius(
@@ -430,6 +430,7 @@ mod tests {
             doc: None,
             bodiless: false,
             local_name: None,
+            reach: Reach::Public,
         }
     }
 
@@ -444,6 +445,7 @@ mod tests {
             doc: None,
             bodiless: false,
             local_name: None,
+            reach: Reach::Public,
         }
     }
 

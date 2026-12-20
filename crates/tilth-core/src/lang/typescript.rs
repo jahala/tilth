@@ -26,4 +26,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     test_site: None,
     definitions: DEFAULT_DEFS,
+    reach: Some(crate::lang::javascript::REACH),
 };

@@ -1,7 +1,8 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
 //! language samples, per-module imports in Go, Rust, Python and TypeScript,
-//! a two-file callers case and a two-file deps case.
+//! the reach of outline entries, a two-file callers case and a two-file
+//! deps case.
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,7 +13,7 @@ use tilth_core::{
     extract_imports, find_callers_batch, get_outline_entries, is_external, is_import_line,
     is_test_file, resolve_related_files_with_content, rust_mod_declarations, test_entries,
     BloomFilterCache, CallerMatch, Dependent, DepsResult, FileType, Import, Lang, LocalDep,
-    ModDecl, OutlineEntry, OutlineKind, TestEntry, TestKind, TilthError, Walk, WalkConfig,
+    ModDecl, OutlineEntry, OutlineKind, Reach, TestEntry, TestKind, TilthError, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -269,6 +270,45 @@ fn typescript_import_across_lines_names_its_module() {
     assert_eq!(
         imports_of(ts, Lang::TypeScript),
         owned(&[("./core", 4, 1, 4), ("./side", 5, 5, 5)])
+    );
+}
+
+/// Each outline entry says which files may use it, by its language's
+/// visibility rule: a Rust `pub` item any file, one short of `pub` its
+/// crate, and an ES module's declaration other files only when exported.
+#[test]
+fn an_outline_entry_says_who_may_use_it() {
+    let reach = |content: &str, lang: Lang| -> Vec<(String, Reach)> {
+        get_outline_entries(content, lang)
+            .into_iter()
+            .map(|e| (e.name, e.reach))
+            .collect()
+    };
+    let owned = |expected: &[(&str, Reach)]| -> Vec<(String, Reach)> {
+        expected.iter().map(|&(n, r)| (n.to_string(), r)).collect()
+    };
+    assert_eq!(
+        reach(
+            "pub fn open() {}
+pub(crate) fn near() {}
+fn own() {}
+",
+            Lang::Rust
+        ),
+        owned(&[
+            ("open", Reach::Public),
+            ("near", Reach::Package),
+            ("own", Reach::Package),
+        ])
+    );
+    assert_eq!(
+        reach(
+            "export function open() {}
+function own() {}
+",
+            Lang::TypeScript
+        ),
+        owned(&[("open", Reach::Public), ("own", Reach::File)])
     );
 }
 

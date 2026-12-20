@@ -50,4 +50,4 @@ pub use search::callers::{find_callers_batch, CallerMatch, CallerWalk};
 pub use search::deps::{analyze_deps, Dependent, DepsResult, LocalDep};
 pub use search::walk::{Walk, WalkConfig};
 pub use test_structure::{test_entries, TestEntry, TestKind};
-pub use types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
+pub use types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind, Reach};

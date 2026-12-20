@@ -66,6 +66,28 @@ pub struct OutlineEntry {
     /// `readPlan`. `None` where the two are the same, and for every other
     /// kind of entry.
     pub local_name: Option<String>,
+    /// Which files may use the entry by its name, by what its own
+    /// declaration says. An entry inside a type is used through the type,
+    /// so it reaches no further than the type does.
+    pub reach: Reach,
+}
+
+/// Which files may use a declaration by its name, by its language's
+/// visibility rules, from narrowest to widest. Where tilth reads no rule
+/// for a language (Ruby, C, C++, Bash), every declaration is `Public`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reach {
+    /// Only the file that declares it: a `private` member in Java, C#,
+    /// Kotlin, Swift, PHP or Scala, an Elixir `defp`, a JavaScript or
+    /// TypeScript module's declaration it does not export, a Python name
+    /// that starts with `_`.
+    File,
+    /// The files of its own package: a Go name that starts in lower case,
+    /// a Java declaration without an access modifier, and a Rust item short
+    /// of `pub`, which its crate reaches at most.
+    Package,
+    /// Any file.
+    Public,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

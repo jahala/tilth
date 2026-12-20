@@ -3,7 +3,8 @@
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{LangSpec, NameRule, ReachRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::types::Reach;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -98,6 +99,25 @@ const GO_DEFINITION_KINDS: &[&str] = &[
 /// An embedded field names a type defined elsewhere, so it declares nothing.
 const GO_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
+/// Go's visibility rule: a name that starts with an upper-case letter is
+/// exported, and any other is its package's. A spec that binds several
+/// names (`var a, B int`) is one entry, which reaches as far as its widest.
+const REACH: ReachRule = ReachRule {
+    declared: declared_reach,
+    file: None,
+};
+
+fn declared_reach(_node: tree_sitter::Node, _lines: &[&str], name: &str) -> Reach {
+    let exported = name
+        .split(", ")
+        .any(|name| name.chars().next().is_some_and(char::is_uppercase));
+    if exported {
+        Reach::Public
+    } else {
+        Reach::Package
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Go",
     extensions: &["go"],
@@ -115,6 +135,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     test_site: None,
     definitions: DEFAULT_DEFS,
+    reach: Some(REACH),
 };
 
 /// For Go methods, extract the receiver parameter name from the first method

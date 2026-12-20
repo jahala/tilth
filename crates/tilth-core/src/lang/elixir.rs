@@ -6,10 +6,11 @@
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 
-use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule};
+use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, ReachRule, StdlibRule};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
+use crate::types::Reach;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -84,6 +85,36 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
+/// Elixir's visibility rule: a function, macro or guard defined with
+/// `defp`, `defmacrop` or `defguardp`, and a type declared with `@typep`,
+/// is its module's own, and so its file's; any other definition is public.
+const REACH: ReachRule = ReachRule {
+    declared: declared_reach,
+    file: None,
+};
+
+fn declared_reach(node: tree_sitter::Node, lines: &[&str], _name: &str) -> Reach {
+    // `@typep t :: …` is an attribute whose operand is a call of `typep`.
+    let call = if node.kind() == "unary_operator" {
+        node.child_by_field_name("operand")
+    } else {
+        Some(node)
+    };
+    let private = call
+        .and_then(|call| call.child_by_field_name("target"))
+        .is_some_and(|target| {
+            matches!(
+                node_text_simple(target, lines, NodeTextMode::Full).as_str(),
+                "defp" | "defmacrop" | "defguardp" | "typep"
+            )
+        });
+    if private {
+        Reach::File
+    } else {
+        Reach::Public
+    }
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -107,6 +138,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         extract_name: extract_elixir_definition_name,
         weight: elixir_definition_weight,
     },
+    reach: Some(REACH),
 };
 
 /// Check if a tree-sitter node is an Elixir definition.
