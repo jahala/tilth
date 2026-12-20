@@ -595,11 +595,13 @@ fn importer_from(
         return None;
     }
     // A file that names none of what `keep` wants can still pass it all on
-    // with a statement that spells no name: `export * from`, or
-    // `module.exports = require("./target")`. Any `*` would not do as a
-    // pre-filter: most Python files hold `*args`.
+    // with a statement that spells no name: `export * from`,
+    // `module.exports = require("./target")`,
+    // `Object.assign(exports, require("./target"))` or TypeScript's
+    // `export = require("./target")`. Any `*` would not do as a pre-filter:
+    // most Python files hold `*args`.
     let mentions_wanted = keep(&content);
-    let may_take_all = ["import *", "export *", "module.exports"]
+    let may_take_all = ["import *", "export *", "exports", "export ="]
         .iter()
         .any(|all| memchr::memmem::find(content.as_bytes(), all.as_bytes()).is_some());
     if !mentions_wanted && !may_take_all {
@@ -1709,6 +1711,183 @@ mod tests {
                     vec!["deep".to_string()],
                     Some("b.js".to_string())
                 ),
+            ]
+        );
+    }
+
+    /// Each dependent of `rel`, sorted, with whether an import of the target
+    /// confirms it (`false`: found by name only) and the file it goes through.
+    fn links_of(root: &Path, rel: &str) -> Vec<(String, bool, Option<String>)> {
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
+        let root = &root.canonicalize().unwrap();
+        let rel = |p: &Path| crate::test_paths::relative(p, root);
+        let mut links: Vec<_> = result
+            .used_by
+            .into_iter()
+            .map(|d| {
+                (
+                    rel(&d.path),
+                    !d.import_lines.is_empty(),
+                    d.via.as_deref().map(rel),
+                )
+            })
+            .collect();
+        links.sort();
+        links
+    }
+
+    /// `a.js`, exporting `alpha`, for the re-export tests of #479.
+    const ALPHA: &str = "function alpha() {}\nmodule.exports = { alpha };\n";
+
+    /// `Object.assign(module.exports, require("./a"))` merges every name of
+    /// `a.js` into the file's exports, as a spread does, whether the target
+    /// is `module.exports` or `exports`, among other sources, or an object
+    /// that is then assigned to `module.exports` (#479). An importer that
+    /// names one of a's names imports a through the file. Merging into a
+    /// local object exports nothing, so its importer stays by name.
+    #[test]
+    fn object_assign_into_the_exports_passes_every_name_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "a.js", ALPHA);
+        write(&root, "b.js", "module.exports = { beta: 1 };\n");
+        let barrels = [
+            ("assign", "Object.assign(module.exports, require('./a'));\n"),
+            ("exports", "Object.assign(exports, require('./a'));\n"),
+            (
+                "many",
+                "Object.assign(module.exports, require('./b'), require('./a'));\n",
+            ),
+            (
+                "fresh",
+                "module.exports = Object.assign({}, require('./a'), { extra: 1 });\n",
+            ),
+            ("chain", "Object.assign(exports, require('./assign'));\n"),
+            (
+                "local",
+                "const o = {};\nObject.assign(o, require('./a'));\n",
+            ),
+        ];
+        for (barrel, content) in barrels {
+            write(&root, &format!("{barrel}.js"), content);
+            write(
+                &root,
+                &format!("use_{barrel}.js"),
+                &format!("const {{ alpha }} = require('./{barrel}');\nalpha();\n"),
+            );
+        }
+        write(&root, "extra.js", "const { extra } = require('./fresh');\n");
+        let link = |file: &str, imports: bool, through: Option<&str>| {
+            (file.to_string(), imports, through.map(str::to_string))
+        };
+        assert_eq!(
+            links_of(&root, "a.js"),
+            [
+                link("assign.js", true, None),
+                link("chain.js", true, Some("assign.js")),
+                link("exports.js", true, None),
+                link("fresh.js", true, None),
+                link("local.js", true, None),
+                link("many.js", true, None),
+                link("use_assign.js", true, Some("assign.js")),
+                link("use_chain.js", true, Some("chain.js")),
+                link("use_exports.js", true, Some("exports.js")),
+                link("use_fresh.js", true, Some("fresh.js")),
+                link("use_local.js", false, None),
+                link("use_many.js", true, Some("many.js")),
+            ]
+        );
+    }
+
+    /// A property of an exported object set from a `require` passes one
+    /// name on, as `exports.alpha = require("./a").alpha` does (#479): an
+    /// importer that names it imports `a.js` through the file. Reaching the
+    /// name through properties of what the importer took
+    /// (`n.inner.alpha()`) would mean tracking the object's shape in the
+    /// importer, so that importer stays by name.
+    #[test]
+    fn an_exported_object_property_set_from_a_require_passes_one_name_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "a.js", ALPHA);
+        write(
+            &root,
+            "flat.js",
+            "module.exports = { alpha: require('./a').alpha, own: 1 };\n",
+        );
+        write(
+            &root,
+            "use_flat.js",
+            "const { alpha } = require('./flat');\nalpha();\n",
+        );
+        write(
+            &root,
+            "nested.js",
+            "module.exports = { inner: { alpha: require('./a').alpha } };\n",
+        );
+        write(
+            &root,
+            "use_nested.js",
+            "const n = require('./nested');\nn.inner.alpha();\n",
+        );
+        let link = |file: &str, imports: bool, through: Option<&str>| {
+            (file.to_string(), imports, through.map(str::to_string))
+        };
+        assert_eq!(
+            links_of(&root, "a.js"),
+            [
+                link("flat.js", true, None),
+                link("nested.js", true, None),
+                link("use_flat.js", true, Some("flat.js")),
+                link("use_nested.js", false, None),
+            ]
+        );
+    }
+
+    /// TypeScript's `export = require("./a")` is `module.exports =` in
+    /// TypeScript's syntax: the file's exports are a's, so every importer
+    /// imports `a.ts`, whether or not its statement names one of a's names
+    /// (#479). A file that so re-exports a barrel of a's names is one of
+    /// its importers, though it names none of them. `import a =
+    /// require("./a")` imports `a.ts` directly.
+    #[test]
+    fn a_typescript_export_assignment_passes_every_importer_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "a.ts", "export function alpha() {}\n");
+        write(&root, "eq.ts", "export = require('./a');\n");
+        write(&root, "eq2.ts", "export = require('./eq');\n");
+        write(
+            &root,
+            "use_eq.ts",
+            "import e = require('./eq');\ne.alpha();\n",
+        );
+        write(
+            &root,
+            "use_eq2.ts",
+            "import * as m from './eq2';\nexport const z = m;\n",
+        );
+        write(
+            &root,
+            "imp.ts",
+            "import a = require('./a');\nexport const y = a;\n",
+        );
+        write(&root, "star.ts", "export * from './a';\n");
+        write(&root, "eq_star.ts", "export = require('./star');\n");
+        let link = |file: &str, imports: bool, through: Option<&str>| {
+            (file.to_string(), imports, through.map(str::to_string))
+        };
+        assert_eq!(
+            links_of(&root, "a.ts"),
+            [
+                link("eq.ts", true, None),
+                link("eq2.ts", true, Some("eq.ts")),
+                link("eq_star.ts", true, Some("star.ts")),
+                link("imp.ts", true, None),
+                link("star.ts", true, None),
+                link("use_eq.ts", true, Some("eq.ts")),
+                link("use_eq2.ts", true, Some("eq2.ts")),
             ]
         );
     }
