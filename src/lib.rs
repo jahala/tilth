@@ -196,32 +196,59 @@ fn in_a_checkout(dir: &Path, scannable: impl Fn(&Path) -> bool) -> bool {
 /// edit distance of `wanted`, one edit per three characters and at least
 /// one, closest and shallowest first. The walk is the one every search runs
 /// (`SKIP_DIRS`, `.tilthignore`, and the gitignore setting in `walk`). It
-/// goes three levels down in file-name order, looks at no more than 10,000
-/// entries, and returns at most three names.
+/// goes three levels down, one level at a time and in file-name order
+/// within each, looks at no more than 10,000 entries, and returns at most
+/// three names. A tree too large to scan whole still has its shallow
+/// directories seen.
 fn close_directories(base: &Path, wanted: &str, walk: WalkConfig) -> Vec<PathBuf> {
-    /// Candidates sit one to three levels below `base`.
-    const MAX_DEPTH: usize = 3;
     /// Entries looked at, files included, before the scan gives up: the
     /// hint runs on an error path and must stay cheap on a huge tree.
     const MAX_ENTRIES: usize = 10_000;
+    close_directories_within(base, wanted, walk, MAX_ENTRIES)
+}
+
+/// [`close_directories`], looking at no more than `max_entries` entries.
+fn close_directories_within(
+    base: &Path,
+    wanted: &str,
+    walk: WalkConfig,
+    max_entries: usize,
+) -> Vec<PathBuf> {
+    /// Candidates sit one to three levels below `base`.
+    const MAX_DEPTH: usize = 3;
     let limit = (wanted.chars().count() / 3).max(1);
-    let mut found: Vec<(usize, usize, PathBuf)> = base_walk_builder(base, walk)
-        .max_depth(Some(MAX_DEPTH))
-        // A fixed order, so a scan cut short always sees the same entries.
-        .sort_by_file_name(OsStr::cmp)
-        .build()
-        .flatten()
-        .take(MAX_ENTRIES)
-        .filter(|entry| entry.depth() > 0 && entry.file_type().is_some_and(|t| t.is_dir()))
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            // Optimal string alignment counts a swapped pair (`scr` for
-            // `src`) as one edit, the most common typo in a path.
-            let distance = strsim::osa_distance(wanted, &name);
-            let rel = entry.path().strip_prefix(base).ok()?;
-            (distance <= limit).then(|| (distance, entry.depth(), rel.to_path_buf()))
-        })
-        .collect();
+    let mut found: Vec<(usize, usize, PathBuf)> = Vec::new();
+    // One level at a time, shallowest first, so a scan cut short has still
+    // seen every directory nearer `base` than the one it stopped in: the
+    // walker goes depth-first, and one deep directory early in name order
+    // would otherwise use the whole count. A level's walk passes the
+    // levels above it again, which the count pays for too.
+    let mut left = max_entries;
+    for depth in 1..=MAX_DEPTH {
+        let mut seen = 0;
+        let level = base_walk_builder(base, walk)
+            .max_depth(Some(depth))
+            // A fixed order, so a scan cut short always sees the same entries.
+            .sort_by_file_name(OsStr::cmp)
+            .build()
+            .flatten()
+            .take(left)
+            .inspect(|_| seen += 1)
+            .filter(|entry| entry.depth() == depth && entry.file_type().is_some_and(|t| t.is_dir()))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                // Optimal string alignment counts a swapped pair (`scr` for
+                // `src`) as one edit, the most common typo in a path.
+                let distance = strsim::osa_distance(wanted, &name);
+                let rel = entry.path().strip_prefix(base).ok()?;
+                (distance <= limit).then(|| (distance, depth, rel.to_path_buf()))
+            });
+        found.extend(level);
+        left = left.saturating_sub(seen);
+        if left == 0 {
+            break;
+        }
+    }
     found.sort();
     found.into_iter().take(3).map(|(_, _, p)| p).collect()
 }
@@ -831,6 +858,22 @@ mod tests {
             WalkConfig::default(),
         );
         assert_eq!(close, [PathBuf::from("node-module")]);
+    }
+
+    /// A tree with more entries than the scan looks at still gets its
+    /// shallow directories named: `aaa`, first in name order, holds more
+    /// files than the cap, and `src` beside it is one edit from `srcc`.
+    #[test]
+    fn close_directories_sees_the_shallow_levels_of_a_tree_over_the_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deep = dir.path().join("aaa/deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        for i in 0..40 {
+            std::fs::write(deep.join(format!("f{i:02}.txt")), "").unwrap();
+        }
+        let close = close_directories_within(dir.path(), "srcc", WalkConfig::default(), 20);
+        assert_eq!(close, [PathBuf::from("src")]);
     }
 
     /// A directory `.gitignore` hides is a candidate only while the walk
