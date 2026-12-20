@@ -45,6 +45,14 @@ pub struct LangSpec {
     pub manifests: &'static [&'static str],
     /// Definition node kinds for AST definition detection (`DEFINITION_KINDS`).
     pub definition_kinds: &'static [&'static str],
+    /// Node kinds that declare a name and hold no code of their own: a field
+    /// of a class or struct, a property or constant a type declares, a member
+    /// function declared without a body, and a name bound by assignment at
+    /// module or class level. Symbol search counts them as definitions, under
+    /// the rules `definitions.extract_name` and [`crate::lang::treesitter::rebinds`]
+    /// apply. An enclosing-scope label never names one, so a usage in a
+    /// field's initializer stays in its class.
+    pub declaration_kinds: &'static [&'static str],
     /// What a name is made of (`Lang::names`).
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
@@ -410,6 +418,29 @@ mod tests {
                 !matches!(lang, Lang::Elixir | Lang::Go | Lang::C | Lang::Cpp),
                 "{lang:?} definition_kinds override mismatch — only Elixir, Go, C and C++ diverge"
             );
+        }
+    }
+
+    /// A misspelled kind would match no node and fail silently.
+    #[test]
+    fn every_declaration_kind_is_a_node_kind_of_its_grammar() {
+        for &lang in mod_all_langs_for_test() {
+            let s = spec(lang);
+            if s.declaration_kinds.is_empty() {
+                continue;
+            }
+            let grammar: tree_sitter::Language = s.grammar.expect("a grammar").into();
+            for kind in s.declaration_kinds {
+                assert_ne!(
+                    grammar.id_for_node_kind(kind, true),
+                    0,
+                    "{lang:?}: {kind} is no node kind of its grammar"
+                );
+                assert!(
+                    !s.definition_kinds.contains(kind),
+                    "{lang:?}: {kind} is a definition kind too"
+                );
+            }
         }
     }
 

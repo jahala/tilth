@@ -157,7 +157,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
         serde_json::json!({
             "name": "tilth_deps",
             "annotations": { "readOnlyHint": true },
-            "description": "Blast-radius check before breaking changes. Shows what a file imports (local + external) and what other files call its exports, with symbol-level detail. Use ONLY when your planned edit changes a function signature, removes/renames an export, or modifies behavior that callers rely on. Do NOT use for reading files, adding new code, or internal-only changes — use tilth_read instead.",
+            "description": "A file's dependencies: what it imports (local + external) and which other files use its exports, with symbol-level detail. Use ONLY when your planned edit changes a function signature, removes/renames an export, or modifies behavior that other files rely on. For the callers of one function, use tilth_search with kind: callers. Do NOT use for reading files, adding new code, or internal-only changes — use tilth_read instead.",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -318,7 +318,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                                             },
                                             "content": {
                                                 "type": "string",
-                                                "description": "Replacement text (can be multi-line). Empty string to delete the line(s)."
+                                                "description": "Replacement text (can be multi-line). Empty string to delete the line(s). A final \\n ends the last line; \\n\\n adds an empty line."
                                             }
                                         }
                                     }
@@ -393,6 +393,24 @@ mod tests {
 
     /// Reads a call's arguments into a tool's request, and drops it.
     type Parse = fn(&Args<'_>) -> Result<(), String>;
+
+    /// Seven build agents lost a blank line to this rule in one day: an edit
+    /// whose content ends in one newline adds no empty line, and nothing said
+    /// so before the edit (#499). The description of an edit's `content`
+    /// states it, in the words the edit's own "unchanged" answer uses.
+    #[test]
+    fn an_edits_content_states_the_final_newline_rule() {
+        let tools = tool_definitions(true);
+        let write = tools
+            .iter()
+            .find(|tool| tool["name"] == "tilth_write")
+            .expect("tilth_write in edit mode");
+        let text = write.to_string();
+        assert!(
+            text.contains(r"A final \\n ends the last line; \\n\\n adds an empty line."),
+            "{text}"
+        );
+    }
 
     /// Each tool `dispatch_tool` runs, with a call that holds the arguments
     /// it requires and the reading of a call into its request.

@@ -21,6 +21,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: &[],
     names: NameRule::PLAIN,
     strip_family: None,
     extract_receiver: None,

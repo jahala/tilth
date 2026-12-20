@@ -113,14 +113,14 @@ fn resolve_by_name(
     };
     // A doc heading that names the symbol is no rival definition.
     let other_def_count = result.code_definitions.saturating_sub(1);
-    let (start, _end) = top.def_range.ok_or_else(|| TilthError::ParseError {
+    let range = top.def_range.ok_or_else(|| TilthError::ParseError {
         path: top.path.clone(),
         reason: format!("definition match for `{name}` had no def_range"),
     })?;
     let def_name = top.def_name.clone().unwrap_or_else(|| name.to_string());
     enrich_from_outline(
         top.path.clone(),
-        start,
+        range,
         def_name,
         name,
         other_def_count,
@@ -194,12 +194,13 @@ fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), TilthError> {
 }
 
 /// Read the file at `path`, find the outline entry named `name` that starts
-/// at `start_line` (or else any entry starting there, or the deepest one
-/// enclosing it), and convert to `ResolvedTarget`. `query` is what the user
-/// asked for, which a refusal names.
+/// where the definition's `range` does (or else any entry starting there),
+/// and convert to `ResolvedTarget`. A definition the outline lists no entry
+/// for (a field, a constant bound by assignment) keeps its own range.
+/// `query` is what the user asked for, which a refusal names.
 fn enrich_from_outline(
     path: PathBuf,
-    start_line: u32,
+    (start_line, end_line): (u32, u32),
     name: String,
     query: &str,
     other_def_count: usize,
@@ -223,15 +224,14 @@ fn enrich_from_outline(
     // A one-line class and its first method start on the same line; the
     // name tells them apart.
     let entry = find_named_at(&entries, start_line, &name)
-        .or_else(|| find_by_start_line(&entries, start_line))
-        .or_else(|| find_entry_at_line(&entries, start_line));
+        .or_else(|| find_by_start_line(&entries, start_line));
     let target = match entry {
         Some(e) => target_from_entry(e, path, other_def_count),
         None => ResolvedTarget {
             name,
             path,
             start_line,
-            end_line: start_line,
+            end_line,
             kind: OutlineKind::Function,
             signature: None,
             doc: None,
@@ -2950,6 +2950,28 @@ impl OutlineCache {
                 "exactly one `get_or_parse` definition in the fixture"
             );
         }
+    }
+
+    /// A definition the outline lists no entry for, such as a struct field,
+    /// resolves to its own lines, never to the type that holds it.
+    #[test]
+    fn grok_resolves_a_field_to_its_own_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(
+            tmp.path(),
+            "config.rs",
+            "pub struct Config {\n    pub name: String,\n    pub max_depth: usize,\n}\n",
+        );
+        let result = grok(
+            "max_depth",
+            tmp.path(),
+            &BloomFilterCache::default(),
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .expect("grok max_depth");
+        assert_eq!(result.target.name, "max_depth");
+        assert_eq!((result.target.start_line, result.target.end_line), (3, 3));
     }
 
     /// Go package-level `type` and grouped `const` declarations resolve by

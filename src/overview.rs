@@ -856,9 +856,11 @@ fn test_style(
         .iter()
         .any(|(path, _)| path.ends_with("_test.go"));
     let has_py_tests = sample.code_files.iter().any(|(path, _)| {
-        Path::new(path)
-            .components()
-            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"test_"))
+        let path = Path::new(path);
+        path.extension().is_some_and(|e| e == "py")
+            && path
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"test_"))
     });
 
     if has_test_files && !sample.has_dunder_tests {
@@ -1206,6 +1208,9 @@ mod tests {
         };
         assert_eq!(style_of("test_a.py"), Ok(Some("test_*.py".to_string())));
         assert_eq!(style_of("contest_a.py"), Ok(None));
+        // `test_*.py` is a Python convention: a Go helper named `test_*.go`
+        // does not show it.
+        assert_eq!(style_of("test_helpers.go"), Ok(None));
     }
 
     /// The overview walked by hand, so it counted what `.tilthignore` hides

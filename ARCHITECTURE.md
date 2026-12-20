@@ -532,7 +532,15 @@ The biggest production-only file in the subsystem. Three layers stacked:
      definitions whose name field equals the query. The node kinds come
      from `spec(lang).definition_kinds`: `DEFINITION_KINDS` in
      `lang/treesitter.rs` for most languages, a list of their own for
-     Go, C, C++ and Elixir. The walk stops three nesting levels down, so
+     Go, C, C++ and Elixir. `spec(lang).declaration_kinds` adds what a
+     language declares without code of its own: a field of a class or
+     struct, a property or constant a type declares, a C++ member
+     function declared in its class, and a Python or Ruby name bound by
+     assignment at module or class level. Such an assignment defines its
+     name only when its target is a plain name (a Ruby constant), and
+     only at its first binding in its scope (`treesitter::rebinds`).
+     Fields and properties weigh 70, below the functions and types that
+     may share their name. The walk stops three nesting levels down, so
      declarations nested deeper are locals. Only real nesting counts:
      `WRAPPER_KINDS` (`export`, decorators, `declare`), namespaces and
      modules, pass-through nodes (`#ifdef`, `extern "C"`, templates),
@@ -941,7 +949,8 @@ compiler tells you every site to update:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition kinds, callee and sibling queries, and its `StripFamily`.
+  definition and declaration kinds, callee and sibling queries, and its
+  `StripFamily`.
 - Add the arm to `lang::spec::spec`.
 
 The set today is 19 `Lang` values: Rust, TypeScript, TSX, JavaScript,
@@ -961,7 +970,9 @@ Dockerfile and Make.
 `lang::treesitter::DEFINITION_KINDS` is the canonical list of
 tree-sitter node kinds tilth treats as definitions across all
 languages. It's a flat `&[&str]` slice — additions are line-noise
-edits. Beside it, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
+edits. A spec's `declaration_kinds` (fields, assigned constants) are
+definitions to symbol search alone: an enclosing-scope label or a
+caller's owner never names one. Beside it, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
 `PASS_THROUGH_KINDS` and `FUNCTION_KINDS` say how definitions nest.
 
 `.h` is the one extension two languages share. `detect_file_type` reads

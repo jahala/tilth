@@ -6,9 +6,10 @@ use super::file_metadata;
 use tilth_core::lang::elixir::{is_elixir_container, is_elixir_definition};
 use tilth_core::lang::spec::{spec, DefinitionOps, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
 use tilth_core::lang::treesitter::{
-    decorators_start, extract_definition_name, extract_impl_trait, extract_impl_type,
-    extract_implemented_interfaces, is_local_binding, is_or_body_of, node_text_simple,
-    NodeTextMode, NAMESPACE_KINDS, PASS_THROUGH_KINDS, TYPE_KINDS, WRAPPER_KINDS,
+    declared_name, decorators_start, extract_definition_name, extract_impl_trait,
+    extract_impl_type, extract_implemented_interfaces, is_local_binding, is_or_body_of,
+    node_text_simple, rebinds, NodeTextMode, NAMESPACE_KINDS, PASS_THROUGH_KINDS, TYPE_KINDS,
+    WRAPPER_KINDS,
 };
 use tilth_core::search::walk::Walk;
 
@@ -545,17 +546,23 @@ fn walk_for_definitions(
     // (the shared defaults, except where a language such as Elixir or Go
     // carries its own); when `lang` is unknown we fall back to the shared
     // defaults.
-    let (def_kinds, def_ops): (&[&str], &DefinitionOps) =
-        lang.map_or((DEFAULT_DEF_KINDS, &DEFAULT_DEFS), |l| {
+    let (def_kinds, decl_kinds, def_ops): (&[&str], &[&str], &DefinitionOps) =
+        lang.map_or((DEFAULT_DEF_KINDS, &[], &DEFAULT_DEFS), |l| {
             let s = spec(l);
-            (s.definition_kinds, &s.definitions)
+            (s.definition_kinds, s.declaration_kinds, &s.definitions)
         });
+    let binds = |n: tree_sitter::Node| {
+        (def_kinds.contains(&n.kind()) || decl_kinds.contains(&n.kind()))
+            .then(|| (def_ops.extract_name)(n, lines))
+            .flatten()
+    };
 
     let query = wanted.name;
-    if def_kinds.contains(&kind) {
+    if def_kinds.contains(&kind) || decl_kinds.contains(&kind) {
         // Check if this node defines the queried symbol
         if defines_name(node, lines, query, def_ops).is_some_and(|defined| {
             !is_local_binding(node, lines)
+                && !rebinds(node, &defined, lines, binds)
                 && owned_as_wanted(node, &defined, lines, lang, wanted, path, found)
         }) {
             let row = name_row(node);
@@ -783,24 +790,30 @@ fn defines_name(
     if last_segment(&first) == query {
         return Some(first);
     }
-    let text = |n: tree_sitter::Node| node_text_simple(n, lines, NodeTextMode::Full);
-    // Every name a declaration binds: each `name` of Go's `var x, y`, and
-    // each declarator of `const a = 1, b = 2` (JS, TS) or `const A = 1,
-    // B = 2;` (PHP).
+    // Every name a declaration binds: each `name` of Go's `var x, y` or
+    // struct field `A, B string`, each `declarator` of a C, C++ or Java
+    // field `int a, b;`, and each declarator of `const a = 1, b = 2` (JS,
+    // TS), `const A = 1, B = 2;` (PHP) or `private $a, $b;` (PHP). One pass
+    // over the children reads them all.
     let mut cursor = node.walk();
-    let named = node
-        .children_by_field_name("name", &mut cursor)
-        .any(|n| n.is_named() && text(n) == query);
-    let mut cursor = node.walk();
-    let declared = node.named_children(&mut cursor).any(|n| {
-        let name = match n.kind() {
-            "variable_declarator" => n.child_by_field_name("name"),
-            "const_element" => n.named_child(0),
-            _ => None,
+    let mut more = cursor.goto_first_child();
+    while more {
+        let child = cursor.node();
+        let name = match cursor.field_name() {
+            Some("name") => child.is_named().then_some(child),
+            Some("declarator") => Some(declared_name(child)),
+            _ => match child.kind() {
+                "variable_declarator" => child.child_by_field_name("name"),
+                "const_element" | "property_element" => child.named_child(0).map(declared_name),
+                _ => None,
+            },
         };
-        name.is_some_and(|n| text(n) == query)
-    });
-    (named || declared).then(|| query.to_string())
+        if name.is_some_and(|n| node_text_simple(n, lines, NodeTextMode::Full) == query) {
+            return Some(query.to_string());
+        }
+        more = cursor.goto_next_sibling();
+    }
+    None
 }
 
 /// The last segment of a name a definition carries: `User` for Ruby's
@@ -1976,16 +1989,17 @@ func run() {
     fn cpp_definitions_are_found_by_their_bare_name() {
         // In-class methods, out-of-class `Type::name` definitions, functions
         // in nested namespaces, templates and their specialisations, and
-        // `extern "C"` functions are definitions under their bare name.
-        // In-class declarations (lines 4, 8), the namespace-level prototype
-        // (line 14) and the forward `class Forward;` (line 12) are not. A
-        // constructor defines its class's name too (line 10).
+        // `extern "C"` functions are definitions under their bare name, and
+        // so are members declared in a class without a body (lines 4, 8).
+        // The namespace-level prototype (line 14) and the forward
+        // `class Forward;` (line 12) are not. A constructor defines its
+        // class's name too (lines 4, 10).
         let fixture = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
         for (query, expected) in [
             ("ref", vec![1]),
-            ("Shape", vec![2, 10]),
+            ("Shape", vec![2, 4, 10]),
             ("area", vec![6]),
-            ("sides", vec![11]),
+            ("sides", vec![8, 11]),
             ("Forward", vec![]),
             ("geo", vec![13]),
             ("helper", vec![15]),
@@ -2454,7 +2468,7 @@ pub fn use_them(a: &A, b: &B) -> u8 {
                 "struct A { int run(); };\nstruct B { int run(); };\n\
                  int A::run() { return 1; }\nint B::run() { return 2; }\n",
                 "B::run",
-                &[4],
+                &[2, 4],
             ),
             (
                 "shop.ex",
@@ -2861,6 +2875,245 @@ impl Runner {
                 ("frozen", &[]),
             ],
         );
+    }
+
+    /// A field of a class or struct is a definition, in every language that
+    /// declares one in the type's body. Each name of a declaration that
+    /// binds several is one.
+    #[test]
+    fn class_and_struct_fields_are_definitions() {
+        let ts = "export class Cart {\n  maxItems: number = 10;\n  private readonly owner = \"x\";\n  declare tag: string;\n  total() { return this.maxItems; }\n}\nabstract class Base {\n  abstract size: number;\n}\n";
+        for file in ["cart.ts", "cart.tsx"] {
+            assert_definitions(
+                file,
+                ts,
+                &[
+                    ("maxItems", &[2]),
+                    ("owner", &[3]),
+                    ("tag", &[4]),
+                    ("size", &[8]),
+                ],
+            );
+        }
+
+        let js = "class Cart {\n  maxItems = 10;\n  static count = 0;\n}\n";
+        assert_definitions("cart.js", js, &[("maxItems", &[2]), ("count", &[3])]);
+
+        let java = "public class B {\n    private int retryLimit = 3;\n    static final String PREFIX = \"x\";\n    int a, b;\n    int use() { return retryLimit; }\n}\nenum Color {\n    RED;\n    private final int code = 1;\n}\n";
+        assert_definitions(
+            "B.java",
+            java,
+            &[
+                ("retryLimit", &[2]),
+                ("PREFIX", &[3]),
+                ("a", &[4]),
+                ("b", &[4]),
+                ("code", &[9]),
+            ],
+        );
+
+        // Before, a Rust struct field answered `[usage in struct Config]`.
+        // Building a struct names its fields without declaring them.
+        let rs = "pub struct Config {\n    pub max_depth: usize,\n}\nfn main() {\n    let c = Config { max_depth: 1 };\n}\n";
+        assert_definitions("lib.rs", rs, &[("max_depth", &[2])]);
+
+        let go =
+            "package p\n\ntype Config struct {\n\tMaxDepth int\n\tA, B string\n\tsync.Mutex\n}\n";
+        assert_definitions(
+            "c.go",
+            go,
+            &[("MaxDepth", &[4]), ("A", &[5]), ("B", &[5]), ("Mutex", &[])],
+        );
+
+        let c = "struct point { int x; int y, z; int *p; int arr[3]; void (*cb)(int); };\n";
+        assert_definitions(
+            "p.c",
+            c,
+            &[
+                ("x", &[1]),
+                ("y", &[1]),
+                ("z", &[1]),
+                ("p", &[1]),
+                ("arr", &[1]),
+                ("cb", &[1]),
+            ],
+        );
+
+        let cpp = "class X {\npublic:\n  static constexpr int N = 5;\n  int count, other;\n};\n";
+        assert_definitions(
+            "x.hpp",
+            cpp,
+            &[("N", &[3]), ("count", &[4]), ("other", &[4])],
+        );
+
+        let php = "<?php\nclass Shop {\n    private $retryLimit = 3;\n    public int $count;\n}\n";
+        assert_definitions("s.php", php, &[("retryLimit", &[3]), ("count", &[4])]);
+    }
+
+    /// A member a type declares without a body or a value is a definition:
+    /// a TypeScript interface or object-type property, a Java interface
+    /// constant, a Swift protocol property, and a C++ member function
+    /// declared in its class. A C++ `friend` names a function that is no
+    /// member, so it is not one.
+    #[test]
+    fn members_declared_in_a_type_are_definitions() {
+        let ts = "interface Opts {\n  timeout: number;\n  retry?: number;\n}\ntype Shape = { width: number };\nfunction f(o: { inline: number }) { return o.inline; }\n";
+        assert_definitions(
+            "opts.ts",
+            ts,
+            &[
+                ("timeout", &[2]),
+                ("retry", &[3]),
+                ("width", &[5]),
+                ("inline", &[]),
+            ],
+        );
+
+        let java = "interface Limits {\n    int MAX = 5;\n}\n";
+        assert_definitions("Limits.java", java, &[("MAX", &[2])]);
+
+        let swift = "protocol Sized {\n    var size: Int { get }\n}\n";
+        assert_definitions("s.swift", swift, &[("size", &[2])]);
+
+        let cpp = "class X {\npublic:\n  X(int a);\n  ~X();\n  int\n  my_func(int a,\n          int b);\n  virtual void run() = 0;\n  bool operator==(const X&) const;\n  template <typename T> void tmpl(T t);\n  friend void pal(X&);\n};\nint add(int a, int b);\n";
+        assert_definitions(
+            "x.hpp",
+            cpp,
+            &[
+                ("X", &[1, 3]),
+                ("~X", &[4]),
+                ("my_func", &[6]),
+                ("run", &[8]),
+                ("operator==", &[9]),
+                ("tmpl", &[10]),
+                ("pal", &[]),
+                ("add", &[]),
+            ],
+        );
+    }
+
+    /// A Python or Ruby name bound by assignment at module or class level
+    /// is a definition, at its first binding in that scope. A local, an
+    /// attribute, a destructuring target and a later rebinding are not (an
+    /// import binds a name too, so `ujson = None` after it rebinds), nor
+    /// is a member of a class inside a function, whose methods are locals
+    /// too.
+    #[test]
+    fn module_and_class_level_assignments_are_definitions() {
+        let py = "MAX = 1
+MAX = 2
+a, b = 1, 2
+x: int
+y = z = 3
+def f(): pass
+f = wrap(f)
+class C:
+    attr: int = 0
+    def m(self):
+        self.k = 1
+        g = 2
+def outer():
+    class Inner:
+        field = 1
+    loc = 3
+if True:
+    COND = 1
+try:
+    import ujson
+except ImportError:
+    ujson = None
+from os import path as p
+p = None
+";
+        assert_definitions(
+            "conf.py",
+            py,
+            &[
+                ("MAX", &[1]),
+                ("a", &[]),
+                ("x", &[4]),
+                ("y", &[5]),
+                ("z", &[5]),
+                ("f", &[6]),
+                ("attr", &[9]),
+                ("k", &[]),
+                ("g", &[]),
+                ("field", &[]),
+                ("loc", &[]),
+                ("COND", &[18]),
+                ("ujson", &[]),
+                ("p", &[]),
+            ],
+        );
+
+        let rb = "LIMIT = 10
+LIMIT = 11
+top_local = 1
+module Shop
+  RATE = 3
+  @@count = 0
+  Foo::BAR = 2
+  local_in_mod = 1
+  class Cart
+    MAX = 4
+    def go
+      tmp = LIMIT
+    end
+  end
+end
+";
+        assert_definitions(
+            "shop.rb",
+            rb,
+            &[
+                ("LIMIT", &[1]),
+                ("top_local", &[]),
+                ("RATE", &[5]),
+                ("count", &[]),
+                ("BAR", &[]),
+                ("local_in_mod", &[]),
+                ("MAX", &[10]),
+                ("tmp", &[]),
+            ],
+        );
+    }
+
+    /// A field or constant ranks below a function or type of the same
+    /// name, as a bodiless member ranks below the body that defines it.
+    #[test]
+    fn a_field_ranks_below_a_function_of_the_same_name() {
+        let weight = |file: &str, fixture: &str, query: &str, line: u32| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join(file), fixture).expect("write fixture");
+            let result = search(
+                query,
+                Walk::new(dir.path(), WalkConfig::default()),
+                None,
+                false,
+            )
+            .expect("search");
+            result
+                .matches
+                .iter()
+                .find(|m| m.is_definition && m.line == line)
+                .map(|m| m.def_weight)
+        };
+        let ts = "class A {\n  limit = 1;\n}\nfunction limit() {}\n";
+        let field = weight("a.ts", ts, "limit", 2).expect("field");
+        let function = weight("a.ts", ts, "limit", 4).expect("function");
+        assert!(field < function, "field {field}, function {function}");
+
+        let py = "limit = 1\nclass K:\n    def limit(self): pass\n";
+        let constant = weight("a.py", py, "limit", 1).expect("constant");
+        let method = weight("a.py", py, "limit", 3).expect("method");
+        assert!(constant < method, "constant {constant}, method {method}");
+
+        let cpp = "class X {\n  int run();\n  int limit;\n};\nint X::run() { return 0; }\n";
+        let declared = weight("x.hpp", cpp, "run", 2).expect("declaration");
+        let defined = weight("x.hpp", cpp, "run", 5).expect("definition");
+        let field = weight("x.hpp", cpp, "limit", 3).expect("field");
+        assert!(declared < defined, "declared {declared}, defined {defined}");
+        assert!(field < defined, "field {field}, defined {defined}");
     }
 
     /// The matches of `query` under `dir`, as `(file, line, definition?)`.

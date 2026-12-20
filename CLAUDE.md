@@ -11,7 +11,7 @@ crates/tilth-core/src/
   lib.rs               Public API: the re-exports at the crate root. Every module is #[doc(hidden)] and shared with the binary.
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
-    spec.rs            Per-language spec table (grammar, definition kinds, callee/sibling queries, stdlib rule, name rule).
+    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
     outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), get_outline_entries().
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
@@ -148,4 +148,4 @@ Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to
 - Framing ("DO NOT" works better than "IMPORTANT:" for weaker models)
 - Concrete examples (tool call patterns, not abstract descriptions)
 
-Validate instruction changes with a copeca A/B before shipping them. The in-repo benchmark harness was retired in September 2026 and is preserved under the `benchmark-archive` tag. tilth publishes no cost, accuracy or turn figures.
+No benchmark harness runs for tilth today: the in-repo one was retired in September 2026 (preserved under the `benchmark-archive` tag), and nothing replaced it. Decide an instruction or description change from evidence that is at hand: what agents that used tilth on real work did and reported, and the size of what an agent is sent. Say in the pull request what the evidence was. tilth publishes no cost, accuracy or turn figures.
