@@ -388,23 +388,19 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     /// Each tool `dispatch_tool` runs, with the source of its handler.
-    const HANDLERS: [(&str, &str); 8] = [
+    const HANDLERS: [(&str, &str); 7] = [
         ("tilth_search", include_str!("search.rs")),
         ("tilth_read", include_str!("read.rs")),
         ("tilth_list", include_str!("list.rs")),
         ("tilth_deps", include_str!("deps.rs")),
         ("tilth_grok", include_str!("grok.rs")),
         ("tilth_diff", include_str!("diff.rs")),
-        ("tilth_session", include_str!("session.rs")),
         ("tilth_write", include_str!("write.rs")),
     ];
 
     /// `(tool, argument)` pairs the handler reads and the schema leaves out.
     /// Each row must still be a gap, so the fix for one deletes its row.
     const KNOWN_UNLISTED: &[(&str, &str)] = &[];
-
-    /// Tools `dispatch_tool` runs that no schema advertises (#408).
-    const KNOWN_UNADVERTISED: &[&str] = &["tilth_session"];
 
     /// The body of `dispatch_tool`. An argument it read would apply to every
     /// tool, since it reads before it picks a handler.
@@ -528,9 +524,9 @@ mod tests {
             unlisted, known,
             "arguments read but missing from the schema"
         );
-        assert_eq!(
-            unadvertised, KNOWN_UNADVERTISED,
-            "tools dispatched but not advertised"
+        assert!(
+            unadvertised.is_empty(),
+            "tools dispatched but not advertised: {unadvertised:?}"
         );
     }
 

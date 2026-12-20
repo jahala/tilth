@@ -5,7 +5,6 @@ mod grok;
 mod list;
 mod read;
 mod search;
-mod session;
 mod write;
 
 pub(super) use definitions::tool_definitions;
@@ -15,7 +14,6 @@ pub(super) use grok::tool_grok;
 pub(super) use list::tool_list;
 pub(super) use read::tool_read;
 pub(super) use search::tool_search;
-pub(super) use session::tool_session;
 pub(super) use write::tool_write;
 
 use std::path::{Path, PathBuf};

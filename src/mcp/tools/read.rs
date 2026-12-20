@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::format::noun;
-use crate::session::Session;
 use crate::types::ViewMode;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
@@ -20,7 +19,6 @@ use super::apply_budget;
 pub(in crate::mcp) fn tool_read(
     args: &Value,
     cache: &OutlineCache,
-    session: &Session,
     edit_mode: bool,
     config: &Config,
 ) -> Result<String, String> {
@@ -89,7 +87,6 @@ pub(in crate::mcp) fn tool_read(
 
             let path_str = p.as_str().ok_or("paths must be an array of strings")?;
             let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
-            session.record_read(&path);
             let read = if force_signature {
                 read_signature_file(&path, cache)
             } else if force_stripped {
@@ -175,12 +172,9 @@ pub(in crate::mcp) fn tool_read(
                 ranges.len()
             ));
         }
-        session.record_read(&path);
         return crate::read::read_ranges_with_budget(&path, &ranges, edit_mode, read_budget)
             .map_err(|e| e.to_string());
     }
-
-    session.record_read(&path);
 
     // The related-file hint for outlined code files (not section reads, not
     // batch). It is built first, so the read is fitted to the room it leaves
@@ -420,10 +414,8 @@ mod tests {
             "mode": "signature",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let out =
-            tool_read(&args, &cache, &session, false, &Config::default()).expect("signature read");
+        let out = tool_read(&args, &cache, false, &Config::default()).expect("signature read");
 
         assert!(
             out.contains("[signature]"),
@@ -451,14 +443,8 @@ mod tests {
             "path": path.to_str().unwrap(),
             "mode": "signature",
         });
-        let out = tool_read(
-            &args,
-            &OutlineCache::new(),
-            &Session::new(),
-            false,
-            &Config::default(),
-        )
-        .expect("signature read");
+        let out = tool_read(&args, &OutlineCache::new(), false, &Config::default())
+            .expect("signature read");
         assert_eq!(
             out.lines().filter(|l| l.starts_with("1:")).count(),
             1,
@@ -480,10 +466,8 @@ mod tests {
             "mode": "stripped",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let out =
-            tool_read(&args, &cache, &session, true, &Config::default()).expect("stripped read");
+        let out = tool_read(&args, &cache, true, &Config::default()).expect("stripped read");
 
         assert!(out.contains("[stripped]"), "stripped header missing: {out}");
         assert!(out.contains("/// keep docs"), "doc comment missing: {out}");
@@ -509,9 +493,8 @@ mod tests {
             "mode": "outline",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let err = tool_read(&args, &cache, &session, false, &Config::default())
+        let err = tool_read(&args, &cache, false, &Config::default())
             .expect_err("unknown mode must error");
         assert!(
             err.starts_with("unknown read mode: outline"),
@@ -533,10 +516,9 @@ mod tests {
             "mode": "signature",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let out = tool_read(&args, &cache, &session, false, &Config::default())
-            .expect("signature read on text");
+        let out =
+            tool_read(&args, &cache, false, &Config::default()).expect("signature read on text");
 
         // Non-code falls back to the normal read: no signature header, full content.
         assert!(
@@ -557,10 +539,9 @@ mod tests {
             "mode": "stripped",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let out = tool_read(&args, &cache, &session, false, &Config::default())
-            .expect("stripped read on text");
+        let out =
+            tool_read(&args, &cache, false, &Config::default()).expect("stripped read on text");
 
         assert!(
             !out.contains("[stripped]"),
@@ -591,12 +572,10 @@ mod tests {
         }
         std::fs::write(&path, &src).unwrap();
         let cache = OutlineCache::new();
-        let session = Session::new();
 
         let via_flag = tool_read(
             &serde_json::json!({ "path": path.to_str().unwrap(), "full": true }),
             &cache,
-            &session,
             false,
             &Config::default(),
         )
@@ -604,7 +583,6 @@ mod tests {
         let via_mode = tool_read(
             &serde_json::json!({ "path": path.to_str().unwrap(), "mode": "full" }),
             &cache,
-            &session,
             false,
             &Config::default(),
         )
@@ -612,7 +590,6 @@ mod tests {
         let via_auto = tool_read(
             &serde_json::json!({ "path": path.to_str().unwrap() }),
             &cache,
-            &session,
             false,
             &Config::default(),
         )
@@ -650,10 +627,8 @@ mod tests {
             "full": true,
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let out = tool_read(&args, &cache, &session, false, &Config::default())
-            .expect("signature+full read");
+        let out = tool_read(&args, &cache, false, &Config::default()).expect("signature+full read");
 
         assert!(
             out.contains("[signature]"),
@@ -678,9 +653,8 @@ mod tests {
             "section": "1-1",
         });
         let cache = OutlineCache::new();
-        let session = Session::new();
 
-        let err = tool_read(&args, &cache, &session, false, &Config::default())
+        let err = tool_read(&args, &cache, false, &Config::default())
             .expect_err("signature + section must error");
         assert!(
             err.contains("signature") && err.contains("section"),
@@ -716,13 +690,12 @@ mod tests {
         std::fs::write(root.join("hello.rs"), "fn hello() {}").unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let args = serde_json::json!({
             "paths": ["hello.rs"],
             "mode": "full",
             "root": root.to_str().unwrap()
         });
-        let result = tool_read(&args, &cache, &session, false, &Config::default()).unwrap();
+        let result = tool_read(&args, &cache, false, &Config::default()).unwrap();
         assert!(
             result.contains("fn hello()"),
             "expected file content via root-anchored path, got: {result}"
@@ -739,13 +712,12 @@ mod tests {
 
         let unrelated_root = tempfile::tempdir().unwrap();
         let cache = OutlineCache::new();
-        let session = Session::new();
         let args = serde_json::json!({
             "paths": [abs_file.to_str().unwrap()],
             "mode": "full",
             "root": unrelated_root.path().to_str().unwrap()
         });
-        let result = tool_read(&args, &cache, &session, false, &Config::default()).unwrap();
+        let result = tool_read(&args, &cache, false, &Config::default()).unwrap();
         assert!(
             result.contains("fn abs()"),
             "absolute path must resolve independently of root, got: {result}"
@@ -761,12 +733,11 @@ mod tests {
         std::fs::write(&abs_file, "fn check() {}").unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let args = serde_json::json!({
             "paths": [abs_file.to_str().unwrap()],
             "mode": "full"
         });
-        let result = tool_read(&args, &cache, &session, false, &Config::default()).unwrap();
+        let result = tool_read(&args, &cache, false, &Config::default()).unwrap();
         assert!(
             result.contains("fn check()"),
             "no-root regression: absolute path must be readable without root, got: {result}"
@@ -779,9 +750,8 @@ mod tests {
         // server cwd before this spec — the worktree bug. It must now refuse
         // with a message naming the path and the absolute-root escape hatch.
         let cache = OutlineCache::new();
-        let session = Session::new();
         let args = serde_json::json!({ "paths": ["src/foo.rs"], "mode": "full" });
-        let err = tool_read(&args, &cache, &session, false, &Config::default()).unwrap_err();
+        let err = tool_read(&args, &cache, false, &Config::default()).unwrap_err();
         assert!(
             err.contains("src/foo.rs") && err.contains("root"),
             "relative path without root must refuse with an actionable message: {err}"
@@ -818,14 +788,7 @@ mod tests {
     }
 
     fn read_args(args: &Value) -> String {
-        tool_read(
-            args,
-            &OutlineCache::new(),
-            &Session::new(),
-            false,
-            &Config::default(),
-        )
-        .unwrap()
+        tool_read(args, &OutlineCache::new(), false, &Config::default()).unwrap()
     }
 
     /// With no `budget`, the read skipped the outline fit: the full view
@@ -904,7 +867,7 @@ mod tests {
         let args = serde_json::json!({ "root": dir.path(), "paths": ["a.rs", "b.rs"] });
         let config =
             Config::from_env(|name| (name == "TILTH_BATCH_TIMEOUT").then(|| u64::MAX.to_string()));
-        let out = tool_read(&args, &OutlineCache::new(), &Session::new(), false, &config).unwrap();
+        let out = tool_read(&args, &OutlineCache::new(), false, &config).unwrap();
         assert!(out.contains("fn first()"), "{out}");
         assert!(out.contains("fn second()"), "{out}");
     }

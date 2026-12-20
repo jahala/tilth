@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
-use crate::session::Session;
 use crate::timeout::TimeLimit;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
@@ -281,7 +280,6 @@ fn resolved_display(path: &Path) -> String {
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub(in crate::mcp) fn tool_write(
     args: &Value,
-    session: &Session,
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
     server_root: Option<&Path>,
@@ -390,7 +388,6 @@ pub(in crate::mcp) fn tool_write(
     // cross-worktree warning can fire after apply_batch.
     let mut hash_given: Vec<(PathBuf, &str)> = Vec::new();
     let mut direct_results: Vec<WriteReport> = Vec::new();
-    let mut direct_applied: Vec<PathBuf> = Vec::new();
 
     for (i, f) in files_val.iter().enumerate() {
         let mode = f.get("mode").and_then(|v| v.as_str()).unwrap_or("hash");
@@ -482,7 +479,6 @@ pub(in crate::mcp) fn tool_write(
                             full: format!("{said}{echo}{warn}"),
                             brief: Some(format!("{}{warn}", said.trim_end())),
                         });
-                        direct_applied.push(path);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         direct_results.push(plain(format!(
@@ -521,7 +517,6 @@ pub(in crate::mcp) fn tool_write(
                             full: format!("{heading}{echo}{warn}"),
                             brief: Some(format!("{heading}{}{warn}", said.trim_end())),
                         });
-                        direct_applied.push(path);
                     }
                     Err(e) => {
                         direct_results
@@ -541,13 +536,6 @@ pub(in crate::mcp) fn tool_write(
     // A hash task exists only once its path passed the containment check
     // against `scope_canon`, so there are none unless that resolved.
     if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
-        // Record reads up front: record_read counts attempts, not just
-        // committed edits.
-        for task in &hash_tasks {
-            if let crate::edit::FileEditTask::Ready { path, .. } = task {
-                session.record_read(path);
-            }
-        }
         match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
             Ok(batch) => {
                 // Cross-worktree warning for the hash-mode relative paths whose
@@ -585,9 +573,6 @@ pub(in crate::mcp) fn tool_write(
                 ""
             };
             pieces.push((before, result));
-        }
-        for p in &direct_applied {
-            session.record_read(p);
         }
     }
     Ok(within_cap(&pieces, crate::budget::DEFAULT_BUDGET))
@@ -706,7 +691,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -728,7 +712,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -757,7 +740,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -781,7 +763,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -822,7 +803,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -887,7 +867,6 @@ mod tests {
         });
         let err = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -909,7 +888,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -939,7 +917,6 @@ mod tests {
         // call returns Ok with both sections rather than hard-failing.
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -968,7 +945,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -998,7 +974,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1029,7 +1004,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             Some(server_root.path()),
@@ -1050,7 +1024,6 @@ mod tests {
         });
         tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1073,7 +1046,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1097,7 +1069,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1126,7 +1097,6 @@ mod tests {
         });
         tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1242,7 +1212,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1281,7 +1250,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1322,7 +1290,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1349,7 +1316,6 @@ mod tests {
         });
         let err = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1387,7 +1353,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             Some(dir_a.path()),
@@ -1425,7 +1390,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             Some(server_root.path()),
@@ -1445,7 +1409,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
@@ -1561,7 +1524,6 @@ mod tests {
         });
         let out = tool_write(
             &args,
-            &Session::new(),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
