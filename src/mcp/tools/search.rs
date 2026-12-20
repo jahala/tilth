@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::session::Session;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
@@ -14,7 +13,6 @@ use super::{apply_budget, resolve_scope};
 pub(in crate::mcp) fn tool_search(
     args: &Value,
     cache: &OutlineCache,
-    session: &Session,
     bloom: &Arc<BloomFilterCache>,
     config: WalkConfig,
     server_root: Option<&Path>,
@@ -71,20 +69,12 @@ pub(in crate::mcp) fn tool_search(
                 .collect();
             match queries.len() {
                 0 => return Err("missing required parameter: query".into()),
-                1 => {
-                    session.record_search(queries[0]);
-                    crate::search::search_symbol_expanded(
-                        queries[0], walk, cache, bloom, expand, context, full, budget,
-                    )
-                }
-                2..=5 => {
-                    for q in &queries {
-                        session.record_search(q);
-                    }
-                    crate::search::search_multi_symbol_expanded(
-                        &queries, walk, cache, bloom, expand, context, full, budget,
-                    )
-                }
+                1 => crate::search::search_symbol_expanded(
+                    queries[0], walk, cache, bloom, expand, context, full, budget,
+                ),
+                2..=5 => crate::search::search_multi_symbol_expanded(
+                    &queries, walk, cache, bloom, expand, context, full, budget,
+                ),
                 _ => {
                     return Err(format!(
                         "multi-symbol search limited to 5 queries (got {})",
@@ -93,14 +83,10 @@ pub(in crate::mcp) fn tool_search(
                 }
             }
         }
-        "content" => {
-            session.record_search(query);
-            crate::search::search_content_expanded(
-                query, walk, cache, expand, context, full, budget,
-            )
-        }
+        "content" => crate::search::search_content_expanded(
+            query, walk, cache, expand, context, full, budget,
+        ),
         "regex" => {
-            session.record_search(query);
             let result = crate::search::content::search(query, walk, true, context, full)
                 .map_err(|e| e.to_string())?;
             crate::search::format_raw_result(&result, walk, cache)
@@ -113,20 +99,12 @@ pub(in crate::mcp) fn tool_search(
                 .collect();
             match targets.len() {
                 0 => return Err("missing required parameter: query".into()),
-                1 => {
-                    session.record_search(targets[0]);
-                    crate::search::callers::search_callers_expanded(
-                        targets[0], walk, bloom, expand, context, full,
-                    )
-                }
-                2..=5 => {
-                    for t in &targets {
-                        session.record_search(t);
-                    }
-                    crate::search::callers::search_callers_multi_expanded(
-                        &targets, walk, bloom, expand, context, full,
-                    )
-                }
+                1 => crate::search::callers::search_callers_expanded(
+                    targets[0], walk, bloom, expand, context, full,
+                ),
+                2..=5 => crate::search::callers::search_callers_multi_expanded(
+                    &targets, walk, bloom, expand, context, full,
+                ),
                 _ => {
                     return Err(format!(
                         "multi-target callers search limited to 5 queries (got {})",
@@ -151,7 +129,6 @@ pub(in crate::mcp) fn tool_search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Session;
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
     use tilth_core::shown;
@@ -172,7 +149,6 @@ mod tests {
         .unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = std::sync::Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({
             "query": "alpha,beta",
@@ -180,8 +156,7 @@ mod tests {
             "scope": tmp.path().to_str().unwrap(),
         });
 
-        let out =
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap();
+        let out = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap();
 
         // Both targets must be reported with a real call site, not a single
         // literal "alpha,beta" lookup that finds nothing. Header uses the
@@ -221,7 +196,6 @@ mod tests {
         .unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = std::sync::Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({
             "query": "alpha,alpha",
@@ -229,8 +203,7 @@ mod tests {
             "scope": tmp.path().to_str().unwrap(),
         });
 
-        let out =
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap();
+        let out = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap();
 
         assert!(
             out.contains("uses_alpha"),
@@ -265,7 +238,6 @@ mod tests {
         .unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = std::sync::Arc::new(BloomFilterCache::new());
 
         // Single-target baseline: what callers("alpha") alone produces.
@@ -274,15 +246,8 @@ mod tests {
             "kind": "callers",
             "scope": tmp.path().to_str().unwrap(),
         });
-        let single_out = tool_search(
-            &single_args,
-            &cache,
-            &session,
-            &bloom,
-            WalkConfig::default(),
-            None,
-        )
-        .unwrap();
+        let single_out =
+            tool_search(&single_args, &cache, &bloom, WalkConfig::default(), None).unwrap();
         assert!(
             single_out.contains("impact (2nd hop)"),
             "single-target baseline should show 2nd-hop impact: {single_out}"
@@ -296,15 +261,8 @@ mod tests {
             "kind": "callers",
             "scope": tmp.path().to_str().unwrap(),
         });
-        let multi_out = tool_search(
-            &multi_args,
-            &cache,
-            &session,
-            &bloom,
-            WalkConfig::default(),
-            None,
-        )
-        .unwrap();
+        let multi_out =
+            tool_search(&multi_args, &cache, &bloom, WalkConfig::default(), None).unwrap();
         assert!(
             multi_out.contains("impact (2nd hop)"),
             "multi-target alpha bucket dropped the 2nd-hop impact section: {multi_out}"
@@ -334,7 +292,6 @@ mod tests {
         .unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = std::sync::Arc::new(BloomFilterCache::new());
 
         let single_args = serde_json::json!({
@@ -342,30 +299,16 @@ mod tests {
             "kind": "callers",
             "scope": tmp.path().to_str().unwrap(),
         });
-        let single_out = tool_search(
-            &single_args,
-            &cache,
-            &session,
-            &bloom,
-            WalkConfig::default(),
-            None,
-        )
-        .unwrap();
+        let single_out =
+            tool_search(&single_args, &cache, &bloom, WalkConfig::default(), None).unwrap();
 
         let multi_args = serde_json::json!({
             "query": "alpha,beta",
             "kind": "callers",
             "scope": tmp.path().to_str().unwrap(),
         });
-        let multi_out = tool_search(
-            &multi_args,
-            &cache,
-            &session,
-            &bloom,
-            WalkConfig::default(),
-            None,
-        )
-        .unwrap();
+        let multi_out =
+            tool_search(&multi_args, &cache, &bloom, WalkConfig::default(), None).unwrap();
 
         // Top-level bucket header: same "# Callers of ... — N call site(s)" shape.
         assert!(
@@ -422,7 +365,6 @@ mod tests {
         std::fs::write(tmp.path().join("z_beta.rs"), "fn uses_beta() { beta(); }\n").unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = std::sync::Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({
             "query": "alpha,beta",
@@ -430,8 +372,7 @@ mod tests {
             "scope": tmp.path().to_str().unwrap(),
         });
 
-        let out =
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap();
+        let out = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap();
 
         assert!(
             out.contains("uses_beta"),
@@ -451,13 +392,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("lib.rs"), "fn needle_zq() {}\n").unwrap();
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({ "query": "needle_zq" });
         let out = tool_search(
             &args,
             &cache,
-            &session,
             &bloom,
             WalkConfig::default(),
             Some(tmp.path()),
@@ -479,7 +418,6 @@ mod tests {
             let out = tool_search(
                 &args,
                 &OutlineCache::new(),
-                &Session::new(),
                 &Arc::new(BloomFilterCache::new()),
                 WalkConfig::default(),
                 Some(tmp.path()),
@@ -509,11 +447,9 @@ mod tests {
     #[test]
     fn explicit_relative_scope_no_root_errors() {
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({ "query": "anything", "scope": "some/relative/dir" });
-        let err =
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap_err();
+        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap_err();
         assert!(
             err.contains("relative scope") && err.contains("root"),
             "explicit relative scope without root must refuse: {err}"
@@ -538,14 +474,13 @@ mod tests {
     fn file_scope_with_root_is_refused_with_glob_hint() {
         let tmp = two_file_checkout();
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({
             "query": "needle",
             "scope": "src/x.py",
             "root": tmp.path().to_str().unwrap(),
         });
-        let err = tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None)
+        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None)
             .expect_err("a file scope must be refused, not widened to root");
         assert!(
             err.contains("scope \"src/x.py\" is a file"),
@@ -565,11 +500,9 @@ mod tests {
         let tmp = two_file_checkout();
         let file = tmp.path().join("src/x.py");
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
         let args = serde_json::json!({ "query": "needle", "scope": file.to_str().unwrap() });
-        let err =
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap_err();
+        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap_err();
         let dir = tmp.path().join("src");
         assert!(
             err.contains("is a file")
@@ -691,11 +624,10 @@ mod tests {
         omission: &str,
     ) {
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
         let search = |query: &str, budget: u64| {
             let args = serde_json::json!({ "query": query, "scope": scope, "budget": budget });
-            tool_search(&args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap()
+            tool_search(&args, &cache, &bloom, WalkConfig::default(), None).unwrap()
         };
 
         let tight = search(tight_query, tight_budget);
@@ -744,9 +676,8 @@ mod tests {
 
     fn run_search(args: &Value) -> String {
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = Arc::new(BloomFilterCache::new());
-        tool_search(args, &cache, &session, &bloom, WalkConfig::default(), None).unwrap()
+        tool_search(args, &cache, &bloom, WalkConfig::default(), None).unwrap()
     }
 
     /// `full` must reach both symbol dispatches. The handler hard-coded

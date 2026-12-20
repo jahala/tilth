@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::diag;
-use crate::session::Session;
 use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -22,7 +21,7 @@ pub(crate) mod write;
 
 use tools::{
     tool_definitions, tool_deps, tool_diff, tool_grok, tool_list, tool_read, tool_search,
-    tool_session, tool_write,
+    tool_write,
 };
 
 /// Shared dependencies passed through the request → dispatch pipeline.
@@ -32,7 +31,6 @@ use tools::{
 #[derive(Clone)]
 struct Services {
     cache: Arc<OutlineCache>,
-    session: Arc<Session>,
     bloom: Arc<BloomFilterCache>,
     tracker: Arc<ThreadTracker>,
     config: Config,
@@ -47,7 +45,6 @@ impl Services {
     fn new(config: Config, edit_mode: bool, root: Option<PathBuf>) -> Self {
         Self {
             cache: Arc::new(OutlineCache::new()),
-            session: Arc::new(Session::new()),
             bloom: Arc::new(BloomFilterCache::new()),
             tracker: Arc::new(ThreadTracker::new()),
             config,
@@ -58,10 +55,6 @@ impl Services {
 
     fn cache(&self) -> &OutlineCache {
         &self.cache
-    }
-
-    fn session(&self) -> &Session {
-        &self.session
     }
 
     fn bloom(&self) -> &Arc<BloomFilterCache> {
@@ -608,29 +601,14 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
     let walk = config.walk;
     let root = services.root();
     match tool {
-        "tilth_read" => tool_read(
-            args,
-            services.cache(),
-            services.session(),
-            edit_mode,
-            &config,
-        ),
-        "tilth_search" => tool_search(
-            args,
-            services.cache(),
-            services.session(),
-            services.bloom(),
-            walk,
-            root,
-        ),
+        "tilth_read" => tool_read(args, services.cache(), edit_mode, &config),
+        "tilth_search" => tool_search(args, services.cache(), services.bloom(), walk, root),
         "tilth_list" => tool_list(args, walk, root),
         "tilth_deps" => tool_deps(args, services.bloom(), walk, root),
         "tilth_grok" => tool_grok(args, services.bloom(), &config, root),
         "tilth_diff" => tool_diff(args, walk, root),
-        "tilth_session" => tool_session(args, services.session()),
         "tilth_write" if edit_mode => tool_write(
             args,
-            services.session(),
             services.bloom(),
             walk,
             root,
@@ -1018,6 +996,21 @@ mod tests {
                 err.contains("unknown tool"),
                 "expected unknown-tool error (edit_mode={edit_mode}): {err}"
             );
+        }
+    }
+
+    /// #408: `tilth_session` reported counters no other code read, and no
+    /// schema advertised it. It was removed with the counters.
+    #[test]
+    fn tilth_session_is_not_dispatched() {
+        for action in ["summary", "reset"] {
+            let args = serde_json::json!({ "action": action });
+            for edit_mode in [false, true] {
+                let services = Services::new(Config::default(), edit_mode, None);
+                let err = dispatch_tool("tilth_session", &args, &services)
+                    .expect_err("tilth_session must not dispatch");
+                assert_eq!(err, "unknown tool: tilth_session");
+            }
         }
     }
 
