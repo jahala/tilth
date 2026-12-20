@@ -167,3 +167,45 @@ fn is_same_package(path: &Path, primary_pkg: Option<&PathBuf>) -> bool {
         .and_then(tilth_core::lang::package_root)
         .is_some_and(|p| p == pkg_root.as_path())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::MAIN_SEPARATOR_STR;
+    use std::time::SystemTime;
+
+    /// A usage in `path` whose line has no test marker, so only the path
+    /// can make it a test.
+    fn usage_in(path: PathBuf) -> Match {
+        Match {
+            path,
+            line: 1,
+            text: "run();".to_string(),
+            is_definition: false,
+            exact: true,
+            file_lines: 1,
+            mtime: SystemTime::UNIX_EPOCH,
+            def_range: None,
+            def_name: None,
+            def_weight: 0,
+            impl_target: None,
+        }
+    }
+
+    /// A file under a `test`, `tests` or `spec` directory is a test with
+    /// either separator. The check looked for `/tests/` in the path's text,
+    /// which a Windows path never holds (#428).
+    #[test]
+    fn a_file_under_a_test_directory_is_a_test_on_every_platform() {
+        for dir in ["test", "tests", "spec"] {
+            let path = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", dir, "a.rs"]);
+            assert!(is_test_match(&usage_in(path.clone())), "{path:?}");
+        }
+        for path in [
+            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "latest", "a.rs"]),
+            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "src", "tests.rs"]),
+        ] {
+            assert!(!is_test_match(&usage_in(path.clone())), "{path:?}");
+        }
+    }
+}

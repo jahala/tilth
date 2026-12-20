@@ -1030,6 +1030,23 @@ mod tests {
         );
     }
 
+    /// A `test_*.py` file below the root shows the Python test style with
+    /// either separator. The check looked for `/test_` in the path's text,
+    /// which a Windows path never holds (#428).
+    #[test]
+    fn a_python_test_file_in_a_subdirectory_shows_its_style() {
+        let style_of = |file: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("pkg");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(file), "x = 1\n").unwrap();
+            let sample = sample_files(tmp.path(), WalkConfig::default(), far_off());
+            test_style(tmp.path(), sample.as_ref(), Some(Lang::Python), far_off())
+        };
+        assert_eq!(style_of("test_a.py"), Some("test_*.py".to_string()));
+        assert_eq!(style_of("contest_a.py"), None);
+    }
+
     /// The overview walked by hand, so it counted what `.tilthignore` hides
     /// from every search (#383).
     #[test]
