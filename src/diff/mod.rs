@@ -922,12 +922,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     };
     // A file skipped for size may hold callers the counts miss.
     let held = crate::search::names_phrase(sig_changed.iter().map(String::as_str));
-    let skipped = crate::search::skipped_files_note(
-        &walked.skipped_large,
-        crate::types::Skipped::OverParseLimit,
-        &held,
-        scope,
-    );
+    let skipped = crate::search::skipped_files_note(&walked.skipped_large, &held, scope);
     // Sorted by name so the lines come out in the same order every run.
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for file in walked.per_file {

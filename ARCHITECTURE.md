@@ -621,11 +621,12 @@ each block, so a file costs a block of memory per thread. A line longer
 than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
 file is cut) is searched in its first 500 KB, and the renderer shows a
 matched line as a 400-character window around its first hit
-(`window.rs`). A file whose line search finds nothing but cut a line is
-checked for a hit anywhere (`holds_hit`: one more streamed read in
-64 KB windows that stops at the first hit), and one that holds the
-query is named under the result (``> 1 file holds `q` past the first
-500 KB of a line, which a text search does not read: …``). A match in a
+(`window.rs`). A file whose line search cut a line is checked for a hit
+that ends past a line's first 500 KB (`hit_past_bound`: one more
+streamed read in 64 KB windows that stops at the first such hit), and
+one that holds such a hit is named under the result, beside any matches
+it has (``> 1 file holds `q` past the first 500 KB of a line, which a
+text search does not read: …``). A match in a
 file over the parse limit shows its line only: the renderer expands a
 match, labels its markdown section or outlines a file only within the
 limit (`within_parse_limit`). Binary files (a NUL in the first 512

@@ -45,7 +45,7 @@ pub const MAX_FILE_SIZE: u64 = 500_000;
 /// shows: a longer line is cut to its first `MAX_LINE_LEN` bytes. It equals
 /// [`MAX_FILE_SIZE`], so a line of any file under the parse limit is
 /// searched whole, and a line of any length costs this much memory. A text
-/// search names a file whose only hit lies past the cut.
+/// search names a file with a hit past the cut.
 pub const MAX_LINE_LEN: usize = 500_000;
 
 const _: () = assert!(
@@ -508,7 +508,7 @@ pub fn mentions(text: &[u8], word: &str) -> bool {
 #[must_use]
 pub fn file_mentions(path: &Path, words: &[&str]) -> bool {
     let longest = words.iter().map(|w| w.len()).max().unwrap_or(0);
-    file_holds(path, longest, |window, from| {
+    file_holds(path, longest, |window, from, _| {
         words
             .iter()
             .filter_map(|w| find_mention(window, from, w.as_bytes()))
@@ -522,7 +522,7 @@ pub fn file_mentions(path: &Path, words: &[&str]) -> bool {
 pub fn file_holds(
     path: &Path,
     overlap: usize,
-    find: impl FnMut(&[u8], usize) -> Option<Range<usize>>,
+    find: impl FnMut(&[u8], usize, usize) -> Option<Range<usize>>,
 ) -> bool {
     let Ok(Some(mut file)) = OpenFile::open(path) else {
         return false;
@@ -542,8 +542,9 @@ const EDGE: usize = 4;
 /// The input streams through a window of one chunk plus the last
 /// `overlap + 2 * EDGE` bytes of the window before, so the check holds that
 /// much memory whatever the input's size or line length, and it stops at
-/// the first hit. `find(window, from)` returns the leftmost hit that starts
-/// at or after `from`, and may look `EDGE` bytes past either end of it. A
+/// the first hit. `find(window, from, offset)` returns the leftmost hit in
+/// `window`, which starts `offset` bytes into the input, that starts at or
+/// after `from`, and may look `EDGE` bytes past either end of it. A
 /// hit is trusted only when the window holds that context, or the input's
 /// own end; a hit no longer than `overlap` is always judged whole in some
 /// window. When the leftmost hit runs past the window, the window is left
@@ -558,31 +559,32 @@ const EDGE: usize = 4;
 fn holds(
     reader: impl Read,
     overlap: usize,
-    mut find: impl FnMut(&[u8], usize) -> Option<Range<usize>>,
+    mut find: impl FnMut(&[u8], usize, usize) -> Option<Range<usize>>,
 ) -> io::Result<bool> {
     let carry = overlap + 2 * EDGE;
     let mut buf = vec![0; STREAM_CHUNK];
     let mut window = Vec::with_capacity(carry + STREAM_CHUNK);
-    // Whether `window` starts at the input's first byte.
-    let mut at_start = true;
+    // Where `window` starts in the input.
+    let mut offset = 0;
     let mut verdict = None;
     read_chunks(reader, &mut buf, |chunk| {
         window.extend_from_slice(chunk);
-        if at_start && window.len() < crate::lang::detection::BINARY_WINDOW {
+        if offset == 0 && window.len() < crate::lang::detection::BINARY_WINDOW {
             return ControlFlow::Continue(());
         }
-        verdict = judge(&window, at_start, false, &mut find);
+        verdict = judge(&window, offset, false, &mut find);
         if verdict.is_some() {
             return ControlFlow::Break(());
         }
         if window.len() > carry {
-            window.drain(..window.len() - carry);
-            at_start = false;
+            let drained = window.len() - carry;
+            window.drain(..drained);
+            offset += drained;
         }
         ControlFlow::Continue(())
     })?;
     Ok(verdict
-        .or_else(|| judge(&window, at_start, true, &mut find))
+        .or_else(|| judge(&window, offset, true, &mut find))
         .unwrap_or(false))
 }
 
@@ -590,17 +592,17 @@ fn holds(
 /// `Some(false)` for binary input, `None` when the input's rest decides.
 fn judge(
     window: &[u8],
-    at_start: bool,
+    offset: usize,
     at_end: bool,
-    find: &mut impl FnMut(&[u8], usize) -> Option<Range<usize>>,
+    find: &mut impl FnMut(&[u8], usize, usize) -> Option<Range<usize>>,
 ) -> Option<bool> {
-    if at_start && crate::lang::detection::is_binary(window) {
+    if offset == 0 && crate::lang::detection::is_binary(window) {
         return Some(false);
     }
     // A hit that starts in a later window's first `EDGE` bytes was judged
     // whole, with its context, in the window before.
-    let from = if at_start { 0 } else { EDGE };
-    let hit = find(window, from)?;
+    let from = if offset == 0 { 0 } else { EDGE };
+    let hit = find(window, from, offset)?;
     (at_end || hit.end + EDGE <= window.len()).then_some(true)
 }
 
@@ -624,7 +626,7 @@ mod tests {
     use super::*;
 
     fn mention_in(reader: impl Read, word: &str) -> bool {
-        holds(reader, word.len(), |w, from| {
+        holds(reader, word.len(), |w, from, _| {
             find_mention(w, from, word.as_bytes())
         })
         .unwrap()

@@ -6,14 +6,14 @@ use std::sync::Mutex;
 use super::file_metadata;
 
 use crate::search::rank;
-use crate::types::{FacetTotals, Match, SearchResult, Skipped};
+use crate::types::{FacetTotals, Match, SearchResult};
 use grep_matcher::Matcher;
-use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
 use tilth_core::error::TilthError;
 use tilth_core::search::walk::Walk;
-use tilth_core::source::{file_holds, LineBlocks, OpenFile, STREAM_CHUNK};
+use tilth_core::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;
@@ -45,26 +45,18 @@ fn search_capped(
     max_matches: usize,
     per_file_cap: usize,
 ) -> Result<SearchResult, TilthError> {
-    let source = if is_regex {
-        pattern.to_string()
+    let matcher = if is_regex {
+        RegexMatcher::new(pattern)
     } else {
-        regex_syntax::escape(pattern)
-    };
-    let invalid = |e: grep_regex::Error| TilthError::InvalidQuery {
+        RegexMatcher::new(&regex_syntax::escape(pattern))
+    }
+    .map_err(|e| TilthError::InvalidQuery {
         query: pattern.to_string(),
         reason: e.to_string(),
-    };
-    let matcher = RegexMatcher::new(&source).map_err(invalid)?;
-    // The check for a hit past the line bound reads a file in windows of
-    // many lines, so `^` and `$` must match at each line's ends, as they do
-    // in the line search.
-    let past_bound = RegexMatcherBuilder::new()
-        .multi_line(true)
-        .build(&source)
-        .map_err(invalid)?;
+    })?;
 
     let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
-    let not_searched: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
 
@@ -75,9 +67,8 @@ fn search_capped(
 
     walker.run(|| {
         let matcher = &matcher;
-        let past_bound = &past_bound;
         let matches = &matches;
-        let not_searched = &not_searched;
+        let past_line_bound = &past_line_bound;
         let total_found = &total_found;
         let mut blocks = LineBlocks::new();
 
@@ -157,8 +148,9 @@ fn search_capped(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 all.extend(file_matches);
-            } else if blocks.cut_a_line() && holds_hit(path, past_bound) {
-                not_searched
+            }
+            if blocks.cut_a_line() && hit_past_bound(path, matcher) {
+                past_line_bound
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(path.to_path_buf());
@@ -180,10 +172,10 @@ fn search_capped(
 
     rank::sort(&mut all_matches, pattern, walk.scope, context, now);
     all_matches.truncate(max_matches);
-    let mut not_searched = not_searched
+    let mut past_line_bound = past_line_bound
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    not_searched.sort();
+    past_line_bound.sort();
 
     Ok(SearchResult {
         query: pattern.to_string(),
@@ -196,24 +188,44 @@ fn search_capped(
         usages: total,
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),
-        skipped_large: not_searched,
-        skipped_why: Skipped::PastLineLimit,
-        skipped_for: pattern.to_string(),
+        skipped_large: Vec::new(),
+        past_line_bound,
+        skipped_for: String::new(),
         other_owners: Vec::new(),
         hits: matcher,
     })
 }
 
-/// Whether the file at `path` holds a hit of `hits` anywhere. It is the
-/// check for a file whose line search found nothing but cut a line at
-/// `MAX_LINE_LEN`: a hit past the cut was never searched. The file streams
-/// through a window of two chunks and the check stops at the first hit, so
-/// it costs at most one more read of the file and 128 KB of memory. A hit
-/// up to one chunk (64 KB) long is judged whole wherever it falls.
-fn holds_hit(path: &Path, hits: &RegexMatcher) -> bool {
-    file_holds(path, STREAM_CHUNK, |window, from| {
-        let found = hits.find_at(window, from).ok().flatten()?;
-        Some(found.start()..found.end())
+/// Whether the file at `path` holds a hit of `hits` that ends more than
+/// `MAX_LINE_LEN` bytes into its line, past the part the line search reads.
+/// The file streams through a window of two chunks, and the check stops at
+/// the first such hit, so it costs at most one more read of the file, in
+/// bounded memory. A hit up to one chunk (64 KB) long is judged whole.
+fn hit_past_bound(path: &Path, hits: &RegexMatcher) -> bool {
+    const _: () = assert!(
+        3 * STREAM_CHUNK < MAX_LINE_LEN,
+        "a window is shorter than a line's bound"
+    );
+    // Only a hit on the line a window starts in can end past the bound. That
+    // line starts one past the last line break before the window.
+    let mut breaks = Vec::new();
+    let mut line_start = 0;
+    file_holds(path, STREAM_CHUNK, |window, from, offset| {
+        if let Some(&at) = breaks.iter().rev().find(|&&at| at < offset) {
+            line_start = at + 1;
+        }
+        breaks.clear();
+        breaks.extend(memchr::memchr_iter(b'\n', window).map(|at| offset + at));
+        let line_end = breaks.first().map_or(window.len(), |at| at - offset);
+        // The line ends before its break, so no hit crosses into the next.
+        let mut past = None;
+        let _ = hits.find_iter_at(&window[..line_end], from, |hit| {
+            if offset + hit.end() - line_start > MAX_LINE_LEN {
+                past = Some(hit.start()..hit.end());
+            }
+            past.is_none()
+        });
+        past
     })
 }
 
@@ -445,7 +457,8 @@ mod completeness_tests {
 
     /// A one-line file holds the query and is found at every size, and so
     /// is a file named as minified. A one-line file is one matched line,
-    /// however many hits it holds: the 4 MB file holds half a million.
+    /// however many hits it holds: the 4 MB file holds half a million. One
+    /// longer than the line bound is named for its hits past the bound.
     #[test]
     fn a_one_line_or_minified_file_is_searched() {
         let d = tempfile::tempdir().unwrap();
@@ -478,7 +491,12 @@ mod completeness_tests {
                 "{pattern}"
             );
             assert_eq!(result.total_found, 4, "{pattern}");
-            assert_eq!(result.skipped_large, Vec::<std::path::PathBuf>::new());
+            let named: Vec<_> = result
+                .past_line_bound
+                .iter()
+                .map(|p| p.file_name().unwrap().to_str().unwrap())
+                .collect();
+            assert_eq!(named, ["4m.js", "600k.js"], "{pattern}");
         }
     }
 
@@ -498,8 +516,90 @@ mod completeness_tests {
             let result = search(pattern, walk, is_regex, None, false).unwrap();
             assert!(result.matches.is_empty(), "{pattern}");
             assert_eq!(
-                result.skipped_large,
+                result.past_line_bound,
                 std::slice::from_ref(&past),
+                "{pattern}"
+            );
+        }
+    }
+
+    /// The matched lines and the files named for a hit past the line bound,
+    /// by file name, after a search of `dir` for `pattern`.
+    fn lines_and_named(
+        dir: &Path,
+        pattern: &str,
+        is_regex: bool,
+    ) -> (Vec<(String, u32)>, Vec<String>) {
+        let name = |p: &Path| p.file_name().unwrap().to_str().unwrap().to_string();
+        let result = search(
+            pattern,
+            Walk::new(dir, WalkConfig::default()),
+            is_regex,
+            None,
+            false,
+        )
+        .unwrap();
+        let mut lines: Vec<_> = result
+            .matches
+            .iter()
+            .map(|m| (name(&m.path), m.line))
+            .collect();
+        lines.sort();
+        let named = result.past_line_bound.iter().map(|p| name(p)).collect();
+        (lines, named)
+    }
+
+    /// A regex hit that spans a line break is no hit on any line, so a long
+    /// line before or after it does not get the file named.
+    #[test]
+    fn a_regex_hit_across_a_line_break_is_not_past_the_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let pad = "x".repeat(700_000);
+        std::fs::write(d.path().join("f.js"), format!("foo\nbar\n{pad}\n")).unwrap();
+        std::fs::write(d.path().join("g.js"), format!("{pad}foo\nbar\n")).unwrap();
+        assert_eq!(
+            lines_and_named(d.path(), r"foo\s+bar", true),
+            (Vec::new(), Vec::new())
+        );
+    }
+
+    /// A file is named when a hit on one of its lines ends past the line
+    /// bound, whether or not it has matches before the bound; a hit that
+    /// ends before the bound of a line that starts deep in the file is a
+    /// match and no more.
+    #[test]
+    fn a_file_is_named_when_a_hit_ends_past_the_line_bound() {
+        use tilth_core::source::MAX_LINE_LEN;
+        let d = tempfile::tempdir().unwrap();
+        let pad = |len: usize| "y".repeat(len);
+        let files = [
+            (
+                "both.js",
+                format!("short needle_q\n{}needle_q\n", pad(3 * MAX_LINE_LEN)),
+            ),
+            (
+                "before.js",
+                format!(
+                    "{}{}needle_q{}\n",
+                    "short\n".repeat(1000),
+                    pad(MAX_LINE_LEN - 20),
+                    pad(MAX_LINE_LEN)
+                ),
+            ),
+            (
+                "crossing.js",
+                format!("{}needle_q{}", pad(MAX_LINE_LEN - 4), pad(10)),
+            ),
+        ];
+        for (name, text) in &files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        let both_lines = vec![("before.js".to_string(), 1001), ("both.js".to_string(), 1)];
+        let named = vec!["both.js".to_string(), "crossing.js".to_string()];
+        for (pattern, is_regex) in [("needle_q", false), (r"needle_\w", true)] {
+            assert_eq!(
+                lines_and_named(d.path(), pattern, is_regex),
+                (both_lines.clone(), named.clone()),
                 "{pattern}"
             );
         }

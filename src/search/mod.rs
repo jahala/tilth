@@ -20,7 +20,7 @@ use std::time::SystemTime;
 
 use crate::format;
 use crate::read;
-use crate::types::{estimate_tokens, Match, SearchResult, Skipped};
+use crate::types::{estimate_tokens, Match, SearchResult};
 use grep_regex::RegexMatcher;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
@@ -93,20 +93,29 @@ fn result_header(result: &SearchResult) -> String {
     )
 }
 
-/// The notes under a result: where else a qualified name is defined, and
-/// the files the walk skipped for size although they hold what it looked
-/// for. Empty when there is nothing to say.
+/// The notes under a result: where else a qualified name is defined, the
+/// files the walk skipped for size although they hold what it looked for,
+/// and the files with a hit past the part of a line a text search reads.
+/// Empty when there is nothing to say.
 fn skipped_large_note(result: &SearchResult) -> String {
     let mut note = other_owners_note(result);
     let held = names_phrase([result.skipped_for.as_str()]);
-    if let Some(skipped) = skipped_files_note(
-        &result.skipped_large,
-        result.skipped_why,
-        &held,
-        &result.scope,
-    ) {
+    if let Some(skipped) = skipped_files_note(&result.skipped_large, &held, &result.scope) {
         note.push_str("\n\n> ");
         note.push_str(&skipped);
+    }
+    let past = &result.past_line_bound;
+    if !past.is_empty() {
+        let _ = write!(
+            note,
+            "\n\n> {} {} {} {} past the first {} of a line, which a text search does not read: {}",
+            past.len(),
+            format::noun(past.len(), "file", "files"),
+            format::noun(past.len(), "holds", "hold"),
+            names_phrase([result.query.as_str()]),
+            tilth_core::source::max_file_size_label(),
+            format::capped_list(past.iter().map(|p| rel(p, &result.scope)), FILES_SHOWN),
+        );
     }
     note
 }
@@ -155,47 +164,26 @@ pub(crate) fn owner_candidates(
     format::capped_list(listed, SHOWN)
 }
 
-/// The sentence that names the files a walk did not search whole although
-/// they contain `held`, relative to `scope`, for the reason `why`: "1 file
-/// over 500 KB contains `run` and was not searched: big.rs". `None` when
-/// there are none. Each caller sets the sentence in its own output.
-pub(crate) fn skipped_files_note(
-    skipped: &[PathBuf],
-    why: Skipped,
-    held: &str,
-    scope: &Path,
-) -> Option<String> {
-    const SHOWN: usize = 5;
+/// How many files a note names before it counts the rest.
+const FILES_SHOWN: usize = 5;
+
+/// The sentence that names the files a walk skipped for size although they
+/// contain `held`, relative to `scope`: "1 file over 500 KB contains `run`
+/// and was not searched: big.rs". `None` when there are none. Each caller
+/// sets the sentence in its own output.
+pub(crate) fn skipped_files_note(skipped: &[PathBuf], held: &str, scope: &Path) -> Option<String> {
     if skipped.is_empty() {
         return None;
     }
-    let files = format::capped_list(skipped.iter().map(|p| rel(p, scope)), SHOWN);
-    let one = skipped.len() == 1;
-    let count = if one {
-        "1 file".to_string()
-    } else {
-        format!("{} files", skipped.len())
+    let files = format::capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN);
+    let (count, contains, was) = match skipped.len() {
+        1 => ("1 file".to_string(), "contains", "was"),
+        n => (format!("{n} files"), "contain", "were"),
     };
-    Some(match why {
-        Skipped::OverParseLimit => {
-            let (contains, was) = if one {
-                ("contains", "was")
-            } else {
-                ("contain", "were")
-            };
-            format!(
-                "{count} over {} {contains} {held} and {was} not searched: {files}",
-                tilth_core::source::max_file_size_label(),
-            )
-        }
-        Skipped::PastLineLimit => {
-            let holds = if one { "holds" } else { "hold" };
-            format!(
-                "{count} {holds} {held} past the first {} KB of a line, which a text search does not read: {files}",
-                tilth_core::source::MAX_LINE_LEN / 1000,
-            )
-        }
-    })
+    Some(format!(
+        "{count} over {} {contains} {held} and {was} not searched: {files}",
+        tilth_core::source::max_file_size_label(),
+    ))
 }
 
 /// `names`, sorted, as a phrase in backticks: "`a`", "`a` or `b`",

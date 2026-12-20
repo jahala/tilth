@@ -164,7 +164,7 @@ fn search_capped(
         usages_by_qualified_text: owner.is_some(),
         facet_totals,
         skipped_large,
-        skipped_why: crate::types::Skipped::OverParseLimit,
+        past_line_bound: Vec::new(),
         skipped_for: name.to_string(),
         other_owners,
         // A definition spells the bare name, and a usage spells it too.
