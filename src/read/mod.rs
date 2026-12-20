@@ -587,8 +587,9 @@ fn collect_atx_headings(
     }
 }
 
-/// Resolve a single range string (line range like "45-89" or heading like
-/// "## Architecture") to a 1-indexed inclusive `(start, end)` pair.
+/// Resolve a single range string (line range like "45-89", line number like
+/// "45", or heading like "## Architecture") to a 1-indexed inclusive
+/// `(start, end)` pair.
 fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), TilthError> {
     if range.starts_with('#') {
         resolve_heading(content, range).ok_or_else(|| {
@@ -601,8 +602,8 @@ fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), TilthErro
                     suggestions.join("\n  ")
                 )
             };
-            TilthError::InvalidQuery {
-                query: range.to_string(),
+            TilthError::InvalidSection {
+                section: range.to_string(),
                 reason,
             }
         })
@@ -611,13 +612,13 @@ fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), TilthErro
     }
 }
 
-/// A `"start-end"` range, or the error that names the accepted forms.
+/// A line range or line number, or the error that names the accepted forms.
 fn line_range(range: &str) -> Result<(usize, usize), TilthError> {
-    parse_range(range).ok_or_else(|| TilthError::InvalidQuery {
-        query: range.to_string(),
-        reason:
-            "expected format: \"start-end\" (e.g. \"45-89\") or heading (e.g. \"## Architecture\")"
-                .into(),
+    parse_range(range).ok_or_else(|| TilthError::InvalidSection {
+        section: range.to_string(),
+        reason: "expected a line range \"start-end\" (e.g. \"45-89\"), a line number \
+                 (e.g. \"45\") or a heading (e.g. \"## Architecture\")"
+            .into(),
     })
 }
 
@@ -727,8 +728,8 @@ fn collect_blocks(
     edit_mode: bool,
 ) -> Result<Option<(Vec<Block>, u64, usize)>, TilthError> {
     if ranges.is_empty() {
-        return Err(TilthError::InvalidQuery {
-            query: String::new(),
+        return Err(TilthError::InvalidSection {
+            section: String::new(),
             reason: "at least one range is required".into(),
         });
     }
@@ -775,8 +776,8 @@ fn collect_blocks(
     for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
         let (start, end) = resolved?;
         if start > total {
-            return Err(TilthError::InvalidQuery {
-                query: (*range).to_string(),
+            return Err(TilthError::InvalidSection {
+                section: (*range).to_string(),
                 reason: format!(
                     "starts past the end of the file, which has {total} {}",
                     format::noun(total, "line", "lines")
@@ -902,9 +903,10 @@ impl LineSelector {
     }
 }
 
-/// Parse "45-89" into (45, 89). 1-indexed.
+/// Parse `"45-89"` into `(45, 89)`, and one line number `"45"` into
+/// `(45, 45)`. 1-indexed.
 fn parse_range(s: &str) -> Option<(usize, usize)> {
-    let (a, b) = s.split_once('-')?;
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
     let start: usize = a.trim().parse().ok()?;
     let end: usize = b.trim().parse().ok()?;
     if start == 0 || end < start {
@@ -1315,8 +1317,8 @@ mod tests {
         let path = write_temp("tilth_test_ranges_invalid.txt", "one\ntwo\nthree\n");
         let err = read_ranges(&path, &["1-2", "not-a-range"], false).unwrap_err();
         assert!(
-            matches!(err, TilthError::InvalidQuery { .. }),
-            "expected InvalidQuery, got: {err:?}"
+            matches!(err, TilthError::InvalidSection { .. }),
+            "expected InvalidSection, got: {err:?}"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -1326,10 +1328,39 @@ mod tests {
         let path = write_temp("tilth_test_ranges_empty.txt", "a\nb\n");
         let err = read_ranges(&path, &[], false).unwrap_err();
         assert!(
-            matches!(err, TilthError::InvalidQuery { .. }),
-            "expected InvalidQuery for empty input, got: {err:?}"
+            matches!(err, TilthError::InvalidSection { .. }),
+            "expected InvalidSection for empty input, got: {err:?}"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A section of one number, `"3"`, was refused, and the error called it
+    /// a query. It is the one line `3-3` now, for `section` (and the CLI's
+    /// `--section`, the same parser) and for an entry of `sections`; a
+    /// section that is neither a range, a number nor a heading is an
+    /// `InvalidSection`, which names the argument.
+    #[test]
+    fn a_section_of_one_number_is_that_line() {
+        assert_eq!(parse_range("3"), Some((3, 3)));
+        assert_eq!(parse_range(" 3 "), Some((3, 3)));
+        assert_eq!(parse_range("0"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "fn one() {}\nfn two() {}\nfn three() {}\n").unwrap();
+        let cache = OutlineCache::new();
+        let read = |section| read_file(&path, Some(section), None, &cache, true, None);
+        assert_eq!(read("3").unwrap(), read("3-3").unwrap());
+        assert_eq!(
+            read_ranges(&path, &["1", "3"], true).unwrap(),
+            read_ranges(&path, &["1-1", "3-3"], true).unwrap()
+        );
+        for malformed in ["three", "0", "3-"] {
+            assert!(
+                matches!(read(malformed), Err(TilthError::InvalidSection { ref section, .. }) if section == malformed),
+                "{malformed}: {:?}",
+                read(malformed)
+            );
+        }
     }
 
     #[test]
@@ -1738,8 +1769,8 @@ mod tests {
     #[test]
     fn a_range_read_with_no_valid_range_stops_at_once() {
         use tilth_core::test_readers::ThenFail;
-        let invalid = TilthError::InvalidQuery {
-            query: "x".into(),
+        let invalid = TilthError::InvalidSection {
+            section: "x".into(),
             reason: "malformed".into(),
         };
         let (selected, total) = select(ThenFail::new(b"a\nb\n"), &[Err(invalid)]);
@@ -1875,7 +1906,7 @@ mod tests {
 
     /// A malformed line range fails a section read of an empty file, of a
     /// pipe and of a device, as it fails one of any other file: the first
-    /// malformed range, with the forms the query accepts.
+    /// malformed range, with the forms a section accepts.
     #[cfg(unix)]
     #[test]
     fn a_malformed_range_fails_even_where_there_is_nothing_to_select() {
@@ -1885,8 +1916,9 @@ mod tests {
         std::fs::write(&empty, "").unwrap();
         let pipe = dir.path().join("pipe");
         make_pipe(&pipe);
-        let expected = "invalid query \"abc\": expected format: \"start-end\" \
-                        (e.g. \"45-89\") or heading (e.g. \"## Architecture\")";
+        let expected = "invalid section \"abc\": expected a line range \"start-end\" \
+                        (e.g. \"45-89\"), a line number (e.g. \"45\") or a heading \
+                        (e.g. \"## Architecture\")";
         let shapes: [&[&str]; 4] = [
             &["abc"],
             &["abc", "0-5"],

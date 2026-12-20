@@ -35,7 +35,7 @@ struct Cli {
     #[arg(long)]
     respect_gitignore: bool,
 
-    /// Line range or markdown heading (e.g. "45-89" or "## Architecture"). Bypasses smart view.
+    /// Line range, line number or markdown heading (e.g. "45-89", "45" or "## Architecture"). Bypasses smart view.
     #[arg(long)]
     section: Option<String>,
 
