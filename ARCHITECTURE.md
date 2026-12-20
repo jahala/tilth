@@ -104,6 +104,7 @@ src/
 │   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
 │   ├── tools/           One tool_* per tool; the schemas
 │   │                    (definitions.rs); argument reading (args.rs);
+│   │                    unknown argument names (unknown.rs);
 │   │                    path and scope resolution
 │   ├── write.rs         tilth_write overwrite/append primitives
 │   └── tree.rs          The directory tree tilth_list prints
@@ -1190,7 +1191,9 @@ the end. `overwrite` and `append` must land inside the call's write
 boundary (its `scope`, else its `root`, else the server's root,
 checked on canonical paths), and on Unix both refuse to write through
 a symlink (`O_NOFOLLOW`, in `src/mcp/write.rs`). One file's failure
-does not stop the others.
+does not stop the others. The call is an error (`isError: true`) when
+every file failed, however each failed; when a file was written it is
+not, and each failed file's section says why.
 
 Hash mode's `Edit` struct carries a start line
 and hash (`<line>:<hash>`), an end line and hash (equal to the start
@@ -1332,7 +1335,15 @@ shapes. Each tool's handler first reads its arguments into its own
 reader treats an argument that is absent, `null`, an empty string or an
 empty array as not given. It refuses a value of the wrong type or out
 of range with one message shape, `<name> must be <what it accepts>, got
-<what was sent>` (#350). An argument name no tool reads is ignored. The
+<what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
+name the tool's schema does not list, and `tool_write` refuses one in a
+`files` or `edits` entry as that file's failure (#513). The names come
+from the schemas themselves, read once (`tools/unknown.rs`). For each
+unknown name the refusal gives the nearest argument the object takes:
+the same name in another case, else the argument of the same meaning in
+one short list of meanings every tool shares (a revision, lines, a
+file, a directory and a few more), else the closest spelling, else
+every argument. The
 test `schemas_list_exactly_the_arguments_handlers_read` records which
 names each `Request` reads and checks them against the tool's schema.
 

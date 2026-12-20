@@ -1,4 +1,8 @@
+use std::sync::LazyLock;
+
 use serde_json::Value;
+
+use super::unknown::Takes;
 
 #[expect(
     clippy::too_many_lines,
@@ -286,69 +290,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                         "minItems": 1,
                         "maxItems": 20,
                         "description": "One entry per file. Use a single-element array for a single-file write. Each path must be unique within the call.",
-                        "items": {
-                            "type": "object",
-                            "required": ["path"],
-                            "properties": {
-                                "path": {
-                                    "type": "string",
-                                    "description": "Absolute or relative file path. A relative path requires an absolute `root`; the server cannot see your shell cwd."
-                                },
-                                "mode": {
-                                    "type": "string",
-                                    "enum": ["hash", "h", "overwrite", "w", "append", "a"],
-                                    "default": "hash",
-                                    "description": "Write mode. hash (default): replace lines at hash anchors via `edits`. overwrite: write whole file from `content`; create-only by default — set `overwrite: true` to replace existing. append: append `content`, creates if absent."
-                                },
-                                "edits": {
-                                    "type": "array",
-                                    "minItems": 1,
-                                    "description": "Hash-mode only: edit operations for this file, applied atomically per file.",
-                                    "items": {
-                                        "type": "object",
-                                        "required": ["start", "content"],
-                                        "properties": {
-                                            "start": {
-                                                "type": "string",
-                                                "description": "Start anchor: 'line:hash' (e.g. '42:a3f'). Hash from tilth_read hashline output."
-                                            },
-                                            "end": {
-                                                "type": "string",
-                                                "description": "End anchor: 'line:hash'. If omitted, replaces only the start line."
-                                            },
-                                            "content": {
-                                                "type": "string",
-                                                "description": "Replacement text (can be multi-line). Empty string to delete the line(s)."
-                                            }
-                                        }
-                                    }
-                                },
-                                "content": {
-                                    "type": "string",
-                                    "description": "overwrite / append mode only: the file contents (overwrite) or text to append (append)."
-                                },
-                                "overwrite": {
-                                    "type": "boolean",
-                                    "default": false,
-                                    "description": "overwrite mode only: when true, replace an existing file. Default false fails with `AlreadyExists` so you don't clobber by accident."
-                                }
-                            },
-                            "allOf": [
-                                {
-                                    "if": {"properties": {"mode": {"enum": ["hash", "h"]}}},
-                                    "then": {"required": ["edits"]}
-                                },
-                                {
-                                    "if": {
-                                        "required": ["mode"],
-                                        "properties": {
-                                            "mode": {"enum": ["overwrite", "w", "append", "a"]}
-                                        }
-                                    },
-                                    "then": {"required": ["content"]}
-                                }
-                            ]
-                        }
+                        "items": file_entry()
                     },
                     "diff": {
                         "type": "boolean",
@@ -379,6 +321,101 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
     }
 
     tools
+}
+
+/// The names `tool` takes, read once from the schemas offered in
+/// `edit_mode`; `None` for a tool that mode does not offer.
+pub(in crate::mcp) fn tool_takes(tool: &str, edit_mode: bool) -> Option<&'static Takes> {
+    fn read(edit_mode: bool) -> Vec<Takes> {
+        tool_definitions(edit_mode)
+            .iter()
+            .map(|tool| {
+                Takes::of(
+                    tool["name"].as_str().unwrap_or_default(),
+                    &tool["inputSchema"],
+                )
+            })
+            .collect()
+    }
+    static READ_ONLY: LazyLock<Vec<Takes>> = LazyLock::new(|| read(false));
+    static EDIT: LazyLock<Vec<Takes>> = LazyLock::new(|| read(true));
+    let tools: &[Takes] = if edit_mode { &EDIT } else { &READ_ONLY };
+    tools.iter().find(|takes| takes.object() == tool)
+}
+
+/// The names an entry of `tilth_write`'s `files` takes.
+pub(super) static FILE_TAKES: LazyLock<Takes> =
+    LazyLock::new(|| Takes::of("files[]", &file_entry()));
+
+/// The names an entry of a `files` entry's `edits` takes.
+pub(super) static EDIT_TAKES: LazyLock<Takes> =
+    LazyLock::new(|| Takes::of("edits[]", &file_entry()["properties"]["edits"]["items"]));
+
+/// The schema of an entry of `tilth_write`'s `files`.
+fn file_entry() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "Absolute or relative file path. A relative path requires an absolute `root`; the server cannot see your shell cwd."
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["hash", "h", "overwrite", "w", "append", "a"],
+                "default": "hash",
+                "description": "Write mode. hash (default): replace lines at hash anchors via `edits`. overwrite: write whole file from `content`; create-only by default — set `overwrite: true` to replace existing. append: append `content`, creates if absent."
+            },
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Hash-mode only: edit operations for this file, applied atomically per file.",
+                "items": {
+                    "type": "object",
+                    "required": ["start", "content"],
+                    "properties": {
+                        "start": {
+                            "type": "string",
+                            "description": "Start anchor: 'line:hash' (e.g. '42:a3f'). Hash from tilth_read hashline output."
+                        },
+                        "end": {
+                            "type": "string",
+                            "description": "End anchor: 'line:hash'. If omitted, replaces only the start line."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Replacement text (can be multi-line). Empty string to delete the line(s)."
+                        }
+                    }
+                }
+            },
+            "content": {
+                "type": "string",
+                "description": "overwrite / append mode only: the file contents (overwrite) or text to append (append)."
+            },
+            "overwrite": {
+                "type": "boolean",
+                "default": false,
+                "description": "overwrite mode only: when true, replace an existing file. Default false fails with `AlreadyExists` so you don't clobber by accident."
+            }
+        },
+        "allOf": [
+            {
+                "if": {"properties": {"mode": {"enum": ["hash", "h"]}}},
+                "then": {"required": ["edits"]}
+            },
+            {
+                "if": {
+                    "required": ["mode"],
+                    "properties": {
+                        "mode": {"enum": ["overwrite", "w", "append", "a"]}
+                    }
+                },
+                "then": {"required": ["content"]}
+            }
+        ]
+    })
 }
 
 #[cfg(test)]

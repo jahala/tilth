@@ -6,9 +6,10 @@ mod grok;
 mod list;
 mod read;
 mod search;
+mod unknown;
 mod write;
 
-pub(super) use definitions::tool_definitions;
+pub(super) use definitions::{tool_definitions, tool_takes};
 pub(super) use deps::tool_deps;
 pub(super) use diff::tool_diff;
 pub(super) use grok::tool_grok;

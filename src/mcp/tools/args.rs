@@ -5,7 +5,8 @@
 //! an empty string or an empty array is not given: some clients send one of
 //! those for every optional argument. Any other value of the wrong type, or
 //! out of range, is refused by [`refusal`], which names the argument, what it
-//! accepts and what was sent. An argument no tool reads is ignored.
+//! accepts and what was sent. A name the tool's schema does not list never
+//! reaches a reader: `dispatch_tool` refuses it first ([`super::unknown`]).
 
 use serde_json::{Map, Value};
 
