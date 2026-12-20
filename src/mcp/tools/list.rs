@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 
-use super::args::Args;
+use super::args::{refusal, Args};
 use super::{apply_budget, resolve_scope, walk_for_call};
 
 /// What a `tilth_list` call asks for, read from its arguments.
@@ -64,11 +64,16 @@ pub(in crate::mcp) fn tool_list(
     let matchers: Vec<_> = request
         .patterns
         .iter()
-        .filter_map(|p| Glob::new(p).ok().map(|g| g.compile_matcher()))
-        .collect();
-    if matchers.is_empty() {
-        return Err("no valid globs provided".into());
-    }
+        .map(|p| {
+            Glob::new(p).map(|g| g.compile_matcher()).map_err(|e| {
+                format!(
+                    "{}: {}",
+                    refusal("patterns", "valid globs", &Value::from(*p)),
+                    e.kind(),
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
 
     // Walk the scope directory (shared junk-dir policy), bounding the walk itself
     // by `depth` (ignore's max_depth: root=0, direct children=1 — matches
@@ -154,6 +159,27 @@ mod tests {
         );
         // Per-node token rollups are the whole point of the tree view.
         assert!(out.contains("tokens"), "expected token rollups: {out}");
+    }
+
+    #[test]
+    fn tool_list_rejects_invalid_globs() {
+        let project = scratch_project();
+        for patterns in [serde_json::json!(["*.rs", "["]), serde_json::json!(["["])] {
+            let args = serde_json::json!({
+                "patterns": patterns,
+                "scope": project.path().to_str().unwrap(),
+            });
+            let err = tool_list(&args, WalkConfig::default(), None)
+                .expect_err("expected invalid glob error");
+            assert!(
+                err.starts_with("patterns must be valid globs, got \"[\": "),
+                "unexpected error: {err}"
+            );
+            assert!(
+                err.contains("unclosed character class"),
+                "missing parser error: {err}"
+            );
+        }
     }
 
     /// An empty array is an argument not given (#350), so the required
