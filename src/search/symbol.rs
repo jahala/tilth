@@ -13,6 +13,7 @@ use tilth_core::lang::treesitter::{
 };
 use tilth_core::search::walk::Walk;
 
+use crate::search::locations::Locations;
 use crate::search::rank;
 use crate::types::{Match, OtherOwner, SearchResult};
 use grep_regex::RegexMatcher;
@@ -136,6 +137,7 @@ fn search_capped(
         .map(|f| f.definitions)
         .sum();
     let total: usize = walked.per_file.iter().map(|f| f.total).sum();
+    let locations = walked.locations;
     let mut merged = walked.kept;
     let mut skipped_large = walked.skipped_large;
     skipped_large.sort();
@@ -157,6 +159,7 @@ fn search_capped(
         scope: walk.scope.to_path_buf(),
         searched: walk.searched().to_path_buf(),
         matches: merged,
+        locations,
         total_found: total,
         definitions,
         code_definitions,
@@ -183,6 +186,8 @@ struct FileCount {
 struct Walked {
     /// The first `keep` matches in display order.
     kept: Vec<Match>,
+    /// Every match's place.
+    locations: Locations,
     per_file: Vec<FileCount>,
     /// Files skipped for size although they hold the query.
     skipped_large: Vec<PathBuf>,
@@ -206,11 +211,12 @@ struct FileDefs {
 }
 
 /// Walk once and collect the definitions and usages of `query`.
-/// Every file is visited and counted, so the totals are exact. Only the
-/// first `keep` matches in display order are held: each file's first `keep`
-/// are merged into the running first `keep` as the file is read. The display
-/// order is total across files, since it ends on path and line, so what is
-/// kept does not depend on the order files arrive in.
+/// Every file is visited and counted, so the totals are exact, and every
+/// match's place is kept. Only the first `keep` matches in display order
+/// are held whole: each file's first `keep` are merged into the running
+/// first `keep` as the file is read. The display order is total across
+/// files, since it ends on path and line, so what is kept does not depend
+/// on the order files arrive in.
 fn walk_scope(
     wanted: Wanted,
     usage: &RegexMatcher,
@@ -221,6 +227,7 @@ fn walk_scope(
 ) -> Result<Walked, TilthError> {
     let found: Mutex<Walked> = Mutex::new(Walked {
         kept: Vec::new(),
+        locations: Locations::default(),
         per_file: Vec::new(),
         skipped_large: Vec::new(),
         other_owners: Vec::new(),
@@ -265,12 +272,14 @@ fn walk_scope(
                 ),
                 facets: super::facets::count_file(path, &file_matches),
             };
+            let lines: Vec<u32> = file_matches.iter().map(|m| m.line).collect();
             display_order(&mut file_matches, wanted.name, walk.scope, context, now);
             file_matches.truncate(keep);
 
             let mut found = found
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            found.locations.add(path, lines);
             found.kept.extend(file_matches);
             display_order(&mut found.kept, wanted.name, walk.scope, context, now);
             found.kept.truncate(keep);

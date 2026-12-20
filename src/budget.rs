@@ -163,15 +163,23 @@ pub fn apply(output: &str, budget: u64) -> String {
     )
 }
 
+/// How many bytes after its first line [`apply`] keeps of a response over
+/// `budget`, at most: the budget less 50 tokens it reserves for the first
+/// line. A response that must keep a part through the cut puts it there.
+pub(crate) fn kept_after_first_line(budget: u64) -> usize {
+    const FIRST_LINE_RESERVE: u64 = 50;
+    // The inverse of `estimate_tokens`.
+    usize::try_from(budget.saturating_sub(FIRST_LINE_RESERVE).saturating_mul(4))
+        .unwrap_or(usize::MAX)
+}
+
 /// Number of original bytes preserved by the position-based budget cut.
 pub(crate) fn retained_prefix_len(output: &str, budget: u64) -> usize {
     if estimate_tokens(output.len() as u64) <= budget {
         return output.len();
     }
 
-    let header_reserve = 50u64;
-    let content_budget = budget.saturating_sub(header_reserve);
-    let max_bytes = (content_budget * 4) as usize; // inverse of estimate_tokens
+    let max_bytes = kept_after_first_line(budget);
 
     // Find the first newline after the header (first line)
     let header_end = output.find('\n').unwrap_or(0);

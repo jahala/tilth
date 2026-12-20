@@ -52,7 +52,7 @@ tilth <symbol> --glob "*.rs" --scope <dir>  # file pattern filter
 
 `--full` semantics depend on query type:
 - File path → return whole file (bypass smart-view outline).
-- Symbol / text / regex → raise the match cap from 10 to 100 and inline source for the top 50 matches. `--expand=N` sets the inline-source count only, so `--full --expand=0` still lists up to 100 matches. Multi-symbol (`"Foo,Bar"`) is the exception: it always expands at least one match per symbol.
+- Symbol / text / regex → show 100 matches with their context instead of 10, and inline source for the top 50. Every match is listed as a location either way, or counted by file when the list would pass 1,000 tokens. `--expand=N` sets the inline-source count only, so `--full --expand=0` still shows up to 100 matches. Multi-symbol (`"Foo,Bar"`) is the exception: it always expands at least one match per symbol.
 - Glob → no-op.
 
 Symbol search also surfaces **markdown headings as soft definitions** — `tilth StreamingResponse --scope docs/` finds `## StreamingResponse` headings, listed after code definitions and before usages. Section body inlines automatically in the default preview (capped at 40 lines; pass `--expand` for the rest).

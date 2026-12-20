@@ -130,20 +130,10 @@ pub(in crate::mcp) fn tool_search(
             match targets.len() {
                 0 => return Err("missing required parameter: query".into()),
                 1 => crate::search::callers::search_callers_expanded(
-                    targets[0],
-                    walk,
-                    bloom,
-                    options.expand,
-                    options.context,
-                    options.full,
+                    targets[0], walk, bloom, options,
                 ),
                 2..=5 => crate::search::callers::search_callers_multi_expanded(
-                    &targets,
-                    walk,
-                    bloom,
-                    options.expand,
-                    options.context,
-                    options.full,
+                    &targets, walk, bloom, options,
                 ),
                 _ => {
                     return Err(format!(
@@ -414,7 +404,7 @@ mod tests {
             "beta call site starved by alpha's hit-rich budget consumption: {out}"
         );
         assert!(
-            out.contains("— 10 of 60 call sites"),
+            out.contains("— 60 call sites: all listed, 10 shown"),
             "alpha's total counts every file: {out}"
         );
     }
@@ -639,11 +629,25 @@ mod tests {
     }
 
     /// How many of the `n` numbered `<prefix>_NN.rs` fixture files the output
-    /// names. Counting file names instead of a header phrase keeps these
-    /// assertions independent of the header and facet wording.
+    /// shows with their context: names it outside its location lists, which
+    /// name every file. Counting file names instead of a header phrase keeps
+    /// these assertions independent of the header and facet wording.
     fn files_shown(out: &str, prefix: &str, n: usize) -> usize {
+        let mut in_list = false;
+        let shown: Vec<&str> = out
+            .lines()
+            .filter(|line| {
+                in_list = match *line {
+                    "## Locations" => true,
+                    "" => false,
+                    _ => in_list,
+                };
+                !in_list
+            })
+            .collect();
+        let shown = shown.join("\n");
         (0..n)
-            .filter(|i| out.contains(&format!("{prefix}_{i:02}.rs")))
+            .filter(|i| shown.contains(&format!("{prefix}_{i:02}.rs")))
             .count()
     }
 

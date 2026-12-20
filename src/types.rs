@@ -78,7 +78,11 @@ pub struct SearchResult {
     /// What the search covered, as its header names it: `scope`, or the
     /// one file in it that a file scope names.
     pub searched: PathBuf,
+    /// The first matches in display order: the ones an answer shows with
+    /// their context.
     pub matches: Vec<Match>,
+    /// Every match's place, `matches` among them.
+    pub locations: crate::search::locations::Locations,
     pub total_found: usize,
     pub definitions: usize,
     /// The definitions in code files: `definitions` without the Markdown
