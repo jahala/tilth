@@ -21,7 +21,7 @@ are shared with the `tilth` binary and carry no stability promise.
 | `is_test_file(&Path) -> bool` | Test files by path: `.test.`, `.spec.`, `__tests__/`, Go `*_test.go` and Python `test_*.py`. |
 | `test_entries(&str, Lang) -> Vec<TestEntry>` | `describe`/`it`/`test` structure as data, with lines and depth. |
 | `TestEntry`, `TestKind` | One suite or case. |
-| `extract_imports(&str, Lang) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named. |
+| `extract_imports(&str, Lang) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named, and a JavaScript or TypeScript `require("m")` call gives one. |
 | `Import` | One module: its `source`, the `line` that names it, its statement's `start_line` and `end_line`, and for a Python `from m import a, b` the `names` it takes (each a name in `m` or a submodule of it). |
 | `rust_mod_declarations(&str) -> Vec<ModDecl>` | Every Rust `mod name;` in a file: the modules whose code is in a file of their own. `extract_imports` gives the `use` statements. |
 | `ModDecl` | One declaration: the module's `name`, the file a `#[path]` attribute names, the inline modules it sits `within`, and its `line`. |

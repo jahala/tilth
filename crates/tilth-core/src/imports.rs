@@ -234,7 +234,9 @@ impl Reference {
 /// Kotlin, PHP, C# and Swift, statements come from the syntax tree, so an
 /// import-shaped line inside a string is not one and an alias is not part
 /// of a source. A JavaScript or TypeScript re-export (`export … from "m"`)
-/// imports `m` too. A Rust `mod m;` is no statement; see
+/// imports `m` too, and so does a `require("m")` call anywhere in the
+/// file, unless the file declares a function `require` in a scope around
+/// the call. A Rust `mod m;` is no statement; see
 /// [`rust_mod_declarations`]. In C,
 /// C++ and Bash, where an import is one line naming one file, each line
 /// `is_import_line` accepts gives one import, its source read by
@@ -294,11 +296,9 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
     let mut out = Vec::new();
     let mut cursor = tree_sitter::QueryCursor::new();
     // These grammars allow imports only at the top of a file, so the match
-    // need not look below the root's children.
-    if matches!(
-        lang,
-        Lang::Go | Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Java | Lang::Kotlin
-    ) {
+    // need not look below the root's children. A JavaScript or TypeScript
+    // `require` is a call, which can sit at any depth.
+    if matches!(lang, Lang::Go | Lang::Java | Lang::Kotlin) {
         cursor.set_max_start_depth(Some(1));
     }
     let mut matches = cursor.matches(query, root, content.as_bytes());
@@ -314,6 +314,12 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
             } else {
                 Vec::new()
             };
+            // A `require` call's statement is the one its value flows into.
+            let statement = if node.kind() == "call_expression" {
+                require_statement(node)
+            } else {
+                node
+            };
             for (source, line) in statement_modules(node, content, lang).into_iter().flatten() {
                 if source.is_empty() {
                     continue;
@@ -326,8 +332,8 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
                 let import = Import {
                     source,
                     line,
-                    start_line: line_of(node),
-                    end_line: last_line_of(node),
+                    start_line: line_of(statement),
+                    end_line: last_line_of(statement),
                     names,
                 };
                 out.push(Reference::Import {
@@ -355,8 +361,9 @@ fn top_level(imports: Vec<Import>) -> Vec<Reference> {
 /// `lang`, compiled on first use and kept for the life of the process.
 /// Matching runs inside tree-sitter, which is faster than stepping a cursor
 /// over every node from Rust. `statement_modules` then reads each candidate,
-/// and drops the Elixir calls that are not imports. Each language compiles
-/// only when a file of it is read, since compiling costs a few milliseconds.
+/// and drops the Elixir and JavaScript calls that are not imports. Each
+/// language compiles only when a file of it is read, since compiling costs a
+/// few milliseconds.
 fn statement_query(lang: Lang) -> Option<&'static tree_sitter::Query> {
     let pattern = match lang {
         Lang::Go | Lang::Scala | Lang::Java | Lang::Swift => "(import_declaration) @statement",
@@ -364,8 +371,13 @@ fn statement_query(lang: Lang) -> Option<&'static tree_sitter::Query> {
         Lang::Python => {
             "[(import_statement) (import_from_statement) (future_import_statement)] @statement"
         }
+        // ES statements are at the top of a module; a `require` call of
+        // one string literal is wherever the code runs it.
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
-            "[(import_statement) (export_statement source: (_))] @statement"
+            "(program [(import_statement) (export_statement source: (_))] @statement)
+             (call_expression
+               function: (identifier)
+               arguments: (arguments . (string) .)) @statement"
         }
         Lang::Elixir => "(call target: (identifier)) @statement",
         Lang::Kotlin => "(import) @statement",
@@ -469,6 +481,10 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
                 out.push((unquote(source, src), line_of(source)));
             }
         }
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "call_expression") => {
+            let source = required_module(node, src)?;
+            out.push((unquote(source, src), line_of(source)));
+        }
         (Lang::Scala, "import_declaration") => scala_paths(node, src, &mut out),
         (Lang::Java, "import_declaration") | (Lang::Kotlin, "import") => {
             dotted_import(node, src, &mut out);
@@ -488,6 +504,66 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
         _ => return None,
     }
     Some(out)
+}
+
+/// JavaScript and TypeScript: the string literal a `require("m")` call names
+/// its module by, when the call is Node's. The query matched a call of a bare
+/// name with one string argument; a call of any other name, or of a
+/// `require` the file declares as a function in a scope around the call, is
+/// no import. A `require` bound any other way (a parameter, a variable) is
+/// taken as Node's: a bundle's module wrapper and `createRequire` both bind
+/// one that is.
+fn required_module<'tree>(
+    call: tree_sitter::Node<'tree>,
+    src: &str,
+) -> Option<tree_sitter::Node<'tree>> {
+    let callee = call.child_by_field_name("function")?;
+    if text(callee, src) != "require" || declares_require_around(call, src) {
+        return None;
+    }
+    call.child_by_field_name("arguments")?
+        .named_child(0)
+        .filter(|argument| argument.kind() == "string")
+}
+
+/// Whether a block or the module around `node` declares a function named
+/// `require`, which a call in it reaches instead of Node's.
+fn declares_require_around(node: tree_sitter::Node, src: &str) -> bool {
+    std::iter::successors(node.parent(), tree_sitter::Node::parent)
+        .filter(|scope| matches!(scope.kind(), "program" | "statement_block"))
+        .any(|scope| {
+            let mut cursor = scope.walk();
+            let declares = scope.named_children(&mut cursor).any(|declaration| {
+                declaration.kind() == "function_declaration"
+                    && declaration
+                        .child_by_field_name("name")
+                        .is_some_and(|name| text(name, src) == "require")
+            });
+            declares
+        })
+}
+
+/// JavaScript and TypeScript: the statement a `require` call's value flows
+/// into through property reads, calls, and an assignment or declaration:
+/// `const { a } = require("m");`, `var b = require("m").b;`,
+/// `exports.c = require("m");`, `require("m");`. It names what the file
+/// takes. A call whose value goes anywhere else, such as an argument or an
+/// arrow function's body, is its own statement.
+fn require_statement(call: tree_sitter::Node) -> tree_sitter::Node {
+    let mut node = call;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "lexical_declaration" | "variable_declaration" | "expression_statement" => {
+                return parent;
+            }
+            "member_expression"
+            | "call_expression"
+            | "variable_declarator"
+            | "assignment_expression" => node = parent,
+            _ => break,
+        }
+    }
+    node
 }
 
 /// The names a Python `from m import a, b as c` takes from `m`: `a`, `b`.
@@ -1698,5 +1774,118 @@ mod tests {
             !is_import_line(".bashrc", Lang::Bash),
             ".bashrc must not be detected as an import line"
         );
+    }
+
+    /// `(source, line, start_line, end_line)` of each import in `content`,
+    /// read as each of JavaScript, TypeScript and TSX, which must agree.
+    fn script_imports(content: &str) -> Vec<(String, u32, u32, u32)> {
+        let read = |lang| -> Vec<(String, u32, u32, u32)> {
+            extract_imports(content, lang)
+                .into_iter()
+                .map(|i| (i.source, i.line, i.start_line, i.end_line))
+                .collect()
+        };
+        let javascript = read(Lang::JavaScript);
+        assert_eq!(read(Lang::TypeScript), javascript, "TypeScript");
+        assert_eq!(read(Lang::Tsx), javascript, "TSX");
+        javascript
+    }
+
+    fn spans(expected: &[(&str, u32, u32, u32)]) -> Vec<(String, u32, u32, u32)> {
+        expected
+            .iter()
+            .map(|&(s, l, a, b)| (s.to_string(), l, a, b))
+            .collect()
+    }
+
+    /// A `require` bound to a name imports its module (#440).
+    /// Matching ES statements alone, the file imported nothing.
+    #[test]
+    fn a_require_bound_to_a_name_is_an_import() {
+        let js = "const x = require(\"./x\");\nlet y = require('y'), z = require('node:events');\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[("./x", 1, 1, 1), ("y", 2, 2, 2), ("node:events", 2, 2, 2)])
+        );
+    }
+
+    /// A destructured `require` imports its module, and its statement is the
+    /// whole declaration, which names what the file takes.
+    #[test]
+    fn a_destructured_require_is_an_import() {
+        let js = "const {\n  tally,\n  Ledger,\n} = require(\"./ledger\");\n";
+        assert_eq!(script_imports(js), spans(&[("./ledger", 4, 1, 4)]));
+    }
+
+    /// A `require` whose value is read through a property or called, or is
+    /// assigned to an export, imports its module.
+    #[test]
+    fn a_require_read_through_a_member_or_a_call_is_an_import() {
+        let js = "var normalize = require('./utils').normalize;\nvar debug = require('debug')('app');\nexports.serve = require('serve-static');\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[
+                ("./utils", 1, 1, 1),
+                ("debug", 2, 2, 2),
+                ("serve-static", 3, 3, 3)
+            ])
+        );
+    }
+
+    /// A `require` run for its side effects alone imports its module.
+    #[test]
+    fn a_bare_require_statement_is_an_import() {
+        let js = "require(\"./polyfill\");\n";
+        assert_eq!(script_imports(js), spans(&[("./polyfill", 1, 1, 1)]));
+    }
+
+    /// TypeScript's `import x = require("m")` imports `m`.
+    #[test]
+    fn typescript_import_equals_require_is_an_import() {
+        let ts = "import ledger = require(\"./ledger\");\n";
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(sources(ts, lang), ["./ledger"], "{lang:?}");
+        }
+    }
+
+    /// A `require` inside a function loads its module as surely as one at
+    /// the top, only later, so it is an import too. Its statement is the one
+    /// it sits in, or the call itself where its value goes into an expression.
+    #[test]
+    fn a_require_inside_a_function_is_an_import() {
+        let js = "function load() {\n  const heavy = require(\"./heavy\");\n  return heavy;\n}\nconst lazy = () =>\n  require(\"./lazy\");\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[("./heavy", 2, 2, 2), ("./lazy", 6, 6, 6)])
+        );
+    }
+
+    /// A call is no import when its module is not a string literal, when it
+    /// is a method named `require`, or when the file declares a function
+    /// `require` in a scope around it, so the call is not Node's.
+    #[test]
+    fn a_require_that_names_no_module_or_is_not_nodes_is_no_import() {
+        let js = "require(name);\nrequire(`./tpl`);\nloader.require(\"./method\");\nconst s = \"require('./text')\";\nfunction outer() {\n  function require(m) { return m; }\n  require(\"./shadowed\");\n}\nrequire(\"./real\");\n";
+        assert_eq!(script_imports(js), spans(&[("./real", 9, 9, 9)]));
+        let shadowed = "function require(m) { return m; }\nrequire(\"./local\");\n";
+        assert_eq!(script_imports(shadowed), spans(&[]));
+    }
+
+    /// A local `require` resolves through the resolver ES imports use.
+    #[test]
+    fn a_local_require_resolves_to_its_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("ledger.js", "module.exports = {};\n"),
+                ("lib/index.js", "module.exports = {};\n"),
+                (
+                    "app.js",
+                    "const ledger = require(\"./ledger\");\nconst lib = require(\"./lib\");\nconst fs = require(\"node:fs\");\n",
+                ),
+            ],
+        );
+        assert_eq!(related(tmp.path(), "app.js"), ["ledger.js", "lib/index.js"]);
     }
 }
