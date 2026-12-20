@@ -3,14 +3,26 @@ use tilth_core::imports::{imports_in_tree, Import};
 use tilth_core::lang::outline::{extract_import_source, outline_language, walk_top_level};
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 
-/// What each outline entry shows besides its line range, kind and name.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What each outline entry shows besides its line range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Detail {
-    /// The signature and doc comment too.
+    /// Kind and name, the signature on a line of its own, and the doc
+    /// comment.
     Full,
-    /// The name alone, one line per entry: the outline that fits a tight
-    /// budget with every symbol still on it.
+    /// The signature in place of kind and name, one line per entry, and no
+    /// doc comment. An entry with no signature shows its kind and name.
+    Signatures,
+    /// Kind and name alone, one line per entry.
     Names,
+    /// [`Names`](Self::Names) of the top level only: the members of a type,
+    /// impl or class are left out. A namespace's members, which the outline
+    /// lifts to the top level, stay.
+    TopNames,
+}
+
+impl Detail {
+    /// Every detail, from the most an entry shows to the least.
+    pub const LADDER: [Self; 4] = [Self::Full, Self::Signatures, Self::Names, Self::TopNames];
 }
 
 /// Generate a code outline using tree-sitter. Walks top-level AST nodes,
@@ -105,6 +117,9 @@ fn format_entries(
                     break;
                 }
                 out.push(format_entry(child, 1, lang, detail));
+                if detail == Detail::TopNames {
+                    continue;
+                }
                 for grandchild in &child.children {
                     if out.len() >= max_lines {
                         break;
@@ -114,6 +129,9 @@ fn format_entries(
             }
         } else {
             out.push(format_entry(entry, 0, lang, detail));
+            if detail == Detail::TopNames {
+                continue;
+            }
             for child in &entry.children {
                 if out.len() >= max_lines {
                     break;
@@ -244,8 +262,12 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         return format!("{prefix}{range:<12} export {rest}");
     }
 
-    if detail == Detail::Names {
-        return format!("{prefix}{range:<12} {kind_label} {}", entry.name);
+    match (detail, &entry.signature) {
+        (Detail::Full, _) => {}
+        (Detail::Signatures, Some(signature)) => return format!("{prefix}{range:<12} {signature}"),
+        (Detail::Signatures | Detail::Names | Detail::TopNames, _) => {
+            return format!("{prefix}{range:<12} {kind_label} {}", entry.name);
+        }
     }
 
     let sig = entry

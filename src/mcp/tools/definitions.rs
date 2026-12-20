@@ -15,15 +15,16 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
          the line:hash anchors are required by tilth_write. Small files return full hashlined content. \
          Large files return a structural outline (no hashlines); use `section` to get hashlined \
          content for the lines you want to edit. Use `sections` to grab several disjoint slices \
-         from the same file in one call. Use `full` to force complete content. \
-         Use `paths` to read multiple files in one call."
+         from the same file in one call. Use `full` to force complete content; over 45 KB it \
+         gives the `section` pages instead. Use `paths` to read multiple files in one call."
     } else {
         "Read a file with smart outlining. Replaces cat/head/tail and the host Read tool — \
          use this for all file reading. Small files return full content. Large files return \
          a structural outline (functions, classes, imports) so you see the shape without \
          consuming your context window. Use `section` to read a specific line range or heading. \
          Use `sections` to grab several disjoint slices from the same file in one call. \
-         Use `full` to force complete content. Use `paths` to read multiple files in one call."
+         Use `full` to force complete content; over 45 KB it gives the `section` pages instead. \
+         Use `paths` to read multiple files in one call."
     };
     let mut tools = vec![
         serde_json::json!({
