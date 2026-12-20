@@ -274,21 +274,75 @@ pub(super) fn call_form(callee: tree_sitter::Node, content: &str) -> CallForm {
             return CallForm::Bare;
         };
         if !rest.is_empty() {
-            let last = rest.rsplit(|c| !is_word_char(c)).next().unwrap_or_default();
-            return if last.is_empty() {
-                CallForm::Expression
-            } else if SELF_QUALIFIERS.contains(&last) || go_receiver(callee, content) == Some(last)
-            {
-                CallForm::Receiver
-            } else if sep == "::" {
-                CallForm::Path(last.to_string())
-            } else {
-                CallForm::Member(last.to_string())
+            let path = sep == "::";
+            return match Qualifier::read(rest) {
+                None => CallForm::Expression,
+                Some(q)
+                    if q.is_lone()
+                        && (SELF_QUALIFIERS.contains(&q.head())
+                            || go_receiver(callee, content) == Some(q.head())) =>
+                {
+                    CallForm::Receiver { path }
+                }
+                Some(q) if path => CallForm::Path(q),
+                Some(q) => CallForm::Member(q),
             };
         }
         holder = node.parent();
     }
     CallForm::Bare
+}
+
+/// The names a call is written through, outermost first: `alias`, `Short`
+/// in `alias::Short::make()`, and `x`, `http` in `x.http.Do()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Qualifier(Vec<String>);
+
+impl Qualifier {
+    /// The names joined by member separators that `text` ends with: what a
+    /// call written after `text` and a separator goes through. `None` when
+    /// an expression leads them: a call, an index, generic arguments.
+    pub(super) fn read(text: &str) -> Option<Self> {
+        let mut names = Vec::new();
+        let mut rest = text;
+        loop {
+            let start = rest.rfind(|c| !is_word_char(c)).map_or(0, |i| i + 1);
+            let name = &rest[start..];
+            if name.is_empty() {
+                return None;
+            }
+            names.push(name.to_string());
+            rest = rest[..start].trim_end();
+            match MEMBER_SEPARATORS
+                .iter()
+                .find_map(|sep| rest.strip_suffix(sep))
+            {
+                Some(before) => rest = before.trim_end(),
+                None => {
+                    names.reverse();
+                    return Some(Self(names));
+                }
+            }
+        }
+    }
+
+    /// The first name: what the rest are looked up in.
+    #[must_use]
+    pub fn head(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// The last name: the one the called name is looked up in.
+    #[must_use]
+    pub fn last(&self) -> &str {
+        &self.0[self.0.len() - 1]
+    }
+
+    /// The call is written through one name alone.
+    #[must_use]
+    pub fn is_lone(&self) -> bool {
+        self.0.len() == 1
+    }
 }
 
 /// The name a Go method around `node` gives its receiver: `c` in
@@ -317,14 +371,14 @@ pub enum CallForm {
     /// Through the type or value the function it sits in belongs to:
     /// `self.run()`, `Self::run()`, `this.run()`, `$this->run()`,
     /// `cls.run()`, and in Go through the receiver a method declares
-    /// (`c.run()` inside `func (c *Context) …`).
-    Receiver,
+    /// (`c.run()` inside `func (c *Context) …`). `path` when written with
+    /// `::`.
+    Receiver { path: bool },
     /// Through a path, with `::`: `Engine::run()`, `crate::m::Engine::run()`.
-    /// The name is the last segment before the called one.
-    Path(String),
-    /// Through a name with any other separator: `e.run()`, `$e->run()`,
-    /// `binding.Default()`.
-    Member(String),
+    Path(Qualifier),
+    /// Through names with any other separator: `e.run()`, `$e->run()`,
+    /// `binding.Default()`, `x.http.Do()`.
+    Member(Qualifier),
     /// Through an expression no name stands for: `make().run()`,
     /// `a[0].run()`, `<T as Tr>::run()`.
     Expression,
@@ -338,8 +392,8 @@ impl CallForm {
     #[must_use]
     pub fn named_owner<'a>(&'a self, calling_function: &'a str) -> Option<&'a str> {
         match self {
-            Self::Path(name) | Self::Member(name) => Some(name),
-            Self::Receiver => split_qualified(calling_function).0,
+            Self::Path(q) | Self::Member(q) => Some(q.last()),
+            Self::Receiver { .. } => split_qualified(calling_function).0,
             Self::Bare | Self::Expression => None,
         }
     }

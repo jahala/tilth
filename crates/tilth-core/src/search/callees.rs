@@ -149,8 +149,16 @@ impl BodyCalls {
         let tree = parse(content, lang)?;
         let lines: Vec<&str> = content.lines().collect();
         let mut calls = Vec::new();
-        for_each_call(&tree, content, lang, def_range, |name, node| {
+        // Every call in the file, so `CallingFile` tells a call of a name
+        // from another mention of it.
+        let mut starts = HashSet::new();
+        for_each_call(&tree, content, lang, None, |name, node| {
             if !is_call(node, content, lang) {
+                return;
+            }
+            starts.insert(node.start_byte());
+            let line = node.start_position().row as u32 + 1;
+            if def_range.is_some_and(|(start, end)| line < start || line > end) {
                 return;
             }
             let calling_function = walk_to_enclosing_definition(node, &lines, lang)
@@ -159,13 +167,20 @@ impl BodyCalls {
                 name: name.to_string(),
                 form: call_form(node, content),
                 calling_function,
-                line: node.start_position().row as u32 + 1,
+                line,
             });
         });
-        Some(Self {
-            calls,
-            file: CallingFile::read(tree.root_node(), content, lang, path, &Manifests::default()),
-        })
+        let names: HashSet<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+        let file = CallingFile::read(
+            tree.root_node(),
+            content,
+            lang,
+            path,
+            &Manifests::default(),
+            &names,
+            &starts,
+        );
+        Some(Self { calls, file })
     }
 
     /// The names called, sorted, each once.

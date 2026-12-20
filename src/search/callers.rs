@@ -5,16 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 
 use crate::format::{noun, rel};
 use crate::search::symbol::word_matcher;
 use crate::search::window;
 use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::callers::{
-    find_callers_and_owners, find_callers_batch, find_targets, CallerMatch,
-};
+use tilth_core::search::callers::{find_callers_and_owners, find_callers_and_targets, CallerMatch};
 use tilth_core::search::reach::{Holder, Reach, Target};
 use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
@@ -76,13 +73,10 @@ fn reach_of(targets: &[Target], site: &CallerMatch) -> Reach {
 /// first `keep` sites in `rank_callers` order kept. A site none of the
 /// query's definitions can be reached by is counted apart and left out.
 ///
-/// Each file offers its first `keep` sites per target by line, and they are
-/// merged into the running first `keep`. That loses nothing: `rank_callers`
-/// compares two sites of one file by line alone, so any site in the overall
-/// first `keep` is in its own file's first `keep`. The order is total across
-/// files, since it ends on path and line, so the result does not depend on
-/// the order files arrive in. Only `keep` sites per target are held at once,
-/// which keeps memory flat on a large tree: each site holds its file's text.
+/// One walk finds the sites and the definitions they are judged against.
+/// A site's verdict needs every definition of its name, which any file may
+/// hold, so the sites are judged once the walk ends. Each holds its file's
+/// facts but not its text, so holding all of them costs little.
 /// Also returns the code files skipped for size that hold a target.
 fn collect_sites(
     queries: &[&str],
@@ -92,48 +86,34 @@ fn collect_sites(
     keep: usize,
 ) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), TilthError> {
     let names: HashSet<String> = queries.iter().map(|q| called_name(q).to_string()).collect();
-    let found = find_targets(&names, walk, bloom)?;
-    let targets: Vec<(&str, Vec<Target>)> = queries
-        .iter()
-        .map(|q| (*q, query_targets(q, &found)))
-        .collect();
-    let merged: Mutex<HashMap<String, TargetSites>> = Mutex::new(HashMap::new());
-    let walked = find_callers_batch(&names, walk, bloom, None, |sites| {
-        let mut by_query: HashMap<&str, TargetSites> = HashMap::new();
-        for (name, m) in sites {
-            for (query, targets) in targets.iter().filter(|(q, _)| called_name(q) == name) {
-                let entry = by_query.entry(query).or_default();
-                let reach = reach_of(targets, &m);
-                entry.reach.count(reach);
-                if reach == Reach::Other {
-                    continue;
-                }
-                entry.total += 1;
-                if m.calling_function != "<top-level>" {
-                    entry.caller_names.insert(m.calling_function.clone());
-                }
-                if entry.kept.len() < keep {
-                    entry.kept.push(m.clone());
-                }
+    let walked = find_callers_and_targets(&names, walk, bloom, |sites, targets| (sites, targets))?;
+    let (sites, found): (Vec<_>, Vec<_>) = walked.per_file.into_iter().unzip();
+    let found: Vec<(String, Target)> = found.into_iter().flatten().collect();
+    let mut by_query: HashMap<String, TargetSites> = HashMap::new();
+    for query in queries {
+        let targets = query_targets(query, &found);
+        let entry = by_query.entry((*query).to_string()).or_default();
+        let mut kept = Vec::new();
+        for (_, m) in sites
+            .iter()
+            .flatten()
+            .filter(|(name, _)| name == called_name(query))
+        {
+            let reach = reach_of(&targets, m);
+            entry.reach.count(reach);
+            if reach == Reach::Other {
+                continue;
             }
+            entry.total += 1;
+            if m.calling_function != "<top-level>" {
+                entry.caller_names.insert(m.calling_function.clone());
+            }
+            kept.push(m);
         }
-        let mut merged = merged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (query, file) in by_query {
-            let entry = merged.entry(query.to_string()).or_default();
-            entry.total += file.total;
-            entry.reach.add(file.reach);
-            entry.caller_names.extend(file.caller_names);
-            entry.kept.extend(file.kept);
-            rank_callers(&mut entry.kept, walk.scope, context);
-            entry.kept.truncate(keep);
-        }
-    })?;
-    let merged = merged
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Ok((merged, walked.skipped_large))
+        rank_callers(&mut kept, walk.scope, context);
+        entry.kept = kept.into_iter().take(keep).cloned().collect();
+    }
+    Ok((by_query, walked.skipped_large))
 }
 
 /// Scan the files `walk` visits for the literal `target` byte sequence.
@@ -353,9 +333,11 @@ fn write_caller_bucket(
 
         // Expand if requested and we have the range
         if i < expand {
-            if let Some((start, end)) = caller.caller_range {
-                // Use cached content — no re-read needed
-                let lines: Vec<&str> = caller.content.lines().collect();
+            let content = caller.caller_range.and_then(|range| {
+                Some((range, tilth_core::source::read_source(&caller.path).ok()??))
+            });
+            if let Some(((start, end), content)) = content {
+                let lines: Vec<&str> = content.lines().collect();
                 let start_idx = (start as usize).saturating_sub(1);
                 let end_idx = (end as usize).min(lines.len());
 
@@ -730,7 +712,7 @@ fn no_call_sites(target: &str, scope: &Path, target_seen: bool, glob: Option<&st
 /// Simple ranking: context file first, then by path length (proximity
 /// heuristic), then by path and line. Stable, so two calls on one line keep
 /// their order.
-fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path>) {
+fn rank_callers(callers: &mut [&CallerMatch], scope: &Path, context: Option<&Path>) {
     callers.sort_by(|a, b| {
         // Context file wins
         if let Some(ctx) = context {

@@ -1,37 +1,51 @@
 //! Which calls can reach a definition, by what each call's own syntax names.
 //!
 //! A call site is found by the name it calls, so a name that many
-//! definitions share finds the calls of all of them. The call's syntax can
-//! still rule a definition out: `binding.Default()` in a Go file that
-//! imports `.../binding` calls that package's `Default`, never package
-//! `gin`'s. [`Target::reach`] reads what a call is written through against
-//! the definition's holder, by its language's rules, and answers with a
-//! [`Reach`]. It proves only what the text shows: `x.new()` through a
-//! local variable tells nothing, and stays a call by name only.
+//! definitions share finds the calls of all of them. [`Target::reach`]
+//! answers [`Reach::Other`] only where the language's lookup rules make the
+//! definition unreachable from the call's text, and [`Reach::ByName`]
+//! wherever they leave it open. The rules, each with the exceptions that
+//! keep a call:
 //!
-//! The rule per language:
-//!
-//! - Go. A package is one directory, and a package-level function is called
-//!   by its bare name inside its package, or as `p.F()` where `p` is the
-//!   name the calling file imports the package by (a dot import makes it
-//!   bare). Anything else (`binding.Default()`, `x().F()`, a bare `F()` in
-//!   another directory) is another definition. A method is never called by
-//!   its bare name, nor through a name the file imports a package by.
-//! - Rust, Python, JavaScript, TypeScript and PHP have no implicit
-//!   receiver: a bare call never reaches a method or an associated
-//!   function of a type. In Rust, `Q::f()` reaches a function of an
-//!   inherent `impl T` only when `Q` is `T`, `Self` inside an `impl T`, or
-//!   a name the calling file may have bound to `T` (a `use` of the
-//!   project's own code, a glob of it, or a `type` alias); `Vec::new()`
-//!   or `Other::new()` is another type's.
-//! - Every language: a call through the holder's own name, or through
-//!   `self`, `Self`, `this` or `cls` inside the holder, names the
-//!   definition. Other calls through a name or an expression are by name
-//!   only. In C, C++, Java, C#, Kotlin, Swift, Scala, Ruby, Elixir and
-//!   Bash a bare call may reach an inherited or enclosing member, so it
-//!   is judged as before: by name for a member, named for a top-level
-//!   definition.
+//! - A bare call `f()`. Rust, Go, Python, JavaScript, TypeScript and PHP
+//!   have no implicit receiver, so it reaches a method only through a
+//!   binding of the name `f`: a Rust `use Trait::f` or `let f = T::f`, a Go
+//!   method value `f := x.f`, a Python `f = x.f`, a JavaScript
+//!   `const { f } = x`, a parameter. A file that mentions `f` other than as
+//!   a call or a function definition keeps its bare calls, and so do a
+//!   JavaScript file with a `with` statement and a Python file with a star
+//!   import. In JavaScript and Python a name the file does not define is a
+//!   global, which any file may set, so a bare call is ruled out only where
+//!   the file defines `f` outside any type or function. PHP looks functions
+//!   and methods up apart, so there a bare call never reaches a method. A
+//!   Python class body runs in its class's scope: a bare call there may
+//!   reach a method defined above it.
+//! - Rust. A method call (`x.f()`, `self.f()`) looks through `Deref` and
+//!   auto-ref, so it names no type. A path call does not deref: `Q::f()`
+//!   reaches a function of an inherent `impl T` only where `Q` may be `T`.
+//!   `Q` cannot be `T` when it is `Self` in another type's `impl`, a type or
+//!   generic parameter the file declares, a prelude or primitive type, or a
+//!   name a `use` binds to another crate; a `use` of the project's own
+//!   code, a glob of it or a `type` alias may bind any name to `T`. In
+//!   `a::Q::f()`, `Q` may be an associated type (`Self::Output`,
+//!   `C::Builder`) or any item of `a`, so only a head outside the project
+//!   (`std`, `core`, `alloc`, a `use` of another crate) rules it out. The
+//!   rule holds only for an `impl` beside its type's definition: an `impl`
+//!   elsewhere may name the type through an alias.
+//! - Go. A package is a directory. Its import path is the module path of
+//!   the nearest `go.mod` and the directory below it, or the directory
+//!   below a `vendor` directory; a `replace` to a directory and a `go.work`
+//!   member hold their own `go.mod`. A package-level function is reached
+//!   bare in its own package or through a dot import, and as `p.F()` only
+//!   where `p` is the name the file imports its package by. A method is
+//!   never reached through a package: `p.M()` is ruled out where the file
+//!   imports a package as `p` and uses `p` for nothing else, as a variable
+//!   may shadow the import.
+//! - Every other call, and a call from another language, is judged by the
+//!   holder alone: named through it or the receiver inside it, by name only
+//!   otherwise.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::scope::{
@@ -70,6 +84,7 @@ pub enum Holder {
 /// reach it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
+    name: String,
     holder: Holder,
     rule: Rule,
     lang: Lang,
@@ -92,7 +107,7 @@ enum Rule {
     Go(GoPackage),
     /// A member of a type in a language with no implicit receiver: Rust,
     /// Python, JavaScript, TypeScript, PHP. `inherent` is a Rust `impl`
-    /// that names no trait.
+    /// that names no trait, beside the definition of its type.
     Receiver { inherent: bool },
     /// Any other definition, judged by its holder alone.
     Holder,
@@ -116,12 +131,20 @@ impl Target {
         let tree = parse(content, lang)?;
         let lines: Vec<&str> = content.lines().collect();
         let def = definition_at(&tree, &lines, lang, line, name)?;
-        Some(Self::of(def, &lines, lang, path, &Manifests::default()))
+        Some(Self::of(
+            name,
+            def,
+            &lines,
+            lang,
+            path,
+            &Manifests::default(),
+        ))
     }
 
-    /// The target `def`, a definition node of the file at `path` whose
-    /// text is `lines`.
+    /// The target `def`, a definition of `name` in the file at `path`
+    /// whose text is `lines`.
     pub(super) fn of(
+        name: &str,
         def: tree_sitter::Node,
         lines: &[&str],
         lang: Lang,
@@ -153,7 +176,10 @@ impl Target {
                 Some(holder),
             ) if !MODULE_KINDS.contains(&holder.kind()) => Rule::Receiver {
                 inherent: holder.kind() == "impl_item"
-                    && holder.child_by_field_name("trait").is_none(),
+                    && holder.child_by_field_name("trait").is_none()
+                    && owner
+                        .as_deref()
+                        .is_some_and(|owner| defines_type_beside(holder, lines, owner)),
             },
             _ => Rule::Holder,
         };
@@ -161,7 +187,12 @@ impl Target {
             || Holder::Module(module_names(path, root, lines)),
             Holder::Owner,
         );
-        Self { holder, rule, lang }
+        Self {
+            name: name.to_string(),
+            holder,
+            rule,
+            lang,
+        }
     }
 
     /// The definition's holder.
@@ -189,39 +220,97 @@ impl Target {
             &Rule::Holder
         };
         match (rule, &self.holder) {
-            (Rule::Go(package), Holder::Module(_)) => go_function(package, form, file),
+            (Rule::Go(package), Holder::Module(_)) => self.go_function(package, form, file),
             (Rule::Go(_), Holder::Owner(owner)) => match form {
-                CallForm::Bare => Reach::Other,
-                CallForm::Path(q) | CallForm::Member(q) if file.imports_package_as(q) => {
+                CallForm::Bare if !file.may_bind(&self.name) => Reach::Other,
+                CallForm::Member(q) if q.is_lone() && file.imports_package_as(q.head()) => {
                     Reach::Other
                 }
                 _ => by_owner(owner, named),
             },
-            (Rule::Receiver { inherent }, Holder::Owner(owner)) => match form {
-                // A bare call in the body of the type itself, as a Python
-                // class body runs, reaches a function defined above it.
-                CallForm::Bare if split_qualified(calling_function).1 == bare(owner) => {
-                    Reach::ByName
+            (Rule::Receiver { inherent }, Holder::Owner(owner)) => {
+                if named == Some(bare(owner)) {
+                    return Reach::Named;
                 }
-                CallForm::Bare => Reach::Other,
-                // `Self` and `self` in another type's `impl` are that type.
-                CallForm::Receiver if *inherent && named != Some(bare(owner)) => Reach::Other,
-                CallForm::Path(q)
-                    if *inherent && named != Some(bare(owner)) && !file.may_alias(q, line) =>
-                {
-                    Reach::Other
+                match form {
+                    // A Python class body runs in its class's scope.
+                    CallForm::Bare if split_qualified(calling_function).1 == bare(owner) => {
+                        Reach::ByName
+                    }
+                    CallForm::Bare if file.bare_call_is_local(&self.name) => Reach::Other,
+                    CallForm::Receiver { path: true } | CallForm::Path(_) if *inherent => {
+                        file.rust_path(form, named, line)
+                    }
+                    _ => Reach::ByName,
                 }
-                _ => by_owner(owner, named),
-            },
+            }
             (_, Holder::Owner(owner)) => by_owner(owner, named),
             (_, Holder::Module(names)) => match form {
                 CallForm::Bare => Reach::Named,
                 CallForm::Expression => Reach::ByName,
-                CallForm::Receiver | CallForm::Path(_) | CallForm::Member(_) => match named {
-                    Some(named) if !names.iter().any(|m| m == named) => Reach::ByName,
-                    _ => Reach::Named,
-                },
+                CallForm::Receiver { .. } | CallForm::Path(_) | CallForm::Member(_) => {
+                    match named {
+                        Some(named) if !names.iter().any(|m| m == named) => Reach::ByName,
+                        _ => Reach::Named,
+                    }
+                }
             },
+        }
+    }
+
+    /// A Go package-level function (see the module docs).
+    fn go_function(&self, package: &GoPackage, form: &CallForm, file: &CallingFile) -> Reach {
+        let Facts::Go {
+            package: calling_package,
+            imports,
+            ..
+        } = &file.facts
+        else {
+            return Reach::ByName;
+        };
+        // The file imports the target's package by `name`: its alias, or the
+        // package's own name when the import gives none.
+        let imports_target_as = |name: &str| {
+            package.import_path.as_ref().is_some_and(|path| {
+                imports
+                    .iter()
+                    .any(|i| i.path == *path && i.alias.as_deref().unwrap_or(&package.name) == name)
+            })
+        };
+        let in_package =
+            file.dir == package.dir && calling_package.as_deref() == Some(&package.name);
+        match form {
+            CallForm::Bare => {
+                if in_package || imports_target_as(".") {
+                    Reach::Named
+                } else if file.may_bind(&self.name)
+                    || package.import_path.is_none()
+                        && imports.iter().any(|i| i.alias.as_deref() == Some("."))
+                {
+                    Reach::ByName
+                } else {
+                    Reach::Other
+                }
+            }
+            // A package never imports itself: inside it, its functions are
+            // called bare.
+            CallForm::Path(_) | CallForm::Member(_) if in_package => Reach::Other,
+            CallForm::Path(q) | CallForm::Member(q) if q.is_lone() => {
+                if package.import_path.is_some() {
+                    if imports_target_as(q.head()) {
+                        Reach::Named
+                    } else {
+                        Reach::Other
+                    }
+                } else if q.head() == package.name {
+                    Reach::Named
+                } else {
+                    Reach::ByName
+                }
+            }
+            // A value, a name selected from one, or an expression: a
+            // package-level function is never selected from any of them.
+            _ => Reach::Other,
         }
     }
 }
@@ -239,58 +328,6 @@ fn by_owner(owner: &str, named: Option<&str>) -> Reach {
 /// The last segment of a qualified owner: `Order` for `Shop.Order`.
 fn bare(owner: &str) -> &str {
     split_qualified(owner).1
-}
-
-/// A Go package-level function (see the module docs).
-fn go_function(package: &GoPackage, form: &CallForm, file: &CallingFile) -> Reach {
-    let Facts::Go {
-        package: calling_package,
-        imports,
-    } = &file.facts
-    else {
-        return Reach::ByName;
-    };
-    // The file imports the target's package by `name`: its alias, or the
-    // package's own name when the import gives none.
-    let imports_target_as = |name: &str| {
-        package.import_path.as_ref().is_some_and(|path| {
-            imports
-                .iter()
-                .any(|i| i.path == *path && i.alias.as_deref().unwrap_or(&package.name) == name)
-        })
-    };
-    let in_package = file.dir == package.dir && calling_package.as_deref() == Some(&package.name);
-    match form {
-        CallForm::Bare => {
-            if in_package || imports_target_as(".") {
-                Reach::Named
-            } else if package.import_path.is_none()
-                && imports.iter().any(|i| i.alias.as_deref() == Some("."))
-            {
-                Reach::ByName
-            } else {
-                Reach::Other
-            }
-        }
-        // A package never imports itself: inside it, its functions are
-        // called bare.
-        CallForm::Path(_) | CallForm::Member(_) if in_package => Reach::Other,
-        CallForm::Path(q) | CallForm::Member(q) => {
-            if package.import_path.is_some() {
-                if imports_target_as(q) {
-                    Reach::Named
-                } else {
-                    Reach::Other
-                }
-            } else if *q == package.name {
-                Reach::Named
-            } else {
-                Reach::ByName
-            }
-        }
-        // A value: a package-level function is never selected from one.
-        CallForm::Receiver | CallForm::Expression => Reach::Other,
-    }
 }
 
 /// The type or module `def` is a member of: the nearest one around it, when
@@ -311,10 +348,27 @@ fn enclosing_type(def: tree_sitter::Node) -> Option<tree_sitter::Node> {
     None
 }
 
+/// Rust: whether the module around `item` defines a struct, enum or union
+/// called `name`, so that `name` is the type's own name and no alias.
+fn defines_type_beside(item: tree_sitter::Node, lines: &[&str], name: &str) -> bool {
+    let Some(module) = item.parent() else {
+        return false;
+    };
+    let mut cursor = module.walk();
+    let defined = module.named_children(&mut cursor).any(|node| {
+        matches!(node.kind(), "struct_item" | "enum_item" | "union_item")
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|n| node_text_simple(n, lines, NodeTextMode::Full) == name)
+    });
+    defined
+}
+
 /// The nodes of a function body, in the languages with no implicit
 /// receiver: a definition inside one is local to it.
 const FUNCTION_KINDS: &[&str] = &[
     "function_item",
+    "function_signature_item",
     "closure_expression",
     "function_definition",
     "lambda",
@@ -326,6 +380,7 @@ const FUNCTION_KINDS: &[&str] = &[
     "arrow_function",
     "method_definition",
     "method_declaration",
+    "method_signature",
     "anonymous_function",
     "anonymous_function_creation_expression",
 ];
@@ -347,17 +402,24 @@ fn canonical_dir(path: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
-/// The import path of the Go package in `dir`: its module's path, then the
-/// directory below the module's root.
+/// The import path of the Go package in `dir`: the directory below the
+/// last `vendor` directory, or else its module's path and the directory
+/// below the module's root.
 fn import_path(dir: &Path, manifests: &Manifests) -> Option<String> {
     let module = manifests.go_module(dir)?;
-    let below = dir.strip_prefix(&module.root).ok()?;
-    let mut path = module.path.clone();
-    for part in below.components() {
-        path.push('/');
-        path.push_str(part.as_os_str().to_str()?);
-    }
-    Some(path)
+    let below: Vec<&str> = dir
+        .strip_prefix(&module.root)
+        .ok()?
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect::<Option<_>>()?;
+    Some(match below.iter().rposition(|part| *part == "vendor") {
+        Some(vendor) => below[vendor + 1..].join("/"),
+        None => std::iter::once(module.path.as_str())
+            .chain(below)
+            .collect::<Vec<_>>()
+            .join("/"),
+    })
 }
 
 /// What a calling file's own text says about the names its calls are
@@ -369,6 +431,13 @@ pub struct CallingFile {
     /// The file's directory, canonical.
     dir: PathBuf,
     facts: Facts,
+    /// Of the names looked for, those the file mentions only as the name of
+    /// a call or of a function it defines: no binding of the file may hold
+    /// another holder's member under that name.
+    unbound: HashSet<String>,
+    /// Of the names looked for, those the file defines as a function
+    /// outside any type or function.
+    free: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,11 +446,11 @@ enum Facts {
         /// The file's `package` clause.
         package: Option<String>,
         imports: Vec<GoImport>,
+        /// The names the file imports a package by that it also uses as a
+        /// value: a variable that may shadow the import.
+        values: HashSet<String>,
     },
-    /// The names that may stand for one of the project's own types: the
-    /// ones its `use` declarations of the project's own code bind, and its
-    /// `type` aliases, each where it binds.
-    Rust(Vec<Local>),
+    Rust(RustNames),
     Other,
 }
 
@@ -391,8 +460,51 @@ struct GoImport {
     alias: Option<String>,
 }
 
-/// A name a Rust file may have bound to one of the project's own types, and
-/// the lines of the module or block it binds in.
+impl GoImport {
+    /// The name the file calls this package by: its alias, or else the name
+    /// `goimports` assumes from the path, which it aliases every import
+    /// whose package name differs from: `yaml` for `gopkg.in/yaml.v3`,
+    /// `foo` for `x/go-foo/v2`. `None` for a blank or a dot import, which
+    /// binds no name.
+    fn binding(&self) -> Option<&str> {
+        match self.alias.as_deref() {
+            Some("_" | ".") => None,
+            Some(alias) => Some(alias),
+            None => {
+                let mut parts = self.path.rsplit('/');
+                let mut base = parts.next()?;
+                if base
+                    .strip_prefix('v')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    base = parts.next().unwrap_or(base);
+                }
+                let base = base.strip_prefix("go-").unwrap_or(base);
+                let end = base
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(base.len());
+                Some(&base[..end])
+            }
+        }
+    }
+}
+
+/// What a Rust file binds the names of types to, each where it binds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RustNames {
+    /// Names that may stand for one of the project's own types: what a
+    /// `use` of the project's own code binds (any name, for a glob), and
+    /// `type` aliases.
+    project: Vec<Local>,
+    /// Names a `use` binds to another crate's code.
+    foreign: Vec<Local>,
+    /// The structs, enums, unions, traits and generic parameters the file
+    /// declares.
+    types: HashSet<String>,
+}
+
+/// A name a Rust file binds, and the lines of the module or block it binds
+/// in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Local {
     /// `None` for a glob `use`, which may bind any name.
@@ -400,31 +512,127 @@ struct Local {
     lines: (u32, u32),
 }
 
-impl GoImport {
-    /// The name the file calls this package by: its alias, or else the last
-    /// element of its path. `goimports` writes an alias for every import
-    /// whose package name is not that element. `None` for a blank or a dot
-    /// import, which binds no name.
-    fn binding(&self) -> Option<&str> {
-        match self.alias.as_deref() {
-            Some("_" | ".") => None,
-            Some(alias) => Some(alias),
-            None => self.path.rsplit('/').next(),
-        }
+impl Local {
+    fn binds(&self, name: &str, line: u32) -> bool {
+        self.covers(line) && self.name.as_deref().is_none_or(|n| n == name)
+    }
+
+    fn names(&self, name: &str, line: u32) -> bool {
+        self.covers(line) && self.name.as_deref() == Some(name)
+    }
+
+    fn covers(&self, line: u32) -> bool {
+        (self.lines.0..=self.lines.1).contains(&line)
     }
 }
 
+impl RustNames {
+    /// Whether `name` may stand for one of the project's own types on
+    /// `line`: a `use` of the project's code or a `type` alias binds it, or
+    /// a glob of the project's code may.
+    fn may_be_project(&self, name: &str, line: u32) -> bool {
+        self.project.iter().any(|l| l.binds(name, line))
+    }
+
+    /// Whether the type `name` on `line` is none of the project's own: a
+    /// `use` binds it to another crate, the file declares it, or it is a
+    /// prelude or primitive type no `use` or glob rebinds. A name bound by
+    /// name shadows a glob, and a glob shadows the prelude.
+    fn is_foreign_type(&self, name: &str, line: u32) -> bool {
+        if self.project.iter().any(|l| l.names(name, line)) {
+            return false;
+        }
+        self.foreign.iter().any(|l| l.names(name, line))
+            || self.types.contains(name)
+            || !self.may_be_project(name, line) && RUST_PRELUDE.contains(&name)
+    }
+
+    /// Whether the path head `name` on `line` leads only to code outside
+    /// the project: a `use` binds it to another crate, or it is a crate of
+    /// the standard library.
+    fn is_foreign_module(&self, name: &str, line: u32) -> bool {
+        !self.project.iter().any(|l| l.names(name, line))
+            && (self.foreign.iter().any(|l| l.names(name, line)) || RUST_STD.contains(&name))
+    }
+}
+/// The names in Rust's prelude and its primitive types: a path through one
+/// that the file does not rebind is never the project's own type.
+const RUST_PRELUDE: &[&str] = &[
+    "Box",
+    "String",
+    "Vec",
+    "Option",
+    "Result",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "Clone",
+    "Copy",
+    "Default",
+    "Drop",
+    "Eq",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "FromIterator",
+    "Iterator",
+    "IntoIterator",
+    "Extend",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "AsRef",
+    "AsMut",
+    "ToOwned",
+    "ToString",
+    "Send",
+    "Sync",
+    "Sized",
+    "Unpin",
+    "bool",
+    "char",
+    "str",
+    "f32",
+    "f64",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+];
+
+/// The crates of Rust's standard library, which hold no project code.
+const RUST_STD: &[&str] = &["std", "core", "alloc"];
+
 impl CallingFile {
-    /// The facts of the file at `path`, parsed as `root` from `content`.
+    /// The facts of the file at `path`, parsed as `root` from `content`,
+    /// about the names in `names`. `calls` holds the start byte of every
+    /// called name the call query found in the file.
     pub(super) fn read(
         root: tree_sitter::Node,
         content: &str,
         lang: Lang,
         path: &Path,
         manifests: &Manifests,
+        names: &HashSet<&str>,
+        calls: &HashSet<usize>,
     ) -> Self {
         let lines: Vec<&str> = content.lines().collect();
-        let facts = match lang {
+        let mut facts = match lang {
             Lang::Go => Facts::Go {
                 package: package_clause(root, &lines),
                 imports: crate::imports::imports_in_tree(root, content, lang)
@@ -434,37 +642,265 @@ impl CallingFile {
                         alias: i.alias,
                     })
                     .collect(),
+                values: HashSet::new(),
             },
-            Lang::Rust => Facts::Rust(rust_locals(root, content, &lines, path, manifests)),
+            Lang::Rust => Facts::Rust(RustNames::default()),
             _ => Facts::Other,
+        };
+        let mut scan = Scan {
+            content,
+            lines: &lines,
+            lang,
+            path,
+            manifests,
+            names,
+            calls,
+            mentioned: HashSet::new(),
+            free: HashSet::new(),
+            binds_any: false,
+        };
+        scan.run(root, &mut facts);
+        let unbound = if scan.binds_any {
+            HashSet::new()
+        } else {
+            names
+                .iter()
+                .filter(|n| !scan.mentioned.contains(**n))
+                .map(|n| (*n).to_string())
+                .collect()
         };
         Self {
             lang,
             dir: canonical_dir(path),
             facts,
+            unbound,
+            free: scan.free,
         }
     }
 
-    /// Go: whether the file imports a package by the name `name`.
+    /// Whether a binding of the file may hold a definition under `name`
+    /// (see [`CallingFile::unbound`]).
+    fn may_bind(&self, name: &str) -> bool {
+        !self.unbound.contains(name)
+    }
+
+    /// Whether a bare call of `name` reaches a definition of the file's own
+    /// scope, and so no member of a type (see the module docs).
+    fn bare_call_is_local(&self, name: &str) -> bool {
+        match family(self.lang) {
+            Lang::Php => true,
+            Lang::JavaScript | Lang::Python => !self.may_bind(name) && self.free.contains(name),
+            _ => !self.may_bind(name),
+        }
+    }
+
+    /// Go: whether the file imports a package by the name `name`, and uses
+    /// `name` for nothing else.
     fn imports_package_as(&self, name: &str) -> bool {
         match &self.facts {
-            Facts::Go { imports, .. } => imports.iter().any(|i| i.binding() == Some(name)),
+            Facts::Go {
+                imports, values, ..
+            } => !values.contains(name) && imports.iter().any(|i| i.binding() == Some(name)),
             _ => false,
         }
     }
 
-    /// Rust: whether `name` may stand for one of the project's own types on
-    /// `line` (see [`Facts::Rust`]). Any other name is a type of another
-    /// crate, one the file defines, a prelude type or a generic parameter.
-    fn may_alias(&self, name: &str, line: u32) -> bool {
-        match &self.facts {
-            Facts::Rust(locals) => locals.iter().any(|l| {
-                (l.lines.0..=l.lines.1).contains(&line)
-                    && l.name.as_deref().is_none_or(|n| n == name)
-            }),
-            _ => true,
+    /// Rust: what a path call on `line` can be of a function of an
+    /// inherent `impl` whose type it does not name: `Q::f()`, `a::Q::f()`,
+    /// or `Self::f()` in the `impl` of the type `named` (see the module
+    /// docs).
+    fn rust_path(&self, form: &CallForm, named: Option<&str>, line: u32) -> Reach {
+        let Facts::Rust(names) = &self.facts else {
+            return Reach::ByName;
+        };
+        let foreign = match form {
+            CallForm::Path(q) if q.is_lone() => names.is_foreign_type(q.head(), line),
+            CallForm::Path(q) => names.is_foreign_module(q.head(), line),
+            // The `impl` may name its type through an alias.
+            _ => named.is_some_and(|ty| !names.may_be_project(ty, line)),
+        };
+        if foreign {
+            Reach::Other
+        } else {
+            Reach::ByName
         }
     }
+}
+
+/// One pass over a calling file's tree, gathering what [`CallingFile`]
+/// holds.
+struct Scan<'a> {
+    content: &'a str,
+    lines: &'a [&'a str],
+    lang: Lang,
+    path: &'a Path,
+    manifests: &'a Manifests,
+    names: &'a HashSet<&'a str>,
+    calls: &'a HashSet<usize>,
+    /// The names looked for that the file mentions otherwise than as the
+    /// name of a call or of a function it defines.
+    mentioned: HashSet<String>,
+    free: HashSet<String>,
+    /// A JavaScript `with` statement or a Python star import: either may
+    /// bind any name.
+    binds_any: bool,
+}
+
+impl Scan<'_> {
+    fn run(&mut self, root: tree_sitter::Node, facts: &mut Facts) {
+        let packages: HashSet<String> = match facts {
+            Facts::Go { imports, .. } => imports
+                .iter()
+                .filter_map(GoImport::binding)
+                .map(str::to_string)
+                .collect(),
+            _ => HashSet::new(),
+        };
+        let mut cursor = root.walk();
+        loop {
+            let node = cursor.node();
+            match facts {
+                Facts::Go { values, .. } => {
+                    if let Some(name) = self.go_value(node, &packages) {
+                        values.insert(name);
+                    }
+                }
+                Facts::Rust(names) => self.rust_item(node, names),
+                Facts::Other => {}
+            }
+            match (family(self.lang), node.kind()) {
+                (Lang::JavaScript, "with_statement") | (Lang::Python, "wildcard_import") => {
+                    self.binds_any = true;
+                }
+                _ if node.child_count() == 0 => self.leaf(node),
+                _ => {}
+            }
+            if cursor.goto_first_child() || cursor.goto_next_sibling() {
+                continue;
+            }
+            loop {
+                if !cursor.goto_parent() {
+                    return;
+                }
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn text(&self, node: tree_sitter::Node) -> &str {
+        self.content.get(node.byte_range()).unwrap_or_default()
+    }
+
+    /// A leaf that spells one of the names looked for: the name of a call,
+    /// of a function the file defines, or else a mention.
+    fn leaf(&mut self, node: tree_sitter::Node) {
+        let text = self.text(node);
+        if !self.names.contains(text) || self.calls.contains(&node.start_byte()) {
+            return;
+        }
+        let text = text.to_string();
+        let defined = node.parent().filter(|def| {
+            FUNCTION_KINDS.contains(&def.kind()) && def.child_by_field_name("name") == Some(node)
+        });
+        match defined {
+            Some(def) if is_free(def) => {
+                self.free.insert(text);
+            }
+            Some(_) => {}
+            None => {
+                self.mentioned.insert(text);
+            }
+        }
+    }
+
+    /// Go: the name of a package the file imports, where `node` uses it as
+    /// a value: anywhere but before `.` in a selector.
+    fn go_value(&self, node: tree_sitter::Node, packages: &HashSet<String>) -> Option<String> {
+        if node.kind() != "identifier" || !packages.contains(self.text(node)) {
+            return None;
+        }
+        let selects = node.parent().is_some_and(|p| {
+            p.kind() == "selector_expression" && p.child_by_field_name("operand") == Some(node)
+        });
+        (!selects).then(|| self.text(node).to_string())
+    }
+
+    /// Rust: what an item binds a type's name to (see [`RustNames`]).
+    fn rust_item(&self, node: tree_sitter::Node, names: &mut RustNames) {
+        // The lines of the module or block an item binds in.
+        let scope = || {
+            node.parent().map_or((0, 0), |p| {
+                (
+                    p.start_position().row as u32 + 1,
+                    p.end_position().row as u32 + 1,
+                )
+            })
+        };
+        let named = |node: tree_sitter::Node| {
+            node.child_by_field_name("name")
+                .map(|n| node_text_simple(n, self.lines, NodeTextMode::Full))
+        };
+        match node.kind() {
+            "use_declaration" => {
+                let lines = scope();
+                for import in crate::imports::imports_in_tree(node, self.content, Lang::Rust) {
+                    let name = if import.source.ends_with('*') {
+                        None
+                    } else {
+                        import
+                            .alias
+                            .or_else(|| import.source.rsplit("::").next().map(str::to_string))
+                    };
+                    if is_project_path(&import.source, self.path, self.manifests) {
+                        names.project.push(Local { name, lines });
+                    } else if name.is_some() {
+                        names.foreign.push(Local { name, lines });
+                    }
+                }
+            }
+            "type_item" => names.project.push(Local {
+                name: named(node),
+                lines: scope(),
+            }),
+            "struct_item" | "enum_item" | "union_item" | "trait_item" => {
+                names.types.extend(named(node));
+            }
+            "type_parameters" => {
+                let mut cursor = node.walk();
+                for param in node.named_children(&mut cursor) {
+                    let name = if param.kind() == "type_identifier" {
+                        Some(param)
+                    } else {
+                        param
+                            .child_by_field_name("name")
+                            .or_else(|| param.child_by_field_name("left"))
+                    };
+                    names
+                        .types
+                        .extend(name.map(|n| node_text_simple(n, self.lines, NodeTextMode::Full)));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the function `def` sits outside any type and any other
+/// function, where a bare call anywhere in its file can reach it.
+fn is_free(def: tree_sitter::Node) -> bool {
+    let mut parent = def.parent();
+    while let Some(p) = parent {
+        let kind = p.kind();
+        if FUNCTION_KINDS.contains(&kind)
+            || TYPE_KINDS.contains(&kind) && !MODULE_KINDS.contains(&kind)
+        {
+            return false;
+        }
+        parent = p.parent();
+    }
+    true
 }
 
 /// Rust: whether the `use` path `source`, in the file at `path`, names the
@@ -477,67 +913,6 @@ fn is_project_path(source: &str, path: &Path, manifests: &Manifests) -> bool {
             .parent()
             .and_then(|dir| manifests.rust_library(dir, first))
             .is_some()
-}
-
-/// Rust: the names a file may have bound to one of the project's own
-/// types (see [`Local`]): what each `use` of the project's own code binds,
-/// and each `type` alias, in the module or block the item sits in.
-fn rust_locals(
-    root: tree_sitter::Node,
-    content: &str,
-    lines: &[&str],
-    path: &Path,
-    manifests: &Manifests,
-) -> Vec<Local> {
-    let mut locals = Vec::new();
-    let mut cursor = root.walk();
-    loop {
-        let node = cursor.node();
-        let scope = node.parent().map(|p| {
-            (
-                p.start_position().row as u32 + 1,
-                p.end_position().row as u32 + 1,
-            )
-        });
-        match (node.kind(), scope) {
-            ("use_declaration", Some(scope)) => {
-                let imports = crate::imports::imports_in_tree(node, content, Lang::Rust);
-                for import in imports {
-                    if !is_project_path(&import.source, path, manifests) {
-                        continue;
-                    }
-                    let name = if import.source.ends_with('*') {
-                        None
-                    } else {
-                        import
-                            .alias
-                            .or_else(|| import.source.rsplit("::").next().map(str::to_string))
-                    };
-                    locals.push(Local { name, lines: scope });
-                }
-            }
-            ("type_item", Some(scope)) => {
-                if let Some(name) = node.child_by_field_name("name") {
-                    locals.push(Local {
-                        name: Some(node_text_simple(name, lines, NodeTextMode::Full)),
-                        lines: scope,
-                    });
-                }
-            }
-            _ => {}
-        }
-        if cursor.goto_first_child() || cursor.goto_next_sibling() {
-            continue;
-        }
-        loop {
-            if !cursor.goto_parent() {
-                return locals;
-            }
-            if cursor.goto_next_sibling() {
-                break;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -714,7 +1089,7 @@ mod tests {
     /// through `Self` inside an `impl T`, or through a name the file may
     /// have bound to `T` where the call is: a `use` binds in its module or
     /// block alone. A bare call never reaches it; `Vec::new()`,
-    /// `HashMap::new()` and `Other::new()` are other types'. A call through
+    /// `HashMap::new()` and `Local::new()` are other types'. A call through
     /// a value is by name only.
     #[test]
     fn a_rust_associated_function_is_reached_through_its_type() {
@@ -727,9 +1102,9 @@ mod tests {
             (
                 "src/a.rs",
                 "use crate::Engine as Motor;\nuse std::collections::HashMap;\n\
-                 fn f(x: Engine) {\n    Engine::new();\n    Other::new();\n    Vec::new();\n    \
+                 fn f(x: Engine) {\n    Engine::new();\n    Local::new();\n    Vec::new();\n    \
                  HashMap::new();\n    Motor::new();\n    x.new();\n    new();\n}\n\
-                 impl Engine {\n    fn g() { Self::new(); }\n}\n",
+                 impl Engine {\n    fn g() { Self::new(); }\n}\nstruct Local;\n",
             ),
             ("src/b.rs", "use super::*;\nfn f() { Thing::new(); }\n"),
             (
@@ -763,6 +1138,282 @@ mod tests {
         );
     }
 
+    /// The project of the three callers the first rule lost: `Wrapper`
+    /// derefs to `Inner`, and `Short` aliases it in another module.
+    const INNER: [(&str, &str); 4] = [
+        (
+            "src/inner.rs",
+            "pub struct Inner;\nimpl Inner {\n    pub fn fetch(&self) -> u8 { 1 }\n    \
+             pub fn make() -> Inner { Inner }\n}\n",
+        ),
+        (
+            "src/wrap.rs",
+            "use std::ops::Deref;\nuse crate::inner::Inner;\npub struct Wrapper(Inner);\n\
+             impl Deref for Wrapper {\n    type Target = Inner;\n    \
+             fn deref(&self) -> &Inner { &self.0 }\n}\nimpl Wrapper {\n    \
+             pub fn through_deref(&self) -> u8 { self.fetch() }\n    \
+             pub fn by_path(&self) -> u8 { Self::fetch(self) }\n}\n",
+        ),
+        ("src/alias.rs", "pub type Short = crate::inner::Inner;\n"),
+        (
+            "src/user.rs",
+            "use crate::alias;\npub fn f() -> u8 {\n    alias::Short::make().fetch()\n}\n\
+             pub fn g() -> String { std::string::String::make() }\n",
+        ),
+    ];
+
+    /// A method call looks through `Deref` and auto-ref, so `self.f()` and
+    /// `x.f()` never name a type: `self.fetch()` in `impl Wrapper` may be
+    /// `Inner`'s. A path call does not deref: `Self::fetch` there is
+    /// `Wrapper`'s.
+    #[test]
+    fn a_rust_method_call_may_reach_another_type_by_auto_deref() {
+        assert_eq!(
+            reaches(&INNER, "src/inner.rs", 3, "fetch"),
+            rows(&[
+                ("src/user.rs", 3, ByName),
+                ("src/wrap.rs", 9, ByName),
+                ("src/wrap.rs", 10, Other),
+            ])
+        );
+    }
+
+    /// The head of `a::Q::f()` decides what `Q` can be. A head the file
+    /// binds to the project's own code may lead to any of its types, an
+    /// alias among them; a head in `std` leads to no project code.
+    #[test]
+    fn a_rust_path_through_a_project_module_may_reach_an_alias() {
+        assert_eq!(
+            reaches(&INNER, "src/inner.rs", 4, "make"),
+            rows(&[("src/user.rs", 3, ByName), ("src/user.rs", 5, Other)])
+        );
+    }
+
+    /// `Self::Output::new()` and `C::Builder::new()` go through an
+    /// associated type, which may be any type; so does a path through a
+    /// `mod` of the file itself. A generic parameter alone has no inherent
+    /// functions, and neither has a type the file defines.
+    #[test]
+    fn a_rust_path_through_an_associated_type_or_own_module_may_reach_any_type() {
+        let files = [
+            (
+                "src/lib.rs",
+                "mod m;\npub struct Engine;\nimpl Engine {\n    pub fn new() -> Self { Engine }\n}\n",
+            ),
+            (
+                "src/m.rs",
+                "pub mod inner { pub use crate::Engine as Motor; }\n\
+                 pub trait Make { type Output; type Builder; }\n\
+                 struct Local;\n\
+                 impl Make for Local {\n    type Output = crate::Engine;\n    type Builder = Local;\n    \
+                 fn go() { Self::Output::new(); Self::new(); }\n}\n\
+                 fn f<C: Make>() {\n    C::Builder::new();\n    C::new();\n    inner::Motor::new();\n    \
+                 Local::new();\n}\n",
+            ),
+        ];
+        assert_eq!(
+            reaches(&files, "src/lib.rs", 4, "new"),
+            rows(&[
+                ("src/m.rs", 7, ByName),
+                ("src/m.rs", 7, Other),
+                ("src/m.rs", 10, ByName),
+                ("src/m.rs", 11, Other),
+                ("src/m.rs", 12, ByName),
+                ("src/m.rs", 13, Other),
+            ])
+        );
+    }
+
+    /// An inherent `impl` may name its type through an alias, so `Self`
+    /// there may be another type's name for the target's. A target whose
+    /// own `impl` names its type through an alias is judged by its holder:
+    /// its type's true name is not in the text.
+    #[test]
+    fn a_rust_impl_through_an_alias_may_be_the_targets_type() {
+        let files = [
+            (
+                "src/lib.rs",
+                "pub struct Engine;\nimpl Engine {\n    pub fn new() -> Self { Engine }\n}\n",
+            ),
+            (
+                "src/a.rs",
+                "type Motor = crate::Engine;\nimpl Motor {\n    fn g() -> Motor { Self::new() }\n}\n",
+            ),
+            (
+                "src/b.rs",
+                "use crate::Engine as Car;\nimpl Car {\n    pub fn build() -> u8 { 1 }\n}\n",
+            ),
+            ("src/c.rs", "struct Local;\nfn f() { Local::build(); }\n"),
+        ];
+        assert_eq!(
+            reaches(&files, "src/lib.rs", 3, "new"),
+            rows(&[("src/a.rs", 3, ByName)])
+        );
+        assert_eq!(
+            reaches(&files, "src/b.rs", 3, "build"),
+            rows(&[("src/c.rs", 2, ByName)])
+        );
+    }
+
+    /// A bare call reaches whatever its name is bound to. Where the file
+    /// binds the name otherwise than by defining it (an import, an
+    /// assignment, destructuring, a parameter), the binding may hold
+    /// another holder's member, so the call is by name only.
+    #[test]
+    fn a_bare_call_through_a_binding_may_reach_a_method() {
+        let rust = [
+            (
+                "src/lib.rs",
+                "pub struct Engine;\nimpl Engine {\n    pub fn fetch(&self) -> u8 { 1 }\n}\n\
+                 impl Default for Engine {\n    fn default() -> Self { Engine }\n}\n",
+            ),
+            (
+                "src/a.rs",
+                "fn f(e: &crate::Engine) -> u8 {\n    let fetch = crate::Engine::fetch;\n    fetch(e)\n}\n",
+            ),
+            ("src/b.rs", "fn f() -> u8 {\n    fetch()\n}\n"),
+        ];
+        assert_eq!(
+            reaches(&rust, "src/lib.rs", 3, "fetch"),
+            rows(&[("src/a.rs", 3, ByName), ("src/b.rs", 2, Other)])
+        );
+        let python = [
+            (
+                "cache.py",
+                "class Cache:\n    def get(self, k):\n        return k\n",
+            ),
+            (
+                "use.py",
+                "from cache import Cache\nget = Cache().get\n\ndef get_one():\n    return get(1)\n",
+            ),
+            (
+                "star.py",
+                "from cache import *\n\ndef get():\n    pass\n\nget()\n",
+            ),
+            ("own.py", "def get():\n    pass\n\nget()\n"),
+            ("global.py", "def f():\n    return get(1)\n"),
+        ];
+        assert_eq!(
+            reaches(&python, "cache.py", 2, "get"),
+            rows(&[
+                ("global.py", 2, ByName),
+                ("own.py", 4, Other),
+                ("star.py", 6, ByName),
+                ("use.py", 5, ByName),
+            ])
+        );
+        let javascript = [
+            (
+                "e.js",
+                "class Engine {\n  run() {}\n}\nmodule.exports = Engine;\n",
+            ),
+            (
+                "a.js",
+                "function go(e) {\n  const { run } = e;\n  run();\n}\nfunction run() {}\nrun();\n",
+            ),
+            (
+                "b.js",
+                "function run() {}\nfunction go(o) {\n  with (o) {\n    run();\n  }\n}\n",
+            ),
+            ("c.js", "function run() {}\nrun();\n"),
+        ];
+        assert_eq!(
+            reaches(&javascript, "e.js", 2, "run"),
+            rows(&[
+                ("a.js", 3, ByName),
+                ("a.js", 6, ByName),
+                ("b.js", 4, ByName),
+                ("c.js", 2, Other),
+            ])
+        );
+    }
+
+    /// Go resolves an import path through the module's `vendor` directory,
+    /// a nested module's own `go.mod`, or a `replace` to a directory that
+    /// holds one. A package's name is its clause, whatever its directory.
+    #[test]
+    fn a_go_import_path_resolves_through_vendor_and_nested_modules() {
+        let files = [
+            GO_MOD,
+            (
+                "vendor/example.com/dep/dep.go",
+                "package dep\n\nfunc Open() int { return 1 }\n",
+            ),
+            ("sub/go.mod", "module example.com/sub\n"),
+            ("sub/s.go", "package s\n\nfunc Open() int { return 2 }\n"),
+            (
+                "lib/util.go",
+                "package util\n\nfunc Open() int { return 3 }\n",
+            ),
+            (
+                "app/app.go",
+                "package app\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/sub\"\n\t\
+                 \"example.com/app/lib\"\n)\n\nfunc Run() int {\n\treturn dep.Open() + s.Open() + \
+                 util.Open() + lib.Open()\n}\n",
+            ),
+        ];
+        let line = |file| reaches(&files, file, 3, "Open");
+        assert_eq!(
+            line("vendor/example.com/dep/dep.go"),
+            rows(&[
+                ("app/app.go", 10, Named),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+            ])
+        );
+        assert_eq!(
+            line("sub/s.go"),
+            rows(&[
+                ("app/app.go", 10, Named),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+            ])
+        );
+        assert_eq!(
+            line("lib/util.go"),
+            rows(&[
+                ("app/app.go", 10, Named),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+                ("app/app.go", 10, Other),
+            ])
+        );
+    }
+
+    /// A Go method value bound to a name is called bare, and a name a file
+    /// imports a package by may be shadowed by a variable, or be a field
+    /// further down a selector: a method is ruled out through a package
+    /// only when the name is that package in the whole file.
+    #[test]
+    fn a_go_method_through_a_shadowed_package_name_is_by_name() {
+        let files = [
+            GO_MOD,
+            (
+                "ctx.go",
+                "package app\n\ntype Context struct{}\n\nfunc (c *Context) Set() {}\n",
+            ),
+            (
+                "a.go",
+                "package app\n\nimport \"net/http\"\n\nfunc a(c *Context) {\n\tSet := c.Set\n\tSet()\n\thttp.Set()\n}\n",
+            ),
+            (
+                "b.go",
+                "package app\n\nimport \"net/http\"\n\nfunc b(http *Context, x X) {\n\thttp.Set()\n\tx.http.Set()\n}\n",
+            ),
+        ];
+        assert_eq!(
+            reaches(&files, "ctx.go", 5, "Set"),
+            rows(&[
+                ("a.go", 7, ByName),
+                ("a.go", 8, Other),
+                ("b.go", 6, ByName),
+                ("b.go", 7, ByName),
+            ])
+        );
+    }
+
     /// A trait's path reaches the function of a trait `impl`, so a call
     /// through another name than the type is by name only there.
     #[test]
@@ -779,16 +1430,17 @@ mod tests {
     }
 
     /// Python, JavaScript, TypeScript and PHP reach a method only through a
-    /// receiver: a bare call is another function, except one in the class
+    /// receiver or a binding: a bare call of a name the file defines as a
+    /// function outside any type is that function, except in the class
     /// body itself, where Python runs it. A function defined inside a
     /// method is local to it, and a bare call may reach it.
     #[test]
-    fn a_bare_call_never_reaches_a_method_without_an_implicit_receiver() {
+    fn a_bare_call_of_a_free_function_never_reaches_a_method() {
         let python = [(
             "cache.py",
             "class Cache:\n    def get(self, k):\n        return k\n\n    \
              def other(self, c):\n        get(1)\n        c.get(1)\n        return self.get(1)\n\n    \
-             X = get(None, 1)\n",
+             X = get(None, 1)\n\ndef get(k):\n    return k\n",
         )];
         assert_eq!(
             reaches(&python, "cache.py", 2, "get"),
@@ -819,7 +1471,8 @@ mod tests {
         );
         let typescript = [(
             "e.ts",
-            "class Engine {\n  run() {}\n  go(e: Engine) {\n    run();\n    e.run();\n    this.run();\n  }\n}\n",
+            "class Engine {\n  run() {}\n  go(e: Engine) {\n    run();\n    e.run();\n    this.run();\n  }\n}\n\
+             function run() {}\n",
         )];
         assert_eq!(
             reaches(&typescript, "e.ts", 2, "run"),

@@ -707,10 +707,10 @@ machinery:
   retired. It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
-  keeps only what it shows, merged into a running top N under a total
-  order, so totals are exact, output is the same on every run, and
-  memory stays flat on a large tree (each `CallerMatch` holds its
-  file's text). A capped list says how many it left out. Code files
+  keeps what it shows, so totals are exact and output is the same on
+  every run. A `CallerMatch` holds its file's facts but not its text,
+  which an expanded caller reads again. A capped list says how many it
+  left out. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
   text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees
@@ -720,26 +720,18 @@ machinery:
   `Context.reset`): a call in `const result = target()` inside `outer`
   is labelled `outer`. A label passed back as a target is looked up by
   its bare name. Each site records how it is written (`scope::CallForm`:
-  bare, through the receiver (`self`, `Self`, `this`, `$this`, `cls`, a
-  Go method's receiver), through a `::` path, through a name, or through
-  an expression) and what its file's text says about those names
-  (`reach::CallingFile`: a Go file's package clause and imports with
-  their aliases, a Rust file's `use`s of the project's own code and its
-  `type` aliases). `reach::Target` is a definition with its holder (a
-  member's owner, or else its module: `scope::module_names`) and its
-  language's rule, and `Target::reach` says what a site can be of it:
-  `Named` (the syntax names the holder), `ByName` (nothing tells) or
-  `Other` (the syntax names another holder). The rule per language is
-  in `reach.rs`'s module docs: a Go package-level function is reached
-  only bare inside its package or through the name a file imports its
-  package by, so `binding.Default()` is never package `gin`'s; Rust,
-  Python, JavaScript, TypeScript and PHP have no implicit receiver, so
-  a bare call never reaches a method; a path through another type
-  never reaches a Rust inherent `impl`'s function unless the file may
-  alias that type. A site that is `Other` for every definition the
-  target names is left out and counted. Caller search finds the
-  definitions first (`callers::find_targets`, a walk of its own), grok
-  and the blast radius use the one they resolved, and every caller list
+  bare, through the receiver, through a `::` path, through names, or
+  through an expression) and what its file's text says about the names
+  it is written through (`reach::CallingFile`). `reach::Target` is a
+  definition with its holder (a member's owner, or else its module:
+  `scope::module_names`), and `Target::reach` says what a site can be of
+  it: `Named` (the syntax names the holder), `ByName` (nothing tells) or
+  `Other` (the language's lookup rules rule it out). The rules, with
+  their exceptions, live in `reach.rs`'s module docs alone. A site that
+  is `Other` for every definition the target names is left out and
+  counted. Caller search gathers the definitions in the same walk
+  (`find_callers_and_targets`) and judges the sites once it ends; grok
+  and the blast radius use the one they resolved. Every caller list
   says how many sites are by name only and how many were left out, the
   same way (`CallCounts` in the binary). grok judges its callers and
   its tests apart, and notes each section. The 2nd hop looks for the bare names of these labels. A call
