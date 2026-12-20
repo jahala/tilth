@@ -1234,18 +1234,25 @@ stdin and the loop answers one message at a time; the reader is a thread
 of its own only so the loop can stop waiting at a deadline. Three concerns
 beyond the surface API are worth understanding:
 
-**Roots discovery.** After answering `initialize`, if the client
-declared `roots` capability and `--scope` wasn't explicit, the server
-sends a `roots/list` request to the client. The first root in the
-response that names a directory becomes the server's root, whenever it
-arrives. Each tool call runs on its own copy of `Services`, so a call in
-flight keeps the root it started with and the next call sees the new
-one; nothing is shared that could change under it. This is what makes
-tilth work correctly with hosts that launch it from a non-project
-directory. A `notifications/roots/list_changed` from such a client makes
-the server ask again; only the newest request counts, and an answer to an
-older one is dropped. The overview stays what `initialize` said; a
-client root elsewhere is told apart by the directory each result names.
+**Roots discovery.** When the client declared the `roots` capability in
+`initialize` and `--scope` wasn't explicit, the server owes it a
+`roots/list` request. It sends the request at the client's first message
+after the `initialize` answer, before handling that message. A client
+that follows the lifecycle sends `notifications/initialized` first, so
+the request goes out when the specification allows it (#452). A client
+that skips the notification and calls a tool at once is still asked, and
+the call waits for the answer as below. A second `initialize` is not that
+first message: the request waits for the message after the newest
+answer. The first root in the response that names a directory becomes
+the server's root, whenever it arrives. Each tool call runs on its own
+copy of `Services`, so a call in flight keeps the root it started with
+and the next call sees the new one; nothing is shared that could change
+under it. This is what makes tilth work correctly with hosts that launch
+it from a non-project directory. A `notifications/roots/list_changed`
+from such a client makes the server ask again; only the newest request
+counts, and an answer to an older one is dropped. The overview stays what
+`initialize` said; a client root elsewhere is told apart by the directory
+each result names.
 
 When the answer names a root the server cannot enter, the server keeps
 its old root, and stderr and every tool result say so, until a newer

@@ -267,12 +267,21 @@ impl<W: Write> Connection<W> {
                 })
             }
         };
+        let method = msg.get("method").and_then(Value::as_str);
+        // A roots request owed since an `initialize` answer goes out at the
+        // client's next message: the lifecycle lets the server ask once the
+        // client is initialized, and a client that skips saying so is asked
+        // before its message is handled. A second `initialize` is not that
+        // message; the request waits for the one after its answer.
+        if method != Some("initialize") {
+            self.roots.send_owed(&mut self.out)?;
+        }
         if self.roots.is_answer(&msg) {
             return self.take_roots_answer(&msg);
         }
         // Without a method it is a response the server is not waiting for:
         // one to an older roots request, or one it never asked for.
-        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        let Some(method) = method else {
             return Ok(());
         };
         let Some(id) = msg.get("id").cloned() else {
@@ -301,7 +310,8 @@ impl<W: Write> Connection<W> {
         }
     }
 
-    /// Answer `initialize`, then ask a client that names the root for it.
+    /// Answer `initialize`. A client that names the root is asked for it at
+    /// its next message.
     fn initialize(&mut self, req: &JsonRpcRequest) -> io::Result<()> {
         let asks = !self.client_roots
             && !self.scope_is_explicit
@@ -318,7 +328,7 @@ impl<W: Write> Connection<W> {
         );
         self.send(&response)?;
         if asks {
-            self.roots.send(&mut self.out)?;
+            self.roots.owe();
         } else if !self.client_roots {
             self.warn_no_root();
         }
@@ -400,6 +410,9 @@ struct RootsRequests {
     wait: Duration,
     /// How many requests were sent. It numbers each request's id.
     sent: u64,
+    /// Whether a request is owed: `initialize` asked for one, and it waits
+    /// for the client's next message.
+    owed: bool,
     /// The newest request's id while it is unanswered, and when calls stop
     /// waiting for it, if they ever do.
     pending: Option<(Value, Option<Instant>)>,
@@ -410,8 +423,22 @@ impl RootsRequests {
         Self {
             wait,
             sent: 0,
+            owed: false,
             pending: None,
         }
+    }
+
+    /// Owe the client a request, sent by `send_owed`.
+    fn owe(&mut self) {
+        self.owed = true;
+    }
+
+    /// Send the owed request, if one is owed.
+    fn send_owed(&mut self, w: &mut impl Write) -> io::Result<()> {
+        if std::mem::take(&mut self.owed) {
+            self.send(w)?;
+        }
+        Ok(())
     }
 
     /// Ask the client for its roots, in place of any request still
