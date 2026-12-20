@@ -8,6 +8,17 @@ use crate::lang::spec::{Comments, LangSpec, NameRule, StdlibRule, StripFamily, D
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (selector_expression field: (field_identifier) @callee))\n",
+    // One type argument that reads as an expression too (`f[T]()`, `f[*T]()`)
+    // parses as an index, and with one argument after it (`f[T](x)`) the call
+    // parses as a conversion to a generic type: without the types the grammar
+    // cannot tell them apart, just as it reads `MyInt(x)` as a call. An index
+    // no type could be (`fns[0]()`) calls an element, so it is left out;
+    // `fns[i]()` looks exactly like `f[T]()` and still counts. Every other
+    // type argument (`f[[]T]()`, `f[pkg.T]()`, `f[A, B]()`) parses as
+    // `type_arguments` beside a plain `function`, which the two patterns above
+    // already match.
+    "(call_expression function: (index_expression operand: [(identifier) @callee (selector_expression field: (field_identifier) @callee)] index: [(identifier) (unary_expression operator: \"*\")]))\n",
+    "(type_conversion_expression type: (generic_type type: [(type_identifier) @callee (qualified_type name: (type_identifier) @callee)]))\n",
 );
 
 const SIBLING_QUERY: &str =
