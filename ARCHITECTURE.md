@@ -667,17 +667,26 @@ A search keeps whole only the matches it shows, but it keeps every
 match's place: `SearchResult::locations` for symbol and text search,
 and each caller bucket's `locations` for caller search. When an answer
 does not show every match whole, `fit_answer` in `search/mod.rs` puts a
-`## Locations` section right under the header, one row per file in path
-order (`src/a.rs:12,40-42`), and the header gains `: all listed, 10
-shown`. Symbol, text and caller answers all go through it, and each
-answer of a several-name search gets an equal share of the budget. The
-list is what a budget cuts last: it fits in what `budget::apply` keeps
-after the first line (`kept_after_first_line`), and the shown matches
-get what is left, so `budget::apply`'s position cut falls after the
-list. A list stops at
-`FILES_LISTED` (200) files, or at the budget, and its last line counts
-the files and locations it left out and says to narrow with scope or
-glob.
+`## Locations` section right under the header. Symbol, text and caller
+answers all go through it, and each answer of a several-name search
+gets an equal share of the budget.
+
+The list costs at most `ALLOWANCE` (1,000 tokens), or less when the
+budget leaves it less, and takes the first of three forms that fits:
+
+1. Every location, one row per file in path order
+   (`src/a.rs:12,40-42`). The header gains `: all listed, 10 shown`.
+2. One row per file with its count, most first, ties in path order
+   (`src/a.rs (37)`). The header gains `: all counted by file, 10 shown`.
+3. The first rows of form 2 that fit, then a line that counts the files
+   and locations not listed and says to narrow with scope or glob. The
+   header gains `: 40 of 120 files counted, 10 shown`.
+
+The allowance was set on the fixture repos: every search of up to 200
+matches lists every location within it. The list is what a budget cuts
+last: it fits in what `budget::apply` keeps after the first line
+(`kept_after_first_line`), and the shown matches get what is left, so
+`budget::apply`'s position cut falls after the list.
 
 `strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,

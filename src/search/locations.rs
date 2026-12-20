@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 
 use crate::format::{noun, rel};
 
-/// The most files a location list names. No search of the fixture repos
-/// below 800 matches spans this many, and at it the list costs about 4,000
-/// tokens; past it a query matches so widely that narrowing it is the
-/// answer, and the list says so.
-pub(crate) const FILES_LISTED: usize = 200;
+/// The most tokens a location list costs, its heading and closing line
+/// included. Measured on 228 symbol, text and caller searches of the four
+/// benchmark fixture repos (PR #534): at this allowance each of the 71 with
+/// 11 to 200 matches lists every location, the costliest (`Using` in
+/// fastapi, 120 matches) at 985 tokens; at 500, six of them only count.
+pub(crate) const ALLOWANCE: u64 = 1_000;
+
+const HEADING: &str = "\n\n## Locations";
 
 /// Every line a search matched, by file in path order, each file's lines
 /// ascending and distinct.
@@ -46,122 +49,138 @@ impl Locations {
     }
 }
 
-/// Why a list stops before its last file.
+/// The form a location list takes: the first of these that fits its room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stop {
-    /// At [`FILES_LISTED`].
-    Ceiling,
-    /// At the room the answer's budget left it.
-    Budget,
+pub(crate) enum Form {
+    /// Every location, one row per file in path order: `src/a.rs:12,40-42`.
+    Lines,
+    /// Every file with its count of locations, most first, ties in path
+    /// order: `src/a.rs (37)`.
+    Counts,
+    /// The first `listed` rows of [`Form::Counts`], of `files`, then a line
+    /// that counts the files and locations not listed.
+    FirstCounts { listed: usize, files: usize },
 }
 
-/// What a list stopped short of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LeftOut {
-    pub files: usize,
-    pub locations: usize,
-    pub stop: Stop,
+impl Form {
+    /// The clause an answer's header gains when it gives a list in this form
+    /// and shows `shown` matches: `: all listed, 10 shown`.
+    pub(crate) fn coverage(self, shown: usize) -> String {
+        match self {
+            Self::Lines => format!(": all listed, {shown} shown"),
+            Self::Counts => format!(": all counted by file, {shown} shown"),
+            Self::FirstCounts { listed, files } => {
+                format!(": {listed} of {files} files counted, {shown} shown")
+            }
+        }
+    }
+}
+
+/// The longest clause [`Form::coverage`] gives for a list of `locations`.
+pub(crate) fn longest_coverage(locations: &Locations, shown: usize) -> usize {
+    let files = locations.0.len();
+    [
+        Form::Lines,
+        Form::Counts,
+        Form::FirstCounts {
+            listed: files,
+            files,
+        },
+    ]
+    .map(|form| form.coverage(shown).len())
+    .into_iter()
+    .max()
+    .unwrap_or(0)
 }
 
 /// A location list as an answer gives it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Listing {
     pub text: String,
-    /// The locations it names.
-    pub listed: usize,
-    pub left_out: Option<LeftOut>,
+    pub form: Form,
 }
 
-/// The `## Locations` section for `locations`, one row per file
-/// (`src/a.rs:12,40-42`), paths relative to `scope`. It names at most
-/// [`FILES_LISTED`] files and fits `room` bytes, which `budget` tokens left
-/// it; a file is listed whole or not at all. When it stops early, its last
-/// line says how many files and locations it left out, and how to narrow.
-/// The heading and that line go out even when they alone overrun `room`.
+/// The `## Locations` section for `locations`, paths relative to `scope`,
+/// in the first [`Form`] that fits in [`ALLOWANCE`] and in `room` bytes,
+/// which `budget` tokens left it. In [`Form::FirstCounts`] its last line
+/// says how many files and locations it left out, and how to narrow; the
+/// heading and that line go out even when they alone overrun `room`.
 pub(crate) fn list(locations: &Locations, scope: &Path, room: usize, budget: u64) -> Listing {
-    let (all_files, all) = (locations.0.len(), locations.len());
-    let mut text = String::from("\n\n## Locations\n");
-    let (mut files, mut listed) = (0, 0);
-    let mut stop = None;
-    for (path, lines) in locations.files() {
-        if files == FILES_LISTED {
-            stop = Some(Stop::Ceiling);
+    // The inverse of `estimate_tokens`.
+    let allowance = usize::try_from(ALLOWANCE.saturating_mul(4)).unwrap_or(usize::MAX);
+    let cut_by = (room < allowance).then_some(budget);
+    let room = room.min(allowance);
+
+    let text = section(
+        locations
+            .files()
+            .map(|(path, lines)| format!("{}:{}", rel(path, scope), line_list(lines))),
+    );
+    if text.len() <= room {
+        return Listing {
+            text,
+            form: Form::Lines,
+        };
+    }
+
+    let mut by_count: Vec<(&Path, usize)> = locations
+        .files()
+        .map(|(path, lines)| (path, lines.len()))
+        .collect();
+    by_count.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let rows: Vec<String> = by_count
+        .iter()
+        .map(|&(path, count)| format!("{} ({count})", rel(path, scope)))
+        .collect();
+    let text = section(rows.iter());
+    if text.len() <= room {
+        return Listing {
+            text,
+            form: Form::Counts,
+        };
+    }
+
+    let (files, all) = (rows.len(), locations.len());
+    let mut text = String::from(HEADING);
+    let (mut listed, mut named) = (0, 0);
+    for (row, &(_, count)) in rows.iter().zip(&by_count) {
+        // The row must leave room for the line that would follow it.
+        let rest = rest_line(files - listed - 1, all - named - count, cut_by);
+        if text.len() + row.len() + rest.len() + 2 > room {
             break;
         }
-        let row = format!("{}:{}\n", rel(path, scope), line_list(lines));
-        // The row must leave room for the note that would follow it.
-        let (files_after, after) = (all_files - files - 1, all - listed - lines.len());
-        let stop_after = if files + 1 == FILES_LISTED {
-            Stop::Ceiling
-        } else {
-            Stop::Budget
-        };
-        let note = match files_after {
-            0 => String::new(),
-            _ => left_out_note(
-                LeftOut {
-                    files: files_after,
-                    locations: after,
-                    stop: stop_after,
-                },
-                budget,
-            ),
-        };
-        if text.len() + row.len() + note.len() > room {
-            stop = Some(Stop::Budget);
-            break;
-        }
-        text.push_str(&row);
-        files += 1;
-        listed += lines.len();
+        text.push('\n');
+        text.push_str(row);
+        listed += 1;
+        named += count;
     }
-    let left_out = stop.map(|stop| LeftOut {
-        files: all_files - files,
-        locations: all - listed,
-        stop,
-    });
-    if let Some(left_out) = left_out {
-        text.push_str(&left_out_note(left_out, budget));
-    }
-    // The section ends on its last row; the answer sets the space after it.
-    text.pop();
+    text.push('\n');
+    text.push_str(&rest_line(files - listed, all - named, cut_by));
     Listing {
         text,
-        listed,
-        left_out,
+        form: Form::FirstCounts { listed, files },
     }
 }
 
-impl Listing {
-    /// The clause an answer's header gains when it gives this list and
-    /// shows `shown` matches.
-    pub(crate) fn coverage(&self, shown: usize) -> String {
-        coverage(self.left_out.map(|_| self.listed), shown)
+/// The section with `rows`, one per line, under its heading.
+fn section(rows: impl Iterator<Item = impl AsRef<str>>) -> String {
+    let mut text = String::from(HEADING);
+    for row in rows {
+        text.push('\n');
+        text.push_str(row.as_ref());
     }
+    text
 }
 
-/// The clause that says what an answer gives of a result: `: all listed,
-/// 10 shown`, or with `listed` locations when its list was cut,
-/// `: 52 listed, 10 shown`.
-pub(crate) fn coverage(listed: Option<usize>, shown: usize) -> String {
-    let listed = listed.map_or_else(|| "all".to_string(), |listed| listed.to_string());
-    format!(": {listed} listed, {shown} shown")
-}
-
-/// The line that ends a list cut short: what it left out, why, and how to
-/// get it.
-fn left_out_note(left_out: LeftOut, budget: u64) -> String {
-    let LeftOut {
-        files,
-        locations,
-        stop,
-    } = left_out;
-    let why = match stop {
-        Stop::Ceiling => format!("not listed: the list stops at {FILES_LISTED} files"),
-        Stop::Budget => format!("left out to fit budget {budget}"),
-    };
+/// The line that ends a list cut short: what it left out, and how to get
+/// it. `cut_by` is the budget when that, not the allowance, cut it.
+fn rest_line(files: usize, locations: usize, cut_by: Option<u64>) -> String {
+    let why = cut_by.map_or_else(
+        || "not listed".to_string(),
+        |budget| format!("left out to fit budget {budget}"),
+    );
     format!(
-        "... {files} more {} ({locations} {}) {why}. Narrow with scope or glob.\n",
+        "... {files} more {} ({locations} {}) {why}. Narrow with scope or glob.",
         noun(files, "file", "files"),
         noun(locations, "location", "locations"),
     )
@@ -192,6 +211,7 @@ pub(crate) fn line_list(lines: &[u32]) -> String {
 mod tests {
     use super::*;
 
+    /// `files` files `/r/f0000.rs`, ..., each holding `lines`.
     fn locations(files: usize, lines: &[u32]) -> Locations {
         let mut all = Locations::default();
         for i in 0..files {
@@ -203,46 +223,109 @@ mod tests {
         all
     }
 
+    fn allowance_bytes() -> usize {
+        usize::try_from(ALLOWANCE * 4).unwrap()
+    }
+
     #[test]
-    fn a_list_with_room_names_every_location() {
+    fn a_list_within_the_allowance_names_every_location() {
         let all = locations(3, &[4, 9]);
         let listing = list(&all, Path::new("/r"), usize::MAX, 100);
-        assert_eq!(listing.listed, 6);
-        assert_eq!(listing.left_out, None);
+        assert_eq!(listing.form, Form::Lines);
         assert_eq!(
             listing.text,
             "\n\n## Locations\nf0000.rs:4,9\nf0001.rs:4,9\nf0002.rs:4,9"
         );
     }
 
+    /// Past the allowance every file is still named, with its count, most
+    /// first and ties in path order.
     #[test]
-    fn the_ceiling_counts_the_files_and_locations_it_leaves_out() {
-        let all = locations(FILES_LISTED + 7, &[1, 2]);
+    fn a_list_past_the_allowance_counts_by_file() {
+        let mut all = Locations::default();
+        let spread = |n: u32| (1..=n).map(|i| 2 * i);
+        all.add(Path::new("/r/b.rs"), spread(900));
+        all.add(Path::new("/r/a.rs"), spread(900));
+        all.add(Path::new("/r/c.rs"), spread(1200));
         let listing = list(&all, Path::new("/r"), usize::MAX, 100);
-        assert_eq!(listing.listed, 2 * FILES_LISTED);
+        assert_eq!(listing.form, Form::Counts);
         assert_eq!(
-            listing.left_out,
-            Some(LeftOut {
-                files: 7,
-                locations: 14,
-                stop: Stop::Ceiling
-            })
+            listing.text,
+            "\n\n## Locations\nc.rs (1200)\na.rs (900)\nb.rs (900)"
         );
     }
 
-    /// Under a tight room the list keeps whole rows and its closing note
-    /// within the room, and counts the rest.
+    /// Past the allowance even by file, the list names the files with the
+    /// most locations that fit and counts the rest, within the allowance.
+    #[test]
+    fn a_file_list_past_the_allowance_names_the_files_that_fit() {
+        let mut all = locations(1_000, &[5]);
+        all.add(Path::new("/r/z.rs"), [1, 2]);
+        let listing = list(&all, Path::new("/r"), usize::MAX, 100);
+        let Form::FirstCounts { listed, files } = listing.form else {
+            panic!("{listing:?}");
+        };
+        assert_eq!(files, 1_001);
+        assert!(listed > 1, "{}", listing.text);
+        assert!(listing.text.len() <= allowance_bytes(), "{}", listing.text);
+        assert!(
+            listing
+                .text
+                .starts_with("\n\n## Locations\nz.rs (2)\nf0000.rs (1)\n"),
+            "{}",
+            listing.text
+        );
+        assert!(
+            listing.text.ends_with(&format!(
+                "\n... {0} more files ({0} locations) not listed. Narrow with scope or glob.",
+                files - listed
+            )),
+            "{}",
+            listing.text
+        );
+    }
+
+    /// A budget smaller than the allowance bounds the list, and its last
+    /// line names the budget.
     #[test]
     fn a_tight_room_keeps_whole_rows_and_counts_the_rest() {
         let all = locations(10, &[5]);
         let room = 120;
         let listing = list(&all, Path::new("/r"), room, 30);
-        let left_out = listing.left_out.unwrap();
-        assert_eq!(left_out.stop, Stop::Budget);
-        assert_eq!(listing.listed + left_out.locations, 10);
-        assert_eq!(left_out.files, left_out.locations);
-        assert!(listing.listed > 0, "{}", listing.text);
+        let Form::FirstCounts { listed, files } = listing.form else {
+            panic!("{listing:?}");
+        };
+        assert_eq!(files, 10);
+        assert!(listed > 0, "{}", listing.text);
         assert!(listing.text.len() <= room, "{}", listing.text);
+        assert!(
+            listing.text.ends_with(&format!(
+                "... {0} more files ({0} locations) left out to fit budget 30. Narrow with scope or glob.",
+                10 - listed
+            )),
+            "{}",
+            listing.text
+        );
+    }
+
+    /// The header never says "all listed" of a list that counts.
+    #[test]
+    fn the_header_names_the_form() {
+        assert_eq!(Form::Lines.coverage(10), ": all listed, 10 shown");
+        assert_eq!(Form::Counts.coverage(10), ": all counted by file, 10 shown");
+        assert_eq!(
+            Form::FirstCounts {
+                listed: 40,
+                files: 120
+            }
+            .coverage(10),
+            ": 40 of 120 files counted, 10 shown"
+        );
+        let all = locations(120, &[1]);
+        assert_eq!(
+            longest_coverage(&all, 10),
+            ": 120 of 120 files counted, 10 shown".len()
+        );
     }
 
     #[test]

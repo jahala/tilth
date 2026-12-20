@@ -1242,18 +1242,13 @@ fn fit_answer(parts: &Parts<'_>, body: &str, segments: &mut [alloc::Block], budg
     if parts.total <= parts.shown && crate::budget::fits(&whole, budget) {
         return whole;
     }
-    // The header gains a clause that names how many are listed, at most
-    // all of them; four bytes more for the `\n\n##` the position cut ends
-    // on after the list.
-    let clause = [None, Some(parts.total)]
-        .map(|listed| locations::coverage(listed, parts.shown).len())
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+    // The header gains a clause that names the list's form; four bytes
+    // more for the `\n\n##` the position cut ends on after the list.
+    let clause = locations::longest_coverage(parts.locations, parts.shown);
     let room =
         crate::budget::kept_after_first_line(budget).saturating_sub(plain.len() + clause + 4);
     let listing = locations::list(parts.locations, parts.scope, room, budget);
-    let header = (parts.header)(&listing.coverage(parts.shown));
+    let header = (parts.header)(&listing.form.coverage(parts.shown));
     let used = estimate_tokens((header.len() + listing.text.len()) as u64);
     let body = alloc::fit_to_budget(body, segments, budget.saturating_sub(used));
     format!("{header}{}{body}", listing.text)
@@ -3653,31 +3648,87 @@ mod tests {
         assert_eq!(missing(&calls, &callers), [], "{callers}");
     }
 
-    /// A list of thousands of files is no answer: past its ceiling the list
-    /// stops and says how many files and locations it left out.
-    #[test]
-    fn the_location_ceiling_says_what_it_left_out() {
-        let tmp = tempfile::tempdir().unwrap();
-        let files = locations::FILES_LISTED + 50;
-        for i in 0..files {
-            std::fs::write(tmp.path().join(format!("f{i:04}.rs")), "needle_c\n").unwrap();
-        }
-        let out = search_content_expanded(
-            "needle_c",
-            Walk::new(tmp.path(), WalkConfig::default()),
+    /// The `## Locations` section of an answer, up to the blank line that
+    /// ends it.
+    fn location_list(out: &str) -> &str {
+        let start = out.find("\n\n## Locations\n").expect("a location list");
+        let end = out[start + 2..]
+            .find("\n\n")
+            .map_or(out.len(), |end| start + 2 + end);
+        &out[start..end]
+    }
+
+    fn content_search(dir: &Path, query: &str) -> String {
+        search_content_expanded(
+            query,
+            Walk::new(dir, WalkConfig::default()),
             &OutlineCache::new(),
             Options::default(),
         )
-        .unwrap();
+        .unwrap()
+    }
 
+    /// A thousand line numbers are no answer, and every broad search paid
+    /// for them. Past the allowance the list counts each file's matches,
+    /// most first, and the header says so.
+    #[test]
+    fn a_list_past_the_allowance_counts_matches_by_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (i, matches) in [600, 400, 600, 500].into_iter().enumerate() {
+            let body = "needle_c\n\n".repeat(matches);
+            std::fs::write(tmp.path().join(format!("f{i}.rs")), body).unwrap();
+        }
+        let out = content_search(tmp.path(), "needle_c");
+
+        assert!(
+            out.contains("— 2100 matches: all counted by file, 10 shown"),
+            "{out}"
+        );
+        let list = location_list(&out);
         assert_eq!(
-            named_locations(&out).len(),
-            locations::FILES_LISTED,
+            list,
+            "\n\n## Locations\nf0.rs (600)\nf2.rs (600)\nf3.rs (500)\nf1.rs (400)"
+        );
+    }
+
+    /// When even one row per file passes the allowance, the list names the
+    /// files with the most matches that fit and counts the rest.
+    #[test]
+    fn a_file_list_past_the_allowance_lists_the_files_that_fit_and_counts_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = 2_000;
+        for i in 0..files {
+            let body = "needle_c\n\n".repeat(1 + i % 3);
+            std::fs::write(tmp.path().join(format!("f{i:04}.rs")), body).unwrap();
+        }
+        let out = content_search(tmp.path(), "needle_c");
+        let list = location_list(&out);
+        assert!(
+            crate::budget::fits(list, locations::ALLOWANCE),
+            "the list costs more than its allowance: {list}"
+        );
+
+        let rows: Vec<&str> = list.lines().skip(3).filter(|l| l.ends_with(')')).collect();
+        assert!(!rows.is_empty(), "{list}");
+        assert!(
+            rows.iter().all(|row| row.ends_with(" (3)")),
+            "most matches first: {list}"
+        );
+        let listed = rows.len();
+        let all = (0..files).map(|i| 1 + i % 3).sum::<usize>();
+        assert!(
+            out.contains(&format!(
+                "— {all} matches: {listed} of {files} files counted, 10 shown"
+            )),
             "{out}"
         );
         assert!(
-            out.contains("... 50 more files (50 locations) not listed"),
-            "{out}"
+            list.ends_with(&format!(
+                "... {} more files ({} locations) not listed. Narrow with scope or glob.",
+                files - listed,
+                all - 3 * listed,
+            )),
+            "{list}"
         );
     }
 }
