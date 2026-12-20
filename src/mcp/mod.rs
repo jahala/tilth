@@ -21,7 +21,7 @@ pub(crate) mod write;
 
 use tools::{
     tool_definitions, tool_deps, tool_diff, tool_grok, tool_list, tool_read, tool_search,
-    tool_write,
+    tool_write, with_hints,
 };
 
 /// Shared dependencies passed through the request → dispatch pipeline.
@@ -595,7 +595,7 @@ fn handle_request(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse 
             jsonrpc: "2.0",
             id: req.id.clone(),
             result: Some(serde_json::json!({
-                "tools": tool_definitions(edit_mode)
+                "tools": with_hints(tool_definitions(edit_mode), services.config().ab)
             })),
             error: None,
         },

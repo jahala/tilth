@@ -1,5 +1,7 @@
 use serde_json::Value;
 
+use crate::config::Ab;
+
 #[expect(
     clippy::too_many_lines,
     reason = "one schema per tool, split per tool in #315"
@@ -381,6 +383,30 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
     tools
 }
 
+/// Where the `content` description of a `tilth_write` hash edit sits.
+const EDIT_CONTENT: &str =
+    "/inputSchema/properties/files/items/properties/edits/items/properties/content/description";
+
+/// The final-newline rule, as `TILTH_AB_NEWLINE_HINT` states it.
+const NEWLINE_HINT: &str = "A final \\n ends the last line; \\n\\n adds an empty line.";
+
+/// `tools` with the description hints the experiment switches in `ab` turn
+/// on, each appended as a sentence to the description it belongs to.
+pub(in crate::mcp) fn with_hints(mut tools: Vec<Value>, ab: Ab) -> Vec<Value> {
+    let hints = [(ab.newline_hint, "tilth_write", EDIT_CONTENT, NEWLINE_HINT)];
+    for (_, name, pointer, hint) in hints.into_iter().filter(|(on, ..)| *on) {
+        let description = tools
+            .iter_mut()
+            .filter(|tool| tool["name"] == name)
+            .find_map(|tool| tool.pointer_mut(pointer));
+        if let Some(Value::String(text)) = description {
+            text.push(' ');
+            text.push_str(hint);
+        }
+    }
+    tools
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,5 +685,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The description at `pointer` in `name`'s schema, once `ab` is applied
+    /// to the edit-mode tool list.
+    fn hinted(ab: Ab, name: &str, pointer: &str) -> String {
+        let tools = with_hints(tool_definitions(true), ab);
+        let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+        tool.pointer(pointer)
+            .and_then(Value::as_str)
+            .expect(pointer)
+            .to_owned()
+    }
+
+    /// With no switch the tool list is `main`'s. With `ab`, `hint` ends the
+    /// description at `pointer` in `name`'s schema, and taking it off again
+    /// gives `main`'s list: the switch changes nothing else, in either mode.
+    fn assert_only_hint(ab: Ab, name: &str, pointer: &str, hint: &str) {
+        for edit_mode in [false, true] {
+            let main = tool_definitions(edit_mode);
+            assert_eq!(with_hints(main.clone(), Ab::default()), main);
+            let mut tools = with_hints(main.clone(), ab);
+            if let Some(tool) = tools.iter_mut().find(|t| t["name"] == name) {
+                let text = tool.pointer_mut(pointer).expect(pointer);
+                let without = text
+                    .as_str()
+                    .and_then(|t| t.strip_suffix(&format!(" {hint}")))
+                    .expect("the hint ends the description")
+                    .to_owned();
+                *text = Value::String(without);
+            }
+            assert_eq!(tools, main, "edit_mode={edit_mode}");
+        }
+    }
+
+    #[test]
+    fn the_newline_switch_states_the_rule_on_edit_content_alone() {
+        let ab = Ab { newline_hint: true };
+        assert_eq!(
+            hinted(Ab::default(), "tilth_write", EDIT_CONTENT),
+            "Replacement text (can be multi-line). Empty string to delete the line(s)."
+        );
+        assert_eq!(
+            hinted(ab, "tilth_write", EDIT_CONTENT),
+            "Replacement text (can be multi-line). Empty string to delete the line(s). \
+             A final \\n ends the last line; \\n\\n adds an empty line."
+        );
+        assert_only_hint(ab, "tilth_write", EDIT_CONTENT, NEWLINE_HINT);
     }
 }

@@ -1,0 +1,9 @@
+# Experiment branch `exp/ab-2026-12-20`
+
+This branch is for one A/B run and is never merged. It adds environment switches that each turn one part of what tilth tells an agent. With no switch set, every output is byte for byte what `main` prints.
+
+Set one switch per run, never two.
+
+| switch | what it changes |
+|---|---|
+| `TILTH_AB_NEWLINE_HINT=1` | The `content` description of a `tilth_write` hash edit gains one sentence: a final `\n` ends the last line; `\n\n` adds an empty line. |

@@ -7,7 +7,7 @@ mod read;
 mod search;
 mod write;
 
-pub(super) use definitions::tool_definitions;
+pub(super) use definitions::{tool_definitions, with_hints};
 pub(super) use deps::tool_deps;
 pub(super) use diff::tool_diff;
 pub(super) use grok::tool_grok;
