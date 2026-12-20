@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -6,7 +6,34 @@ use serde_json::Value;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
+use super::args::Args;
 use super::resolve_scope;
+
+/// What a `tilth_deps` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    path: &'a Path,
+    scope: Option<&'a str>,
+    root: Option<&'a Path>,
+    budget: u64,
+    full: bool,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            path: args
+                .string("path")?
+                .map(Path::new)
+                .ok_or("missing required parameter: path")?,
+            scope: args.string("scope")?,
+            root: args.string("root")?.map(Path::new),
+            budget: args
+                .whole_number("budget", 1)?
+                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+            full: args.boolean("full")?.unwrap_or(false),
+        })
+    }
+}
 
 pub(in crate::mcp) fn tool_deps(
     args: &Value,
@@ -14,24 +41,15 @@ pub(in crate::mcp) fn tool_deps(
     walk: WalkConfig,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
-    let path_str = args
-        .get("path")
-        .and_then(|v| v.as_str())
-        .ok_or("missing required parameter: path")?;
-    let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
-    let path = super::resolve_read_path(&PathBuf::from(path_str), root)?;
+    let request = Request::parse(&Args::new(args)?)?;
+    let path = super::resolve_read_path(request.path, request.root)?;
     let (scope, scope_warning) = resolve_scope(
-        args,
-        root,
+        request.scope,
+        request.root,
         server_root,
         crate::FileScopeHint::Directory,
         walk,
     )?;
-    let budget = args
-        .get("budget")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(crate::budget::DEFAULT_BUDGET);
-    let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
 
     let deps_result =
         tilth_core::analyze_deps(&path, &scope, bloom, walk).map_err(|e| e.to_string())?;
@@ -39,8 +57,8 @@ pub(in crate::mcp) fn tool_deps(
         &deps_result,
         &scope,
         &scope_warning.unwrap_or_default(),
-        Some(budget as usize),
-        full,
+        Some(usize::try_from(request.budget).unwrap_or(usize::MAX)),
+        request.full,
     ))
 }
 

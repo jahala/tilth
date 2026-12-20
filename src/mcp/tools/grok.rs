@@ -6,7 +6,29 @@ use serde_json::Value;
 use crate::config::Config;
 use tilth_core::index::bloom::BloomFilterCache;
 
+use super::args::Args;
 use super::resolve_scope;
+
+/// What a `tilth_grok` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    target: &'a str,
+    scope: Option<&'a str>,
+    root: Option<&'a Path>,
+    full: bool,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            target: args
+                .string("target")?
+                .ok_or("missing required parameter: target")?,
+            scope: args.string("scope")?,
+            root: args.string("root")?.map(Path::new),
+            full: args.boolean("full")?.unwrap_or(false),
+        })
+    }
+}
 
 pub(in crate::mcp) fn tool_grok(
     args: &Value,
@@ -14,26 +36,21 @@ pub(in crate::mcp) fn tool_grok(
     config: &Config,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
-    let target = args
-        .get("target")
-        .and_then(|v| v.as_str())
-        .ok_or("missing required parameter: target")?;
-    let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
+    let request = Request::parse(&Args::new(args)?)?;
     let (scope, scope_warning) = resolve_scope(
-        args,
-        root,
+        request.scope,
+        request.root,
         server_root,
         crate::FileScopeHint::Directory,
         config.walk,
     )?;
-    let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-    let caps = if full {
+    let caps = if request.full {
         crate::search::grok::GrokCaps::full()
     } else {
         crate::search::grok::GrokCaps::default()
     };
 
-    let result = crate::search::grok::grok(target, &scope, bloom, caps, config)
+    let result = crate::search::grok::grok(request.target, &scope, bloom, caps, config)
         .map_err(|e| e.to_string())?;
     Ok(crate::search::grok::format_grok_within(
         &result,
