@@ -6,7 +6,9 @@
 //! silent clobber. Pass `overwrite = true` to replace an existing file. The
 //! replacement writes a sibling temp file and renames it over the target, so
 //! the original inode is never truncated. Readers see either the whole old
-//! file or the whole new one, never a prefix.
+//! file or the whole new one, never a prefix. A file that already holds the
+//! content byte for byte is not written at all, so its modification time
+//! stands.
 //!
 //! The rewrite refuses to follow symlinks (live or dangling): on Unix an
 //! `O_NOFOLLOW` open probes the target first, so the kernel returns `ELOOP`
@@ -26,9 +28,21 @@
 use std::fs;
 use std::path::Path;
 
+/// What an overwrite did at its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overwrite {
+    /// Nothing was at the path; a file holding the content is now.
+    Created,
+    /// The file held other bytes and was replaced.
+    Replaced,
+    /// The file already held the content, byte for byte, so nothing was
+    /// written and its modification time stands.
+    Unchanged,
+}
+
 /// Write `content` to `path`, creating parent dirs if absent. Create-only
 /// unless `overwrite` is true. See module docs for the symlink guarantees.
-pub fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<()> {
+pub fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<Overwrite> {
     use std::io::Write as _;
 
     if let Some(p) = path.parent() {
@@ -41,7 +55,7 @@ pub fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::
         .create_new(true)
         .open(path)
     {
-        Ok(mut f) => f.write_all(content.as_bytes()),
+        Ok(mut f) => f.write_all(content.as_bytes()).map(|()| Overwrite::Created),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && overwrite => {
             rewrite_existing(path, content)
         }
@@ -63,9 +77,21 @@ fn refuse_symlink(e: std::io::Error, action: &str) -> std::io::Error {
     }
 }
 
-fn rewrite_existing(path: &Path, content: &str) -> std::io::Result<()> {
+fn rewrite_existing(path: &Path, content: &str) -> std::io::Result<Overwrite> {
     refuse_symlink_target(path)?;
-    crate::util::atomic_write_bytes(path, content.as_bytes())
+    if holds(path, content.as_bytes()) {
+        return Ok(Overwrite::Unchanged);
+    }
+    crate::util::atomic_write_bytes(path, content.as_bytes()).map(|()| Overwrite::Replaced)
+}
+
+/// Whether the regular file at `path` holds exactly `bytes`. Its length is
+/// compared first, so a file of another size is never read.
+fn holds(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(Some(mut file)) = tilth_core::source::OpenFile::open(path) else {
+        return false;
+    };
+    file.len() == bytes.len() as u64 && file.read_all().is_ok_and(|held| held == bytes)
 }
 
 /// Refuse when `path`'s final component is a symlink. The open neither
@@ -274,6 +300,31 @@ mod tests {
         std::fs::write(&p, "original").unwrap();
         write_overwrite(&p, "replaced", true).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "replaced");
+    }
+
+    /// Each overwrite says what it did: a new path is created, other bytes
+    /// are replaced, and the same bytes leave the file as it was.
+    #[test]
+    fn write_overwrite_says_what_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f.txt");
+        assert_eq!(
+            write_overwrite(&p, "one\n", true).unwrap(),
+            Overwrite::Created
+        );
+        assert_eq!(
+            write_overwrite(&p, "two\n", true).unwrap(),
+            Overwrite::Replaced
+        );
+        assert_eq!(
+            write_overwrite(&p, "two\n", true).unwrap(),
+            Overwrite::Unchanged
+        );
+        assert_eq!(
+            write_overwrite(&p, "two", true).unwrap(),
+            Overwrite::Replaced
+        );
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
     }
 
     #[cfg(unix)]

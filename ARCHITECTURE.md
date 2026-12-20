@@ -1165,8 +1165,10 @@ refuses two entries for the same path. Each file has one of three
 modes. `hash` (the default) applies anchored line edits through
 `edit::apply_batch`. `overwrite` writes the whole file and is
 create-only unless the entry passes `overwrite: true`; the replacement
-goes through a sibling temp file and a rename. `append` adds to the
-end. `overwrite` and `append` must land inside the call's write
+goes through a sibling temp file and a rename, and a file that already
+holds the content byte for byte is not written: the file reports
+`unchanged`, as a hash edit that changes nothing does. `append` adds to
+the end. `overwrite` and `append` must land inside the call's write
 boundary (its `scope`, else its `root`, else the server's root,
 checked on canonical paths), and on Unix both refuse to write through
 a symlink (`O_NOFOLLOW`, in `src/mcp/write.rs`). One file's failure
