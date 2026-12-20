@@ -163,9 +163,14 @@ pub fn format_deps(
 
     // Kept under any budget: a skipped file may hold dependents nobody checked.
     let held = format!("a name from `{rel_target}`");
-    let skipped = crate::search::skipped_files_note(&result.skipped_large, &held, scope)
-        .map(|sentence| format!("\n\n> {sentence}"))
-        .unwrap_or_default();
+    let skipped = crate::search::skipped_files_note(
+        &result.skipped_large,
+        crate::types::Skipped::OverParseLimit,
+        &held,
+        scope,
+    )
+    .map(|sentence| format!("\n\n> {sentence}"))
+    .unwrap_or_default();
 
     let output = match budget {
         None => full_output,

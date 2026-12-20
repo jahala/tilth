@@ -44,7 +44,8 @@ pub const MAX_FILE_SIZE: u64 = 500_000;
 /// The most of one line that a streamed text search holds, matches and
 /// shows: a longer line is cut to its first `MAX_LINE_LEN` bytes. It equals
 /// [`MAX_FILE_SIZE`], so a line of any file under the parse limit is
-/// searched whole, and a line of any length costs this much memory.
+/// searched whole, and a line of any length costs this much memory. A text
+/// search names a file whose only hit lies past the cut.
 pub const MAX_LINE_LEN: usize = 500_000;
 
 const _: () = assert!(
@@ -358,7 +359,8 @@ impl StreamFinder {
 /// bytes and is read without its byte-order mark. A line longer than
 /// [`MAX_LINE_LEN`] keeps only its first `MAX_LINE_LEN` bytes, so a block
 /// never grows past `LINE_BLOCK` (1 MiB) plus one chunk, and a cut that
-/// splits a character leaves it as U+FFFD.
+/// splits a character leaves it as U+FFFD. [`LineBlocks::cut_a_line`] tells
+/// whether the last input lost the rest of a line that way.
 ///
 /// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
 pub struct LineBlocks {
@@ -367,6 +369,8 @@ pub struct LineBlocks {
     block: Vec<u8>,
     /// How many bytes of the open line `block` holds.
     line_len: usize,
+    /// Whether the input so far had a line longer than [`MAX_LINE_LEN`].
+    cut: bool,
 }
 
 /// How many bytes of whole lines a [`LineBlocks`] gathers before it hands
@@ -392,6 +396,7 @@ impl LineBlocks {
             buf: vec![0; STREAM_CHUNK],
             block: Vec::new(),
             line_len: 0,
+            cut: false,
         }
     }
 
@@ -412,13 +417,15 @@ impl LineBlocks {
             buf,
             block,
             line_len,
+            cut,
         } = self;
         block.clear();
         *line_len = 0;
+        *cut = false;
         let mut lines_before = None;
         let mut flow = ControlFlow::Continue(());
         read_chunks(reader, buf, |chunk| {
-            keep_lines(block, line_len, chunk);
+            *cut |= keep_lines(block, line_len, chunk);
             if block.len() < LINE_BLOCK {
                 return ControlFlow::Continue(());
             }
@@ -434,29 +441,37 @@ impl LineBlocks {
         }
         Ok(())
     }
+
+    /// Whether the last [`read`](Self::read) cut a line at [`MAX_LINE_LEN`]
+    /// in the part of the input it read, so `each` was not handed all of it.
+    #[must_use]
+    pub fn cut_a_line(&self) -> bool {
+        self.cut
+    }
 }
 
-/// Add `chunk` to `block`, cutting the open line at [`MAX_LINE_LEN`]. Every
-/// line between the chunk's first and last newline lies inside the chunk,
-/// so it is no longer than [`STREAM_CHUNK`] and is kept whole.
-fn keep_lines(block: &mut Vec<u8>, line_len: &mut usize, chunk: &[u8]) {
+/// Add `chunk` to `block`, cutting the open line at [`MAX_LINE_LEN`], and
+/// say whether it cut. Every line between the chunk's first and last
+/// newline lies inside the chunk, so it is no longer than [`STREAM_CHUNK`]
+/// and is kept whole.
+fn keep_lines(block: &mut Vec<u8>, line_len: &mut usize, chunk: &[u8]) -> bool {
     let (Some(first), Some(last)) = (memchr::memchr(b'\n', chunk), memchr::memrchr(b'\n', chunk))
     else {
-        keep_open_line(block, line_len, chunk);
-        return;
+        return keep_open_line(block, line_len, chunk);
     };
-    keep_open_line(block, line_len, &chunk[..first]);
+    let cut = keep_open_line(block, line_len, &chunk[..first]);
     block.extend_from_slice(&chunk[first..=last]);
     *line_len = 0;
-    keep_open_line(block, line_len, &chunk[last + 1..]);
+    keep_open_line(block, line_len, &chunk[last + 1..]) || cut
 }
 
 /// Add `part`, a piece of the open line, to `block`, up to the line's
-/// [`MAX_LINE_LEN`].
-fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8]) {
+/// [`MAX_LINE_LEN`], and say whether any of it was left out.
+fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8]) -> bool {
     let kept = part.len().min(MAX_LINE_LEN - *line_len);
     block.extend_from_slice(&part[..kept]);
     *line_len += kept;
+    kept < part.len()
 }
 
 /// Hand one block of whole lines to `each` as text. `lines_before` is
@@ -504,7 +519,7 @@ pub fn file_mentions(path: &Path, words: &[&str]) -> bool {
 /// Does the file at `path` hold a hit of `find`? The file is opened
 /// through [`OpenFile`] and streamed in bounded windows; see `holds` for
 /// what `find` and `overlap` mean. A file that cannot be read holds nothing.
-fn file_holds(
+pub fn file_holds(
     path: &Path,
     overlap: usize,
     find: impl FnMut(&[u8], usize) -> Option<Range<usize>>,
@@ -838,7 +853,9 @@ mod tests {
     }
 
     /// A line longer than `MAX_LINE_LEN` keeps its first `MAX_LINE_LEN`
-    /// bytes, and the lines after it are whole.
+    /// bytes, the lines after it are whole, and the read says it cut. A
+    /// line of exactly `MAX_LINE_LEN` bytes is whole, and the next read of
+    /// the same `LineBlocks` starts uncut.
     #[test]
     fn a_long_line_is_cut_to_its_bound() {
         let long = "x".repeat(3 * MAX_LINE_LEN);
@@ -848,6 +865,18 @@ mod tests {
             .map(|(_, text)| text)
             .collect();
         assert_eq!(joined, format!("first\n{}\nlast\n", &long[..MAX_LINE_LEN]));
+
+        let mut blocks = LineBlocks::new();
+        let mut read = |input: &str| {
+            blocks
+                .read(input.as_bytes(), |_, _| ControlFlow::Continue(()))
+                .unwrap();
+            blocks.cut_a_line()
+        };
+        assert!(read(&input));
+        assert!(!read(&format!("{}\nlast\n", &long[..MAX_LINE_LEN])));
+        assert!(read(&long));
+        assert!(!read("first\nlast"));
     }
 
     /// Binary input and empty input hand over nothing. A NUL past the first

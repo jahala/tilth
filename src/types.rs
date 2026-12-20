@@ -98,10 +98,12 @@ pub struct SearchResult {
     /// merged set before truncation; used by the renderer to print
     /// `displayed/total` headings and the per-facet hidden-count tail line.
     pub facet_totals: FacetTotals,
-    /// Files over `tilth_core::source::MAX_FILE_SIZE` that the walk skipped
-    /// even though they contain the query, sorted. The renderer names them,
-    /// so a match that lives in a big file is never silently missing.
+    /// Files the walk did not search whole even though they contain the
+    /// query, sorted; `skipped_why` says why. The renderer names them, so a
+    /// match that lives in a big file is never silently missing.
     pub skipped_large: Vec<PathBuf>,
+    /// Why the files in `skipped_large` were not searched whole.
+    pub skipped_why: Skipped,
     /// What the walk looked for in the files it skipped for size: the
     /// query, or for a qualified symbol query its bare name, which a
     /// definition carries.
@@ -115,6 +117,17 @@ pub struct SearchResult {
     /// search. A line longer than the search's line width shows as a window
     /// around its first hit.
     pub hits: grep_regex::RegexMatcher,
+}
+
+/// Why a search did not search a file whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skipped {
+    /// The file is over `tilth_core::source::MAX_FILE_SIZE`, the limit for
+    /// parsing, so a search that parses skipped it.
+    OverParseLimit,
+    /// A line of the file is longer than `tilth_core::source::MAX_LINE_LEN`,
+    /// and a text search reads only that much of one line.
+    PastLineLimit,
 }
 
 /// A definition of a qualified query's bare name that another owner holds,
