@@ -10,13 +10,6 @@ use crate::types::estimate_tokens;
 /// of it. The CLI has no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
-/// The most bytes a `full` read answers in one piece. Above it, Claude Code
-/// replaced the answer with a note and a saved file the agent then read with
-/// its own tool: in the session logs of 42 agents (2026-12-20) every `full`
-/// read of 52,778 bytes or more was replaced, and the largest answer shown
-/// inline was 45,371 bytes. This sits just under the largest shown.
-pub const HOST_ANSWER_BYTES: usize = 45_000;
-
 /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
 pub(crate) fn fits(text: &str, budget: u64) -> bool {
     estimate_tokens(text.len() as u64) <= budget

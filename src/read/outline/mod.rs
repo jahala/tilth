@@ -9,8 +9,9 @@ use std::path::Path;
 
 use tilth_core::types::{FileType, Lang};
 
-pub use code::Detail;
+use code::{Detail, Row};
 
+use crate::budget::largest_fitting;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
 
@@ -28,12 +29,9 @@ fn max_lines(capped: bool) -> usize {
 pub fn generate(path: &Path, file_type: FileType, content: &str, capped: bool) -> String {
     let max_lines = max_lines(capped);
 
-    // Test files get special treatment regardless of language
-    if tilth_core::types::is_test_file(path) {
-        if let FileType::Code(lang) = file_type {
-            if let Some(outline) = test_file::outline(content, lang, max_lines) {
-                return with_omission_note(outline, max_lines);
-            }
+    if let FileType::Code(lang) = file_type {
+        if let Some(outline) = test_outline(path, lang, content, max_lines) {
+            return with_omission_note(outline, max_lines);
         }
     }
 
@@ -107,200 +105,148 @@ impl EndsView {
     }
 }
 
-/// The outline of a code file at `detail`. `None` for any other file, and
-/// for a test file whose outline is its test structure: each has only the
-/// one outline [`generate`] makes.
-pub fn at_detail(
-    path: &Path,
-    file_type: FileType,
-    content: &str,
-    capped: bool,
-    detail: Detail,
-) -> Option<String> {
-    let FileType::Code(lang) = file_type else {
-        return None;
-    };
-    let max_lines = max_lines(capped);
-    if tilth_core::types::is_test_file(path)
-        && test_file::outline(content, lang, max_lines).is_some()
-    {
-        return None;
-    }
-    let outline = code::outline_with(content, lang, max_lines, detail);
-    Some(with_omission_note(outline, max_lines))
+/// A test file's outline by its test structure, when it has one.
+fn test_outline(path: &Path, lang: Lang, content: &str, max_lines: usize) -> Option<String> {
+    tilth_core::types::is_test_file(path)
+        .then(|| test_file::outline(content, lang, max_lines))
+        .flatten()
 }
 
-/// The most an outline may cost, in percent of its file's bytes. At half
-/// the file (gin's `context.go`, #516) a reader paid almost as much as for
-/// the lines and still lacked them. A dial: over the code files above the
-/// outline threshold in four fixture repositories and tilth itself, 15
-/// keeps the full outline of half of them and the signatures of most of
-/// the rest, and no file's members go.
+/// A file's outline, for a read to show.
+pub enum Outline<'a> {
+    /// A code file outlined by its entries, which show at any [`Detail`].
+    Code(code::Entries),
+    /// Any other outline, as [`generate`] made it.
+    Text(&'a str),
+}
+
+impl<'a> Outline<'a> {
+    /// The outline of a file whose outline [`generate`] made as `generated`:
+    /// its entries when it made it from them.
+    pub fn of(
+        path: &Path,
+        file_type: FileType,
+        content: &str,
+        capped: bool,
+        generated: &'a str,
+    ) -> Self {
+        let FileType::Code(lang) = file_type else {
+            return Self::Text(generated);
+        };
+        let max_lines = max_lines(capped);
+        if test_outline(path, lang, content, max_lines).is_some() {
+            return Self::Text(generated);
+        }
+        code::Entries::parse(content, lang, max_lines).map_or(Self::Text(generated), Self::Code)
+    }
+}
+
+/// The most an outline may cost, in percent of its file's bytes. A dial: on
+/// the fixture repositories, 15 keeps most signatures and every member.
 pub(crate) const SHARE_PERCENT: u64 = 15;
 
-/// The bytes an outline of a file of `byte_len` bytes may cost.
-pub(crate) fn share_of(byte_len: u64) -> usize {
-    usize::try_from(byte_len * SHARE_PERCENT / 100).unwrap_or(usize::MAX)
-}
-
-/// `outline`, a file's outline as [`generate`] makes it, as a read shows
-/// it, ending in the line that says what it left out and how to read lines.
-///
-/// Its detail goes down [`Detail::LADDER`] through `at` (the same outline
-/// at a lower detail, `None` for a file that has no other) while it costs
-/// more than `share` bytes or `room` tokens. The share never takes the
-/// top-level names; only `room`, the caller's budget, cuts whole entries
-/// from the end, and the closing line counts them.
-pub fn shown(
-    outline: &str,
-    at: impl Fn(Detail) -> Option<String>,
-    share: usize,
-    room: Option<u64>,
-) -> String {
-    let fits_room = |text: &str, detail: Detail| {
-        room.is_none_or(|room| {
+/// `outline`, of a file of `byte_len` bytes, as a read shows it in `room`
+/// tokens. A code outline takes the most [`Detail`] that fits in
+/// [`SHARE_PERCENT`] of the file and in `room`; then only `room` cuts, whole
+/// entries from the end, or whole lines of any other outline. It closes with
+/// what it left out and the call that reads lines.
+pub fn shown(outline: &Outline<'_>, byte_len: u64, room: Option<u64>) -> String {
+    let fits = |text: &str| room.is_none_or(|room| crate::budget::fits(text, room));
+    let entries = match outline {
+        Outline::Code(entries) => entries,
+        Outline::Text(text) if fits(text) => return (*text).to_string(),
+        Outline::Text(text) => {
             let lines: Vec<&str> = text.lines().collect();
-            let closing = closing_line(detail, None, &examples(&lines));
-            crate::types::estimate_tokens((text.len() + closing.len()) as u64) <= room
-        })
-    };
-    let mut text = outline.to_string();
-    let mut detail = Detail::Full;
-    for lower in &Detail::LADDER[1..] {
-        if text.len() <= share && fits_room(&text, detail) {
-            break;
+            let total = lines.len();
+            return fitted(
+                total,
+                |kept| lines[..kept].join("\n"),
+                |kept| closing_line(Detail::Full, (kept, total, "line", "lines"), &[]),
+                fits,
+            );
         }
-        let Some(lower_text) = at(*lower) else {
-            break;
-        };
-        text = lower_text;
-        detail = *lower;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let examples = examples(&lines);
-    let Some(room) = room.filter(|_| !fits_room(&text, detail)) else {
-        return format!("{text}{}", closing_line(detail, None, &examples));
     };
-
-    // Over the budget at the least detail: whole lines go from the end.
-    let total_entries = lines.iter().filter(|l| is_entry(l)).count();
-    // Bytes and entries of the first k lines, so each cut is measured
-    // without joining: the closing line's count changes with the cut.
-    let mut bytes = vec![0usize];
-    let mut entries = vec![0usize];
-    for line in &lines {
-        let joined = usize::from(bytes.len() != 1);
-        bytes.push(bytes[bytes.len() - 1] + line.len() + joined);
-        entries.push(entries[entries.len() - 1] + usize::from(is_entry(line)));
-    }
-    let closing = |k: usize| {
-        let cut = Cut {
-            kept_lines: k,
-            total_lines: lines.len(),
-            kept_entries: entries[k],
-            total_entries,
-        };
-        closing_line(detail, Some(cut), &examples)
+    let share = byte_len.saturating_mul(SHARE_PERCENT) / 100;
+    let body = |rows: &[Row<'_>], detail| {
+        with_omission_note(entries.render(rows, detail), entries.max_lines)
     };
-    let keep = (0..=lines.len())
-        .rev()
-        .find(|&k| crate::types::estimate_tokens((bytes[k] + closing(k).len()) as u64) <= room)
-        .unwrap_or(0);
-    lines[..keep].join("\n") + &closing(keep)
-}
-
-/// An outline line that is an entry: it starts with its `[n]` line range.
-fn is_entry(line: &str) -> bool {
-    line.trim_start().starts_with('[')
-}
-
-/// What a budget cut kept of an outline: its first `kept_lines` lines, which
-/// hold `kept_entries` of its entries.
-#[derive(Clone, Copy)]
-struct Cut {
-    kept_lines: usize,
-    total_lines: usize,
-    kept_entries: usize,
-    total_entries: usize,
-}
-
-/// The ranges the closing line's example calls name: the first two entries
-/// of `lines` with no members and more than one line, each with its index
-/// in `lines`, as `start-end`. A container's range holds every member's
-/// lines, as much as the whole file for a class that spans it.
-fn examples(lines: &[&str]) -> Vec<(usize, String)> {
-    let ranges: Vec<(usize, (u32, u32))> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| Some((i, line_range(line)?)))
-        .collect();
-    ranges
-        .iter()
-        .enumerate()
-        .filter(|&(k, &(_, (start, end)))| {
-            start < end && ranges.get(k + 1).is_none_or(|&(_, (next, _))| next > end)
+    let closing = |rows: &[Row<'_>], kept, detail| {
+        let unit = (kept, rows.len(), "entry", "entries");
+        closing_line(detail, unit, &code::examples(rows))
+    };
+    let detail = Detail::LADDER
+        .into_iter()
+        .find(|&detail| {
+            let rows = entries.rows(detail);
+            let body = body(&rows, detail);
+            body.len() as u64 <= share && fits(&(body + &closing(&rows, rows.len(), detail)))
         })
-        .take(2)
-        .map(|(_, &(i, (start, end)))| (i, format!("{start}-{end}")))
-        .collect()
+        .unwrap_or(Detail::TopNames);
+    let rows = entries.rows(detail);
+    fitted(
+        rows.len(),
+        |kept| body(&rows[..kept], detail),
+        |kept| closing(&rows, kept, detail),
+        fits,
+    )
 }
 
-/// The line that closes an outline shown at `detail`, `cut` or whole: what
-/// it left out, then the call that reads the [`examples`] ranges it still
-/// shows, in the form `tilth_read` takes. Empty when nothing was left out
-/// and there is no range to name.
-fn closing_line(detail: Detail, cut: Option<Cut>, examples: &[(usize, String)]) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    match detail {
-        Detail::Full => {}
-        Detail::Signatures => parts.push("docs left out".into()),
-        Detail::Names => parts.push("signatures and docs left out".into()),
-        Detail::TopNames => parts.push("members, signatures and docs left out".into()),
+/// The first `kept` of `total` items, as `body` renders them, then the
+/// `closing` line for them: all of them when that fits, else the most that do.
+fn fitted(
+    total: usize,
+    body: impl Fn(usize) -> String,
+    closing: impl Fn(usize) -> String,
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let shown = |kept| body(kept) + &closing(kept);
+    let whole = shown(total);
+    if fits(&whole) {
+        return whole;
     }
-    if let Some(cut) = cut {
-        if cut.kept_entries < cut.total_entries {
-            let unit = noun(cut.total_entries, "entry", "entries");
-            parts.push(format!(
-                "{} of {} {unit} shown",
-                cut.kept_entries, cut.total_entries
-            ));
-        } else if cut.kept_lines < cut.total_lines {
-            let unit = noun(cut.total_lines, "line", "lines");
-            parts.push(format!(
-                "{} of {} {unit} shown",
-                cut.kept_lines, cut.total_lines
-            ));
-        }
+    shown(largest_fitting(total, |kept| fits(&shown(kept))).unwrap_or(0))
+}
+
+/// The line that closes an outline shown at `detail` with `kept` of its
+/// `total` entries or lines: what it left out, then the call that reads the
+/// `examples` ranges among the kept. Empty when it has neither.
+fn closing_line(
+    detail: Detail,
+    (kept, total, one, many): (usize, usize, &str, &str),
+    examples: &[(usize, (u32, u32))],
+) -> String {
+    let mut left_out = match detail {
+        Detail::Full => vec![],
+        Detail::Signatures => vec!["docs left out".to_string()],
+        Detail::Names => vec!["signatures and docs left out".to_string()],
+        Detail::TopNames => vec!["members, signatures and docs left out".to_string()],
+    };
+    if kept < total {
+        left_out.push(format!(
+            "{kept} of {total} {} shown",
+            noun(total, one, many)
+        ));
     }
     let mut sentences = Vec::new();
-    if !parts.is_empty() {
-        sentences.push(format!("Outline shortened: {}.", parts.join("; ")));
+    if !left_out.is_empty() {
+        sentences.push(format!("Outline shortened: {}.", left_out.join("; ")));
     }
-    let shown_lines = cut.map_or(usize::MAX, |cut| cut.kept_lines);
-    let examples: Vec<&str> = examples
+    let ranges: Vec<String> = examples
         .iter()
-        .filter(|(line, _)| *line < shown_lines)
-        .map(|(_, range)| range.as_str())
+        .filter(|&&(row, _)| row < kept)
+        .map(|(_, (start, end))| format!("\"{start}-{end}\""))
         .collect();
-    match examples.as_slice() {
+    match ranges.as_slice() {
         [first, second, ..] => sentences.push(format!(
-            "Read lines with section: \"{first}\", or several with sections: [\"{first}\", \"{second}\"]."
+            "Read lines with section: {first}, or several with sections: [{first}, {second}]."
         )),
-        [only] => sentences.push(format!("Read lines with section: \"{only}\".")),
+        [only] => sentences.push(format!("Read lines with section: {only}.")),
         [] => {}
     }
     if sentences.is_empty() {
         return String::new();
     }
     format!("\n\n> {}", sentences.join(" "))
-}
-
-/// The lines an outline entry names: `[n]` or `[start-end]`. `None` for
-/// any other line, and for the open range of an import summary.
-fn line_range(line: &str) -> Option<(u32, u32)> {
-    let range = line.trim_start().strip_prefix('[')?.split_once(']')?.0;
-    let (start, end) = range.split_once('-').unwrap_or((range, range));
-    Some((start.parse().ok()?, end.parse().ok()?))
 }
 
 /// Append a note when the outline likely hit `max_lines` and more symbols
@@ -330,7 +276,7 @@ fn with_omission_note(outline: String, max_lines: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_omission_note;
+    use super::{code, shown, with_omission_note, Detail, Outline};
     use std::fmt::Write as _;
 
     /// A head-and-tail view, a log or a key list has no `[n]` entries, so
@@ -342,7 +288,7 @@ mod tests {
             let _ = writeln!(s, "log line {i} with some text in it");
             s
         });
-        let cut = super::shown(&view, |_| None, usize::MAX, Some(200));
+        let cut = shown(&Outline::Text(&view), 0, Some(200));
         assert!(!cut.contains("shortened: ."), "{cut}");
         let shown = cut.lines().filter(|l| l.starts_with("log line")).count();
         assert!(
@@ -363,7 +309,7 @@ mod tests {
             s
         });
         view.push_str(&"> a closing note that is not an entry. ".repeat(20));
-        let cut = super::shown(&view, |_| None, usize::MAX, Some(120));
+        let cut = shown(&Outline::Text(&view), 0, Some(120));
         assert!(!cut.contains("shortened: ."), "{cut}");
         assert!(cut.contains("[19] fn f19()"), "{cut}");
         assert!(cut.contains("20 of 21 lines shown"), "{cut}");
@@ -374,14 +320,12 @@ mod tests {
     /// without members.
     #[test]
     fn the_closing_call_names_entries_without_members() {
-        let outline = "[1-]   imports: os\n[3-900]      class App\n  [5]          prop title\n  [8-40]       fn __init__\n  [42-60]      fn route\n[902-910]    fn main";
-        let shown = super::shown(outline, |_| None, usize::MAX, None);
-        assert!(
-            shown.ends_with(
-                "\n\n> Read lines with section: \"8-40\", or several with sections: [\"8-40\", \"42-60\"]."
-            ),
-            "{shown}"
-        );
+        let src = "import os\n\nclass App:\n    def __init__(self):\n        pass\n\n    def route(self):\n        pass\n\n\ndef main():\n    pass\n";
+        let entries =
+            code::Entries::parse(src, tilth_core::types::Lang::Python, usize::MAX).unwrap();
+        let examples = code::examples(&entries.rows(Detail::Full));
+        let ranges: Vec<(u32, u32)> = examples.into_iter().map(|(_, range)| range).collect();
+        assert_eq!(ranges, [(4, 5), (7, 8)]);
     }
 
     #[test]

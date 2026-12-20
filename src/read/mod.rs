@@ -160,89 +160,6 @@ fn full_skipped_view(
     )
 }
 
-/// The view of a `full` read whose answer, `answer_bytes` long, is over
-/// `limit`, the most bytes a host shows in one answer: the outline, in at
-/// most `room` bytes with its header, under a line that says why and gives
-/// the `section` reads that page through the file, each under `limit`.
-pub fn paged_view(
-    path: &Path,
-    cache: &OutlineCache,
-    answer_bytes: usize,
-    limit: usize,
-    room: usize,
-) -> Result<String, TilthError> {
-    let Some((text, byte_len)) = read_text(path)? else {
-        return default_view(path, cache);
-    };
-    let line_count = count_lines(text.as_bytes());
-    let content = strip_bom(&text);
-    let file_type = detect_file_type_with_content(path, &text);
-    let capped = byte_len > tilth_core::source::MAX_FILE_SIZE;
-    let mtime = fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let outline = cache.get_or_compute(path, mtime, || {
-        outline::generate(path, file_type, content, capped)
-    });
-
-    // A page's own header names its lines: it is at most the header of
-    // lines 1-N with a start as wide as N.
-    let lines = line_count as usize;
-    let page_header =
-        format::section_header(path, byte_len, &[(1, lines)], lines).len() + digits(line_count) + 2;
-    let pages = pages(&text, line_count, limit.saturating_sub(page_header));
-    let calls: Vec<String> = pages
-        .iter()
-        .map(|(start, end)| format!("\"{start}-{end}\""))
-        .collect();
-    let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-    let banner = format!(
-        "> full read not sent: its {answer_bytes} bytes are over the {limit} a host shows in one \
-         answer. Read it in {} {} with section: {}.",
-        pages.len(),
-        format::noun(pages.len(), "page", "pages"),
-        calls.join(", ")
-    );
-    let outline_room = room.saturating_sub(header.len() + banner.len() + 4) / 4;
-    let shown = outline::shown(
-        &outline,
-        |detail| outline::at_detail(path, file_type, content, capped, detail),
-        outline::share_of(byte_len),
-        Some(outline_room as u64),
-    );
-    Ok(format!("{header}\n\n{banner}\n\n{shown}"))
-}
-
-/// The decimal digits of `n`.
-fn digits(n: u32) -> usize {
-    n.max(1).ilog10() as usize + 1
-}
-
-/// The line ranges that page through `text`, of `line_count` lines, in
-/// reads of at most `room` bytes of lines each. A line costs its bytes, its
-/// newline and the wider prefix a read gives it (`{n}:{hash}|` when hash
-/// anchored, else the right-aligned number and two spaces); a line longer
-/// than `room` is a page of its own.
-fn pages(text: &str, line_count: u32, room: usize) -> Vec<(usize, usize)> {
-    let prefix = digits(line_count) + ":000|".len();
-    let mut pages = Vec::new();
-    let (mut start, mut used, mut last) = (1, 0, 0);
-    for (i, line) in text.lines().enumerate() {
-        let n = i + 1;
-        let cost = line.len() + 1 + prefix;
-        if used > 0 && used + cost > room {
-            pages.push((start, n - 1));
-            (start, used) = (n, 0);
-        }
-        used += cost;
-        last = n;
-    }
-    if used > 0 {
-        pages.push((start, last));
-    }
-    pages
-}
-
 /// OGATE: whether `outline` is meaningfully smaller than the `tokens` of the
 /// full file. If not, the full file is the better view: the same token cost
 /// with less information is strictly worse and forces a second read.
@@ -250,19 +167,16 @@ fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
     estimate_tokens(outline.len() as u64) < tokens * OUTLINE_MIN_COMPRESSION / 100
 }
 
-/// `outline`, the outline of a file of `byte_len` bytes, under `header`, as
-/// [`outline::shown`] shows it within its share of the file and `budget`.
-/// `at` gives the outline at a lower detail.
+/// `outline`, of a file of `byte_len` bytes, under `header`, as
+/// [`outline::shown`] shows it within `budget`.
 fn outline_view(
     header: &str,
-    outline: &str,
-    at: impl Fn(outline::Detail) -> Option<String>,
+    outline: &outline::Outline<'_>,
     byte_len: u64,
     budget: Option<u64>,
 ) -> String {
     let room = budget.map(|b| b.saturating_sub(estimate_tokens(header.len() as u64 + 2)));
-    let shown = outline::shown(outline, at, outline::share_of(byte_len), room);
-    format!("{header}\n\n{shown}")
+    format!("{header}\n\n{}", outline::shown(outline, byte_len, room))
 }
 
 /// Main entry point for read mode. Routes through the decision tree.
@@ -390,13 +304,12 @@ pub fn read_file(
                 let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
                 let outline = cache.get_or_compute(path, mtime, || view.generate(&ends, capped));
                 if let Some(cap) = full_cap {
-                    let shown =
-                        outline::shown(&outline, |_| None, outline::share_of(byte_len), None);
-                    return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
+                    return Ok(full_skipped_view(path, byte_len, line_count, cap, &outline));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-                    return Ok(outline_view(&header, &outline, |_| None, byte_len, budget));
+                    let outline = outline::Outline::Text(&outline);
+                    return Ok(outline_view(&header, &outline, byte_len, budget));
                 }
                 // OGATE prefers the full view, which needs the lines these
                 // ends left out: the file is read whole below, and the
@@ -427,12 +340,8 @@ pub fn read_file(
         let outline = cache.get_or_compute(path, mtime, || {
             outline::generate(path, file_type, text, true)
         });
-        let shown = outline::shown(
-            &outline,
-            |detail| outline::at_detail(path, file_type, text, true, detail),
-            outline::share_of(byte_len),
-            None,
-        );
+        let outline = outline::Outline::of(path, file_type, text, true, &outline);
+        let shown = outline::shown(&outline, byte_len, None);
         return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
     }
 
@@ -487,8 +396,8 @@ pub fn read_file(
         _ => ViewMode::Outline,
     };
     let header = format::file_header(path, byte_len, line_count, mode);
-    let at = |detail| outline::at_detail(path, file_type, strip_bom(&content), capped, detail);
-    Ok(outline_view(&header, &outline, at, byte_len, budget))
+    let outline = outline::Outline::of(path, file_type, strip_bom(&content), capped, &outline);
+    Ok(outline_view(&header, &outline, byte_len, budget))
 }
 
 /// The "Related:" hint under an outlined read of a file whose local imports
@@ -2164,7 +2073,8 @@ mod tests {
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, false);
             let header = format::file_header(&path, len, lines, ViewMode::Outline);
-            let expected = outline_view(&header, &outline, |_| None, len, Some(budget));
+            let outline = outline::Outline::Text(&outline);
+            let expected = outline_view(&header, &outline, len, Some(budget));
             assert_eq!(out, expected, "{name}, budget");
         }
     }
@@ -2518,5 +2428,21 @@ mod tests {
             )),
             "{last}"
         );
+    }
+
+    /// A view that is not made of entries names no lines to read, though its
+    /// own lines start the way an entry's range does.
+    #[test]
+    fn a_log_outline_names_no_lines_to_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.log");
+        let src = (1..5000).fold(String::new(), |mut s, i| {
+            writeln!(s, "[{i}-{}] request served", i + 9).unwrap();
+            s
+        });
+        std::fs::write(&path, src).unwrap();
+        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        assert!(out.lines().next().unwrap().ends_with("[outline]"), "{out}");
+        assert!(!out.contains("section:"), "{out}");
     }
 }

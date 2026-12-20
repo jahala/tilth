@@ -909,18 +909,13 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    `OutlineCache::get_or_compute`. OGATE returns the full view instead
    when the outline saves too little. `outline::shown` then fits the
    outline to its share of the file (`SHARE_PERCENT`, 15% of its bytes)
-   and to the budget, going down `code::Detail::LADDER` through
-   `outline::at_detail`: docs go first, then signatures, then the
-   members of types, never the top-level names. Only the budget cuts
-   whole entries from the end. A closing line says what was left out and
-   gives the `section` and `sections` calls for the first entries without
-   members.
-
-Over MCP, a `full` read whose answer is over `budget::HOST_ANSWER_BYTES`
-(45,000 bytes, under the size at which Claude Code replaces an answer
-with a saved file) answers `read::paged_view` instead: the outline, under
-a line that gives the `section` reads that page through the file, each
-under that size.
+   and to the budget. A code outline is shown from its parsed entries
+   (`outline::Outline::of`), rendered down `code::Detail::LADDER`: docs
+   go first, then signatures, then the members of types, never the
+   top-level names. Only the budget cuts, by whole entries from the end;
+   any other outline is cut by whole lines. A closing line says what was
+   left out and gives the `section` and `sections` calls for the first
+   entries without members.
 
 Every read opens the file through `tilth_core::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which

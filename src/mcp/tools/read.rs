@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::budget::HOST_ANSWER_BYTES;
 use crate::config::Config;
 use crate::format::noun;
 use crate::types::ViewMode;
@@ -147,13 +146,13 @@ pub(in crate::mcp) fn tool_read(
             } else if force_stripped {
                 read_stripped_file(&path, cache)
             } else {
-                let read = read_whole(
+                let read = crate::read::read_file(
                     &path,
+                    None,
                     full_cap,
                     cache,
                     edit_mode,
-                    read_budget,
-                    HOST_ANSWER_BYTES,
+                    Some(read_budget),
                 );
                 if read.is_ok() {
                     fitted.push((results.len(), path.clone()));
@@ -171,14 +170,14 @@ pub(in crate::mcp) fn tool_read(
         if let Some(share) = fair_share(&sizes, read_budget) {
             for (i, path) in fitted {
                 if sizes[i] > share {
-                    if let Ok(view) = read_whole(
+                    if let Ok(view) = crate::read::read_file(
                         &path,
+                        None,
                         full_cap,
                         cache,
                         edit_mode,
                         // One token of the share is the separator's.
-                        share.saturating_sub(1),
-                        HOST_ANSWER_BYTES,
+                        Some(share.saturating_sub(1)),
                     ) {
                         results[i] = view;
                     }
@@ -246,7 +245,7 @@ pub(in crate::mcp) fn tool_read(
         read_signature_file(&path, cache).map_err(|e| e.to_string())?
     } else if section.is_none() && force_stripped {
         read_stripped_file(&path, cache).map_err(|e| e.to_string())?
-    } else if section.is_some() {
+    } else {
         crate::read::read_file(
             &path,
             section,
@@ -256,33 +255,10 @@ pub(in crate::mcp) fn tool_read(
             Some(file_budget),
         )
         .map_err(|e| e.to_string())?
-    } else {
-        let room = HOST_ANSWER_BYTES.saturating_sub(related_hint.len());
-        read_whole(&path, full_cap, cache, edit_mode, file_budget, room)
-            .map_err(|e| e.to_string())?
     };
     output.push_str(&related_hint);
 
     Ok(apply_budget(&output, budget))
-}
-
-/// The whole-file read of `path` that `read_file` gives, fitted to `budget`,
-/// except a `full` read (`full_cap` given) whose answer is over `room`
-/// bytes: a host replaces an answer over [`HOST_ANSWER_BYTES`] with a saved
-/// file, so it answers the outline and the pages to read instead.
-fn read_whole(
-    path: &Path,
-    full_cap: Option<u64>,
-    cache: &OutlineCache,
-    edit_mode: bool,
-    budget: u64,
-    room: usize,
-) -> Result<String, TilthError> {
-    let view = crate::read::read_file(path, None, full_cap, cache, edit_mode, Some(budget))?;
-    if full_cap.is_some() && view.len() > room {
-        return crate::read::paged_view(path, cache, view.len(), HOST_ANSWER_BYTES, room);
-    }
-    Ok(view)
 }
 
 // `cache` is intentionally unwired on the tree-sitter path: OutlineCache stores
@@ -633,10 +609,9 @@ mod tests {
         // alias equivalence observable, not a trivial small-file match where
         // auto and full coincide. Functions have large bodies so the outline
         // (signatures only) is a small fraction of the full-file token cost,
-        // ensuring OGATE does not fire and auto != full. It stays under
-        // HOST_ANSWER_BYTES, over which a full read answers its pages.
+        // ensuring OGATE does not fire and auto != full.
         let mut src = String::from("// header comment\n");
-        for i in 0..25 {
+        for i in 0..80 {
             let _ = writeln!(src, "fn f_{i}() {{");
             // Large body: many statements so the outline compresses well
             for j in 0..30 {
@@ -1077,63 +1052,6 @@ mod tests {
                 "{name}: {err}"
             );
         }
-    }
-
-    /// A `full` read of a file bigger than a host shows in one answer came
-    /// back from the host as a saved file, five times in the logs of #516.
-    /// It answers the outline, says why, and gives the section reads that
-    /// page through the file, each of them under the limit.
-    #[test]
-    fn a_full_read_over_what_a_host_shows_answers_the_outline_and_its_pages() {
-        let limit = crate::budget::HOST_ANSWER_BYTES;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("big.rs");
-        let mut src = String::new();
-        let mut i = 0;
-        while src.len() < limit + limit / 4 {
-            writeln!(
-                src,
-                "/// Function {i}.\npub fn function_{i}(argument: u32) -> u32 {{"
-            )
-            .unwrap();
-            src.push_str(&"    let value = argument.wrapping_mul(31).rotate_left(7);\n".repeat(8));
-            src.push_str("    value\n}\n");
-            i += 1;
-        }
-        std::fs::write(&path, &src).unwrap();
-        let path = path.to_str().unwrap();
-        let call =
-            |args: Value| tool_read(&args, &OutlineCache::new(), true, &Config::default()).unwrap();
-
-        let out = call(serde_json::json!({ "path": path, "mode": "full" }));
-        assert!(
-            out.len() <= limit,
-            "the answer is {} bytes:\n{}",
-            out.len(),
-            tail(&out)
-        );
-        assert!(
-            out.lines().next().unwrap().ends_with("[outline]"),
-            "{}",
-            tail(&out)
-        );
-        assert!(out.contains("fn function_0"), "{}", tail(&out));
-        let banner = out
-            .lines()
-            .find(|line| line.starts_with("> full read not sent"))
-            .unwrap_or_else(|| panic!("no reason given:\n{}", tail(&out)));
-
-        let pages: Vec<&str> = banner.split('"').skip(1).step_by(2).collect();
-        assert!(pages.len() >= 2, "{banner}");
-        let mut next = 1;
-        for page in pages {
-            let (start, end) = page.split_once('-').unwrap();
-            assert_eq!(start.parse::<usize>().unwrap(), next, "{banner}");
-            next = end.parse::<usize>().unwrap() + 1;
-            let read = call(serde_json::json!({ "path": path, "section": page }));
-            assert!(read.len() <= limit, "page {page} is {} bytes", read.len());
-        }
-        assert_eq!(next, src.lines().count() + 1, "{banner}");
     }
 
     fn tail(out: &str) -> &str {
