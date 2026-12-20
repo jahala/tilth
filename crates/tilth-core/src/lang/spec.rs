@@ -45,22 +45,8 @@ pub struct LangSpec {
     pub manifests: &'static [&'static str],
     /// Definition node kinds for AST definition detection (`DEFINITION_KINDS`).
     pub definition_kinds: &'static [&'static str],
-    /// Whether `'` denotes a lifetime tick rather than a char delimiter
-    /// (`Lang::has_lifetimes`).
-    pub has_lifetimes: bool,
-    /// Whether `"""` and `'''` delimit a string that may hold bare quotes
-    /// (`Lang::has_triple_quoted_strings`).
-    pub triple_quoted_strings: bool,
-    /// Which comment markers the language has (`Lang::comments`).
-    pub comments: Comments,
     /// What a name is made of (`Lang::names`).
     pub names: NameRule,
-    /// How a string holds code, or `None` when no string does
-    /// (`Lang::interpolation`).
-    pub interpolation: Option<Interpolation>,
-    /// How a literal delimited by other than a plain quote is written, or
-    /// `None` when the language has none (`Lang::delimited_literals`).
-    pub delimited_literals: Option<DelimitedLiterals>,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
@@ -112,38 +98,6 @@ impl StdlibRule {
     }
 }
 
-/// The comment markers a language has. Where a language has no such
-/// comment the same bytes are code: `//` is Python's floor division, `/*`
-/// is a glob in a shell's `${p%/*}`, `#` starts a C preprocessor line.
-#[derive(Debug, Clone, Copy)]
-pub struct Comments {
-    /// Whether a `#` that starts a word opens a line comment.
-    pub hash: bool,
-    /// Whether `//` opens a line comment and `/*` a block comment.
-    pub slash: bool,
-}
-
-impl Comments {
-    /// No comment markers: a file in no known language.
-    pub const NONE: Self = Self {
-        hash: false,
-        slash: false,
-    };
-
-    /// `#` line comments alone: Python, Ruby, Elixir, a shell, a Makefile,
-    /// a Dockerfile.
-    pub const HASH: Self = Self {
-        hash: true,
-        slash: false,
-    };
-
-    /// `//` and `/* */` comments alone: the C family and its heirs.
-    pub const SLASH: Self = Self {
-        hash: false,
-        slash: true,
-    };
-}
-
 /// What a language's names are made of, as its grammar reads them: letters,
 /// digits and `_` in every language (letters and digits of any script), and
 /// not starting with a digit. A language may add characters that count as
@@ -191,84 +145,6 @@ impl NameRule {
         let mut chars = body.chars();
         chars.next().is_some_and(|c| self.starts(c)) && chars.all(|c| self.continues(c))
     }
-}
-
-/// How a language writes code inside a string: a JavaScript template's
-/// `${…}`, Ruby's `#{…}`, Swift's `\(…)`. Each such hole is code, read to
-/// the bracket that closes it; the rest of the string is text.
-#[derive(Debug, Clone, Copy)]
-pub struct Interpolation {
-    /// The quotes whose strings hold code.
-    pub quotes: &'static [u8],
-    /// Whether the source before such a quote marks its string as one that
-    /// holds code: `f"…"` in Python, `$"…"` in C#. `None` when every string
-    /// opened by one of `quotes` does.
-    pub marked: Option<fn(&[u8]) -> bool>,
-    /// The ways a hole opens.
-    pub holes: &'static [Hole],
-}
-
-/// One way a hole opens in a string, and the byte that closes it.
-#[derive(Debug, Clone, Copy)]
-pub struct Hole {
-    /// The text that opens the hole, ending in its opening bracket when it
-    /// has one: `${`, `\(`.
-    pub opens: &'static [u8],
-    /// The byte that closes the hole: `}`, `)`, or a shell's `` ` ``.
-    pub closes: u8,
-}
-
-/// How a language writes a literal delimited by other than a plain quote:
-/// a regex literal (`/'/g` in JavaScript, `#/'/#` in Swift) and a sigil
-/// (`%w(…)` and `%r{…}` in Ruby, `~s(…)` and `~r/…/` in Elixir). Its body
-/// is text in which a quote or a comment marker opens nothing.
-#[derive(Debug, Clone, Copy)]
-pub struct DelimitedLiterals {
-    /// Whether a `/` where an operand may start opens a regex, closed by
-    /// the next `/` outside a `[…]` class on the same line. After an
-    /// operand (a name, a number, a closing `)` or `]`, a string) a `/`
-    /// divides.
-    pub slash: bool,
-    /// The words after which an operand starts, so a `/` after one opens a
-    /// regex: `return /x/`, `if /x/ =~ s`.
-    pub operand_words: &'static [&'static str],
-    /// Whether a line break ends an expression, so an operand starts on the
-    /// next line: a Ruby statement ends at its line's end, and a `%w(…)`
-    /// or a `/x/` that starts a line opens a literal.
-    pub line_ends_expression: bool,
-    /// Whether `#`s before a `/` open a regex that the same `#`s after a
-    /// `/` close, and that may span lines: Swift's `#/…/#`.
-    pub hashes: bool,
-    /// How a sigil is written, or `None` when the language has none.
-    pub sigils: Option<Sigils>,
-}
-
-/// How a language writes a sigil: a marker, a type, and a delimiter of
-/// the writer's choice. The sigil closes at the same delimiter, or at the
-/// closing bracket of an opening one: Ruby's `%w(…)`, Elixir's `~s<…>`.
-#[derive(Debug, Clone, Copy)]
-pub struct Sigils {
-    /// The byte that opens one: Ruby's `%`, Elixir's `~`.
-    pub marker: u8,
-    /// Whether the marker is also a binary operator, as Ruby's `%` takes a
-    /// remainder. After an operand it is one, as a `/` divides there.
-    pub operator: bool,
-    /// Whether a bracket delimiter nests: Ruby's `%w(a (b))` closes at its
-    /// second `)`, Elixir's `~w(a (b))` at its first.
-    pub nests: bool,
-    /// Reads the bytes after the marker: the body of the sigil they open
-    /// and the offset of its delimiter, or `None` when they open none.
-    pub opens: fn(&[u8]) -> Option<(SigilBody, usize)>,
-}
-
-/// What a sigil's body holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SigilBody {
-    /// A regex, read as a regex literal's body is.
-    Regex,
-    /// Text, read as a string's is. Its holes are code when `holds_code`,
-    /// by the language's [`Interpolation`].
-    Text { holds_code: bool },
 }
 
 /// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
@@ -428,115 +304,6 @@ mod tests {
             assert_eq!(
                 has_grammar, expected,
                 "{lang:?} grammar presence mismatch (Dockerfile/Make have no shipped grammar)"
-            );
-        }
-    }
-
-    #[test]
-    fn only_rust_has_lifetimes() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).has_lifetimes,
-                matches!(lang, Lang::Rust),
-                "{lang:?} lifetime flag mismatch — only Rust uses `'` for lifetime ticks"
-            );
-        }
-    }
-
-    #[test]
-    fn triple_quoted_string_languages() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).triple_quoted_strings,
-                matches!(
-                    lang,
-                    Lang::Python
-                        | Lang::Scala
-                        | Lang::Kotlin
-                        | Lang::Swift
-                        | Lang::Java
-                        | Lang::CSharp
-                        | Lang::Elixir
-                ),
-                "{lang:?} triple-quoted string flag mismatch"
-            );
-        }
-    }
-
-    #[test]
-    fn hash_comment_languages() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).comments.hash,
-                matches!(
-                    lang,
-                    Lang::Python
-                        | Lang::Ruby
-                        | Lang::Bash
-                        | Lang::Elixir
-                        | Lang::Make
-                        | Lang::Dockerfile
-                        | Lang::Php
-                ),
-                "{lang:?} hash comment flag mismatch"
-            );
-        }
-    }
-
-    #[test]
-    fn slash_comment_languages() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).comments.slash,
-                !matches!(
-                    lang,
-                    Lang::Python
-                        | Lang::Ruby
-                        | Lang::Bash
-                        | Lang::Elixir
-                        | Lang::Make
-                        | Lang::Dockerfile
-                ),
-                "{lang:?} slash comment flag mismatch"
-            );
-        }
-    }
-
-    #[test]
-    fn delimited_literal_languages() {
-        for &lang in mod_all_langs_for_test() {
-            let rule = spec(lang).delimited_literals;
-            let forms = rule.map(|rule| {
-                let sigils = rule.sigils.map(|s| (s.marker, s.operator, s.nests));
-                (rule.slash, rule.line_ends_expression, rule.hashes, sigils)
-            });
-            let want = match lang {
-                Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Some((true, false, false, None)),
-                Lang::Ruby => Some((true, true, false, Some((b'%', true, true)))),
-                Lang::Elixir => Some((false, false, false, Some((b'~', false, false)))),
-                Lang::Swift => Some((true, false, true, None)),
-                _ => None,
-            };
-            assert_eq!(forms, want, "{lang:?} delimited literal forms mismatch");
-        }
-    }
-
-    #[test]
-    fn interpolation_languages() {
-        for &lang in mod_all_langs_for_test() {
-            assert_eq!(
-                spec(lang).interpolation.is_some(),
-                !matches!(
-                    lang,
-                    Lang::Rust
-                        | Lang::Go
-                        | Lang::Java
-                        | Lang::C
-                        | Lang::Cpp
-                        | Lang::Dockerfile
-                        | Lang::Make
-                ),
-                "{lang:?} interpolation mismatch"
             );
         }
     }

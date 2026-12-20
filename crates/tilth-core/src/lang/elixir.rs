@@ -6,10 +6,7 @@
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 
-use crate::lang::spec::{
-    Comments, DefinitionOps, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, SigilBody,
-    Sigils, StdlibRule,
-};
+use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
@@ -87,61 +84,6 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
-/// The sigils, with any of their delimiters: `~s(…)`, `~w[…]`, `~r/…/`.
-/// Elixir writes a regex only as a sigil.
-const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
-    slash: false,
-    operand_words: &[],
-    line_ends_expression: false,
-    hashes: false,
-    sigils: Some(Sigils {
-        marker: b'~',
-        operator: false,
-        nests: false,
-        opens: sigil,
-    }),
-};
-
-/// The sigil the bytes after a `~` open. Its name is one lower-case letter,
-/// or an upper-case letter followed by upper-case letters and digits
-/// (`~HTML`). A lower-case sigil interpolates `#{…}`; an upper-case one
-/// holds no code. `~r` and `~R` are regexes. The delimiter is one of eight:
-/// `/`, `|`, `"`, `'`, `(`, `[`, `{` and `<`.
-fn sigil(after: &[u8]) -> Option<(SigilBody, usize)> {
-    let first = *after.first()?;
-    let delimiter = if first.is_ascii_lowercase() {
-        1
-    } else if first.is_ascii_uppercase() {
-        after
-            .iter()
-            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            .count()
-    } else {
-        return None;
-    };
-    if !b"/|\"'([{<".contains(after.get(delimiter)?) {
-        return None;
-    }
-    let body = if delimiter == 1 && matches!(first, b'r' | b'R') {
-        SigilBody::Regex
-    } else {
-        SigilBody::Text {
-            holds_code: first.is_ascii_lowercase(),
-        }
-    };
-    Some((body, delimiter))
-}
-
-/// `#{…}` in a string, a charlist and a heredoc.
-const INTERPOLATION: Interpolation = Interpolation {
-    quotes: b"\"'",
-    marked: None,
-    holes: &[Hole {
-        opens: b"#{",
-        closes: b'}',
-    }],
-};
-
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -152,15 +94,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
-    has_lifetimes: false,
-    triple_quoted_strings: true,
-    comments: Comments::HASH,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],
     },
-    interpolation: Some(INTERPOLATION),
-    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

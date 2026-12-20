@@ -516,6 +516,83 @@ mod tests {
         assert_eq!(callers, ["comment_caller", "docstring_caller"]);
     }
 
+    /// A literal the pre-filter misread once hid every name after it, so
+    /// the call after it was never parsed and the search found no call site
+    /// (#467). Each case holds the callee in one file and, in another, one
+    /// call after a literal that holds a quote or an apostrophe.
+    #[test]
+    fn a_call_after_a_raw_string_a_heredoc_or_a_quote_in_text_is_found() {
+        let cases = [
+            (
+                "rs",
+                "pub fn fzz() {}\n",
+                "fn main() {\n    let s = r#\"a \" b\"#;\n    fzz();\n}\n",
+            ),
+            (
+                "sh",
+                "fzz() {\n  echo hi\n}\n",
+                "cat <<EOF\ndon't\nEOF\nfzz\n",
+            ),
+            ("rb", "def fzz\nend\n", "s = <<~EOS\n  don't\nEOS\nfzz()\n"),
+            (
+                "php",
+                "<?php\nfunction fzz() {}\n",
+                "<?php\n$s = <<<EOT\ndon't\nEOT;\nfzz();\n",
+            ),
+            ("swift", "func fzz() {}\n", "let s = #\"a \" b\"#\nfzz()\n"),
+            ("rb", "def fzz\nend\n", "c = ?'\nfzz()\n"),
+            (
+                "ex",
+                "defmodule D do\n  def fzz, do: 1\nend\n",
+                "c = ?'\nD.fzz()\n",
+            ),
+            ("rb", "def fzz\nend\n", "puts %w(don't)\nfzz()\n"),
+            (
+                "jsx",
+                "export function fzz() {}\n",
+                "const A = () => <p>don't</p>;\nfzz();\n",
+            ),
+        ];
+        let found: Vec<(&str, Vec<u32>)> = cases
+            .iter()
+            .map(|&(ext, definition, call)| {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join(format!("def.{ext}")), definition).unwrap();
+                std::fs::write(dir.path().join(format!("use.{ext}")), call).unwrap();
+                let bloom = crate::index::bloom::BloomFilterCache::new();
+                let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
+                let walk = find_callers_batch(
+                    &targets,
+                    Walk::new(dir.path(), WalkConfig::default()),
+                    &bloom,
+                    None,
+                    |sites| {
+                        sites
+                            .into_iter()
+                            .map(|(_, m)| (m.path.ends_with(format!("use.{ext}")), m.line))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .unwrap();
+                let lines = walk
+                    .per_file
+                    .into_iter()
+                    .flatten()
+                    .map(|(in_use, line)| if in_use { line } else { 0 })
+                    .collect();
+                (call, lines)
+            })
+            .collect();
+        let want: Vec<(&str, Vec<u32>)> = cases
+            .iter()
+            .map(|&(_, _, call)| {
+                let line = call.lines().position(|line| line.contains("fzz")).unwrap() + 1;
+                (call, vec![u32::try_from(line).unwrap()])
+            })
+            .collect();
+        assert_eq!(found, want);
+    }
+
     /// A name is spelled the way its language spells it: with a non-ASCII
     /// letter, a `$`, a shell function's `-`, or Ruby's and Elixir's
     /// trailing `?` and `!`. The bloom pre-filter once read only ASCII

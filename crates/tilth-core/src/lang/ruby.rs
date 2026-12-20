@@ -3,10 +3,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::spec::{
-    Comments, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, SigilBody, Sigils,
-    StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
-};
+use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -151,53 +148,6 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     }
 }
 
-/// `/…/` and the percent literals, with any delimiter: `%w(…)`, `%r{…}`.
-const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
-    slash: true,
-    operand_words: &[
-        "and", "case", "elsif", "if", "in", "not", "or", "return", "then", "unless", "until",
-        "when", "while", "yield",
-    ],
-    line_ends_expression: true,
-    hashes: false,
-    sigils: Some(Sigils {
-        marker: b'%',
-        operator: true,
-        nests: true,
-        opens: percent_literal,
-    }),
-};
-
-/// The percent literal the bytes after a `%` open. Its type is one of
-/// Ruby's nine letters, or none, which reads as `%Q`; any other letter is a
-/// syntax error. `%q`, `%w`, `%i` and `%s` hold no code; the others
-/// interpolate `#{…}`. Ruby takes any byte that is not a letter or a digit
-/// as the delimiter. A space or a line break, which Ruby also takes and
-/// code rarely uses, opens none here, so a wrong guess about `% y` hides
-/// nothing.
-fn percent_literal(after: &[u8]) -> Option<(SigilBody, usize)> {
-    let (body, delimiter) = match after.first()? {
-        b'q' | b'w' | b'i' | b's' => (SigilBody::Text { holds_code: false }, 1),
-        b'Q' | b'W' | b'I' | b'x' => (SigilBody::Text { holds_code: true }, 1),
-        b'r' => (SigilBody::Regex, 1),
-        _ => (SigilBody::Text { holds_code: true }, 0),
-    };
-    after
-        .get(delimiter)
-        .is_some_and(u8::is_ascii_punctuation)
-        .then_some((body, delimiter))
-}
-
-/// `#{…}` in a double-quoted string and in a backtick command.
-const INTERPOLATION: Interpolation = Interpolation {
-    quotes: b"\"`",
-    marked: None,
-    holes: &[Hole {
-        opens: b"#{",
-        closes: b'}',
-    }],
-};
-
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
     extensions: &["rb"],
@@ -208,15 +158,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
-    has_lifetimes: false,
-    triple_quoted_strings: false,
-    comments: Comments::HASH,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],
     },
-    interpolation: Some(INTERPOLATION),
-    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

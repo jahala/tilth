@@ -1,7 +1,7 @@
 //! Java language spec.
 
 use crate::lang::spec::{
-    Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
@@ -21,15 +21,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     definition_kinds: DEFAULT_DEF_KINDS,
-    has_lifetimes: false,
-    triple_quoted_strings: true,
-    comments: Comments::SLASH,
     names: NameRule {
         letters: &['$'],
         marks: &[],
     },
-    interpolation: None,
-    delimited_literals: None,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
     callee_filter: None,
