@@ -969,7 +969,12 @@ fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
 
     // The walk looked for the target's bare name, whatever qualified it.
     let held = crate::search::names_phrase([result.target.name.as_str()]);
-    if let Some(sentence) = crate::search::skipped_files_note(&result.skipped_large, &held, scope) {
+    if let Some(sentence) = crate::search::skipped_files_note(
+        &result.skipped_large,
+        crate::types::Skipped::OverParseLimit,
+        &held,
+        scope,
+    ) {
         push(format!("\n\n> {sentence}\n"), Vec::new());
     }
 

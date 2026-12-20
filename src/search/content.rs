@@ -1,19 +1,19 @@
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::file_metadata;
 
 use crate::search::rank;
-use crate::types::{FacetTotals, Match, SearchResult};
-use grep_regex::RegexMatcher;
+use crate::types::{FacetTotals, Match, SearchResult, Skipped};
+use grep_matcher::Matcher;
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
 use tilth_core::error::TilthError;
-use tilth_core::lang::detection::{is_minified_by_content, MINIFIED_CHECK_THRESHOLD};
 use tilth_core::search::walk::Walk;
-use tilth_core::source::{LineBlocks, OpenFile};
+use tilth_core::source::{file_holds, LineBlocks, OpenFile, STREAM_CHUNK};
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;
@@ -45,17 +45,26 @@ fn search_capped(
     max_matches: usize,
     per_file_cap: usize,
 ) -> Result<SearchResult, TilthError> {
-    let matcher = if is_regex {
-        RegexMatcher::new(pattern)
+    let source = if is_regex {
+        pattern.to_string()
     } else {
-        RegexMatcher::new(&regex_syntax::escape(pattern))
-    }
-    .map_err(|e| TilthError::InvalidQuery {
+        regex_syntax::escape(pattern)
+    };
+    let invalid = |e: grep_regex::Error| TilthError::InvalidQuery {
         query: pattern.to_string(),
         reason: e.to_string(),
-    })?;
+    };
+    let matcher = RegexMatcher::new(&source).map_err(invalid)?;
+    // The check for a hit past the line bound reads a file in windows of
+    // many lines, so `^` and `$` must match at each line's ends, as they do
+    // in the line search.
+    let past_bound = RegexMatcherBuilder::new()
+        .multi_line(true)
+        .build(&source)
+        .map_err(invalid)?;
 
     let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
+    let not_searched: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
 
@@ -66,7 +75,9 @@ fn search_capped(
 
     walker.run(|| {
         let matcher = &matcher;
+        let past_bound = &past_bound;
         let matches = &matches;
+        let not_searched = &not_searched;
         let total_found = &total_found;
         let mut blocks = LineBlocks::new();
 
@@ -81,20 +92,9 @@ fn search_capped(
 
             let path = entry.path();
 
-            // Skip files that look minified by filename — `.min.js`, `app-min.css`.
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(tilth_core::lang::detection::is_minified_by_name)
-            {
-                return ignore::WalkState::Continue;
-            }
-
             let Ok(Some(mut file)) = OpenFile::open(path) else {
                 return ignore::WalkState::Continue;
             };
-            // Catch unmarked minified bundles from 100 KB up.
-            let check_minified = file.len() >= MINIFIED_CHECK_THRESHOLD;
             let Ok(reader) = file.reader() else {
                 return ignore::WalkState::Continue;
             };
@@ -107,12 +107,10 @@ fn search_capped(
 
             // The file streams in blocks of whole lines, so a file of any
             // size costs a block of memory, and a binary one has no text.
+            // A minified bundle is one long line: it is searched like any
+            // other, and the renderer shows a window of the matched line.
             // A read error ends the file's search with the matches so far.
             let _ = blocks.read(reader, |lines_before, text| {
-                // Only the first block has no lines before it.
-                if lines_before == 0 && check_minified && is_minified_by_content(text.as_bytes()) {
-                    return ControlFlow::Break(());
-                }
                 // The sink fails only on a line that is not UTF-8, and the
                 // text holds none, so the search cannot fail.
                 let _ = searcher.search_slice(
@@ -159,6 +157,11 @@ fn search_capped(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 all.extend(file_matches);
+            } else if blocks.cut_a_line() && holds_hit(path, past_bound) {
+                not_searched
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.to_path_buf());
             }
 
             ignore::WalkState::Continue
@@ -177,6 +180,10 @@ fn search_capped(
 
     rank::sort(&mut all_matches, pattern, walk.scope, context, now);
     all_matches.truncate(max_matches);
+    let mut not_searched = not_searched
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    not_searched.sort();
 
     Ok(SearchResult {
         query: pattern.to_string(),
@@ -188,10 +195,24 @@ fn search_capped(
         usages: total,
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),
-        skipped_large: Vec::new(),
-        skipped_for: String::new(),
+        skipped_large: not_searched,
+        skipped_why: Skipped::PastLineLimit,
+        skipped_for: pattern.to_string(),
         other_owners: Vec::new(),
         hits: matcher,
+    })
+}
+
+/// Whether the file at `path` holds a hit of `hits` anywhere. It is the
+/// check for a file whose line search found nothing but cut a line at
+/// `MAX_LINE_LEN`: a hit past the cut was never searched. The file streams
+/// through a window of two chunks and the check stops at the first hit, so
+/// it costs at most one more read of the file and 128 KB of memory. A hit
+/// up to one chunk (64 KB) long is judged whole wherever it falls.
+fn holds_hit(path: &Path, hits: &RegexMatcher) -> bool {
+    file_holds(path, STREAM_CHUNK, |window, from| {
+        let found = hits.find_at(window, from).ok().flatten()?;
+        Some(found.start()..found.end())
     })
 }
 
@@ -414,5 +435,72 @@ mod completeness_tests {
             hits(d.path(), "find me"),
             [("late.txt".to_string(), 2, "find me\0".to_string())]
         );
+    }
+
+    /// A file of one line, `var a=1;` over and over, of `len` bytes.
+    fn one_line(len: usize) -> String {
+        "var a=1;".repeat(len / 8)
+    }
+
+    /// A one-line file holds the query and is found at every size, and so
+    /// is a file named as minified. A one-line file is one matched line,
+    /// however many hits it holds: the 4 MB file holds half a million.
+    #[test]
+    fn a_one_line_or_minified_file_is_searched() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("100k.js", one_line(100_000)),
+            ("600k.js", one_line(600_000)),
+            ("4m.js", one_line(4_000_000)),
+            ("x.min.js", "var a=1;\n".to_string()),
+        ];
+        for (name, text) in &files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        for (pattern, is_regex) in [("var a=1", false), (r"var a=\d", true)] {
+            let walk = Walk::new(d.path(), WalkConfig::default());
+            let result = search(pattern, walk, is_regex, None, false).unwrap();
+            let mut found: Vec<_> = result
+                .matches
+                .iter()
+                .map(|m| (m.path.file_name().unwrap().to_str().unwrap(), m.line))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [
+                    ("100k.js", 1),
+                    ("4m.js", 1),
+                    ("600k.js", 1),
+                    ("x.min.js", 1)
+                ],
+                "{pattern}"
+            );
+            assert_eq!(result.total_found, 4, "{pattern}");
+            assert_eq!(result.skipped_large, Vec::<std::path::PathBuf>::new());
+        }
+    }
+
+    /// A search reads a line up to `MAX_LINE_LEN`. A file whose only hit
+    /// lies past that bound on a line has no match, so the result names it
+    /// as holding the query; a file that holds no hit anywhere is not named.
+    #[test]
+    fn a_hit_past_the_line_bound_names_its_file() {
+        use tilth_core::source::MAX_LINE_LEN;
+        let d = tempfile::tempdir().unwrap();
+        let past = d.path().join("past.js");
+        let pad = "x".repeat(4 * MAX_LINE_LEN);
+        std::fs::write(&past, format!("first line\n{pad}needle_past;\n")).unwrap();
+        std::fs::write(d.path().join("none.js"), &pad).unwrap();
+        for (pattern, is_regex) in [("needle_past", false), (r"needle_p\w+;", true)] {
+            let walk = Walk::new(d.path(), WalkConfig::default());
+            let result = search(pattern, walk, is_regex, None, false).unwrap();
+            assert!(result.matches.is_empty(), "{pattern}");
+            assert_eq!(
+                result.skipped_large,
+                std::slice::from_ref(&past),
+                "{pattern}"
+            );
+        }
     }
 }

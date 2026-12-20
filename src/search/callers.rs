@@ -169,9 +169,14 @@ pub fn search_callers_expanded(
     let (mut by_target, skipped_large) = collect_sites(&single, walk, bloom, context, max_matches)?;
     let sites = by_target.remove(name).unwrap_or_default();
     let held = crate::search::names_phrase([name]);
-    let skipped_note = crate::search::skipped_files_note(&skipped_large, &held, scope)
-        .map(|sentence| format!("\n\n> {sentence}"))
-        .unwrap_or_default();
+    let skipped_note = crate::search::skipped_files_note(
+        &skipped_large,
+        crate::types::Skipped::OverParseLimit,
+        &held,
+        scope,
+    )
+    .map(|sentence| format!("\n\n> {sentence}"))
+    .unwrap_or_default();
 
     if sites.total == 0 {
         let target_seen = target_seen_in_scope(name, walk);
@@ -564,7 +569,12 @@ pub fn search_callers_multi_expanded(
     }
 
     let held = crate::search::names_phrase(names.iter().copied());
-    if let Some(sentence) = crate::search::skipped_files_note(&skipped_large, &held, scope) {
+    if let Some(sentence) = crate::search::skipped_files_note(
+        &skipped_large,
+        crate::types::Skipped::OverParseLimit,
+        &held,
+        scope,
+    ) {
         let _ = writeln!(output, "> {sentence}");
     }
 

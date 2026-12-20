@@ -195,9 +195,12 @@ impl BlastQuery {
 
         // A file skipped for size may hold callers the counts miss.
         let mut out = format_blast_radius(&self.touched, &files, &walked.retired, scope);
-        if let Some(sentence) =
-            crate::search::skipped_files_note(&skipped_large, &self.names(), scope)
-        {
+        if let Some(sentence) = crate::search::skipped_files_note(
+            &skipped_large,
+            crate::types::Skipped::OverParseLimit,
+            &self.names(),
+            scope,
+        ) {
             out.push_str("> ");
             out.push_str(&sentence);
             out.push('\n');
