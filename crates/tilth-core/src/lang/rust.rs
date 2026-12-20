@@ -97,6 +97,10 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
     false
 }
 
+/// Rust declarations: a named field of a struct, union or enum variant. The
+/// same node kind is Java's field, and the same rule holds for both.
+const RUST_DECLARATION_KINDS: &[&str] = &["field_declaration"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Rust",
     extensions: &["rs"],
@@ -107,6 +111,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::Prefixes(&["std::", "core::", "alloc::"]),
     manifests: &["Cargo.toml"],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: RUST_DECLARATION_KINDS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Rust),
     extract_receiver: None,

@@ -33,6 +33,10 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
 const SIBLING_QUERY: &str =
     "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
 
+/// Swift declarations: a property a protocol requires. A property of a type
+/// or a file is a `property_declaration`, which is a definition kind.
+const SWIFT_DECLARATION_KINDS: &[&str] = &["protocol_property_declaration"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
     extensions: &["swift"],
@@ -43,6 +47,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: SWIFT_DECLARATION_KINDS,
     names: NameRule::PLAIN,
     strip_family: None,
     extract_receiver: None,

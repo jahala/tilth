@@ -219,8 +219,10 @@ pub const FUNCTION_KINDS: &[&str] = &[
     "anonymous_initializer",
 ];
 
-/// Definition kinds that bind a variable, constant or property. Declared
-/// inside a function body they are locals.
+/// Definition and declaration kinds that bind a variable, constant,
+/// property or field. Declared inside a function body they are locals: a
+/// Python assignment, or a property of a type written in a TypeScript
+/// function's signature.
 const BINDING_KINDS: &[&str] = &[
     "lexical_declaration",
     "variable_declaration",
@@ -232,6 +234,8 @@ const BINDING_KINDS: &[&str] = &[
     "var_definition",
     "var_spec",
     "const_spec",
+    "assignment",
+    "property_signature",
 ];
 
 /// Whether definition `node` binds a variable local to a function: a binding
@@ -361,11 +365,18 @@ pub fn is_or_body_of(
 /// (`Shape::sides`) or template arguments (`biggest<int>`); the declared name
 /// is the last segment. JS, TS and Java `variable_declarator`s keep theirs in
 /// a `name` field.
-fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
+#[must_use]
+pub fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
     loop {
         let kind = node.kind();
         let inner = if kind == "qualified_identifier" || kind == "template_function" {
             node.child_by_field_name("name")
+        } else if kind == "pattern" {
+            // A Swift pattern: `var size` in a protocol holds its name.
+            node.child_by_field_name("bound_identifier")
+        } else if kind == "variable_name" {
+            // A PHP `$count` holds the name without its `$`.
+            node.named_child(0)
         } else if kind.ends_with("declarator") {
             node.child_by_field_name("declarator")
                 .or_else(|| node.child_by_field_name("name"))
@@ -398,6 +409,10 @@ fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
     node_text_simple(node, lines, NodeTextMode::Full)
 }
 
+/// The weight of a member declared without a body: below the body that
+/// implements it.
+pub(crate) const BODILESS_MEMBER_WEIGHT: u16 = 50;
+
 /// The node kinds of a member declared without a body, in every grammar:
 /// a Rust trait method, a TS interface method, abstract method, overload or
 /// `declare function`, a Swift protocol method and a Go interface method.
@@ -413,14 +428,123 @@ pub(crate) const BODILESS_MEMBER_KINDS: &[&str] = &[
     "method_elem",
 ];
 
-/// A member declared without a body: one of [`BODILESS_MEMBER_KINDS`], or a
-/// bodiless Java or C# `method_declaration`.
+/// A member declared without a body: one of [`BODILESS_MEMBER_KINDS`], a
+/// bodiless Java or C# `method_declaration`, or a C or C++ declaration of a
+/// function (`int run();` in a class, a prototype outside one).
 #[must_use]
 pub fn is_bodiless_declaration(node: tree_sitter::Node) -> bool {
     match node.kind() {
         "method_declaration" => node.child_by_field_name("body").is_none(),
+        "field_declaration" | "declaration" => declares_function(node),
         kind => BODILESS_MEMBER_KINDS.contains(&kind),
     }
+}
+
+/// Whether a C or C++ declaration declares a function: its declarator is a
+/// function declarator, behind any pointer or reference to the return type
+/// (`int *make();`, `T& get();`). A pointer to a function (`void (*cb)(int)`)
+/// is a function declarator around a parenthesised one, and declares data.
+fn declares_function(node: tree_sitter::Node) -> bool {
+    let mut declarator = node.child_by_field_name("declarator");
+    while let Some(d) = declarator {
+        match d.kind() {
+            "function_declarator" => {
+                return d
+                    .child_by_field_name("declarator")
+                    .is_some_and(|name| name.kind() != "parenthesized_declarator");
+            }
+            "pointer_declarator" | "reference_declarator" => {
+                declarator = d
+                    .child_by_field_name("declarator")
+                    .or_else(|| d.named_child(0));
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The name assignment `node` binds when its target is a `target` node:
+/// Python's `identifier`, Ruby's `constant`. `None` for any other target
+/// (an attribute, a subscript, a tuple to unpack).
+#[must_use]
+pub fn assigned_name(node: tree_sitter::Node, lines: &[&str], target: &str) -> Option<String> {
+    node.child_by_field_name("left")
+        .filter(|left| left.kind() == target)
+        .map(|left| node_text_simple(left, lines, NodeTextMode::Full))
+}
+
+/// Whether assignment `node`, which binds `name`, rebinds it: an earlier
+/// statement of the same scope bound it already, by an assignment, a `def`
+/// or a `class` (`binds` gives the name a node binds), or a Python import
+/// (`import ujson` before `ujson = None`). Python and Ruby
+/// declare a name by assigning it, so its first binding in a scope is its
+/// definition and a later one is a use. The scope is the nearest enclosing
+/// function or type, else the file; a nested function or type is a scope of
+/// its own and is not searched. Only an assignment rebinds.
+#[must_use]
+pub fn rebinds(
+    node: tree_sitter::Node,
+    name: &str,
+    lines: &[&str],
+    binds: impl Fn(tree_sitter::Node) -> Option<String>,
+) -> bool {
+    if node.kind() != "assignment" {
+        return false;
+    }
+    let opens_scope =
+        |n: tree_sitter::Node| FUNCTION_KINDS.contains(&n.kind()) || TYPE_KINDS.contains(&n.kind());
+    let mut scope = node;
+    while let Some(parent) = scope.parent() {
+        scope = parent;
+        if opens_scope(parent) {
+            break;
+        }
+    }
+    // A preorder walk meets every earlier statement before `node`, and
+    // `node` before anything after it.
+    let mut cursor = scope.walk();
+    if !cursor.goto_first_child() {
+        return false;
+    }
+    loop {
+        let n = cursor.node();
+        if n.start_byte() >= node.start_byte() {
+            return false;
+        }
+        if binds(n).is_some_and(|bound| bound == name) || imports(n, lines, name) {
+            return true;
+        }
+        if opens_scope(n) || !cursor.goto_first_child() {
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// Whether Python import `node` binds `name`: `import a.b` binds `a`,
+/// `from m import a` binds `a`, and `import a as b` or `from m import a as b`
+/// binds `b`.
+fn imports(node: tree_sitter::Node, lines: &[&str], name: &str) -> bool {
+    let from = match node.kind() {
+        "import_statement" => false,
+        "import_from_statement" => true,
+        _ => return false,
+    };
+    let mut cursor = node.walk();
+    let bound = node
+        .children_by_field_name("name", &mut cursor)
+        .filter_map(|imported| match imported.kind() {
+            "aliased_import" => imported.child_by_field_name("alias"),
+            "dotted_name" if from => Some(imported),
+            "dotted_name" => imported.named_child(0),
+            _ => None,
+        })
+        .any(|n| node_text_simple(n, lines, NodeTextMode::Full) == name);
+    bound
 }
 
 /// Extract the name defined by a tree-sitter definition node.
@@ -435,8 +559,9 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
         return None;
     }
 
-    // Try standard field names
-    for field in &["name", "identifier", "declarator"] {
+    // Try standard field names. A JavaScript class field names itself in
+    // `property`.
+    for field in &["name", "identifier", "declarator", "property"] {
         if let Some(child) = node.child_by_field_name(field) {
             let text = name_text(declared_name(child), lines);
             if !text.is_empty() {
@@ -481,16 +606,20 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
         }
     }
 
-    // A Kotlin `property_declaration` and a PHP `const_declaration` name their
-    // symbol in a child: a `variable_declaration` or a `const_element`, whose
-    // first named child is the name.
+    // A Kotlin `property_declaration` and a PHP `const_declaration` or
+    // `property_declaration` name their symbol in a child: a
+    // `variable_declaration`, a `const_element` or a `property_element`,
+    // whose first named child is the name (a PHP `$count`, without its `$`).
     if node.kind() == "property_declaration" || node.kind() == "const_declaration" {
         let mut cursor = node.walk();
-        let holder = node
-            .children(&mut cursor)
-            .find(|c| c.kind() == "variable_declaration" || c.kind() == "const_element");
+        let holder = node.children(&mut cursor).find(|c| {
+            matches!(
+                c.kind(),
+                "variable_declaration" | "const_element" | "property_element"
+            )
+        });
         if let Some(name_node) = holder.and_then(|h| h.named_child(0)) {
-            let text = node_text_simple(name_node, lines, NodeTextMode::Full);
+            let text = node_text_simple(declared_name(name_node), lines, NodeTextMode::Full);
             if !text.is_empty() {
                 return Some(text);
             }
@@ -655,11 +784,14 @@ pub(crate) fn definition_weight(kind: &str) -> u16 {
         "impl_item" | "object_declaration" | "object_definition" => 90,
         "const_item"
         | "const_declaration"
+        | "constant_declaration"
         | "const_spec"
         | "static_item"
         | "macro_definition"
         | "preproc_def"
         | "preproc_function_def" => 80,
+        // Fields rank with properties, below the functions and types that
+        // may share their name.
         "mod_item"
         | "namespace_definition"
         | "namespace_declaration"
@@ -667,13 +799,19 @@ pub(crate) fn definition_weight(kind: &str) -> u16 {
         | "internal_module"
         | "module"
         | "property_declaration"
+        | "protocol_property_declaration"
+        | "property_signature"
+        | "field_declaration"
+        | "field_definition"
+        | "public_field_definition"
         | "val_definition"
         | "var_definition" => 70,
         "variable_assignment" => 60,
-        "lexical_declaration" | "variable_declaration" | "var_spec" => 40,
+        // A Python or Ruby assignment binds a name as a JS `const` does.
+        "lexical_declaration" | "variable_declaration" | "var_spec" | "assignment" => 40,
         // Bodiless member declarations (trait, interface and abstract
         // methods) rank below the bodies that implement them.
-        _ => 50,
+        _ => BODILESS_MEMBER_WEIGHT,
     }
 }
 
@@ -812,6 +950,20 @@ mod tests {
         // 80 — macros rank with constants.
         assert_eq!(definition_weight("macro_definition"), 80);
         assert_eq!(definition_weight("preproc_def"), 80);
+        assert_eq!(definition_weight("constant_declaration"), 80);
+        // 70 — fields and the properties a type declares rank with
+        // properties, below functions and types.
+        for kind in [
+            "field_declaration",
+            "field_definition",
+            "public_field_definition",
+            "property_signature",
+            "protocol_property_declaration",
+        ] {
+            assert_eq!(definition_weight(kind), 70, "{kind}");
+        }
+        // 40 — a Python or Ruby assignment ranks with a JS `const`.
+        assert_eq!(definition_weight("assignment"), 40);
         // 50 — unrecognized kind falls to the default tier, not 0.
         assert_eq!(definition_weight("comment"), 50);
     }
@@ -971,6 +1123,178 @@ mod tests {
             extract_definition_name(typedef, &lines).as_deref(),
             Some("cmp_fn")
         );
+    }
+
+    /// Python and Ruby bind a name at its first assignment in a scope; a
+    /// later assignment, or one after a `def`, rebinds it. A nested function
+    /// or class is a scope of its own.
+    #[test]
+    fn rebinds_finds_an_earlier_binding_in_the_same_scope() {
+        let src = "MAX = 1\nMAX = 2\ndef f(): pass\nf = wrap(f)\nclass C:\n    MAX = 3\n    def m(self):\n        MAX = 4\ny = z = 5\nimport os.path, c as d\nfrom m import e, f as g\nos = d = e = g = h = 6\n";
+        let tree = parse(src, Lang::Python);
+        let lines: Vec<&str> = src.lines().collect();
+        let binds = |n: tree_sitter::Node| match n.kind() {
+            "assignment" => assigned_name(n, &lines, "identifier"),
+            "function_definition" | "class_definition" => extract_definition_name(n, &lines),
+            _ => None,
+        };
+        let mut assignments = Vec::new();
+        let mut cursor = tree.root_node().walk();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "assignment" {
+                assignments.push(node);
+            }
+            stack.extend(node.children(&mut cursor));
+        }
+        assignments.sort_by_key(tree_sitter::Node::start_byte);
+        let verdicts: Vec<(usize, String, bool)> = assignments
+            .iter()
+            .map(|&a| {
+                let name = binds(a).expect("a plain name");
+                let rebound = rebinds(a, &name, &lines, binds);
+                (a.start_position().row + 1, name, rebound)
+            })
+            .collect();
+        let expect = |row, name: &str, rebound| (row, name.to_string(), rebound);
+        assert_eq!(
+            verdicts,
+            [
+                expect(1, "MAX", false),
+                expect(2, "MAX", true),
+                expect(4, "f", true),
+                expect(6, "MAX", false),
+                expect(8, "MAX", false),
+                expect(9, "y", false),
+                expect(9, "z", false),
+                expect(12, "os", true),
+                expect(12, "d", true),
+                expect(12, "e", true),
+                expect(12, "g", true),
+                expect(12, "h", false),
+            ]
+        );
+    }
+
+    /// An assignment binds a name only when its target is a plain name of
+    /// the kind asked for.
+    #[test]
+    fn assigned_name_reads_only_a_plain_target() {
+        let src = "MAX = 1\nself.x = 2\na, b = 3, 4\n";
+        let tree = parse(src, Lang::Python);
+        let lines: Vec<&str> = src.lines().collect();
+        let root = tree.root_node();
+        let names: Vec<Option<String>> = (0..3)
+            .map(|i| {
+                let statement = root.named_child(i).expect("statement");
+                let assignment = statement.named_child(0).expect("assignment");
+                assigned_name(assignment, &lines, "identifier")
+            })
+            .collect();
+        assert_eq!(names, [Some("MAX".to_string()), None, None]);
+
+        let src = "LIMIT = 1\nlocal = 2\n";
+        let tree = parse(src, Lang::Ruby);
+        let lines: Vec<&str> = src.lines().collect();
+        let root = tree.root_node();
+        let constant = root.named_child(0).expect("assignment");
+        let local = root.named_child(1).expect("assignment");
+        assert_eq!(
+            assigned_name(constant, &lines, "constant").as_deref(),
+            Some("LIMIT")
+        );
+        assert_eq!(assigned_name(local, &lines, "constant"), None);
+    }
+
+    /// A C or C++ declaration declares a function when its declarator is a
+    /// function declarator, behind any pointer or reference to the return
+    /// type. A field that points to a function declares data.
+    #[test]
+    fn a_c_family_function_declaration_is_bodiless() {
+        let src = "struct S {\n  int run();\n  int *make();\n  int &get();\n  void (*cb)(int);\n  int count;\n  S();\n};\nint add(int a);\nint total;\n";
+        let tree = parse(src, Lang::Cpp);
+        let lines: Vec<&str> = src.lines().collect();
+        let body = find_by_kind(tree.root_node(), "field_declaration_list");
+        let mut cursor = body.walk();
+        let members: Vec<(String, bool)> = body
+            .named_children(&mut cursor)
+            .map(|m| {
+                let name = extract_definition_name(m, &lines).expect("a member name");
+                (name, is_bodiless_declaration(m))
+            })
+            .collect();
+        let member = |name: &str, bodiless| (name.to_string(), bodiless);
+        assert_eq!(
+            members,
+            [
+                member("run", true),
+                member("make", true),
+                member("get", true),
+                member("cb", false),
+                member("count", false),
+                member("S", true),
+            ]
+        );
+        let root = tree.root_node();
+        let prototype = root.named_child(1).expect("prototype");
+        let variable = root.named_child(2).expect("variable");
+        assert!(is_bodiless_declaration(prototype));
+        assert!(!is_bodiless_declaration(variable));
+    }
+
+    /// A field names itself in its grammar's own way: a JavaScript class
+    /// field in `property`, a PHP property as `$count` without its `$`, a
+    /// Swift protocol property behind its `var`.
+    #[test]
+    fn extract_definition_name_reads_field_names() {
+        let cases = [
+            (
+                Lang::JavaScript,
+                "class A { count = 1; }\n",
+                "field_definition",
+                "count",
+            ),
+            (
+                Lang::Php,
+                "<?php\nclass A { private $count = 1; }\n",
+                "property_declaration",
+                "count",
+            ),
+            (
+                Lang::Swift,
+                "protocol P { var size: Int { get } }\n",
+                "protocol_property_declaration",
+                "size",
+            ),
+            (
+                Lang::Swift,
+                "let limit = 1\n",
+                "property_declaration",
+                "limit",
+            ),
+            (
+                Lang::Rust,
+                "struct S { depth: u8 }\n",
+                "field_declaration",
+                "depth",
+            ),
+            (
+                Lang::Java,
+                "class A { int a, b; }\n",
+                "field_declaration",
+                "a",
+            ),
+        ];
+        for (lang, src, kind, expected) in cases {
+            let tree = parse(src, lang);
+            let lines: Vec<&str> = src.lines().collect();
+            let node = find_by_kind(tree.root_node(), kind);
+            assert_eq!(
+                extract_definition_name(node, &lines).as_deref(),
+                Some(expected),
+                "{src}"
+            );
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: &[],
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,

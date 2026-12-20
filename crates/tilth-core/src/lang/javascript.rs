@@ -20,6 +20,9 @@ pub(crate) const NAMES: NameRule = NameRule {
     marks: &[],
 };
 
+/// JavaScript declarations: a class field (`maxItems = 10`, `static count = 0`).
+const JS_DECLARATION_KINDS: &[&str] = &["field_definition"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
     extensions: &["js", "jsx"],
@@ -30,6 +33,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: JS_DECLARATION_KINDS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,

@@ -381,6 +381,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["build.sbt"],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: &[],
     names: NameRule {
         letters: &['$'],
         marks: &[],

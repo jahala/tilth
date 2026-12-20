@@ -13,6 +13,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
+    declaration_kinds: crate::lang::typescript::TS_DECLARATION_KINDS,
     names: crate::lang::javascript::NAMES,
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,

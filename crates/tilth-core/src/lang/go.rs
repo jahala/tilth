@@ -94,6 +94,10 @@ const GO_DEFINITION_KINDS: &[&str] = &[
     "var_spec",
 ];
 
+/// Go declarations: a named field of a struct (`A, B string` declares two).
+/// An embedded field names a type defined elsewhere, so it declares nothing.
+const GO_DECLARATION_KINDS: &[&str] = &["field_declaration"];
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Go",
     extensions: &["go"],
@@ -104,6 +108,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::GoRoots(GO_STDLIB_ROOTS),
     manifests: &["go.mod"],
     definition_kinds: GO_DEFINITION_KINDS,
+    declaration_kinds: GO_DECLARATION_KINDS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),
     extract_receiver: Some(extract_go_receiver_name),
