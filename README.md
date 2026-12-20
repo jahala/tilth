@@ -176,9 +176,9 @@ def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
 
 In MCP mode, use the `tilth_grok` tool.
 
-### Session memory
+### Same call, same answer
 
-In MCP mode, a definition that was already expanded comes back as `[shown earlier]` in later searches. The agent does not receive the same body twice.
+In MCP mode tilth keeps no record of what it has shown. A host can run one server for several agents (a chat, its subagents, other chats on the same project), and none of them holds what another was sent, so a repeated call returns the full result again. Inside one response, a definition that comes up twice is printed once, and the second place says `[shown above]`.
 
 ## Structural diff
 

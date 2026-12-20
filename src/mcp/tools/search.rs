@@ -74,7 +74,7 @@ pub(in crate::mcp) fn tool_search(
                 1 => {
                     session.record_search(queries[0]);
                     crate::search::search_symbol_expanded(
-                        queries[0], walk, cache, session, bloom, expand, context, full, budget,
+                        queries[0], walk, cache, bloom, expand, context, full, budget,
                     )
                 }
                 2..=5 => {
@@ -82,7 +82,7 @@ pub(in crate::mcp) fn tool_search(
                         session.record_search(q);
                     }
                     crate::search::search_multi_symbol_expanded(
-                        &queries, walk, cache, session, bloom, expand, context, full, budget,
+                        &queries, walk, cache, bloom, expand, context, full, budget,
                     )
                 }
                 _ => {
@@ -96,7 +96,7 @@ pub(in crate::mcp) fn tool_search(
         "content" => {
             session.record_search(query);
             crate::search::search_content_expanded(
-                query, walk, cache, session, expand, context, full, budget,
+                query, walk, cache, expand, context, full, budget,
             )
         }
         "regex" => {
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn later_search_expands_a_definition_omitted_by_the_budget() {
+    fn a_later_search_expands_a_definition_the_budget_omitted_and_again_after() {
         use std::fmt::Write as _;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn later_search_expands_a_definition_cut_from_a_multi_search() {
+    fn a_later_search_expands_a_definition_cut_from_a_multi_search_and_again_after() {
         let tmp = tempfile::tempdir().unwrap();
         for (file, symbol, marker) in [
             ("first.rs", "first_target", "marker_one"),
@@ -704,19 +704,14 @@ mod tests {
             "{tight}"
         );
         let roomy = search(next_query, 10_000);
-        assert!(
-            roomy.contains(source) && !roomy.contains("[shown earlier]"),
-            "{roomy}"
-        );
-        let repeated = search(next_query, 10_000);
-        assert!(
-            repeated.contains("[shown earlier]") && !repeated.contains(source),
-            "{repeated}"
-        );
+        assert!(roomy.contains(source), "{roomy}");
+        // The same call again gives the same answer, body and all: the
+        // server keeps no record of what an earlier call showed (#434).
+        assert_eq!(search(next_query, 10_000), roomy);
     }
 
     #[test]
-    fn repeated_symbol_is_deduped_only_if_the_earlier_section_kept_its_body() {
+    fn a_symbol_repeated_in_one_response_points_up_only_at_a_body_its_section_kept() {
         use std::fmt::Write as _;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -740,11 +735,11 @@ mod tests {
         assert_eq!(tight.matches("# Search:").count(), 2, "{tight}");
         assert!(tight.contains("expansion omitted to fit budget"), "{tight}");
         assert!(!tight.contains("let marker_0 ="), "{tight}");
-        assert!(!tight.contains("[shown earlier]"), "{tight}");
+        assert!(!tight.contains("[shown above]"), "{tight}");
 
         let roomy = search(3000);
         assert_eq!(roomy.matches("let marker_0 =").count(), 1, "{roomy}");
-        assert_eq!(roomy.matches("[shown earlier]").count(), 1, "{roomy}");
+        assert_eq!(roomy.matches("[shown above]").count(), 1, "{roomy}");
     }
 
     fn run_search(args: &Value) -> String {

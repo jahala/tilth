@@ -296,23 +296,10 @@ fn find_by_start_line(entries: &[OutlineEntry], line: u32) -> Option<&OutlineEnt
     None
 }
 
-// ---------------------------------------------------------------------------
-// Body-dedup constants.
-// ---------------------------------------------------------------------------
-
-/// Skip dedup for bodies at or below this line count. A small body is already
-/// cheap; degrading it to a pointer saves no meaningful tokens and loses
-/// signal the agent might need.
-const BODY_DEGRADE_THRESHOLD: usize = 15;
-
 /// Maximum body line count for the wrapper to qualify for thin-wrapper
 /// auto-expansion. Bodies at or below this count are considered delegating
 /// wrappers rather than substantive implementations.
 const WRAPPER_MAX_BODY_LINES: usize = 10;
-
-/// Number of body lines to keep after the signature when degrading. Enough
-/// to anchor the agent's mental model; few enough to actually save tokens.
-const BODY_PREVIEW_LINES: usize = 3;
 
 /// Read a thin-wrapper's single delegate callee for inline expansion.
 ///
@@ -448,7 +435,6 @@ pub fn grok(
     target_spec: &str,
     scope: &Path,
     bloom: &BloomFilterCache,
-    session: &crate::session::Session,
     caps: GrokCaps,
     config: &Config,
 ) -> Result<GrokResult, TilthError> {
@@ -582,28 +568,18 @@ pub fn grok(
         .collect();
     tests.truncate(caps.max_tests);
 
-    // Slice the body only once the fallible work above has succeeded: the
-    // slice claims the session's dedup slot for this target, and a claim made
-    // before a `?` would mark a body that the caller never received.
-    let body = body_with_dedup(&target, &content, session, caps.max_body_lines);
-
-    // Record this expansion so a same-session repeat-grok of the same target
-    // degrades to a preview rather than re-inlining the full body. Bodies at
-    // or below the degrade threshold never reach the claim inside
-    // `body_with_dedup`, so this is what marks them for `tilth_search`'s own
-    // dedup. Silently skipped on metadata failure — the next call will just
-    // re-inline normally.
-    if let Ok(mtime) = std::fs::metadata(&target.path).and_then(|md| md.modified()) {
-        session.record_expand(&target.path, target.start_line, mtime);
-    }
+    let body = slice_body(
+        &content,
+        target.start_line,
+        target.end_line,
+        caps.max_body_lines,
+    );
 
     // --- Thin-wrapper auto-expansion --------------------------------------
     // Predicate: the target's definition span is short (≤ WRAPPER_MAX_BODY_LINES),
     // there is exactly one resolved internal callee (pre-cap total), and
     // there are zero external callees. When this fires, slice the single
     // callee's body and attach it to the result for the formatter to render.
-    // Measure the true definition span, not `body` — `body` may be a dedup-degraded
-    // preview on a re-grok, which would otherwise make a large function look thin.
     let delegate_body = if target.start_line > 0
         && (target.end_line.saturating_sub(target.start_line) as usize + 1)
             <= WRAPPER_MAX_BODY_LINES
@@ -622,23 +598,8 @@ pub fn grok(
                 tilth_core::source::MAX_FILE_SIZE,
             );
             callee_content.map(|cc| {
-                // Build a minimal ResolvedTarget so body_with_dedup can handle dedup.
-                let callee_target = ResolvedTarget {
-                    name: callee.name.clone(),
-                    path: callee.file.clone(),
-                    start_line: callee.start_line,
-                    end_line: callee.end_line,
-                    kind: OutlineKind::Function,
-                    signature: callee.signature.clone(),
-                    doc: None,
-                    other_def_count: 0,
-                };
-                let sliced = body_with_dedup(&callee_target, &cc, session, caps.max_body_lines);
-                // Record the callee expansion so repeat-grok of the callee
-                // degrades correctly (same protocol as the target recording above).
-                if let Ok(mtime) = std::fs::metadata(&callee.file).and_then(|md| md.modified()) {
-                    session.record_expand(&callee.file, callee.start_line, mtime);
-                }
+                let sliced =
+                    slice_body(&cc, callee.start_line, callee.end_line, caps.max_body_lines);
                 (callee.clone(), sliced)
             })
         })
@@ -683,53 +644,6 @@ fn oversized_imports_holding(path: &Path, content: &str, names: &[String]) -> Ve
 /// — when the body is longer, keeps the first 2/3 and last 1/3, separated by
 /// an elided-line marker. Returns "" on degenerate ranges or `max_lines == 0`
 /// (used by callers that want to suppress the body section entirely).
-/// Return either the full body slice (un-degraded) or a degraded preview
-/// when the body was already shown in this session AND the file is unchanged.
-///
-/// Degraded format:
-///   <full body line 1>           ← the signature line is part of the body slice
-///   <up to BODY_PREVIEW_LINES more lines>
-///   // [{N}-line body shown earlier — {path}:{line}]
-///
-/// Skips degradation when the body is at or below `BODY_DEGRADE_THRESHOLD` —
-/// the original is already short, degrading saves no meaningful tokens.
-/// Returns the un-degraded body whenever metadata lookup fails, the file's
-/// mtime has changed since the recorded expansion, or this is the first time
-/// we've seen this target. That's the safe fallback.
-fn body_with_dedup(
-    target: &ResolvedTarget,
-    content: &str,
-    session: &crate::session::Session,
-    max_body_lines: usize,
-) -> String {
-    let full = slice_body(content, target.start_line, target.end_line, max_body_lines);
-    let line_count = full.lines().count();
-    if line_count <= BODY_DEGRADE_THRESHOLD {
-        return full;
-    }
-    let Some(current_mtime) = std::fs::metadata(&target.path)
-        .ok()
-        .and_then(|md| md.modified().ok())
-    else {
-        return full;
-    };
-    if !session.claim_expand(&target.path, target.start_line, current_mtime) {
-        return full;
-    }
-    let mut preview = String::new();
-    for line in full.lines().take(BODY_PREVIEW_LINES + 1) {
-        preview.push_str(line);
-        preview.push('\n');
-    }
-    let _ = write!(
-        preview,
-        "// [{line_count}-line body shown earlier — {}:{}]",
-        shown::path(&target.path),
-        target.start_line
-    );
-    preview
-}
-
 fn slice_body(content: &str, start_line: u32, end_line: u32, max_lines: usize) -> String {
     if start_line == 0 || end_line < start_line || max_lines == 0 {
         return String::new();
@@ -1152,16 +1066,7 @@ mod tests {
 
     fn grok_target(dir: &Path, spec: &str) -> Result<ResolvedTarget, TilthError> {
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
-        grok(
-            spec,
-            dir,
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .map(|r| r.target)
+        grok(spec, dir, &bloom, GrokCaps::default(), &Config::default()).map(|r| r.target)
     }
 
     /// A qualified target resolves to the definition its owner holds, with
@@ -1271,96 +1176,16 @@ mod tests {
         );
         for (spec, line) in [("persist!", 7), ("größe", 5)] {
             let bloom = BloomFilterCache::default();
-            let session = crate::session::Session::default();
             let result = grok(
                 spec,
                 tmp.path(),
                 &bloom,
-                &session,
                 GrokCaps::default(),
                 &Config::default(),
             )
             .unwrap_or_else(|e| panic!("{spec}: {e}"));
             let lines: Vec<u32> = result.callers.iter().map(|m| m.line).collect();
             assert_eq!(lines, [line], "{spec}");
-        }
-    }
-
-    /// grok and search mark an expanded definition in the session under one
-    /// line, so each shows the other's body as shown earlier. A definition
-    /// whose annotations, decorators or return type sit above its name line
-    /// was marked under two lines and inlined twice.
-    #[test]
-    fn grok_and_search_share_the_expansion_of_an_annotated_definition() {
-        // Twenty lines in each body, past the length grok degrades on repeat.
-        let lines = |indent: &str, end: &str| -> String {
-            (0..20).fold(String::new(), |mut out, i| {
-                let _ = writeln!(out, "{indent}v{i} = {i}{end}");
-                out
-            })
-        };
-        let body = lines("        int ", ";");
-        let java = format!("class Svc {{\n    @Override\n    public String run() {{\n{body}        return \"x\";\n    }}\n}}\n");
-        let py_body = lines("    ", "");
-        let py = format!("@app.get(\"/r\")\ndef route():\n{py_body}    return 1\n");
-        let c_body = lines("  int ", ";");
-        let c = format!("static int\nrun_c(void)\n{{\n{c_body}  return 0;\n}}\n");
-        for (file, fixture, query) in [
-            ("Svc.java", java.as_str(), "run"),
-            ("app.py", py.as_str(), "route"),
-            ("r.c", c.as_str(), "run_c"),
-        ] {
-            let tmp = tempfile::tempdir().unwrap();
-            write_fixture(tmp.path(), file, fixture);
-            let bloom = BloomFilterCache::default();
-            let cache = tilth_core::cache::OutlineCache::new();
-            let search = |session: &crate::session::Session| {
-                crate::search::search_symbol_expanded(
-                    query,
-                    Walk::new(tmp.path(), Config::default().walk),
-                    &cache,
-                    session,
-                    &bloom,
-                    1,
-                    None,
-                    false,
-                    None,
-                )
-                .unwrap()
-            };
-
-            let session = crate::session::Session::default();
-            grok(
-                query,
-                tmp.path(),
-                &bloom,
-                &session,
-                GrokCaps::default(),
-                &Config::default(),
-            )
-            .unwrap();
-            let out = search(&session);
-            assert!(
-                out.contains("[shown earlier]"),
-                "{file}: grok, then search: {out}"
-            );
-
-            let session = crate::session::Session::default();
-            search(&session);
-            let again = grok(
-                query,
-                tmp.path(),
-                &bloom,
-                &session,
-                GrokCaps::default(),
-                &Config::default(),
-            )
-            .unwrap();
-            assert!(
-                again.body.contains("body shown earlier"),
-                "{file}: search, then grok: {}",
-                again.body
-            );
         }
     }
 
@@ -1430,12 +1255,10 @@ mod tests {
              export function start(w: Walker) { return w.walk(3); }\n",
         );
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "Walker.walk",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -1473,12 +1296,10 @@ mod tests {
         }
         write_fixture(tmp.path(), "src/cases_test.rs", &tests);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -1860,12 +1681,10 @@ fn test_calls_target() {
         write_fixture(tmp.path(), "src/lib.test.rs", tests);
 
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -1942,12 +1761,10 @@ pub fn caller_fn() {
         write_fixture(tmp.path(), "src/caller.rs", caller);
 
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -1978,12 +1795,10 @@ pub fn caller_fn() {
         }
         let bloom = BloomFilterCache::default();
         let run = || {
-            let session = crate::session::Session::default();
             grok(
                 "target_fn",
                 tmp.path(),
                 &bloom,
-                &session,
                 GrokCaps::default(),
                 &Config::default(),
             )
@@ -2035,12 +1850,10 @@ fn integration_calls_target() {
         write_fixture(tmp.path(), "tests/target.rs", integration);
 
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2077,12 +1890,10 @@ pub fn target() {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2235,12 +2046,10 @@ pub fn target_fn() -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2285,16 +2094,7 @@ fn h() {}
             max_tests: 8,
             max_body_lines: 60,
         };
-        let session = crate::session::Session::default();
-        let result = grok(
-            "target",
-            tmp.path(),
-            &bloom,
-            &session,
-            caps,
-            &Config::default(),
-        )
-        .unwrap();
+        let result = grok("target", tmp.path(), &bloom, caps, &Config::default()).unwrap();
         assert_eq!(result.callees_internal.len(), 3, "callees capped");
         assert_eq!(result.siblings.len(), 2, "siblings capped");
         assert!(
@@ -2306,7 +2106,7 @@ fn h() {}
 
     // ── GROK-DEDUP tests ───────────────────────────────────────────
 
-    /// Source with a body big enough to trigger degradation (> `BODY_DEGRADE_THRESHOLD`).
+    /// A function with a body of twenty statements.
     fn long_body_fixture(name: &str) -> String {
         let mut s = format!("pub fn {name}() {{\n");
         for i in 0..20 {
@@ -2316,160 +2116,176 @@ fn h() {}
         s
     }
 
+    /// A second grok of a target gives its body again, whole. A repeat used
+    /// to come back cut to a preview marked "shown earlier", which a reader
+    /// who never got the first answer could do nothing with (#434).
     #[test]
-    fn grok_repeat_call_degrades_target_body() {
+    fn a_repeated_grok_gives_the_whole_body_again() {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("big"));
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
+        let grok_big = || {
+            grok(
+                "big",
+                tmp.path(),
+                &bloom,
+                GrokCaps::default(),
+                &Config::default(),
+            )
+            .unwrap()
+        };
 
-        let r1 = grok(
-            "big",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
+        let first = grok_big();
         assert!(
-            !r1.body.contains("shown earlier"),
-            "first call must be full body"
+            first.body.ends_with("    let v19 = 19;\n}"),
+            "{}",
+            first.body
         );
-
-        let r2 = grok(
-            "big",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
-        assert!(
-            r2.body.contains("shown earlier"),
-            "second call must degrade"
-        );
-        // Degraded body should still anchor with the signature — first line preserved.
-        assert!(r2.body.starts_with("pub fn big()"), "signature preserved");
+        assert_eq!(first.body, grok_big().body);
     }
 
-    /// Session dedup decides "already inlined?" and records the expansion
-    /// under two separate lock acquisitions, with the whole callers/callees/
-    /// tests pass in between. Two groks of the same target therefore both
-    /// observe "not expanded" and both inline the full body — the dedup pays
-    /// for itself only if the check and the record are one operation.
+    /// Two groks of one target at the same moment both get the whole body:
+    /// neither call can take it from the other.
     #[test]
-    fn concurrent_groks_of_one_target_inline_the_body_once() {
+    fn concurrent_groks_of_one_target_both_get_the_whole_body() {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("shared"));
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let barrier = std::sync::Barrier::new(2);
+        let grok_shared = || {
+            barrier.wait();
+            grok(
+                "shared",
+                tmp.path(),
+                &bloom,
+                GrokCaps::default(),
+                &Config::default(),
+            )
+            .unwrap()
+        };
 
         let (a, b) = std::thread::scope(|s| {
-            let ta = s.spawn(|| {
-                barrier.wait();
-                grok(
-                    "shared",
-                    tmp.path(),
-                    &bloom,
-                    &session,
-                    GrokCaps::default(),
-                    &Config::default(),
-                )
-                .unwrap()
-            });
-            let tb = s.spawn(|| {
-                barrier.wait();
-                grok(
-                    "shared",
-                    tmp.path(),
-                    &bloom,
-                    &session,
-                    GrokCaps::default(),
-                    &Config::default(),
-                )
-                .unwrap()
-            });
+            let ta = s.spawn(grok_shared);
+            let tb = s.spawn(grok_shared);
             (ta.join().unwrap(), tb.join().unwrap())
         });
 
-        let degraded = [&a, &b]
-            .iter()
-            .filter(|r| r.body.contains("shown earlier"))
-            .count();
-        assert_eq!(
-            degraded, 1,
-            "exactly one of two concurrent groks may inline the full body"
-        );
+        assert!(a.body.ends_with("    let v19 = 19;\n}"), "{}", a.body);
+        assert_eq!(a.body, b.body);
     }
 
     #[test]
-    fn grok_short_body_not_degraded() {
+    fn a_short_body_is_the_same_on_a_repeat() {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(tmp.path(), "src/lib.rs", "pub fn tiny() { 1 }\n");
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
+        let grok_tiny = || {
+            grok(
+                "tiny",
+                tmp.path(),
+                &bloom,
+                GrokCaps::default(),
+                &Config::default(),
+            )
+            .unwrap()
+        };
 
-        let r1 = grok(
-            "tiny",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
-        let r2 = grok(
-            "tiny",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
-        assert_eq!(r1.body, r2.body, "sub-threshold body should never degrade");
-        assert!(!r2.body.contains("shown earlier"));
+        let first = grok_tiny();
+        assert_eq!(first.body, "pub fn tiny() { 1 }");
+        assert_eq!(first.body, grok_tiny().body);
     }
 
+    /// A grok after an edit shows the body as it is now.
     #[test]
-    fn grok_stale_after_edit_re_inlines_full_body() {
+    fn a_grok_after_an_edit_shows_the_edited_body() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("src/lib.rs");
-        write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("stale"));
+        write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("edited"));
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
+        let grok_edited = || {
+            grok(
+                "edited",
+                tmp.path(),
+                &bloom,
+                GrokCaps::default(),
+                &Config::default(),
+            )
+            .unwrap()
+        };
 
-        let _ = grok(
-            "stale",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
+        let before = grok_edited();
+        let changed = long_body_fixture("edited").replace("let v19 = 19;", "let v19 = 1900;");
+        write_fixture(tmp.path(), "src/lib.rs", &changed);
+        let after = grok_edited();
 
-        // Bump mtime by overwriting (sleep 10ms to guarantee mtime tick on coarse FS).
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        std::fs::write(&path, long_body_fixture("stale")).unwrap();
+        assert!(before.body.contains("let v19 = 19;"), "{}", before.body);
+        assert!(after.body.contains("let v19 = 1900;"), "{}", after.body);
+    }
 
-        let r2 = grok(
-            "stale",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
-        assert!(
-            !r2.body.contains("shown earlier"),
-            "post-edit re-grok must re-inline full body, got: {}",
-            r2.body
-        );
+    /// A definition whose annotations, decorators or return type sit above
+    /// its name line is shown whole by a search after a grok of it, and by a
+    /// grok after a search. Each used to give the other's body as shown
+    /// earlier (#434).
+    #[test]
+    fn grok_and_search_each_show_an_annotated_definition_whole() {
+        let lines = |indent: &str, end: &str| -> String {
+            (0..20).fold(String::new(), |mut out, i| {
+                let _ = writeln!(out, "{indent}v{i} = {i}{end}");
+                out
+            })
+        };
+        let body = lines("        int ", ";");
+        let java = format!("class Svc {{\n    @Override\n    public String run() {{\n{body}        return \"x\";\n    }}\n}}\n");
+        let py_body = lines("    ", "");
+        let py = format!("@app.get(\"/r\")\ndef route():\n{py_body}    return 1\n");
+        let c_body = lines("  int ", ";");
+        let c = format!("static int\nrun_c(void)\n{{\n{c_body}  return 0;\n}}\n");
+        for (file, fixture, query) in [
+            ("Svc.java", java.as_str(), "run"),
+            ("app.py", py.as_str(), "route"),
+            ("r.c", c.as_str(), "run_c"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_fixture(tmp.path(), file, fixture);
+            let bloom = BloomFilterCache::default();
+            let cache = tilth_core::cache::OutlineCache::new();
+            let search = || {
+                crate::search::search_symbol_expanded(
+                    query,
+                    Walk::new(tmp.path(), Config::default().walk),
+                    &cache,
+                    &bloom,
+                    1,
+                    None,
+                    false,
+                    None,
+                )
+                .unwrap()
+            };
+            let grok_it = || {
+                grok(
+                    query,
+                    tmp.path(),
+                    &bloom,
+                    GrokCaps::default(),
+                    &Config::default(),
+                )
+                .unwrap()
+            };
+
+            let grokked = grok_it();
+            let found = search();
+            let again = grok_it();
+            assert!(
+                grokked.body.contains("v19 = 19"),
+                "{file}: {}",
+                grokked.body
+            );
+            assert!(
+                found.contains("v19 = 19"),
+                "{file}: grok, then search: {found}"
+            );
+            assert_eq!(again.body, grokked.body, "{file}: search, then grok");
+        }
     }
 
     // ── GROK-GROUP tests ───────────────────────────────────────────
@@ -2486,12 +2302,10 @@ pub fn caller_b() { target(); }
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2533,12 +2347,10 @@ pub fn target_fn() {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2615,12 +2427,10 @@ pub fn wrapper(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "wrapper",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2680,12 +2490,10 @@ pub fn wrapper(x: u32) -> u32 {
         lib.push_str("    let _ = helper();\n}\n");
         write_fixture(tmp.path(), "src/lib.rs", &lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "big_fn",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2716,12 +2524,10 @@ pub fn multi(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "multi",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2761,12 +2567,10 @@ pub fn outer(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "outer",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -2799,16 +2603,14 @@ pub fn outer(x: u32) -> u32 {
     }
 
     /// A large function (definition span > `WRAPPER_MAX_BODY_LINES`) that happens to
-    /// call exactly one internal helper must NOT be treated as a wrapper — even on a
-    /// re-grok where the body is dedup-degraded to a short preview. Guards against
-    /// measuring the degradable body instead of the true definition span.
+    /// call exactly one internal helper must NOT be treated as a wrapper.
     #[test]
-    fn thinwrap_large_single_call_fn_not_expanded_even_on_regrok() {
+    fn thinwrap_large_single_call_fn_not_expanded() {
         let mut lib = String::from(
             "pub fn helper(x: u32) -> u32 { x + 1 }\n\npub fn biggish(x: u32) -> u32 {\n",
         );
-        // 18 trivial bindings push the span past BODY_DEGRADE_THRESHOLD so the body
-        // degrades on re-grok; the lone call is the single internal callee.
+        // 18 trivial bindings push the span past WRAPPER_MAX_BODY_LINES; the
+        // lone call is the single internal callee.
         for i in 0..18 {
             let _ = writeln!(lib, "    let v{i} = x;");
         }
@@ -2817,37 +2619,16 @@ pub fn outer(x: u32) -> u32 {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(tmp.path(), "src/lib.rs", &lib);
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
 
-        let r1 = grok(
+        let result = grok(
             "biggish",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
         .unwrap();
-        assert!(
-            r1.delegate_body.is_none(),
-            "large fn must not expand on first grok"
-        );
-
-        // Re-grok: body is dedup-degraded to a short preview, but the definition
-        // span is unchanged (> WRAPPER_MAX_BODY_LINES) so it must still not expand.
-        let r2 = grok(
-            "biggish",
-            tmp.path(),
-            &bloom,
-            &session,
-            GrokCaps::default(),
-            &Config::default(),
-        )
-        .unwrap();
-        assert!(
-            r2.delegate_body.is_none(),
-            "large fn must not expand on re-grok despite degraded body"
-        );
+        assert!(result.delegate_body.is_none(), "a large fn is no wrapper");
     }
 
     #[test]
@@ -2906,7 +2687,6 @@ impl OutlineCache {
         );
 
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         for (name, kind, line) in [
             ("Server", OutlineKind::Struct, 9),
             ("StatusActive", OutlineKind::Constant, 4),
@@ -2915,7 +2695,6 @@ impl OutlineCache {
                 name,
                 tmp.path(),
                 &bloom,
-                &session,
                 GrokCaps::default(),
                 &Config::default(),
             )
@@ -2942,12 +2721,10 @@ impl OutlineCache {
             write_fixture(tmp.path(), path, source);
         }
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )
@@ -3011,12 +2788,10 @@ impl OutlineCache {
              export function target() {\n  log(1);\n  return bigHelper(small(1)) + outside(2);\n}\n",
         );
         let bloom = BloomFilterCache::default();
-        let session = crate::session::Session::default();
         let result = grok(
             "target",
             tmp.path(),
             &bloom,
-            &session,
             GrokCaps::default(),
             &Config::default(),
         )

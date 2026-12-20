@@ -236,7 +236,6 @@ fn close_directories(base: &Path, wanted: &str) -> Vec<PathBuf> {
 /// Holds expanded search dependencies, allocated once.
 /// Avoids scattered `Option<T>` + `unwrap()` throughout dispatch.
 struct ExpandedCtx {
-    session: session::Session,
     bloom: tilth_core::BloomFilterCache,
     expand: usize,
     /// Raises the search match cap (10 → 100). Driven by the explicit `--full`
@@ -370,13 +369,12 @@ pub fn run_grok(
     config: &Config,
 ) -> Result<String, TilthError> {
     let bloom = tilth_core::BloomFilterCache::new();
-    let session = session::Session::default();
     let caps = if full {
         search::grok::GrokCaps::full()
     } else {
         search::grok::GrokCaps::default()
     };
-    let result = search::grok::grok(target_spec, scope, &bloom, &session, caps, config)?;
+    let result = search::grok::grok(target_spec, scope, &bloom, caps, config)?;
     Ok(search::grok::format_grok(&result, scope))
 }
 
@@ -422,14 +420,12 @@ fn run_inner(
             });
         }
         if parts.len() >= 2 && parts.len() <= 5 && all_identifiers {
-            let session = session::Session::new();
             let bloom = tilth_core::BloomFilterCache::new();
             let expand = if expand > 0 { expand } else { 2 };
             let output = search::search_multi_symbol_expanded(
                 &parts,
                 walk,
                 cache,
-                &session,
                 &bloom,
                 expand,
                 None,
@@ -461,7 +457,6 @@ fn run_inner(
         QueryType::Glob(pattern) => search::search_glob(&pattern, scope, walk.config)?,
         _ if use_expanded => {
             let ctx = ExpandedCtx {
-                session: session::Session::new(),
                 bloom: tilth_core::BloomFilterCache::new(),
                 expand,
                 full_search: cli_full,
@@ -495,7 +490,6 @@ fn run_query_expanded(
             name,
             walk,
             cache,
-            &ctx.session,
             &ctx.bloom,
             ctx.expand,
             None,
@@ -506,7 +500,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
@@ -520,7 +513,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             &ctx.bloom,
             ctx.expand,
             None,
@@ -531,7 +523,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
@@ -541,7 +532,6 @@ fn run_query_expanded(
             pattern,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
