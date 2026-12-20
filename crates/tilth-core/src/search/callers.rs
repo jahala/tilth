@@ -2,7 +2,8 @@
 //! found with one parallel walk, a bloom and byte pre-filter, and a
 //! tree-sitter pass over the files that survive.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,14 +55,15 @@ impl CallerMatch {
 pub struct CallerWalk<T> {
     pub per_file: Vec<T>,
     pub skipped_large: Vec<PathBuf>,
-    /// The walk found at least `stop_after` call sites. It may have stopped
-    /// before visiting every file, so counts drawn from `per_file` are lower
-    /// bounds. Always false without `stop_after`.
-    pub reached_bound: bool,
+    /// The targets the walk found their limit of call sites for (see
+    /// [`find_callers_batch`]). It stopped looking for them there, so counts
+    /// of their sites drawn from `per_file` are lower bounds. Always empty
+    /// without limits.
+    pub retired: HashSet<String>,
 }
 
 /// Find every call site of any symbol in `targets` in the files `walk`
-/// visits, in one parallel walk that runs to the end unless `stop_after` is
+/// visits, in one parallel walk that runs to the end unless `limits` is
 /// set.
 ///
 /// `per_file` receives one file's call sites as (`target_name`, match)
@@ -73,10 +75,13 @@ pub struct CallerWalk<T> {
 /// Code files over `MAX_FILE_SIZE` are not parsed; the ones whose text holds
 /// a target are listed in `skipped_large`, so a caller can say so.
 ///
-/// `stop_after` is for callers that must stay fast on any tree and can say
-/// their count is a lower bound: the walk stops once it has found that many
-/// call sites, and `reached_bound` tells the caller so. Which files it
-/// reached first then depends on thread timing.
+/// `limits` is for callers that must stay fast on any tree and can say a
+/// count is a lower bound. It maps a target to the number of call sites
+/// after which the walk retires it: it stops looking for that target and
+/// goes on for the others, so a busy name does not use up a quiet name's
+/// allowance. A target without a limit is never retired. The walk ends
+/// once every target is retired, and `retired` names them. Which files the
+/// walk reached for a retired target depends on thread timing.
 #[expect(
     clippy::implicit_hasher,
     reason = "by design: the std hasher is part of the signature dependents pin; a generic one would change it for every caller"
@@ -85,7 +90,7 @@ pub fn find_callers_batch<T, F>(
     targets: &HashSet<String>,
     walk: Walk<'_>,
     bloom: &crate::index::bloom::BloomFilterCache,
-    stop_after: Option<usize>,
+    limits: Option<&HashMap<String, usize>>,
     per_file: F,
 ) -> Result<CallerWalk<T>, TilthError>
 where
@@ -93,7 +98,7 @@ where
     F: Fn(Vec<(String, CallerMatch)>) -> T + Sync,
 {
     let none = HashSet::new();
-    walk_callers(targets, &none, walk, bloom, stop_after, |sites, _| {
+    walk_callers(targets, &none, walk, bloom, limits, |sites, _| {
         per_file(sites)
     })
 }
@@ -128,12 +133,60 @@ where
     walk_callers(targets, owner_names, walk, bloom, None, per_file)
 }
 
+/// The call sites a walk has found of each target, against its limits.
+struct Tally<'a> {
+    found: HashMap<&'a str, AtomicUsize>,
+    limits: Option<&'a HashMap<String, usize>>,
+}
+
+impl<'a> Tally<'a> {
+    fn new(targets: &'a HashSet<String>, limits: Option<&'a HashMap<String, usize>>) -> Self {
+        let found = targets
+            .iter()
+            .map(|t| (t.as_str(), AtomicUsize::new(0)))
+            .collect();
+        Self { found, limits }
+    }
+
+    fn add(&self, target: &str) {
+        if let Some(n) = self.found.get(target) {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The walk has found `target`'s limit of call sites.
+    fn is_retired(&self, target: &str) -> bool {
+        let Some(&limit) = self.limits.and_then(|l| l.get(target)) else {
+            return false;
+        };
+        self.found
+            .get(target)
+            .is_some_and(|n| n.load(Ordering::Relaxed) >= limit)
+    }
+
+    /// The targets still looked for. Until one is retired that is all of
+    /// them, borrowed, so a walk without limits copies nothing.
+    fn live<'t>(&self, targets: &'t HashSet<String>) -> Cow<'t, HashSet<String>> {
+        if targets.iter().any(|t| self.is_retired(t)) {
+            Cow::Owned(
+                targets
+                    .iter()
+                    .filter(|t| !self.is_retired(t))
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(targets)
+        }
+    }
+}
+
 fn walk_callers<T, F>(
     targets: &HashSet<String>,
     owner_names: &HashSet<String>,
     walk: Walk<'_>,
     bloom: &crate::index::bloom::BloomFilterCache,
-    stop_after: Option<usize>,
+    limits: Option<&HashMap<String, usize>>,
     per_file: F,
 ) -> Result<CallerWalk<T>, TilthError>
 where
@@ -142,21 +195,19 @@ where
 {
     let found: Mutex<Vec<(PathBuf, T)>> = Mutex::new(Vec::new());
     let skipped_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let sites_found = AtomicUsize::new(0);
-    let reached = |n: usize| stop_after.is_some_and(|bound| n >= bound);
+    let tally = Tally::new(targets, limits);
 
     let walker = super::walk::walker(walk)?;
-    let words: Vec<&str> = targets.iter().map(String::as_str).collect();
 
     walker.run(|| {
         let found = &found;
         let skipped_large = &skipped_large;
-        let words = &words;
-        let sites_found = &sites_found;
+        let tally = &tally;
         let per_file = &per_file;
 
         Box::new(move |entry| {
-            if reached(sites_found.load(Ordering::Relaxed)) {
+            let live = tally.live(targets);
+            if live.is_empty() {
                 return ignore::WalkState::Quit;
             }
 
@@ -170,7 +221,8 @@ where
 
             let path = entry.path();
 
-            if oversized_code_holding(path, words) {
+            let words: Vec<&str> = live.iter().map(String::as_str).collect();
+            if oversized_code_holding(path, &words) {
                 skipped_large
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -181,7 +233,7 @@ where
             // Read + size-gate + bloom prefilter in one shared step.
             let Some((content, _mtime)) = super::bloom_walk::read_with_bloom_check(
                 path,
-                targets,
+                live.iter(),
                 bloom,
                 crate::source::MAX_FILE_SIZE,
             ) else {
@@ -190,7 +242,7 @@ where
 
             // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
             // eliminates bloom false positives before tree-sitter parses.
-            if !targets
+            if !live
                 .iter()
                 .any(|t| memchr::memmem::find(content.as_bytes(), t.as_bytes()).is_some())
             {
@@ -210,7 +262,7 @@ where
             let (mut file_callers, owners) = find_callers_treesitter_batch(
                 path,
                 walk.scope,
-                targets,
+                &live,
                 owner_names,
                 &ts_lang,
                 &content,
@@ -220,7 +272,9 @@ where
             if !file_callers.is_empty() || !owners.is_empty() {
                 // Stable, so two calls on one line keep the query's order.
                 file_callers.sort_by_key(|(_, m)| m.line);
-                sites_found.fetch_add(file_callers.len(), Ordering::Relaxed);
+                for (target, _) in &file_callers {
+                    tally.add(target);
+                }
                 let kept = per_file(file_callers, owners);
                 found
                     .lock()
@@ -240,10 +294,15 @@ where
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     skipped_large.sort();
+    let retired = targets
+        .iter()
+        .filter(|t| tally.is_retired(t))
+        .cloned()
+        .collect();
     Ok(CallerWalk {
         per_file: found.into_iter().map(|(_, kept)| kept).collect(),
         skipped_large,
-        reached_bound: reached(sites_found.into_inner()),
+        retired,
     })
 }
 
@@ -1629,10 +1688,10 @@ mod tests {
         assert_eq!(names, ["word.rs"]);
     }
 
-    /// `reached_bound` is set exactly when the walk found `stop_after` sites,
+    /// A target is retired exactly when the walk found its limit of sites,
     /// so a caller labels a count a lower bound only when it may be one.
     #[test]
-    fn reached_bound_says_whether_the_walk_found_stop_after_sites() {
+    fn a_target_is_retired_when_the_walk_found_its_limit_of_sites() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("a.rs"),
@@ -1641,12 +1700,14 @@ mod tests {
         .unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("go".to_string()).collect();
-        let walk = |stop_after| {
+        let walk = |limit: Option<usize>| {
+            let limits: Option<HashMap<String, usize>> =
+                limit.map(|n| std::iter::once(("go".to_string(), n)).collect());
             find_callers_batch(
                 &targets,
                 Walk::new(dir.path(), WalkConfig::default()),
                 &bloom,
-                stop_after,
+                limits.as_ref(),
                 |s| s.len(),
             )
             .unwrap()
@@ -1654,8 +1715,56 @@ mod tests {
 
         let unbounded = walk(None);
         assert_eq!(unbounded.per_file, [2]);
-        assert!(!unbounded.reached_bound);
-        assert!(!walk(Some(3)).reached_bound, "2 sites under a bound of 3");
-        assert!(walk(Some(2)).reached_bound, "2 sites reach a bound of 2");
+        assert!(unbounded.retired.is_empty());
+        assert!(
+            walk(Some(3)).retired.is_empty(),
+            "2 sites under a limit of 3"
+        );
+        assert_eq!(walk(Some(2)).retired, targets, "2 sites reach a limit of 2");
+    }
+
+    /// Each target has its own limit: a busy one is retired while the walk
+    /// goes on to count every site of a quiet one, and a target with no
+    /// limit is never retired (#485).
+    #[test]
+    fn a_retired_target_leaves_the_walk_going_for_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let busy = "fn c() {\n    busy();\n    busy();\n    busy();\n}\n";
+        for i in 0..40 {
+            std::fs::write(dir.path().join(format!("c{i:02}.rs")), busy).unwrap();
+        }
+        std::fs::write(
+            dir.path().join("zz.rs"),
+            "fn q() {\n    quiet();\n    quiet();\n    free();\n}\n",
+        )
+        .unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = ["busy", "quiet", "free"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let limits: HashMap<String, usize> = [("busy".to_string(), 5), ("quiet".to_string(), 5)]
+            .into_iter()
+            .collect();
+        let walked = find_callers_batch(
+            &targets,
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            Some(&limits),
+            |sites| sites.into_iter().map(|(t, _)| t).collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for target in walked.per_file.into_iter().flatten() {
+            *counts.entry(target).or_default() += 1;
+        }
+        assert!(counts["busy"] >= 5, "{counts:?}");
+        assert_eq!(counts["quiet"], 2, "{counts:?}");
+        assert_eq!(counts["free"], 1, "{counts:?}");
+        assert_eq!(
+            walked.retired,
+            std::iter::once("busy".to_string()).collect::<HashSet<_>>()
+        );
     }
 }

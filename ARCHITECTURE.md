@@ -666,8 +666,11 @@ machinery:
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
   symbols (1 to N) — `search_callers_expanded` calls it with a
   one-element set, the deps / blast / 2nd-hop paths call it with the
-  full set. The walk runs to the end unless the caller passes a
-  `stop_after` bound; only the two blast paths do (see Blast). It hands each file's call
+  full set. The walk runs to the end unless the caller passes `limits`,
+  a number of call sites per target; only the two blast paths do (see
+  Blast). A target that reaches its limit is retired: the walk stops
+  looking for it, goes on for the others, and ends once every target is
+  retired. It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
   keeps only what it shows, merged into a running top N under a total
@@ -766,10 +769,14 @@ machinery:
 - **Blast** (`blast.rs`) — symbol-level blast radius, printed after
   every edit-mode write that touches a definition and counted by
   `tilth_diff --blast`. A write must stay fast on any tree, so both
-  walks stop at `BLAST_STOP_AFTER` (50) call sites, and a count that
-  reached the bound reads "at least N". A touched symbol the walk found
-  no call for by then reads "callers not counted". A write's own file
-  is no part of its blast radius, so its own calls raise the bound.
+  walks stop looking for each touched symbol after `BLAST_STOP_AFTER`
+  (50) of its call sites, and that symbol's count reads "at least N".
+  The allowance is per symbol, so a busy name such as `new` leaves the
+  others counted in full, and a symbol with no calls gets no line. In a
+  write's blast radius, which counts production callers apart from
+  tests, a symbol whose allowance went on test calls alone reads
+  "callers not counted". A write's own file is no part of its blast radius, so its
+  own calls of a symbol raise that symbol's allowance.
   A symbol whose production callers include one its holder's syntax
   leaves open (see callers above) gets the same matched-by-name line
   as caller search and grok.

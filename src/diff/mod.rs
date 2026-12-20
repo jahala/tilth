@@ -845,13 +845,18 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
 
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
 
-    // Stops at the same bound as a write's blast radius, so a diff stays
-    // fast on a huge tree; the count then says it is a lower bound.
+    // Each name stops at the same bound as a write's blast radius, so a
+    // diff stays fast on a huge tree; that count then says it is a lower
+    // bound, and the other names are still counted in full.
+    let limits: std::collections::HashMap<String, usize> = sig_changed
+        .iter()
+        .map(|name| (name.clone(), crate::search::blast::BLAST_STOP_AFTER))
+        .collect();
     let per_file = tilth_core::find_callers_batch(
         &sig_changed,
         Walk::new(scope, walk),
         &bloom,
-        Some(crate::search::blast::BLAST_STOP_AFTER),
+        Some(&limits),
         |sites| {
             let mut counts: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
@@ -868,33 +873,20 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     let held = crate::search::names_phrase(sig_changed.iter().map(String::as_str));
     let skipped = crate::search::skipped_files_note(&walked.skipped_large, &held, scope);
     // Sorted by name so the lines come out in the same order every run.
-    let at_least = if walked.reached_bound {
-        "at least "
-    } else {
-        ""
-    };
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for file in walked.per_file {
         for (target, n) in file {
             *counts.entry(target).or_default() += n;
         }
     }
-    // A walk that stopped may never have reached a symbol's callers.
-    if walked.reached_bound {
-        for name in sig_changed {
-            counts.entry(name).or_default();
-        }
-    }
     counts
         .into_iter()
         .map(|(name, count)| {
-            if count == 0 {
-                return format!(
-                    "blast: `{name}` signature changed — callers not counted (the search \
-                     stopped at {} call sites)",
-                    crate::search::blast::BLAST_STOP_AFTER
-                );
-            }
+            let at_least = if walked.retired.contains(&name) {
+                "at least "
+            } else {
+                ""
+            };
             format!(
                 "blast: `{name}` signature changed — {at_least}{count} {} may need updating",
                 crate::format::noun(count, "caller", "callers")
@@ -2718,16 +2710,22 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(err.contains("^!"), "{err}");
     }
 
-    /// When the blast search stops at its bound, a changed symbol it found
-    /// no call for may have callers it never reached. It says so, where no
-    /// line would read as "no callers".
+    /// Each changed symbol has its own allowance of call sites: the search
+    /// stops counting a busy one at its bound and goes on to count a quiet
+    /// one in full (#485).
     #[test]
-    fn diff_blast_that_stopped_says_which_symbols_it_did_not_count() {
+    fn diff_blast_counts_a_quiet_symbol_beside_a_busy_one() {
         let calls = "fn caller() {\n    hello();\n    hello();\n    hello();\n}\n";
-        let mut files = vec![(
-            "src/main.rs".to_string(),
-            "fn hello() {\n    1;\n}\n\nfn quiet() {\n    2;\n}\n".to_string(),
-        )];
+        let mut files = vec![
+            (
+                "src/main.rs".to_string(),
+                "fn hello() {\n    1;\n}\n\nfn quiet() {\n    2;\n}\n".to_string(),
+            ),
+            (
+                "src/zz.rs".to_string(),
+                "fn a() {\n    quiet();\n    quiet();\n}\n".to_string(),
+            ),
+        ];
         for i in 0..40 {
             files.push((format!("src/c{i:02}.rs"), calls.to_string()));
         }
@@ -2758,7 +2756,7 @@ diff --git a/src/main.rs b/src/main.rs
             "{out}"
         );
         assert!(
-            out.contains("blast: `quiet` signature changed — callers not counted"),
+            out.contains("blast: `quiet` signature changed — 2 callers may need updating"),
             "{out}"
         );
     }
