@@ -10,7 +10,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::{diag, FileScopeHint};
-use tilth_core::{shown, Walk};
+use tilth_core::{shown, Walk, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -242,8 +242,8 @@ fn main() {
                 scope,
                 full,
             } => {
-                let scope =
-                    cli_scope(&scope, FileScopeHint::Directory).unwrap_or_else(|e| usage_exit(&e));
+                let scope = cli_scope(&scope, FileScopeHint::Directory, config.walk)
+                    .unwrap_or_else(|e| usage_exit(&e));
                 match tilth::run_grok(&target, &scope, full, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
@@ -313,7 +313,10 @@ fn main() {
         let mcp_scope = if cli.scope.as_os_str() == "." {
             None
         } else {
-            Some(cli_scope(&cli.scope, FileScopeHint::Directory).unwrap_or_else(|e| usage_exit(&e)))
+            Some(
+                cli_scope(&cli.scope, FileScopeHint::Directory, config.walk)
+                    .unwrap_or_else(|e| usage_exit(&e)),
+            )
         };
         if let Err(e) = tilth::mcp::run(config, cli.edit, mcp_scope, launch_dir) {
             diag::emit(format_args!("mcp error: {e}"));
@@ -327,8 +330,8 @@ fn main() {
     // Map mode
     if cli.map {
         let cache = tilth_core::cache::OutlineCache::new();
-        let scope =
-            cli_scope(&cli.scope, FileScopeHint::Directory).unwrap_or_else(|e| usage_exit(&e));
+        let scope = cli_scope(&cli.scope, FileScopeHint::Directory, config.walk)
+            .unwrap_or_else(|e| usage_exit(&e));
         let output = tilth::map::generate(&scope, 3, cli.budget, &cache, config.walk);
         emit_output(&output, is_tty);
         return;
@@ -349,7 +352,7 @@ fn main() {
     } else {
         FileScopeHint::Glob
     };
-    let scope = cli_scope(&cli.scope, hint).unwrap_or_else(|e| usage_exit(&e));
+    let scope = cli_scope(&cli.scope, hint, config.walk).unwrap_or_else(|e| usage_exit(&e));
 
     // When piped (not a TTY), force full output — scripts expect raw content.
     // This promotion exists for FilePath queries (return full file instead of
@@ -439,14 +442,15 @@ fn main() {
 /// directories named. It used to walk nothing and answer "0 matches" with
 /// exit 0, which read as a real result. The MCP tools fall back to `root`
 /// with the same hint instead, because there a typo still finds the answer.
-fn cli_scope(raw: &Path, hint: FileScopeHint) -> Result<PathBuf, String> {
+/// The hint's scan walks with `walk`, the settings the search would use.
+fn cli_scope(raw: &Path, hint: FileScopeHint, walk: WalkConfig) -> Result<PathBuf, String> {
     let scope = raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf());
     tilth::refuse_file_scope(raw, &scope, hint)?;
     if !scope.is_dir() {
         return Err(format!(
             "scope \"{}\" is not a valid directory. {}",
             shown::path(raw),
-            tilth::missing_scope_hint(raw, &scope, Path::new("."))
+            tilth::missing_scope_hint(raw, &scope, Path::new("."), walk)
         ));
     }
     Ok(scope)
@@ -703,7 +707,12 @@ mod tests {
         std::fs::create_dir(dir.path().join("binding")).unwrap();
         // A checkout: the hint scans for close names only inside one.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
-        let err = cli_scope(&dir.path().join("bindng"), FileScopeHint::Glob).unwrap_err();
+        let err = cli_scope(
+            &dir.path().join("bindng"),
+            FileScopeHint::Glob,
+            WalkConfig::default(),
+        )
+        .unwrap_err();
         assert!(
             err.contains("is not a valid directory") && err.contains("binding\"?"),
             "unexpected refusal: {err}"
@@ -717,12 +726,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
-        let err = cli_scope(&file, FileScopeHint::Glob).unwrap_err();
+        let err = cli_scope(&file, FileScopeHint::Glob, WalkConfig::default()).unwrap_err();
         assert!(
             err.contains("is a file") && err.contains("glob to its name (\"x.py\")"),
             "unexpected refusal: {err}"
         );
-        let ok = cli_scope(dir.path(), FileScopeHint::Glob).unwrap();
+        let ok = cli_scope(dir.path(), FileScopeHint::Glob, WalkConfig::default()).unwrap();
         assert_eq!(ok, dir.path().canonicalize().unwrap());
     }
 }
