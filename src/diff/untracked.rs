@@ -1,0 +1,142 @@
+//! Files git does not track yet, shown by an uncommitted diff as added.
+
+use std::io;
+use std::path::Path;
+
+use rayon::prelude::*;
+use tilth_core::shown;
+use tilth_core::source::{self, OpenFile, MAX_FILE_SIZE};
+
+use super::overlay::compute_overlay;
+use super::{parse, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides};
+use crate::git::{Git, GitError};
+
+/// How many untracked files an uncommitted diff reads and shows. The rest
+/// are counted, so a tree nobody ignored cannot flood the answer.
+pub(super) const CAP: usize = 100;
+
+/// The untracked files an uncommitted diff shows, and how many more it
+/// left out.
+pub(super) struct Untracked {
+    pub files: Vec<FileOverlay>,
+    pub left_out: usize,
+}
+
+/// The files in `repo` that git neither tracks nor ignores and that `keep`
+/// picks, each as an added file. The first [`CAP`] in git's order are read;
+/// the rest are counted.
+///
+/// `git ls-files --others --exclude-standard` names every such file, also
+/// each file inside a new directory, by the ignore rules `git status`
+/// applies. The overview counts uncommitted files with
+/// `git status --untracked-files=all`, so both count the same files.
+pub(super) fn untracked(
+    repo: &Path,
+    sides: &Sides,
+    keep: impl Fn(&Path) -> bool,
+) -> Result<Untracked, GitError> {
+    let listed = Git::new(repo, "ls-files")
+        .args(&["--others", "--exclude-standard", "-z"])
+        .run()?;
+    let mut paths = listed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .filter(|path| keep(path));
+    let read: Vec<&Path> = paths.by_ref().take(CAP).collect();
+    let left_out = paths.count();
+    let files = read
+        .into_par_iter()
+        .map(|path| added(path, sides, repo))
+        .collect();
+    Ok(Untracked { files, left_out })
+}
+
+/// What an untracked file holds, read within the size limit.
+enum Content {
+    Text(String),
+    Binary,
+    TooLarge,
+}
+
+/// The overlay of the untracked file at `path`, whose whole content is
+/// added. A binary file is named, and a file over [`MAX_FILE_SIZE`] is named
+/// and not read.
+fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
+    let mut file_diff = FileDiff {
+        path: path.to_path_buf(),
+        old_path: None,
+        status: FileStatus::Added,
+        hunks: Vec::new(),
+        is_generated: parse::is_generated(path),
+        is_binary: false,
+    };
+    match content(&repo.join(path)) {
+        Ok(Content::Text(text)) => file_diff.hunks = whole_file_added(&text),
+        Ok(Content::Binary) => file_diff.is_binary = true,
+        Ok(Content::TooLarge) => {
+            let limit = source::max_file_size_label();
+            return unread(path, format!("larger than the {limit} read limit"));
+        }
+        Err(e) => {
+            let why = format!("cannot read {}: {e}", shown::path(path));
+            return unread(path, why);
+        }
+    }
+    let mut overlay = compute_overlay(&file_diff, sides, repo);
+    overlay.untracked = true;
+    overlay
+}
+
+/// The overlay of an untracked file that was not read, saying `why`.
+fn unread(path: &Path, why: String) -> FileOverlay {
+    FileOverlay {
+        path: path.to_path_buf(),
+        old_path: None,
+        symbol_changes: Vec::new(),
+        other_lines: Vec::new(),
+        added: 0,
+        removed: 0,
+        conflicts: Vec::new(),
+        is_generated: false,
+        is_binary: false,
+        read_error: Some(why),
+        untracked: true,
+    }
+}
+
+/// The file at `path`, read only when it is within [`MAX_FILE_SIZE`]. A
+/// pipe, socket or device reads as empty text, as everywhere in tilth.
+fn content(path: &Path) -> io::Result<Content> {
+    let Some(mut file) = OpenFile::open(path)? else {
+        return Ok(Content::Text(String::new()));
+    };
+    if file.len() > MAX_FILE_SIZE {
+        return Ok(Content::TooLarge);
+    }
+    Ok(source::into_text(file.read_all()?).map_or(Content::Binary, Content::Text))
+}
+
+/// The one hunk that adds every line of `text`, as git writes it for a new
+/// file. An empty file has no hunk.
+fn whole_file_added(text: &str) -> Vec<Hunk> {
+    let lines: Vec<DiffLine> = text
+        .lines()
+        .zip(1..)
+        .map(|(content, line)| DiffLine {
+            kind: DiffLineKind::Added,
+            line,
+            content: content.to_owned(),
+        })
+        .collect();
+    let Some(new_count) = lines.last().map(|last| last.line) else {
+        return Vec::new();
+    };
+    vec![Hunk {
+        old_start: 0,
+        old_count: 0,
+        new_start: 1,
+        new_count,
+        lines,
+    }]
+}

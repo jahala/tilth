@@ -2,6 +2,7 @@ pub mod format;
 pub mod matching;
 pub mod overlay;
 pub mod parse;
+mod untracked;
 
 use std::collections::HashSet;
 use std::fs;
@@ -178,6 +179,9 @@ pub struct FileOverlay {
     pub is_binary: bool,
     /// Why the file has no symbols when a side of it could not be read.
     pub read_error: Option<String>,
+    /// Git does not track the file yet: an uncommitted diff shows it as
+    /// added.
+    pub untracked: bool,
 }
 
 #[derive(Debug)]
@@ -428,15 +432,57 @@ fn open_side(path: &Path) -> Result<(), TilthError> {
 /// Parse a patch and build one overlay per file, then match moves across
 /// files.
 fn build_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
+    let mut overlays = patch_overlays(raw, sides, repo);
+    overlay::cross_file_matching(&mut overlays);
+    overlays
+}
+
+/// One overlay per file of a patch, before moves are matched across files.
+fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
     let file_diffs = parse::parse_unified_diff(raw);
     // Each FileDiff is independent and `compute_overlay` builds its own
     // tree-sitter parsers, so no shared mutable state crosses workers.
-    let mut overlays: Vec<FileOverlay> = file_diffs
+    file_diffs
         .par_iter()
         .map(|fd| overlay::compute_overlay(fd, sides, repo))
-        .collect();
-    overlay::cross_file_matching(&mut overlays);
-    overlays
+        .collect()
+}
+
+/// The files a diff changed, and how many untracked files it left out.
+#[derive(Debug)]
+struct Changes {
+    files: Vec<FileOverlay>,
+    /// Untracked files past [`untracked::CAP`], neither read nor shown.
+    untracked_left_out: usize,
+}
+
+/// The files `source` changed in `repo`, with moves matched across all of
+/// them. An uncommitted diff adds the untracked files `scope` names.
+fn changes(source: &DiffSource, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Changes, String> {
+    let sides = resolve_sides(source, repo).map_err(|e| e.to_string())?;
+    let raw = run_git_diff(source, &sides, repo)?;
+    let mut files = patch_overlays(&raw, &sides, repo);
+    // A patch with text in it but no file header is not a clean result.
+    if let DiffSource::Patch(path) = source {
+        if files.is_empty() && !raw.trim().is_empty() {
+            return Err(format!(
+                "{} names no file: a unified diff has a `--- ` and a `+++ ` line before each file's hunks",
+                shown::path(path)
+            ));
+        }
+    }
+    let mut untracked_left_out = 0;
+    if matches!(source, DiffSource::GitUncommitted) {
+        let named = |path: &Path| scope.is_none_or(|spec| spec.hit_path(path, None).is_some());
+        let untracked = untracked::untracked(repo, &sides, named).map_err(|e| e.to_string())?;
+        files.extend(untracked.files);
+        untracked_left_out = untracked.left_out;
+    }
+    overlay::cross_file_matching(&mut files);
+    Ok(Changes {
+        files,
+        untracked_left_out,
+    })
 }
 
 /// Full diff orchestrator — parse → overlay → format pipeline.
@@ -479,18 +525,10 @@ pub fn diff(
         return diff_log(range, repo, scope.as_ref(), budget);
     }
 
-    let sides = resolve_sides(source, repo).map_err(|e| e.to_string())?;
-    let raw = run_git_diff(source, &sides, repo)?;
-    let mut files = build_overlays(&raw, &sides, repo);
-    // A patch with text in it but no file header is not a clean result.
-    if let DiffSource::Patch(path) = source {
-        if files.is_empty() && !raw.trim().is_empty() {
-            return Err(format!(
-                "{} names no file: a unified diff has a `--- ` and a `+++ ` line before each file's hunks",
-                shown::path(path)
-            ));
-        }
-    }
+    let Changes {
+        mut files,
+        untracked_left_out,
+    } = changes(source, repo, scope.as_ref())?;
     if files.is_empty() && scope.is_none() {
         return Ok("No changes.".to_string());
     }
@@ -523,6 +561,12 @@ pub fn diff(
     // Signature warnings count every selected file, before the search
     // filter narrows them.
     let mut warnings = overlay::signature_warnings(&files);
+    if untracked_left_out > 0 && !detail {
+        warnings.push(format!(
+            "{untracked_left_out} more untracked {} not shown; narrow with scope",
+            crate::format::noun(untracked_left_out, "file", "files")
+        ));
+    }
 
     if let Some(term) = search {
         files.retain_mut(|o| keep_search_matches(o, term));
@@ -550,10 +594,11 @@ pub fn diff(
         format::format_overview(&overlays, &warnings, &label, expand, budget)
     };
 
-    // Conflict detection for uncommitted diffs.
+    // Conflict detection for uncommitted diffs. Git writes conflict markers
+    // only into files it tracks.
     if matches!(source, DiffSource::GitUncommitted) {
         let mut all_conflicts = Vec::new();
-        for overlay in &overlays {
+        for overlay in overlays.iter().filter(|o| !o.untracked) {
             let conflicts = overlay::detect_conflicts(&overlay.path, repo);
             if !conflicts.is_empty() {
                 all_conflicts.push((&overlay.path, conflicts));
@@ -691,7 +736,13 @@ impl ScopeSpec {
     }
 
     fn hit(&self, overlay: &FileOverlay) -> Option<Hit> {
-        let paths = || std::iter::once(&overlay.path).chain(overlay.old_path.as_ref());
+        self.hit_path(&overlay.path, overlay.old_path.as_deref())
+    }
+
+    /// How the scope names the file at `path`, whose path before a rename
+    /// was `old_path`.
+    fn hit_path(&self, path: &Path, old_path: Option<&Path>) -> Option<Hit> {
+        let paths = || std::iter::once(path).chain(old_path);
         if let Some(top) = &self.from_top {
             if top.as_os_str().is_empty() {
                 return Some(Hit::Under);
@@ -2996,5 +3047,237 @@ diff --git a/src/main.rs b/src/main.rs
             "{out}"
         );
         assert!(!out.contains("src/lib.rs:impl S"), "{out}");
+    }
+
+    // ── untracked files (#507) ───────────────────────────────────────────────
+
+    const NEW_RS: &str = "pub fn zz_new() {}\n\npub struct Thing;\n";
+
+    fn uncommitted(dir: &Path) -> Changes {
+        changes(&DiffSource::GitUncommitted, dir, None).unwrap()
+    }
+
+    /// `count` untracked files under `build/`, named in git's order.
+    fn write_build_files(root: &Path, count: usize) {
+        let names: Vec<String> = (0..count).map(|i| format!("build/gen_{i:03}.rs")).collect();
+        let files: Vec<(&str, &str)> = names
+            .iter()
+            .map(|name| (name.as_str(), "fn generated() {}\n"))
+            .collect();
+        write_files(root, &files);
+    }
+
+    /// The reproduction of #507: a new file git does not track yet is an
+    /// added file, with its definitions.
+    #[test]
+    fn an_untracked_file_is_an_added_file_with_its_definitions() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        write_files(dir.path(), &[("src/new.rs", NEW_RS)]);
+
+        let changes = uncommitted(dir.path());
+
+        let [file] = changes.files.as_slice() else {
+            panic!("{changes:#?}");
+        };
+        assert_eq!(file.path, Path::new("src/new.rs"));
+        assert!(file.untracked);
+        assert_eq!((file.added, file.removed), (3, 0));
+        let symbols: Vec<(&str, bool)> = file
+            .symbol_changes
+            .iter()
+            .map(|c| (c.name.as_str(), matches!(c.change, ChangeType::Added)))
+            .collect();
+        assert_eq!(symbols, [("zz_new", true), ("Thing", true)]);
+        assert_eq!(changes.untracked_left_out, 0);
+    }
+
+    #[test]
+    fn an_untracked_file_shows_beside_a_modified_tracked_file() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {\n    1\n}\n")]);
+        write_files(
+            dir.path(),
+            &[
+                ("src/lib.rs", "fn old() {\n    2\n}\n"),
+                ("src/new.rs", NEW_RS),
+            ],
+        );
+
+        let files: Vec<(PathBuf, bool)> = uncommitted(dir.path())
+            .files
+            .into_iter()
+            .map(|f| (f.path, f.untracked))
+            .collect();
+
+        assert_eq!(
+            files,
+            [
+                (PathBuf::from("src/lib.rs"), false),
+                (PathBuf::from("src/new.rs"), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ignored_file_is_not_shown() {
+        let dir = repo_with(&[(".gitignore", "*.log\nbuild/\n")]);
+        write_files(dir.path(), &[("debug.log", "x\n")]);
+        write_build_files(dir.path(), 2);
+
+        let changes = uncommitted(dir.path());
+
+        assert!(changes.files.is_empty(), "{changes:#?}");
+        assert_eq!(changes.untracked_left_out, 0);
+    }
+
+    /// Git stages nothing it does not track, so a staged diff never shows an
+    /// untracked file.
+    #[test]
+    fn a_staged_diff_leaves_untracked_files_out() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        write_files(dir.path(), &[("src/new.rs", NEW_RS)]);
+
+        let changes = changes(&DiffSource::GitStaged, dir.path(), None).unwrap();
+
+        assert!(changes.files.is_empty(), "{changes:#?}");
+        assert_eq!(changes.untracked_left_out, 0);
+    }
+
+    /// A tree nobody ignored is read up to the cap, in git's order, and the
+    /// rest are counted.
+    #[test]
+    fn untracked_files_past_the_cap_are_counted_not_read() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        write_build_files(dir.path(), untracked::CAP + 3);
+
+        let changes = uncommitted(dir.path());
+
+        assert_eq!(changes.files.len(), untracked::CAP);
+        assert_eq!(changes.files[0].path, Path::new("build/gen_000.rs"));
+        assert_eq!(changes.untracked_left_out, 3);
+        let out = diff_at(dir.path(), &DiffSource::GitUncommitted, None).unwrap();
+        assert!(out.contains("⚠ 3 more untracked files not shown"), "{out}");
+    }
+
+    /// A scope picks the untracked files it names before the cap, so a file
+    /// past the cap of the whole tree is still found.
+    #[test]
+    fn scope_names_an_untracked_file_past_the_cap() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        write_build_files(dir.path(), untracked::CAP + 3);
+        write_files(dir.path(), &[("src/new.rs", NEW_RS)]);
+        let top = git::toplevel(dir.path()).unwrap();
+        let scope = ScopeSpec::new("src/new.rs", dir.path(), Some(&top));
+
+        let changes = changes(&DiffSource::GitUncommitted, dir.path(), Some(&scope)).unwrap();
+
+        let paths: Vec<&Path> = changes.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(paths, [Path::new("src/new.rs")]);
+        assert_eq!(changes.untracked_left_out, 0);
+        let out = diff_at(
+            dir.path(),
+            &DiffSource::GitUncommitted,
+            Some("src/new.rs:zz_new"),
+        )
+        .unwrap();
+        assert!(out.contains("zz_new"), "{out}");
+    }
+
+    #[test]
+    fn an_untracked_file_over_the_size_limit_is_named_not_read() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        let filler = "// filler line\n".repeat(40_000);
+        let big = format!("{filler}fn hidden() {{}}\n");
+        assert!(big.len() as u64 > tilth_core::source::MAX_FILE_SIZE);
+        write_files(dir.path(), &[("src/big.rs", &big)]);
+
+        let changes = uncommitted(dir.path());
+
+        let [file] = changes.files.as_slice() else {
+            panic!("{changes:#?}");
+        };
+        assert!(file.symbol_changes.is_empty(), "{file:#?}");
+        assert!(file.other_lines.is_empty(), "{file:#?}");
+        assert_eq!(
+            file.read_error.as_deref(),
+            Some("larger than the 500 KB read limit")
+        );
+    }
+
+    #[test]
+    fn an_untracked_binary_file_is_named_not_read() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        fs::write(dir.path().join("logo.png"), b"\x89PNG\0\x01\x02").unwrap();
+
+        let changes = uncommitted(dir.path());
+
+        let [file] = changes.files.as_slice() else {
+            panic!("{changes:#?}");
+        };
+        assert!(file.is_binary && file.untracked, "{file:#?}");
+    }
+
+    /// Blast reads an untracked file as any added file: its callers count,
+    /// and the file is listed.
+    #[test]
+    fn blast_reads_an_untracked_file_as_any_added_file() {
+        let dir = repo_with(&[("src/lib.rs", "pub fn hello(a: i32) {}\n")]);
+        write_files(
+            dir.path(),
+            &[
+                ("src/lib.rs", "pub fn hello(a: i32, b: i32) {}\n"),
+                ("src/new.rs", "fn call() {\n    hello(1, 2);\n}\n"),
+            ],
+        );
+
+        let out = run_diff_in(
+            dir.path(),
+            &DiffSource::GitUncommitted,
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert!(out.contains("\n## src/new.rs (1 symbol)\n"), "{out}");
+        assert!(
+            out.contains("blast: `hello` signature changed — 1 caller may need updating"),
+            "{out}"
+        );
+    }
+
+    /// The overview at the start of a session and the uncommitted diff count
+    /// the same files: tracked changes, staged ones, and each untracked file,
+    /// also inside a new directory.
+    #[test]
+    fn the_diff_and_the_overview_count_the_same_uncommitted_files() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {\n    1\n}\n")]);
+        write_files(
+            dir.path(),
+            &[
+                ("src/lib.rs", "fn old() {\n    2\n}\n"),
+                ("staged.rs", "fn staged() {}\n"),
+                ("new.rs", NEW_RS),
+                ("tools/a.rs", "fn a() {}\n"),
+                ("tools/b.rs", "fn b() {}\n"),
+            ],
+        );
+        git(dir.path(), &["add", "staged.rs"]);
+
+        let files = uncommitted(dir.path()).files.len();
+        let overview = crate::overview::fingerprint(
+            dir.path(),
+            WalkConfig::default(),
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+
+        assert_eq!(files, 5);
+        assert!(
+            overview
+                .text
+                .contains(&format!(", {files} uncommitted files")),
+            "{}",
+            overview.text
+        );
     }
 }

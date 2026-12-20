@@ -56,6 +56,7 @@ src/
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
     matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
+    untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
     format.rs          Progressive-disclosure formatters: overview, file detail, function detail, log, conflicts.
   read/
     mod.rs             File reading with smart view (full vs outline based on token count).

@@ -1149,22 +1149,31 @@ single tool each.
    patch names on that side; in a file pair that path starts at the
    side's own root. When a side cannot be read, the file keeps its lines
    and has no symbols, and the formatters say why (`read_error`).
-6. **`overlay::cross_file_matching`** detects symbols moved between
-   files.
-7. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
+6. **Untracked files** (`untracked::untracked`) — an uncommitted diff
+   adds each file git neither tracks nor ignores
+   (`git ls-files --others --exclude-standard`), as an added file whose
+   every line is new; the overview's `git status --untracked-files=all`
+   counts the same files. Only those the scope names are taken, the first
+   `untracked::CAP` (100) in git's order are read, and the overview says
+   how many more it left out. A binary file is named, and a file over the
+   read limit (`MAX_FILE_SIZE`) is named and not read. A staged diff has
+   none: git stages nothing it does not track.
+7. **`overlay::cross_file_matching`** detects symbols moved between
+   files, untracked ones included.
+8. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
    path from the repository top. A changed file at that path (or at its
    old side's path, as after a rename) gives the file detail; a
    directory gives the overview of the changed files under it; a
    trailing part of a path (`main.rs`) must name one changed file. An existing path with
    no changes says so; anything else is an error. A patch or a file pair
    has no repository top, so an absolute scope there is refused.
-8. **`overlay::signature_warnings`** flags a signature changed in several
+9. **`overlay::signature_warnings`** flags a signature changed in several
    files.
-9. **Search filter** (`keep_search_matches`) — narrows to symbols/files
-   matching a substring, if `--search` was passed.
-10. **Blast radius** (`compute_blast`) — for each signature-changed
+10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
+    matching a substring, if `--search` was passed.
+11. **Blast radius** (`compute_blast`) — for each signature-changed
     symbol, count its callers, gated on `--blast`.
-11. **Format** — `format::format_overview` (no scope, or a directory),
+12. **Format** — `format::format_overview` (no scope, or a directory),
     `format::format_file_detail` (one file) or
     `format::format_function_detail` (`file:fn`, where `fn` may be
     qualified as `Type::fn`). Marker line prefixes are
@@ -1174,8 +1183,8 @@ single tool each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
     own.
-12. **Conflict detection** — only on `DiffSource::GitUncommitted`,
-    `overlay::detect_conflicts` scans each affected file for git
+13. **Conflict detection** — only on `DiffSource::GitUncommitted`,
+    `overlay::detect_conflicts` scans each affected tracked file for git
     merge-conflict markers and `format::format_conflicts` appends the
     findings to the output.
 
@@ -1435,7 +1444,8 @@ user-facing.
   leaves every other line as it is. A field of another shape than the
   overview uses (a workspace member's `version.workspace = true`) is
   left out, and the rest is read. It reads `git` context
-  (branch and uncommitted file count from one `git status`), and emits a
+  (branch and uncommitted file count from one `git status`, each
+  untracked file counted as the uncommitted diff lists it), and emits a
   few hot-file lines. Every part takes one deadline, 250 ms
   (`overview::LIMIT`) from the call, and checks it between its steps: a
   count cut short reads as a lower bound, and any other part not done in
