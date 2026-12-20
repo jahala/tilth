@@ -229,8 +229,12 @@ pub(in crate::mcp) fn tool_read(
     // batch). It is built first, so the read is fitted to the room it leaves
     // and the final cut never removes the note that says what a fit left out.
     let related_hint = if section.is_none() && crate::read::would_outline(&path) {
-        let related = tilth_core::imports::resolve_related_files(&path, cache);
-        crate::read::related_hint(related.iter().map(PathBuf::as_path))
+        let related = tilth_core::imports::resolve_related_units(&path, cache);
+        crate::read::related_hint(
+            related
+                .iter()
+                .map(|unit| crate::format::shown_unit(unit, unit.path())),
+        )
     } else {
         String::new()
     };
