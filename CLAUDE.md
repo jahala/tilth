@@ -121,6 +121,7 @@ cargo fmt --all --check      # format check
 cargo install --path .       # install to ~/.cargo/bin/tilth
 cargo publish --dry-run -p tilth-core  # the library packages on its own
 python3 scripts/check/output_parity.py --base OLD --new NEW --repos <fixture repos>  # byte-for-byte output parity of two tilth builds
+python3 scripts/check/caller_lists.py --base OLD --new NEW --repos <fixture repos> --sample 20  # callers listed per name by two builds, and rows to check by hand
 python3 scripts/check/release_smoke.py BINARY VERSION  # what the release runs on each binary: --version, MCP initialize, one search
 ```
 
