@@ -215,13 +215,15 @@ pub(crate) enum Reference {
 /// requires, ordered from least to most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CommonJsExport {
-    /// One name: `exports.x = require("m")`, `module.exports = require("m").x`.
+    /// One name: `exports.x = require("m")`, `module.exports = require("m").x`,
+    /// `module.exports = { x: require("m").x }`.
     OneName,
     /// Every name the module exports, among the file's own:
-    /// `module.exports = { ...require("m"), x }`.
+    /// `module.exports = { ...require("m"), x }`,
+    /// `Object.assign(module.exports, require("m"))`.
     EveryName,
     /// The module itself, so the file's exports are the module's:
-    /// `module.exports = require("m")`.
+    /// `module.exports = require("m")`, TypeScript's `export = require("m")`.
     Module,
 }
 
@@ -598,50 +600,110 @@ fn require_statement(call: tree_sitter::Node) -> tree_sitter::Node {
 }
 
 /// JavaScript and TypeScript: what the file exports of the module a
-/// `require` call loads, when the call's value, a property of it, or an
-/// object spreading it is assigned to `module.exports` or to a property of
-/// the exports. Node exports what `module.exports` holds; `exports` starts
-/// as the same object, so a property of either is exported, but assigning
-/// `exports` itself exports nothing. In a chain such as
-/// `exports = module.exports = require("m")` the most exported counts.
+/// `require` call loads. The call's value is followed up the tree while it
+/// becomes part of a larger value: a property read off it
+/// (`require("m").x`, one name), an object spreading it
+/// (`{ ...require("m") }`, every name, among the object's own), an object
+/// holding it as a property's value (`{ x: require("m") }`, one name), or
+/// an `Object.assign` call merging it into the call's first argument, which
+/// the call returns (every name). Where that value is written into the
+/// exports, the file exports it: assigned to `module.exports` or by
+/// TypeScript's `export =`, or merged into `module.exports` or `exports`,
+/// as much as the value holds; assigned or merged into a property of the
+/// exports, one name. Node exports what `module.exports` holds; `exports`
+/// starts as the same object, so a name set or merged on either is
+/// exported, but assigning `exports` itself exports nothing. Where the
+/// value is written more than once, as in
+/// `exports = module.exports = require("m")`, the most exported counts.
 fn commonjs_export(call: tree_sitter::Node, src: &str) -> Option<CommonJsExport> {
     let mut value = call;
     let mut export = CommonJsExport::Module;
-    while let Some(member) = value
-        .parent()
-        .filter(|p| p.kind() == "member_expression")
-        .filter(|p| p.child_by_field_name("object") == Some(value))
-    {
-        value = member;
-        export = CommonJsExport::OneName;
-    }
-    let spread_into = value
-        .parent()
-        .filter(|p| p.kind() == "spread_element")
-        .and_then(|spread| spread.parent())
-        .filter(|o| o.kind() == "object");
-    if let Some(object) = spread_into {
-        value = object;
-        export = export.min(CommonJsExport::EveryName);
-    }
     let mut most = None;
-    while let Some(assignment) = value
-        .parent()
-        .filter(|p| p.kind() == "assignment_expression")
-        .filter(|p| p.child_by_field_name("right") == Some(value))
-    {
-        let target = assignment.child_by_field_name("left")?;
-        let exported = if is_module_exports(target, src) {
-            Some(export)
-        } else if is_exports_property(target, src) {
-            Some(CommonJsExport::OneName)
-        } else {
-            None
-        };
-        most = most.max(exported);
-        value = assignment;
+    while let Some(parent) = value.parent() {
+        match parent.kind() {
+            "member_expression" if parent.child_by_field_name("object") == Some(value) => {
+                export = export.min(CommonJsExport::OneName);
+                value = parent;
+            }
+            "spread_element" | "pair"
+                if parent.kind() == "spread_element"
+                    || parent.child_by_field_name("value") == Some(value) =>
+            {
+                let Some(object) = parent.parent().filter(|o| o.kind() == "object") else {
+                    break;
+                };
+                let held = if parent.kind() == "pair" {
+                    CommonJsExport::OneName
+                } else {
+                    CommonJsExport::EveryName
+                };
+                export = export.min(held);
+                value = object;
+            }
+            "arguments" => {
+                let Some(assign) = parent.parent().filter(|c| is_object_assign(*c, src)) else {
+                    break;
+                };
+                // The first argument is the object merged into, not merged.
+                let Some(into) = parent.named_child(0).filter(|&first| first != value) else {
+                    break;
+                };
+                export = export.min(CommonJsExport::EveryName);
+                most = most.max(written_into(into, export, true, src));
+                value = assign;
+            }
+            "assignment_expression" if parent.child_by_field_name("right") == Some(value) => {
+                let Some(target) = parent.child_by_field_name("left") else {
+                    break;
+                };
+                most = most.max(written_into(target, export, false, src));
+                value = parent;
+            }
+            // TypeScript's `export = value`.
+            "export_statement" if parent.child(1).is_some_and(|c| c.kind() == "=") => {
+                most = most.max(Some(export));
+                break;
+            }
+            _ => break,
+        }
     }
     most
+}
+
+/// What the file exports when a value holding `export` of a module is
+/// written into `target`: assigned or, with `merged`, merged by
+/// `Object.assign`. Into `module.exports`, or merged into `exports`, the
+/// file exports what the value holds; into a property of the exports, one
+/// name; into anything else, nothing.
+fn written_into(
+    target: tree_sitter::Node,
+    export: CommonJsExport,
+    merged: bool,
+    src: &str,
+) -> Option<CommonJsExport> {
+    let into_exports = is_module_exports(target, src)
+        || (merged && target.kind() == "identifier" && text(target, src) == "exports");
+    if into_exports {
+        Some(export)
+    } else if is_exports_property(target, src) {
+        Some(CommonJsExport::OneName)
+    } else {
+        None
+    }
+}
+
+/// Whether `call` is a call of `Object.assign`.
+fn is_object_assign(call: tree_sitter::Node, src: &str) -> bool {
+    call.kind() == "call_expression"
+        && call
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "member_expression")
+            .is_some_and(|f| {
+                f.child_by_field_name("object")
+                    .is_some_and(|o| o.kind() == "identifier" && text(o, src) == "Object")
+                    && f.child_by_field_name("property")
+                        .is_some_and(|p| text(p, src) == "assign")
+            })
 }
 
 /// Whether `node` is `module.exports`.
@@ -2002,16 +2064,79 @@ mod tests {
         ]
         .map(|(source, export)| (source.to_string(), export));
         for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
-            let exports: Vec<(String, Option<CommonJsExport>)> = references(js, lang)
-                .into_iter()
-                .filter_map(|reference| match reference {
-                    Reference::Import {
-                        import, exports, ..
-                    } => Some((import.source, exports)),
-                    Reference::Mod(_) => None,
-                })
-                .collect();
-            assert_eq!(exports, expected, "{lang:?}");
+            assert_eq!(commonjs_exports(js, lang), expected, "{lang:?}");
+        }
+    }
+
+    /// Each module `content` imports, with what the file exports of it.
+    fn commonjs_exports(content: &str, lang: Lang) -> Vec<(String, Option<CommonJsExport>)> {
+        references(content, lang)
+            .into_iter()
+            .filter_map(|reference| match reference {
+                Reference::Import {
+                    import, exports, ..
+                } => Some((import.source, exports)),
+                Reference::Mod(_) => None,
+            })
+            .collect()
+    }
+
+    /// `Object.assign` merges every name of each source after the first
+    /// argument into it, and returns it (#479). Merged into `module.exports`
+    /// or `exports` (the same object until `exports` is reassigned), the
+    /// names are exported; merged into a property of the exports, they are
+    /// one name; merged into a new object, they are exported when that
+    /// object is. A property of an exported object set from a `require`
+    /// exports one name at any depth, as `exports.x = require("m")` does.
+    #[test]
+    fn object_assign_and_object_properties_carry_a_commonjs_export() {
+        let js = "Object.assign(module.exports, require(\"./assign\"));\n\
+                  Object.assign(exports, require(\"./into-exports\"));\n\
+                  Object.assign(module.exports, require(\"./first\"), require(\"./second\"));\n\
+                  module.exports = Object.assign({}, require(\"./fresh\"), { own: 1 });\n\
+                  Object.assign(exports.tools, require(\"./into-property\"));\n\
+                  Object.assign(local, require(\"./into-local\"));\n\
+                  Other.assign(module.exports, require(\"./other-assign\"));\n\
+                  module.exports = { one: require(\"./pair\").one, own: 1 };\n\
+                  module.exports = { inner: { two: require(\"./nested\").two } };\n\
+                  const o = { three: require(\"./unexported\") };\n";
+        let expected = [
+            ("./assign", Some(CommonJsExport::EveryName)),
+            ("./into-exports", Some(CommonJsExport::EveryName)),
+            ("./first", Some(CommonJsExport::EveryName)),
+            ("./second", Some(CommonJsExport::EveryName)),
+            ("./fresh", Some(CommonJsExport::EveryName)),
+            ("./into-property", Some(CommonJsExport::OneName)),
+            ("./into-local", None),
+            ("./other-assign", None),
+            ("./pair", Some(CommonJsExport::OneName)),
+            ("./nested", Some(CommonJsExport::OneName)),
+            ("./unexported", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(commonjs_exports(js, lang), expected, "{lang:?}");
+        }
+    }
+
+    /// TypeScript's `export = value` is its spelling of
+    /// `module.exports = value` (#479). `import a = require("m")` imports
+    /// and exports nothing.
+    #[test]
+    fn a_typescript_export_assignment_is_a_commonjs_export() {
+        let ts = "export = require(\"./whole\");\n\
+                  export = require(\"./member\").one;\n\
+                  export = { ...require(\"./spread\") };\n\
+                  import taken = require(\"./taken\");\n";
+        let expected = [
+            ("./whole", Some(CommonJsExport::Module)),
+            ("./member", Some(CommonJsExport::OneName)),
+            ("./spread", Some(CommonJsExport::EveryName)),
+            ("./taken", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(commonjs_exports(ts, lang), expected, "{lang:?}");
         }
     }
 
