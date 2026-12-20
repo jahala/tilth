@@ -6,27 +6,53 @@ use tilth_core::shown;
 
 use crate::diff::DiffSource;
 
+use super::args::Args;
 use super::{anchor_path, require_root};
+
+/// What a `tilth_diff` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    source: Option<&'a str>,
+    scope: Option<&'a str>,
+    a: Option<&'a str>,
+    b: Option<&'a str>,
+    patch: Option<&'a str>,
+    log: Option<&'a str>,
+    search: Option<&'a str>,
+    blast: bool,
+    expand: usize,
+    budget: u64,
+    root: Option<&'a Path>,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            source: args.string("source")?,
+            scope: args.string("scope")?,
+            a: args.string("a")?,
+            b: args.string("b")?,
+            patch: args.string("patch")?,
+            log: args.string("log")?,
+            search: args.string("search")?,
+            blast: args.boolean("blast")?.unwrap_or(false),
+            expand: args
+                .whole_number("expand", 0)?
+                .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
+            budget: args
+                .whole_number("budget", 1)?
+                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+            root: args.string("root")?.map(Path::new),
+        })
+    }
+}
 
 pub(in crate::mcp) fn tool_diff(
     args: &Value,
     walk: WalkConfig,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
-    let source = args.get("source").and_then(|v| v.as_str());
-    let scope = args.get("scope").and_then(|v| v.as_str());
-    let a = args.get("a").and_then(|v| v.as_str());
-    let b = args.get("b").and_then(|v| v.as_str());
-    let patch = args.get("patch").and_then(|v| v.as_str());
-    let log = args.get("log").and_then(|v| v.as_str());
-    let search = args.get("search").and_then(|v| v.as_str());
-    let blast = args.get("blast").and_then(Value::as_bool).unwrap_or(false);
-    let expand = args.get("expand").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let budget = args
-        .get("budget")
-        .and_then(Value::as_u64)
-        .unwrap_or(crate::budget::DEFAULT_BUDGET);
-    let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
+    let request = Request::parse(&Args::new(args)?)?;
+    let root = request.root;
 
     // `root` selects WHERE the diff happens: git-based sources run in it and
     // relative file/patch args anchor under it. Falling back to the server's
@@ -49,7 +75,13 @@ pub(in crate::mcp) fn tool_diff(
         }
     }
 
-    let mut diff_source = crate::diff::resolve_source(source, a, b, patch, log)?;
+    let mut diff_source = crate::diff::resolve_source(
+        request.source,
+        request.a,
+        request.b,
+        request.patch,
+        request.log,
+    )?;
     match &mut diff_source {
         DiffSource::Files(fa, fb) => {
             *fa = anchor_path(fa, root, "a")?;
@@ -64,11 +96,11 @@ pub(in crate::mcp) fn tool_diff(
     crate::diff::diff(
         &diff_source,
         base,
-        scope,
-        search,
-        blast.then_some(walk),
-        expand,
-        Some(budget),
+        request.scope,
+        request.search,
+        request.blast.then_some(walk),
+        request.expand,
+        Some(request.budget),
     )
 }
 

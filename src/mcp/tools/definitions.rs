@@ -387,23 +387,42 @@ mod tests {
 
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// Each tool `dispatch_tool` runs, with the source of its handler.
-    const HANDLERS: [(&str, &str); 7] = [
-        ("tilth_search", include_str!("search.rs")),
-        ("tilth_read", include_str!("read.rs")),
-        ("tilth_list", include_str!("list.rs")),
-        ("tilth_deps", include_str!("deps.rs")),
-        ("tilth_grok", include_str!("grok.rs")),
-        ("tilth_diff", include_str!("diff.rs")),
-        ("tilth_write", include_str!("write.rs")),
-    ];
+    use serde_json::json;
 
-    /// `(tool, argument)` pairs the handler reads and the schema leaves out.
-    /// Each row must still be a gap, so the fix for one deletes its row.
-    const KNOWN_UNLISTED: &[(&str, &str)] = &[];
+    use super::super::args::Args;
 
-    /// The body of `dispatch_tool`. An argument it read would apply to every
-    /// tool, since it reads before it picks a handler.
+    /// Reads a call's arguments into a tool's request, and drops it.
+    type Parse = fn(&Args<'_>) -> Result<(), String>;
+
+    /// Each tool `dispatch_tool` runs, with a call that holds the arguments
+    /// it requires and the reading of a call into its request.
+    fn requests() -> [(&'static str, Value, Parse); 7] {
+        [
+            ("tilth_search", json!({ "query": "q" }), |args| {
+                super::super::search::Request::parse(args).map(drop)
+            }),
+            ("tilth_read", json!({ "path": "/f" }), |args| {
+                super::super::read::Request::parse(args).map(drop)
+            }),
+            ("tilth_list", json!({ "patterns": ["*"] }), |args| {
+                super::super::list::Request::parse(args).map(drop)
+            }),
+            ("tilth_deps", json!({ "path": "/f" }), |args| {
+                super::super::deps::Request::parse(args).map(drop)
+            }),
+            ("tilth_grok", json!({ "target": "t" }), |args| {
+                super::super::grok::Request::parse(args).map(drop)
+            }),
+            ("tilth_diff", json!({}), |args| {
+                super::super::diff::Request::parse(args).map(drop)
+            }),
+            ("tilth_write", json!({ "files": [{}] }), |args| {
+                super::super::write::Request::parse(args).map(drop)
+            }),
+        ]
+    }
+
+    /// The body of `dispatch_tool`, which names every tool it runs.
     fn dispatcher_source() -> &'static str {
         let source = include_str!("../mod.rs");
         let start = source
@@ -415,75 +434,26 @@ mod tests {
         &source[start..start + len]
     }
 
-    /// The shared helpers that read an argument, each with the one it reads.
-    const HELPER_READS: [(&str, &str); 2] =
-        [("resolve_scope", "scope"), ("walk_for_call", "gitignore")];
-
-    /// The top-level argument names `code` reads. A read is
-    /// `args.get("name")`, or `args` handed to a helper in [`HELPER_READS`].
-    /// Handing `args` to a `tool_*` handler reads nothing by itself. Any other
-    /// use of `args` fails the test, so a new way of reading an argument has
-    /// to be taught here before it can hide a name from the check.
-    fn argument_reads(code: &str, origin: &str) -> BTreeSet<String> {
-        let code = code.split("#[cfg(test)]").next().unwrap_or(code);
-        let code: String = code
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-        let mut reads = BTreeSet::new();
-        for (at, word) in code.match_indices("args") {
-            let (before, after) = (&code[..at], &code[at + word.len()..]);
-            if before.ends_with(is_ident) || after.starts_with(is_ident) {
-                continue;
-            }
-            let (before, after) = (before.trim_end(), after.trim_start());
-            if after.starts_with(':') {
-                continue;
-            }
-            if let Some(rest) = after.strip_prefix(".get(\"") {
-                let name = rest.split('"').next().unwrap_or_default();
-                reads.insert(name.to_string());
-                continue;
-            }
-            if after.starts_with([',', ')']) {
-                let callee = before.strip_suffix('(').unwrap_or_default();
-                let callee = &callee[callee.trim_end_matches(is_ident).len()..];
-                if let Some(&(_, arg)) = HELPER_READS.iter().find(|(helper, _)| *helper == callee) {
-                    reads.insert(arg.to_string());
-                    continue;
-                }
-                if callee.starts_with("tool_") {
-                    continue;
-                }
-            }
-            let line = before.lines().last().unwrap_or_default();
-            let rest = after.lines().next().unwrap_or_default();
-            panic!("{origin}: unrecognised use of `args`: `{line} args {rest}`");
-        }
-        reads
-    }
-
-    /// #388: every argument a handler reads is a property in its tool's
+    /// #388: every argument a tool's request reads is a property in its
     /// input schema, and every property is read, so an agent is neither
     /// refused for want of a parameter it was never shown nor offered one
-    /// that does nothing.
+    /// that does nothing. A request reads every argument it knows before it
+    /// can fail, so a call with only the required ones asks for them all.
     #[test]
     fn schemas_list_exactly_the_arguments_handlers_read() {
-        let dispatcher = dispatcher_source();
-        let dispatched: BTreeSet<&str> = dispatcher
+        let dispatched: BTreeSet<&str> = dispatcher_source()
             .split("\"tilth_")
             .skip(1)
             .filter_map(|rest| rest.split('"').next())
             .collect();
-        let handled: BTreeSet<&str> = HANDLERS
+        let requests = requests();
+        let read: BTreeSet<&str> = requests
             .iter()
-            .map(|(tool, _)| tool.trim_start_matches("tilth_"))
+            .map(|(tool, _, _)| tool.trim_start_matches("tilth_"))
             .collect();
         assert_eq!(
-            dispatched, handled,
-            "HANDLERS must list what dispatch_tool runs"
+            dispatched, read,
+            "requests() must list what dispatch_tool runs"
         );
 
         let schemas: BTreeMap<String, BTreeSet<String>> = tool_definitions(true)
@@ -497,37 +467,21 @@ mod tests {
                 (name, properties)
             })
             .collect();
-        let shared = argument_reads(dispatcher, "dispatch_tool");
-
-        let mut unadvertised = Vec::new();
-        let mut unlisted = Vec::new();
-        for (tool, source) in HANDLERS {
-            let mut reads = argument_reads(source, tool);
-            reads.extend(shared.iter().cloned());
-            let Some(properties) = schemas.get(tool) else {
-                unadvertised.push(tool);
-                continue;
-            };
-            unlisted.extend(reads.difference(properties).map(|arg| (tool, arg.clone())));
-            let unread: Vec<_> = properties.difference(&reads).collect();
-            assert!(
-                unread.is_empty(),
-                "{tool} advertises {unread:?}, which its handler never reads"
+        assert_eq!(
+            schemas.len(),
+            requests.len(),
+            "every tool advertised is dispatched"
+        );
+        for (tool, call, parse) in requests {
+            let args = Args::new(&call).unwrap();
+            parse(&args).unwrap_or_else(|e| panic!("{tool}: {e}"));
+            let asked: BTreeSet<String> = args.asked().into_iter().map(String::from).collect();
+            assert_eq!(
+                Some(&asked),
+                schemas.get(tool),
+                "{tool}: the arguments its request reads, then its schema's properties"
             );
         }
-        let known: Vec<(&str, String)> = KNOWN_UNLISTED
-            .iter()
-            .map(|&(tool, arg)| (tool, arg.to_string()))
-            .collect();
-        unlisted.sort();
-        assert_eq!(
-            unlisted, known,
-            "arguments read but missing from the schema"
-        );
-        assert!(
-            unadvertised.is_empty(),
-            "tools dispatched but not advertised: {unadvertised:?}"
-        );
     }
 
     #[test]

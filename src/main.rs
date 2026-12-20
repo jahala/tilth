@@ -410,15 +410,19 @@ fn main() {
     }
 
     let result = if expand > 0 {
+        let options = tilth::SearchOptions {
+            expand,
+            context: None,
+            full: cli.full,
+            budget: cli.budget,
+        };
         tilth::run_expanded(
             &query,
             walk,
             cli.section.as_deref(),
-            cli.budget,
             full.then_some(config.full_size_cap),
-            expand,
+            options,
             &cache,
-            cli.full,
         )
     } else if full {
         // `cli_full` must stay `cli.full`, never the `full` above: a piped

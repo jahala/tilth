@@ -103,7 +103,8 @@ src/
 ├── mcp/             MCP server
 │   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
 │   ├── tools/           One tool_* per tool; the schemas
-│   │                    (definitions.rs); path and scope resolution
+│   │                    (definitions.rs); argument reading (args.rs);
+│   │                    path and scope resolution
 │   ├── write.rs         tilth_write overwrite/append primitives
 │   └── tree.rs          The directory tree tilth_list prints
 ├── timeout.rs       Per-request time limit: worker thread, bounded
@@ -1326,9 +1327,14 @@ start-up overview in that profile.
 
 **Tool definitions.** `tool_definitions(edit_mode)` returns the schemas
 emitted at `tools/list`. These are the canonical source for argument
-shapes; the in-process `dispatch_tool` and the per-tool functions
-(`tool_search`, `tool_read`, etc.) parse them by `serde_json::Value`
-lookups rather than typed structs.
+shapes. Each tool's handler first reads its arguments into its own
+`Request` through `tools/args.rs`, and reads only that afterwards. A
+reader treats an argument that is absent, `null`, an empty string or an
+empty array as not given. It refuses a value of the wrong type or out
+of range with one message shape, `<name> must be <what it accepts>, got
+<what was sent>` (#350). An argument name no tool reads is ignored. The
+test `schemas_list_exactly_the_arguments_handlers_read` records which
+names each `Request` reads and checks them against the tool's schema.
 
 **Instructions injection.** The `SERVER_INSTRUCTIONS` constant is the
 strategic guidance every host gets at `initialize`. It lives in
@@ -1460,7 +1466,9 @@ Concrete "if you wanted to change X, edit Y":
   `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
   (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
-  → `tool_*` function in its own file under `mcp/tools/`. If the tool needs cross-call state, take it from
+  → `tool_*` function in its own file under `mcp/tools/`, which reads its
+  arguments into a `Request` through `tools/args.rs` → a row in the
+  `requests()` table of the schema test. If the tool needs cross-call state, take it from
   `Services` as an argument and propagate.
 - **Add a new search facet.** `FacetTotals` field in `types.rs` →
   `FacetedResult` field + partition rule in `search/facets.rs` →

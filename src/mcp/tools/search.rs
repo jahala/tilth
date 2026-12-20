@@ -7,9 +7,61 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
 
+use super::args::Args;
 use super::{apply_budget, resolve_scope, walk_for_call};
 
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
+/// What a `tilth_search` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    query: &'a str,
+    kind: Kind,
+    scope: Option<&'a str>,
+    root: Option<&'a Path>,
+    glob: Option<&'a str>,
+    context: Option<&'a Path>,
+    expand: usize,
+    full: bool,
+    budget: u64,
+    gitignore: Option<bool>,
+}
+
+/// What a search looks for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Symbol,
+    Content,
+    Regex,
+    Callers,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        const KINDS: [(&str, Kind); 4] = [
+            ("symbol", Kind::Symbol),
+            ("content", Kind::Content),
+            ("regex", Kind::Regex),
+            ("callers", Kind::Callers),
+        ];
+        Ok(Self {
+            query: args
+                .string("query")?
+                .ok_or("missing required parameter: query")?,
+            kind: args.one_of("kind", &KINDS)?.unwrap_or(Kind::Symbol),
+            scope: args.string("scope")?,
+            root: args.string("root")?.map(Path::new),
+            glob: args.string("glob")?,
+            context: args.string("context")?.map(Path::new),
+            expand: args
+                .whole_number("expand", 0)?
+                .map_or(2, |n| usize::try_from(n).unwrap_or(usize::MAX)),
+            full: args.boolean("full")?.unwrap_or(false),
+            budget: args
+                .whole_number("budget", 1)?
+                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+            gitignore: args.boolean("gitignore")?,
+        })
+    }
+}
+
 pub(in crate::mcp) fn tool_search(
     args: &Value,
     cache: &OutlineCache,
@@ -17,52 +69,42 @@ pub(in crate::mcp) fn tool_search(
     config: WalkConfig,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
-    let config = walk_for_call(args, config)?;
-    let query = args
-        .get("query")
-        .and_then(|v| v.as_str())
-        .ok_or("missing required parameter: query")?;
-    let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
-    let (scope, scope_warning) =
-        resolve_scope(args, root, server_root, crate::FileScopeHint::Glob, config)?;
-    let kind = args
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("symbol");
-    let expand = args
-        .get("expand")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(2) as usize;
-    let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
+    let request = Request::parse(&Args::new(args)?)?;
+    let config = walk_for_call(request.gitignore, config);
+    let query = request.query;
+    let root = request.root;
+    let (scope, scope_warning) = resolve_scope(
+        request.scope,
+        root,
+        server_root,
+        crate::FileScopeHint::Glob,
+        config,
+    )?;
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
     let base = root.filter(|r| r.is_absolute()).or(server_root);
-    let context_path = args
-        .get("context")
-        .and_then(|v| v.as_str())
-        .map(Path::new)
-        .and_then(|c| {
-            if c.is_absolute() {
-                Some(c.to_path_buf())
-            } else {
-                base.map(|b| b.join(c))
-            }
-        });
-    let context = context_path.as_deref();
+    let context_path = request.context.and_then(|c| {
+        if c.is_absolute() {
+            Some(c.to_path_buf())
+        } else {
+            base.map(|b| b.join(c))
+        }
+    });
     let walk = Walk {
         scope: &scope,
-        glob: args.get("glob").and_then(|v| v.as_str()),
+        glob: request.glob,
         config,
     };
     // Expanded search and the response cap must use the same budget.
-    let budget = Some(
-        args.get("budget")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(crate::budget::DEFAULT_BUDGET),
-    );
+    let options = crate::search::Options {
+        expand: request.expand,
+        context: context_path.as_deref(),
+        full: request.full,
+        budget: Some(request.budget),
+    };
 
-    let output = match kind {
-        "symbol" => {
+    let output = match request.kind {
+        Kind::Symbol => {
             let queries: Vec<&str> = query
                 .split(',')
                 .map(str::trim)
@@ -70,11 +112,9 @@ pub(in crate::mcp) fn tool_search(
                 .collect();
             match queries.len() {
                 0 => return Err("missing required parameter: query".into()),
-                1 => crate::search::search_symbol_expanded(
-                    queries[0], walk, cache, bloom, expand, context, full, budget,
-                ),
+                1 => crate::search::search_symbol_expanded(queries[0], walk, cache, bloom, options),
                 2..=5 => crate::search::search_multi_symbol_expanded(
-                    &queries, walk, cache, bloom, expand, context, full, budget,
+                    &queries, walk, cache, bloom, options,
                 ),
                 _ => {
                     return Err(format!(
@@ -84,15 +124,14 @@ pub(in crate::mcp) fn tool_search(
                 }
             }
         }
-        "content" => crate::search::search_content_expanded(
-            query, walk, cache, expand, context, full, budget,
-        ),
-        "regex" => {
-            let result = crate::search::content::search(query, walk, true, context, full)
-                .map_err(|e| e.to_string())?;
+        Kind::Content => crate::search::search_content_expanded(query, walk, cache, options),
+        Kind::Regex => {
+            let result =
+                crate::search::content::search(query, walk, true, options.context, options.full)
+                    .map_err(|e| e.to_string())?;
             crate::search::format_raw_result(&result, walk, cache)
         }
-        "callers" => {
+        Kind::Callers => {
             let targets: Vec<&str> = query
                 .split(',')
                 .map(str::trim)
@@ -101,10 +140,20 @@ pub(in crate::mcp) fn tool_search(
             match targets.len() {
                 0 => return Err("missing required parameter: query".into()),
                 1 => crate::search::callers::search_callers_expanded(
-                    targets[0], walk, bloom, expand, context, full,
+                    targets[0],
+                    walk,
+                    bloom,
+                    options.expand,
+                    options.context,
+                    options.full,
                 ),
                 2..=5 => crate::search::callers::search_callers_multi_expanded(
-                    &targets, walk, bloom, expand, context, full,
+                    &targets,
+                    walk,
+                    bloom,
+                    options.expand,
+                    options.context,
+                    options.full,
                 ),
                 _ => {
                     return Err(format!(
@@ -114,16 +163,11 @@ pub(in crate::mcp) fn tool_search(
                 }
             }
         }
-        _ => {
-            return Err(format!(
-                "unknown search kind: {kind}. Use: symbol, content, regex, callers"
-            ))
-        }
     }
     .map_err(|e| e.to_string())?;
 
     let mut result = scope_warning.unwrap_or_default();
-    result.push_str(&apply_budget(&output, budget));
+    result.push_str(&apply_budget(&output, options.budget));
     Ok(result)
 }
 

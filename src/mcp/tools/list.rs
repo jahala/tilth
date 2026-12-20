@@ -9,7 +9,35 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 
+use super::args::Args;
 use super::{apply_budget, resolve_scope, walk_for_call};
+
+/// What a `tilth_list` call asks for, read from its arguments.
+pub(super) struct Request<'a> {
+    patterns: Vec<&'a str>,
+    depth: Option<usize>,
+    scope: Option<&'a str>,
+    root: Option<&'a Path>,
+    budget: Option<u64>,
+    gitignore: Option<bool>,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            patterns: args
+                .strings("patterns")?
+                .ok_or("missing required parameter: patterns (array of globs)")?,
+            depth: args
+                .whole_number("depth", 1)?
+                .map(|d| usize::try_from(d).unwrap_or(usize::MAX)),
+            scope: args.string("scope")?,
+            root: args.string("root")?.map(Path::new),
+            budget: args.whole_number("budget", 1)?,
+            gitignore: args.boolean("gitignore")?,
+        })
+    }
+}
 
 pub(in crate::mcp) fn tool_list(
     args: &Value,
@@ -17,46 +45,24 @@ pub(in crate::mcp) fn tool_list(
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     use globset::Glob;
-    let walk = walk_for_call(args, walk)?;
-    let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
+    let request = Request::parse(&Args::new(args)?)?;
+    let walk = walk_for_call(request.gitignore, walk);
     let (scope, scope_warning) = resolve_scope(
-        args,
-        root,
+        request.scope,
+        request.root,
         server_root,
         crate::FileScopeHint::Directory,
         walk,
     )?;
-    let budget = args.get("budget").and_then(serde_json::Value::as_u64);
-
-    let patterns_arr = args
-        .get("patterns")
-        .and_then(|v| v.as_array())
-        .ok_or("missing required parameter: patterns (array of globs)")?;
-    if patterns_arr.is_empty() {
-        return Err("patterns must contain at least one glob".into());
-    }
-    if patterns_arr.len() > 20 {
+    if request.patterns.len() > 20 {
         return Err(format!(
             "patterns limited to 20 per call (got {})",
-            patterns_arr.len()
+            request.patterns.len()
         ));
     }
-    let patterns: Vec<String> = patterns_arr
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .ok_or("patterns must be an array of strings")
-                .map(String::from)
-        })
-        .collect::<Result<_, _>>()?;
 
-    let depth = args.get("depth").and_then(|v| {
-        v.as_u64()
-            .map(|d| d as usize)
-            .or_else(|| v.as_f64().map(|f| f as usize))
-    });
-
-    let matchers: Vec<_> = patterns
+    let matchers: Vec<_> = request
+        .patterns
         .iter()
         .filter_map(|p| Glob::new(p).ok().map(|g| g.compile_matcher()))
         .collect();
@@ -69,7 +75,7 @@ pub(in crate::mcp) fn tool_list(
     // rel.components().count() for a top-level file, so depth:1 keeps it),
     // and collect every file matching any pattern into one token-rolled-up tree.
     let mut builder = tilth_core::search::walk::base_walk_builder(&scope, walk);
-    if let Some(d) = depth {
+    if let Some(d) = request.depth {
         builder.max_depth(Some(d));
     }
     let walker = builder.build();
@@ -97,7 +103,7 @@ pub(in crate::mcp) fn tool_list(
 
     let tree = crate::mcp::tree::render_tree(&scope, &entries);
     let mut result = scope_warning.unwrap_or_default();
-    result.push_str(&apply_budget(&tree, budget));
+    result.push_str(&apply_budget(&tree, request.budget));
     if entries.is_empty() {
         if extensions.is_empty() {
             result.push_str("\nno matches\n");
@@ -150,12 +156,14 @@ mod tests {
         assert!(out.contains("tokens"), "expected token rollups: {out}");
     }
 
+    /// An empty array is an argument not given (#350), so the required
+    /// `patterns` is missing.
     #[test]
     fn tool_list_empty_patterns_errors() {
         let args = serde_json::json!({ "patterns": [], "scope": env!("CARGO_MANIFEST_DIR") });
         let err = tool_list(&args, WalkConfig::default(), None)
             .expect_err("expected empty-patterns error");
-        assert!(err.contains("at least one"), "unexpected error: {err}");
+        assert_eq!(err, "missing required parameter: patterns (array of globs)");
     }
 
     #[test]
