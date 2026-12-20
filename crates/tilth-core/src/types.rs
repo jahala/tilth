@@ -65,11 +65,12 @@ impl Lang {
         crate::lang::spec::spec(self).interpolation
     }
 
-    /// How a regex literal is written in this language, or `None` when it
-    /// has none. A lexer that reads a regex's body as code opens a string at
-    /// the quote in `/'/` and never holds the names after it.
-    pub(crate) fn regex_literals(self) -> Option<crate::lang::spec::RegexLiterals> {
-        crate::lang::spec::spec(self).regex_literals
+    /// How a regex literal or a sigil is written in this language, or `None`
+    /// when it has neither. A lexer that reads such a literal's body as code
+    /// opens a string at the quote in `/'/` or `%w(don't)` and never holds
+    /// the names after it.
+    pub(crate) fn delimited_literals(self) -> Option<crate::lang::spec::DelimitedLiterals> {
+        crate::lang::spec::spec(self).delimited_literals
     }
 }
 

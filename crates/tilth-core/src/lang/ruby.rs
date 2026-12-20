@@ -4,8 +4,8 @@
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    Comments, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, SigilBody, Sigils,
+    StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -151,16 +151,42 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     }
 }
 
-/// `/…/` and `%r` with any delimiter: `%r{…}`, `%r|…|`.
-const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+/// `/…/` and the percent literals, with any delimiter: `%w(…)`, `%r{…}`.
+const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
     slash: true,
     operand_words: &[
         "and", "case", "elsif", "if", "in", "not", "or", "return", "then", "unless", "until",
         "when", "while", "yield",
     ],
-    prefixes: &[b"%r"],
+    line_ends_expression: true,
     hashes: false,
+    sigils: Some(Sigils {
+        marker: b'%',
+        operator: true,
+        nests: true,
+        opens: percent_literal,
+    }),
 };
+
+/// The percent literal the bytes after a `%` open. Its type is one of
+/// Ruby's nine letters, or none, which reads as `%Q`; any other letter is a
+/// syntax error. `%q`, `%w`, `%i` and `%s` hold no code; the others
+/// interpolate `#{…}`. Ruby takes any byte that is not a letter or a digit
+/// as the delimiter. A space or a line break, which Ruby also takes and
+/// code rarely uses, opens none here, so a wrong guess about `% y` hides
+/// nothing.
+fn percent_literal(after: &[u8]) -> Option<(SigilBody, usize)> {
+    let (body, delimiter) = match after.first()? {
+        b'q' | b'w' | b'i' | b's' => (SigilBody::Text { holds_code: false }, 1),
+        b'Q' | b'W' | b'I' | b'x' => (SigilBody::Text { holds_code: true }, 1),
+        b'r' => (SigilBody::Regex, 1),
+        _ => (SigilBody::Text { holds_code: true }, 0),
+    };
+    after
+        .get(delimiter)
+        .is_some_and(u8::is_ascii_punctuation)
+        .then_some((body, delimiter))
+}
 
 /// `#{…}` in a double-quoted string and in a backtick command.
 const INTERPOLATION: Interpolation = Interpolation {
@@ -190,7 +216,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     interpolation: Some(INTERPOLATION),
-    regex_literals: Some(REGEX_LITERALS),
+    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

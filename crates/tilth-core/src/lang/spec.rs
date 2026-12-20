@@ -58,9 +58,9 @@ pub struct LangSpec {
     /// How a string holds code, or `None` when no string does
     /// (`Lang::interpolation`).
     pub interpolation: Option<Interpolation>,
-    /// How a regex literal is written, or `None` when the language has
-    /// none (`Lang::regex_literals`).
-    pub regex_literals: Option<RegexLiterals>,
+    /// How a literal delimited by other than a plain quote is written, or
+    /// `None` when the language has none (`Lang::delimited_literals`).
+    pub delimited_literals: Option<DelimitedLiterals>,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
@@ -218,24 +218,57 @@ pub struct Hole {
     pub closes: u8,
 }
 
-/// How a language writes a regex literal: `/'/g` in JavaScript, `%r{"}` in
-/// Ruby, `~r/'/` in Elixir, `#/'/#` in Swift. Its body is text in which a
-/// quote or a comment marker opens nothing.
+/// How a language writes a literal delimited by other than a plain quote:
+/// a regex literal (`/'/g` in JavaScript, `#/'/#` in Swift) and a sigil
+/// (`%w(…)` and `%r{…}` in Ruby, `~s(…)` and `~r/…/` in Elixir). Its body
+/// is text in which a quote or a comment marker opens nothing.
 #[derive(Debug, Clone, Copy)]
-pub struct RegexLiterals {
-    /// Whether a `/` where an operand may start opens one, closed by the
-    /// next `/` outside a `[…]` class on the same line. After an operand
-    /// (a name, a number, a closing `)` or `]`, a string) a `/` divides.
+pub struct DelimitedLiterals {
+    /// Whether a `/` where an operand may start opens a regex, closed by
+    /// the next `/` outside a `[…]` class on the same line. After an
+    /// operand (a name, a number, a closing `)` or `]`, a string) a `/`
+    /// divides.
     pub slash: bool,
     /// The words after which an operand starts, so a `/` after one opens a
     /// regex: `return /x/`, `if /x/ =~ s`.
     pub operand_words: &'static [&'static str],
-    /// Prefixes that open one delimited by the byte after them, closed by
-    /// that byte or its closing bracket: Ruby's `%r`, Elixir's `~r`.
-    pub prefixes: &'static [&'static [u8]],
-    /// Whether `#`s before a `/` open one that the same `#`s after a `/`
-    /// close, and that may span lines: Swift's `#/…/#`.
+    /// Whether a line break ends an expression, so an operand starts on the
+    /// next line: a Ruby statement ends at its line's end, and a `%w(…)`
+    /// or a `/x/` that starts a line opens a literal.
+    pub line_ends_expression: bool,
+    /// Whether `#`s before a `/` open a regex that the same `#`s after a
+    /// `/` close, and that may span lines: Swift's `#/…/#`.
     pub hashes: bool,
+    /// How a sigil is written, or `None` when the language has none.
+    pub sigils: Option<Sigils>,
+}
+
+/// How a language writes a sigil: a marker, a type, and a delimiter of
+/// the writer's choice. The sigil closes at the same delimiter, or at the
+/// closing bracket of an opening one: Ruby's `%w(…)`, Elixir's `~s<…>`.
+#[derive(Debug, Clone, Copy)]
+pub struct Sigils {
+    /// The byte that opens one: Ruby's `%`, Elixir's `~`.
+    pub marker: u8,
+    /// Whether the marker is also a binary operator, as Ruby's `%` takes a
+    /// remainder. After an operand it is one, as a `/` divides there.
+    pub operator: bool,
+    /// Whether a bracket delimiter nests: Ruby's `%w(a (b))` closes at its
+    /// second `)`, Elixir's `~w(a (b))` at its first.
+    pub nests: bool,
+    /// Reads the bytes after the marker: the body of the sigil they open
+    /// and the offset of its delimiter, or `None` when they open none.
+    pub opens: fn(&[u8]) -> Option<(SigilBody, usize)>,
+}
+
+/// What a sigil's body holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigilBody {
+    /// A regex, read as a regex literal's body is.
+    Regex,
+    /// Text, read as a string's is. Its holes are code when `holds_code`,
+    /// by the language's [`Interpolation`].
+    Text { holds_code: bool },
 }
 
 /// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
@@ -470,18 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn regex_literal_languages() {
+    fn delimited_literal_languages() {
         for &lang in mod_all_langs_for_test() {
-            let rule = spec(lang).regex_literals;
-            let forms = rule.map(|rule| (rule.slash, rule.prefixes, rule.hashes));
-            let want: Option<(bool, &[&[u8]], bool)> = match lang {
-                Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Some((true, &[], false)),
-                Lang::Ruby => Some((true, &[b"%r"], false)),
-                Lang::Elixir => Some((false, &[b"~r", b"~R"], false)),
-                Lang::Swift => Some((true, &[], true)),
+            let rule = spec(lang).delimited_literals;
+            let forms = rule.map(|rule| {
+                let sigils = rule.sigils.map(|s| (s.marker, s.operator, s.nests));
+                (rule.slash, rule.line_ends_expression, rule.hashes, sigils)
+            });
+            let want = match lang {
+                Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Some((true, false, false, None)),
+                Lang::Ruby => Some((true, true, false, Some((b'%', true, true)))),
+                Lang::Elixir => Some((false, false, false, Some((b'~', false, false)))),
+                Lang::Swift => Some((true, false, true, None)),
                 _ => None,
             };
-            assert_eq!(forms, want, "{lang:?} regex literal forms mismatch");
+            assert_eq!(forms, want, "{lang:?} delimited literal forms mismatch");
         }
     }
 

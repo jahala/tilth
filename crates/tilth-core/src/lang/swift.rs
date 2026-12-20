@@ -1,7 +1,7 @@
 //! Swift language spec.
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, DEFAULT_DEFS,
+    Comments, DelimitedLiterals, Hole, Interpolation, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS,
     DEFAULT_DEF_KINDS,
 };
 
@@ -37,13 +37,14 @@ const SIBLING_QUERY: &str =
     "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
 
 /// `/…/` and the extended `#/…/#`.
-const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+const DELIMITED_LITERALS: DelimitedLiterals = DelimitedLiterals {
     slash: true,
     operand_words: &[
         "await", "case", "else", "in", "return", "throw", "try", "where",
     ],
-    prefixes: &[],
+    line_ends_expression: false,
     hashes: true,
+    sigils: None,
 };
 
 /// `\(…)` in a string, single-line or multi-line.
@@ -71,7 +72,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::SLASH,
     names: NameRule::PLAIN,
     interpolation: Some(INTERPOLATION),
-    regex_literals: Some(REGEX_LITERALS),
+    delimited_literals: Some(DELIMITED_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
