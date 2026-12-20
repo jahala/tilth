@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
-use crate::lang::spec::{Interpolation, NameRule};
+use crate::lang::spec::{Comments, Interpolation, NameRule};
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
@@ -190,9 +190,11 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
 /// `lang` gates language-specific lexing: the Rust lifetime heuristic only
 /// applies when `lang` is `Some(Lang::Rust)`. For every other language a `'`
 /// opens a single-quoted string, matching their actual syntax.
-/// Triple-quoted strings and `#` line comments are read as such only in the
-/// languages that have them; read quote by quote, a quote or an apostrophe
-/// inside one would swallow the identifiers that follow it.
+/// Triple-quoted strings and `#`, `//` and `/* */` comments are read as such
+/// only in the languages that have them. Read quote by quote, a quote or an
+/// apostrophe inside a triple-quoted string would swallow the identifiers
+/// that follow it; read as a comment, so would Python's floor division or a
+/// shell's `${p%/*}`.
 fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item = &str> {
     IdentifierIter::new(content, lang)
 }
@@ -204,9 +206,9 @@ enum ScanState {
     Code,
     /// Inside a string literal.
     Str(Quoted),
-    /// Inside a line comment (`// ...`, or `# ...` where the language has it).
+    /// Inside a line comment (`// ...` or `# ...`, where the language has it).
     LineComment,
-    /// Inside a block comment (/* ... */).
+    /// Inside a block comment (`/* ... */`, where the language has it).
     BlockComment,
 }
 
@@ -252,7 +254,7 @@ struct IdentifierIter<'a> {
     lang: Option<Lang>,
     names: NameRule,
     triple_quotes: bool,
-    hash_comments: bool,
+    comments: Comments,
     interpolation: Option<Interpolation>,
     /// Whether a backtick in code opens a hole, as a shell's command
     /// substitution does inside a string and out.
@@ -274,7 +276,7 @@ impl<'a> IdentifierIter<'a> {
             lang,
             names: lang.map_or(NameRule::PLAIN, Lang::names),
             triple_quotes: lang.is_some_and(Lang::has_triple_quoted_strings),
-            hash_comments: lang.is_some_and(Lang::has_hash_comments),
+            comments: lang.map_or(Comments::NONE, Lang::comments),
             interpolation,
             code_backticks: interpolation
                 .is_some_and(|rule| rule.holes.iter().any(|hole| hole.opens == b"`")),
@@ -400,7 +402,7 @@ impl<'a> Iterator for IdentifierIter<'a> {
                     // the rest of the file, so the rule leans to comment. A hole
                     // holds no comment, for the reason given at `/` below.
                     if b == b'#'
-                        && self.hash_comments
+                        && self.comments.hash
                         && self.holes.is_empty()
                         && (i == 0
                             || !(bytes[i - 1].is_ascii_alphanumeric()
@@ -456,11 +458,12 @@ impl<'a> Iterator for IdentifierIter<'a> {
                         continue;
                     }
 
-                    // Check for comments. A hole is one expression and holds
-                    // none: read as a comment, a `//` (Python's floor division)
-                    // or a shell's `/*` would swallow the hole's closing
+                    // `//` and `/*` open comments where the language says so,
+                    // but not in a hole, which is one expression: a `//` there
+                    // is a regex's (`${s.replace(/\/\//g, "")}`), and read as
+                    // a line comment it would swallow the hole's closing
                     // bracket, and the scan would lose its place in the file.
-                    if b == b'/' && i + 1 < len && self.holes.is_empty() {
+                    if b == b'/' && self.comments.slash && i + 1 < len && self.holes.is_empty() {
                         if bytes[i + 1] == b'/' {
                             self.state = ScanState::LineComment;
                             self.pos += 2;
@@ -1064,14 +1067,18 @@ mod tests {
         }
     }
 
-    /// A hole is one expression and holds no comment. Read as comments,
-    /// Python's floor division `//` or a shell's `#` and `/*` would swallow
-    /// the hole's closing bracket, and the scan would lose its place for the
-    /// rest of the file.
+    /// A hole is one expression and holds no comment. Read as comments, a
+    /// JavaScript regex's `//` or a shell's `#` would swallow the hole's
+    /// closing bracket, and the scan would lose its place for the rest of
+    /// the file. Python's `//` and a shell's `/*` are not comments anywhere.
     #[test]
     fn a_hole_holds_no_comment() {
         for (lang, src) in [
             (Lang::Python, "s = f\"{a // inner} text\"; after()\n"),
+            (
+                Lang::JavaScript,
+                "s = `${p.replace(/\\/\\//g, inner)} text`; after()\n",
+            ),
             (
                 Lang::Bash,
                 "s=\"$(inner ${p##*/}) $(dirname ${p%/*}) text\"; after\n",
@@ -1087,6 +1094,67 @@ mod tests {
             assert!(
                 !idents.contains(&"text"),
                 "{lang:?}: the text of {src:?} leaked: {idents:?}"
+            );
+        }
+    }
+
+    /// Each language's own comment markers hide what they hold, and nothing
+    /// else does. `//` and `/*` are code where the language has no such
+    /// comment: Python's floor division, Ruby's empty regex, Elixir's range
+    /// step, a URL or a glob in a shell, a Makefile or a Dockerfile. Read as
+    /// a comment, a `/*` there hid every name up to the next `*/` (#418).
+    #[test]
+    fn only_a_languages_own_markers_open_a_comment() {
+        const SLASH: &str = "// hidden\n/* hidden */ kept\n";
+        let cases = [
+            (Lang::Rust, SLASH),
+            (Lang::TypeScript, SLASH),
+            (Lang::Tsx, SLASH),
+            (Lang::JavaScript, SLASH),
+            (Lang::Go, SLASH),
+            (Lang::Java, SLASH),
+            (Lang::Scala, SLASH),
+            (Lang::C, SLASH),
+            (Lang::Cpp, SLASH),
+            (Lang::Swift, SLASH),
+            (Lang::Kotlin, SLASH),
+            (Lang::CSharp, SLASH),
+            (Lang::Php, "<?php\n// hidden\n# hidden\n/* hidden */ kept\n"),
+            (Lang::Python, "# hidden\nn = a // b; kept(n)\n"),
+            (
+                Lang::Ruby,
+                "# hidden\ns.split(//).map { kept }\ns.sub(/\\/*$/, \"\")\nkept\n",
+            ),
+            (Lang::Elixir, "# hidden\nEnum.to_list(1..9//2) |> kept()\n"),
+            (
+                Lang::Bash,
+                "# hidden\ncurl http://host/kept\nd=${p%/*}\nkept\n",
+            ),
+            (
+                Lang::Make,
+                "# hidden\nURL = http://host/kept\nclean:\n\trm -f build/*\n\tkept\n",
+            ),
+            (
+                Lang::Dockerfile,
+                "# hidden\nADD http://host/kept /app/\nCOPY src/* /app/\nRUN kept\n",
+            ),
+        ];
+        for lang in crate::lang::mod_all_langs_for_test() {
+            assert!(
+                cases.iter().any(|(case, _)| case == lang),
+                "{lang:?} has no case"
+            );
+        }
+        for (lang, src) in cases {
+            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
+            assert!(
+                !idents.contains(&"hidden"),
+                "{lang:?}: a comment of {src:?} leaked: {idents:?}"
+            );
+            assert_eq!(
+                idents.iter().filter(|&&name| name == "kept").count(),
+                src.matches("kept").count(),
+                "{lang:?}: code of {src:?} was read as a comment: {idents:?}"
             );
         }
     }

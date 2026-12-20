@@ -44,9 +44,11 @@ impl Lang {
         crate::lang::spec::spec(self).triple_quoted_strings
     }
 
-    /// Returns `true` if a `#` that starts a word opens a line comment.
-    pub(crate) fn has_hash_comments(self) -> bool {
-        crate::lang::spec::spec(self).hash_comments
+    /// The comment markers this language has. Elsewhere the same bytes are
+    /// code (Python's floor division `//`, a shell's `${p%/*}`), and a lexer
+    /// that reads them as comments loses the names that follow.
+    pub(crate) fn comments(self) -> crate::lang::spec::Comments {
+        crate::lang::spec::spec(self).comments
     }
 
     /// What a name is made of in this language, as its grammar reads one.
