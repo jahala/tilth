@@ -84,8 +84,13 @@ impl Default for WalkConfig {
 /// Where and how one walk runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Walk<'a> {
-    /// The directory the walk starts from.
+    /// The directory the walk starts from, and the one answers show paths
+    /// relative to.
     pub scope: &'a Path,
+    /// One file in `scope` that the walk visits alone. Like `scope`, it is
+    /// a root the caller named: no ignore file hides it, and `glob`, which
+    /// filters what lies below a root, does not apply to it.
+    pub file: Option<&'a Path>,
     /// A file pattern that narrows the walk: a whitelist such as `*.rs`, or
     /// a negation such as `!*.md`. `None`, or an empty pattern, visits every
     /// file.
@@ -100,8 +105,19 @@ impl<'a> Walk<'a> {
     pub const fn new(scope: &'a Path, config: WalkConfig) -> Self {
         Self {
             scope,
+            file: None,
             glob: None,
             config,
+        }
+    }
+
+    /// The path the walk covers, as an answer's header names it: `file`
+    /// when the walk visits one, else `scope`.
+    #[must_use]
+    pub const fn searched(&self) -> &'a Path {
+        match self.file {
+            Some(file) => file,
+            None => self.scope,
         }
     }
 }
@@ -160,9 +176,10 @@ pub fn walker(walk: Walk<'_>) -> Result<ignore::WalkParallel, TilthError> {
 }
 
 /// The builder [`walker`] runs, for a caller that needs a sequential walk
-/// or its own `.max_depth()`: [`base_walk_builder`] narrowed by `walk.glob`.
+/// or its own `.max_depth()`: [`base_walk_builder`] rooted at `walk.file`,
+/// else at `walk.scope`, and narrowed by `walk.glob`.
 pub fn walk_builder(walk: Walk<'_>) -> Result<WalkBuilder, TilthError> {
-    let mut builder = base_walk_builder(walk.scope, walk.config);
+    let mut builder = base_walk_builder(walk.searched(), walk.config);
     if let Some(pattern) = walk.glob {
         if !pattern.is_empty() {
             let mut overrides = ignore::overrides::OverrideBuilder::new(walk.scope);
@@ -450,6 +467,49 @@ mod tests {
     #[test]
     fn walker_glob_naming_a_skip_dir_finds_nothing() {
         assert_glob_walk("node_modules/**", &[]);
+    }
+
+    /// A walk with a `file` visits that file and nothing else, whatever its
+    /// name holds: `[1]` and `*` in a name match themselves. Like a scope,
+    /// the file is a root the caller named, so an ignore file that lists it
+    /// does not hide it, and a glob that would exclude it does not apply.
+    #[test]
+    fn walker_with_a_file_visits_that_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        for rel in ["a[1]*.rs", "a1.rs", "a1b.rs", "sub/a[1]*.rs"] {
+            std::fs::write(tmp.path().join(rel), "fn a() {}\n").unwrap();
+        }
+        std::fs::write(tmp.path().join(".tilthignore"), "a[[]1]*.rs\n").unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "*.rs\n").unwrap();
+        let file = tmp.path().join("a[1]*.rs");
+        assert!(
+            !walk_paths(tmp.path(), None).contains(&file),
+            "the fixture's .tilthignore must hide the file from a directory walk"
+        );
+        for glob in [None, Some("*.py"), Some("!*.rs")] {
+            for respect_gitignore in [false, true] {
+                let walk = Walk {
+                    file: Some(&file),
+                    glob,
+                    ..Walk::new(
+                        tmp.path(),
+                        WalkConfig {
+                            respect_gitignore,
+                            ..WalkConfig::default()
+                        },
+                    )
+                };
+                assert_eq!(walk.searched(), file);
+                let got = collect_walk_paths(walker(walk).expect("walker failed"));
+                assert_eq!(
+                    got,
+                    std::slice::from_ref(&file),
+                    "glob {glob:?}, respect_gitignore={respect_gitignore}"
+                );
+            }
+        }
     }
 
     #[test]
