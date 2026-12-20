@@ -199,17 +199,37 @@ pub fn rust_mod_declarations(content: &str) -> Vec<ModDecl> {
 /// One module a file names, with what resolving it to a file needs.
 pub(crate) enum Reference {
     /// An import, with the Rust inline modules its statement sits in,
-    /// outermost first. Empty at a file's top level and in other languages.
-    Import { import: Import, within: Vec<String> },
+    /// outermost first (empty at a file's top level and in other
+    /// languages), and what the file exports of the module through
+    /// `module.exports`.
+    Import {
+        import: Import,
+        within: Vec<String>,
+        exports: Option<CommonJsExport>,
+    },
     /// A Rust `mod` declaration.
     Mod(ModDecl),
+}
+
+/// What a file exports, through `module.exports`, of a module it
+/// requires, ordered from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CommonJsExport {
+    /// One name: `exports.x = require("m")`, `module.exports = require("m").x`.
+    OneName,
+    /// Every name the module exports, among the file's own:
+    /// `module.exports = { ...require("m"), x }`.
+    EveryName,
+    /// The module itself, so the file's exports are the module's:
+    /// `module.exports = require("m")`.
+    Module,
 }
 
 impl Reference {
     /// The local files this reference of the file at `file_path` names.
     pub(crate) fn resolve(&self, file_path: &Path, lang: Lang) -> Vec<PathBuf> {
         match self {
-            Self::Import { import, within } => {
+            Self::Import { import, within, .. } => {
                 resolve_import_within(file_path, lang, import, within)
             }
             Self::Mod(decl) => resolve_rust_mod(file_path, decl)
@@ -224,6 +244,15 @@ impl Reference {
         match self {
             Self::Import { import, .. } => (import.start_line, import.end_line),
             Self::Mod(decl) => (decl.line, decl.line),
+        }
+    }
+
+    /// What the file exports of the module, when it assigns the module's
+    /// `require` to `module.exports` or to a property of the exports.
+    pub(crate) fn commonjs_export(&self) -> Option<CommonJsExport> {
+        match self {
+            Self::Import { exports, .. } => *exports,
+            Self::Mod(_) => None,
         }
     }
 }
@@ -315,10 +344,10 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
                 Vec::new()
             };
             // A `require` call's statement is the one its value flows into.
-            let statement = if node.kind() == "call_expression" {
-                require_statement(node)
+            let (statement, exports) = if node.kind() == "call_expression" {
+                (require_statement(node), commonjs_export(node, content))
             } else {
-                node
+                (node, None)
             };
             for (source, line) in statement_modules(node, content, lang).into_iter().flatten() {
                 if source.is_empty() {
@@ -339,6 +368,7 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
                 out.push(Reference::Import {
                     import,
                     within: within.clone(),
+                    exports,
                 });
             }
         }
@@ -353,6 +383,7 @@ fn top_level(imports: Vec<Import>) -> Vec<Reference> {
         .map(|import| Reference::Import {
             import,
             within: Vec::new(),
+            exports: None,
         })
         .collect()
 }
@@ -564,6 +595,73 @@ fn require_statement(call: tree_sitter::Node) -> tree_sitter::Node {
         }
     }
     node
+}
+
+/// JavaScript and TypeScript: what the file exports of the module a
+/// `require` call loads, when the call's value, a property of it, or an
+/// object spreading it is assigned to `module.exports` or to a property of
+/// the exports. Node exports what `module.exports` holds; `exports` starts
+/// as the same object, so a property of either is exported, but assigning
+/// `exports` itself exports nothing. In a chain such as
+/// `exports = module.exports = require("m")` the most exported counts.
+fn commonjs_export(call: tree_sitter::Node, src: &str) -> Option<CommonJsExport> {
+    let mut value = call;
+    let mut export = CommonJsExport::Module;
+    while let Some(member) = value
+        .parent()
+        .filter(|p| p.kind() == "member_expression")
+        .filter(|p| p.child_by_field_name("object") == Some(value))
+    {
+        value = member;
+        export = CommonJsExport::OneName;
+    }
+    let spread_into = value
+        .parent()
+        .filter(|p| p.kind() == "spread_element")
+        .and_then(|spread| spread.parent())
+        .filter(|o| o.kind() == "object");
+    if let Some(object) = spread_into {
+        value = object;
+        export = export.min(CommonJsExport::EveryName);
+    }
+    let mut most = None;
+    while let Some(assignment) = value
+        .parent()
+        .filter(|p| p.kind() == "assignment_expression")
+        .filter(|p| p.child_by_field_name("right") == Some(value))
+    {
+        let target = assignment.child_by_field_name("left")?;
+        let exported = if is_module_exports(target, src) {
+            Some(export)
+        } else if is_exports_property(target, src) {
+            Some(CommonJsExport::OneName)
+        } else {
+            None
+        };
+        most = most.max(exported);
+        value = assignment;
+    }
+    most
+}
+
+/// Whether `node` is `module.exports`.
+fn is_module_exports(node: tree_sitter::Node, src: &str) -> bool {
+    node.kind() == "member_expression"
+        && node
+            .child_by_field_name("object")
+            .is_some_and(|o| o.kind() == "identifier" && text(o, src) == "module")
+        && node
+            .child_by_field_name("property")
+            .is_some_and(|p| text(p, src) == "exports")
+}
+
+/// Whether `node` is a property of the exports: `exports.x`,
+/// `module.exports.x`, `exports["x"]`.
+fn is_exports_property(node: tree_sitter::Node, src: &str) -> bool {
+    matches!(node.kind(), "member_expression" | "subscript_expression")
+        && node.child_by_field_name("object").is_some_and(|o| {
+            (o.kind() == "identifier" && text(o, src) == "exports") || is_module_exports(o, src)
+        })
 }
 
 /// The names a Python `from m import a, b as c` takes from `m`: `a`, `b`.
@@ -1869,6 +1967,52 @@ mod tests {
         assert_eq!(script_imports(js), spans(&[("./real", 9, 9, 9)]));
         let shadowed = "function require(m) { return m; }\nrequire(\"./local\");\n";
         assert_eq!(script_imports(shadowed), spans(&[]));
+    }
+
+    /// What a file exports of each module it requires (#446).
+    /// Assigning `module.exports` the module makes its exports the file's;
+    /// a spread passes every name on beside the file's own; a property of
+    /// the exports, or one property read off the module, passes one name.
+    /// Assigning `exports` itself, or any other name, exports nothing.
+    #[test]
+    fn a_require_assigned_to_the_exports_is_a_commonjs_export() {
+        let js = "module.exports = require(\"./whole\");\n\
+                  exports = module.exports = require(\"./chained\");\n\
+                  module.exports = { ...require(\"./spread\"), own: 1 };\n\
+                  exports.one = require(\"./property\");\n\
+                  module.exports.two = require(\"./deep-property\");\n\
+                  exports[\"three\"] = require(\"./subscript\");\n\
+                  module.exports = require(\"./member\").four;\n\
+                  exports = require(\"./rebound\");\n\
+                  exportsCache = require(\"./other\");\n\
+                  const taken = require(\"./taken\");\n\
+                  module.exports = require(\"./called\")();\n";
+        let expected = [
+            ("./whole", Some(CommonJsExport::Module)),
+            ("./chained", Some(CommonJsExport::Module)),
+            ("./spread", Some(CommonJsExport::EveryName)),
+            ("./property", Some(CommonJsExport::OneName)),
+            ("./deep-property", Some(CommonJsExport::OneName)),
+            ("./subscript", Some(CommonJsExport::OneName)),
+            ("./member", Some(CommonJsExport::OneName)),
+            ("./rebound", None),
+            ("./other", None),
+            ("./taken", None),
+            ("./called", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            let exports: Vec<(String, Option<CommonJsExport>)> = references(js, lang)
+                .into_iter()
+                .filter_map(|reference| match reference {
+                    Reference::Import {
+                        import, exports, ..
+                    } => Some((import.source, exports)),
+                    Reference::Mod(_) => None,
+                })
+                .collect();
+            assert_eq!(exports, expected, "{lang:?}");
+        }
     }
 
     /// A local `require` resolves through the resolver ES imports use.

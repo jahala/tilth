@@ -713,7 +713,11 @@ machinery:
   the result), or imports the file: a walk resolves the imports of
   every file whose text names the file's module, then follows the
   files that re-export it (`index.ts`, `__init__.py`, `export … from`,
-  `export * from` at any depth) to their importers. Python absolute
+  `export * from`, and in CommonJS `exports.x = require(…)` and
+  `module.exports = { ...require(…) }`, at any depth) to their
+  importers that name one of its names. A file whose exports are the
+  module (`module.exports = require(…)`) passes on every importer, as
+  the module does. Python absolute
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the

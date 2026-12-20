@@ -9,7 +9,8 @@ use std::sync::Mutex;
 
 use crate::error::TilthError;
 use crate::imports::{
-    can_be_imported, declared_package, is_external, references, resolves_imports, Reference,
+    can_be_imported, declared_package, is_external, references, resolves_imports, CommonJsExport,
+    Reference,
 };
 use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::get_outline_entries;
@@ -356,9 +357,22 @@ struct Importer {
     statements: String,
     /// The re-exporting file the import goes through, `None` for the target.
     via: Option<PathBuf>,
-    /// The file re-exports what it imports, so its own importers depend on
-    /// the target too.
-    reexports: bool,
+    /// What the file passes on of what it imports to its own importers.
+    passes_on: PassesOn,
+}
+
+/// What a file passes on, to its own importers, of a file it imports.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PassesOn {
+    /// Nothing: the file only uses it.
+    Nothing,
+    /// Some or all of its names, among the file's own: the file is a
+    /// barrel, and an importer that names one of them depends on it.
+    Names,
+    /// The whole module, as the file's exports
+    /// (`module.exports = require("./target")`): an importer of the file
+    /// imports it as surely as an importer of it does.
+    Module,
 }
 
 /// The names to search for call sites, and the ones left out: all of
@@ -393,8 +407,10 @@ fn choose_names(names: Vec<String>, importers: &[Importer]) -> (Vec<String>, Vec
 }
 
 /// `direct`, the files that import `target`, followed by every file that
-/// imports one of those that re-export it by a statement naming one of
-/// `names`, and so on up the chain of re-exporting files. Each file once.
+/// imports one of those that pass it on, and so on up the chain. Every
+/// importer of a file whose exports are the target's (or whose exports are
+/// another such file's) is followed; an importer of a barrel is followed
+/// when its statement names one of `names`. Each file once.
 fn with_reexport_importers(
     target: &Path,
     direct: Vec<Importer>,
@@ -404,24 +420,49 @@ fn with_reexport_importers(
 ) -> Result<Vec<Importer>, TilthError> {
     let mut seen: HashSet<PathBuf> = HashSet::from([target.to_path_buf()]);
     let mut out = Vec::new();
-    let mut barrels = Vec::new();
-    for importer in direct {
-        let canonical = importer
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| importer.path.clone());
-        if !seen.insert(canonical.clone()) {
-            continue;
-        }
-        if importer.reexports {
-            barrels.push(canonical);
-        }
-        out.push(importer);
-    }
+    let mut next = Barrels::default();
+    next.admit(direct, true, &mut seen, &mut out);
     let names_one = |text: &str| names.iter().any(|n| mentions(text.as_bytes(), n));
-    while !barrels.is_empty() {
-        let found = importers_of(&barrels, walk, &names_one, true, skipped_large)?;
-        barrels = Vec::new();
+    while !next.is_empty() {
+        let Barrels { whole, named } = std::mem::take(&mut next);
+        if !whole.is_empty() {
+            let found = importers_of(&whole, walk, &|_| true, true, skipped_large)?;
+            next.admit(found, true, &mut seen, &mut out);
+        }
+        if !named.is_empty() {
+            let found = importers_of(&named, walk, &names_one, true, skipped_large)?;
+            next.admit(found, false, &mut seen, &mut out);
+        }
+    }
+    Ok(out)
+}
+
+/// The files that pass the target on, whose importers are looked up next.
+#[derive(Default)]
+struct Barrels {
+    /// Files whose exports are the target's: each importer imports it.
+    whole: Vec<PathBuf>,
+    /// Files that pass on some of the target's names: an importer imports
+    /// it when its statement names one of them.
+    named: Vec<PathBuf>,
+}
+
+impl Barrels {
+    fn is_empty(&self) -> bool {
+        self.whole.is_empty() && self.named.is_empty()
+    }
+
+    /// Adds each of `found` not yet `seen` to `out`, and to the barrels
+    /// when it passes the target on. With `whole`, `found` import files
+    /// whose exports are the target's, so a file whose exports are its
+    /// import's has the target's too.
+    fn admit(
+        &mut self,
+        found: Vec<Importer>,
+        whole: bool,
+        seen: &mut HashSet<PathBuf>,
+        out: &mut Vec<Importer>,
+    ) {
         for importer in found {
             let canonical = importer
                 .path
@@ -430,13 +471,14 @@ fn with_reexport_importers(
             if !seen.insert(canonical.clone()) {
                 continue;
             }
-            if importer.reexports {
-                barrels.push(canonical);
+            match importer.passes_on {
+                PassesOn::Module if whole => self.whole.push(canonical),
+                PassesOn::Module | PassesOn::Names => self.named.push(canonical),
+                PassesOn::Nothing => {}
             }
             out.push(importer);
         }
     }
-    Ok(out)
 }
 
 /// The files `walk` visits whose imports resolve to one of `targets`
@@ -553,13 +595,14 @@ fn importer_from(
         return None;
     }
     // A file that names none of what `keep` wants can still pass it all on
-    // with a star statement (`export * from`), which spells no name. Any
-    // `*` would not do as a pre-filter: most Python files hold `*args`.
+    // with a statement that spells no name: `export * from`, or
+    // `module.exports = require("./target")`. Any `*` would not do as a
+    // pre-filter: most Python files hold `*args`.
     let mentions_wanted = keep(&content);
-    let may_star = ["import *", "export *"]
+    let may_take_all = ["import *", "export *", "module.exports"]
         .iter()
-        .any(|star| memchr::memmem::find(content.as_bytes(), star.as_bytes()).is_some());
-    if !mentions_wanted && !may_star {
+        .any(|all| memchr::memmem::find(content.as_bytes(), all.as_bytes()).is_some());
+    if !mentions_wanted && !may_take_all {
         return None;
     }
     let FileType::Code(lang) = detect_file_type_with_content(file, &content) else {
@@ -569,7 +612,11 @@ fn importer_from(
     let mut statements = String::new();
     let mut via = None;
     let barrel_file = is_reexporting_file(file);
-    let mut reexports = barrel_file;
+    let mut passes_on = if barrel_file {
+        PassesOn::Names
+    } else {
+        PassesOn::Nothing
+    };
     let own_path = file.canonicalize().ok()?;
     for reference in references(&content, lang) {
         let target = reference
@@ -589,24 +636,29 @@ fn importer_from(
             .collect::<Vec<_>>()
             .join("\n");
         // A star statement takes every name without spelling one. Passing
-        // them on (`export *`, or a star import in a package's entry file)
-        // carries the target to the file's own importers; taking them
-        // (`import * as ns`) uses the target when the file names it.
+        // them on (`export *`, a star import in a package's entry file, or
+        // a CommonJS file's exports) carries the target to the file's own
+        // importers; taking them (`import * as ns`) uses the target when
+        // the file names it.
         let star = star_statement(&statement, lang);
-        let passes_on = star.is_some_and(|reexport| reexport || barrel_file);
-        if !(keep(&statement) || passes_on || (star.is_some() && mentions_wanted)) {
+        let commonjs = reference.commonjs_export();
+        let passes_every_name = star.is_some_and(|reexport| reexport || barrel_file)
+            || commonjs.is_some_and(|export| export >= CommonJsExport::EveryName);
+        if !(keep(&statement) || passes_every_name || (star.is_some() && mentions_wanted)) {
             continue;
         }
         lines.push(start_line);
         if through {
             via.get_or_insert(resolved);
         }
-        // `export { x } from "./target"` passes the target on.
-        if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
-            && statement.trim_start().starts_with("export")
-        {
-            reexports = true;
-        }
+        let passes = match commonjs {
+            Some(CommonJsExport::Module) => PassesOn::Module,
+            Some(CommonJsExport::EveryName | CommonJsExport::OneName) => PassesOn::Names,
+            // `export { x } from "./target"` passes the target on.
+            None if is_es_export(&statement, lang) => PassesOn::Names,
+            None => PassesOn::Nothing,
+        };
+        passes_on = passes_on.max(passes);
         statements.push_str(&statement);
         statements.push('\n');
     }
@@ -620,8 +672,20 @@ fn importer_from(
         lines,
         statements,
         via,
-        reexports,
+        passes_on,
     })
+}
+
+/// Whether `statement` is a JavaScript or TypeScript `export` statement.
+/// The keyword is a word: `exports.x = …` and `exporter = …` are not one.
+fn is_es_export(statement: &str, lang: Lang) -> bool {
+    matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        && statement
+            .trim_start()
+            .strip_prefix("export")
+            .is_some_and(|rest| {
+                !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+            })
 }
 
 /// Whether `statement` takes every name a module exports: `Some(true)` for
@@ -1496,6 +1560,157 @@ mod tests {
             .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
             .collect();
         assert_eq!(used_by, [(root.join("app.js").as_path(), &[1][..])]);
+    }
+
+    /// `module.exports = require("./b")` makes a file's exports those of
+    /// `b.js`, so a file that requires it imports `b.js` (#446). Read as a
+    /// plain import, it left `c.js` a dependent by name only.
+    #[test]
+    fn a_commonjs_re_export_passes_its_importers_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "b.js",
+            "function deep() { return 1; }\nmodule.exports = { deep };\n",
+        );
+        write(&root, "a.js", "module.exports = require(\"./b\");\n");
+        write(
+            &root,
+            "c.js",
+            "const { deep } = require(\"./a\");\nfunction main() { return deep(); }\n",
+        );
+        let found = dependents_of(&root, "b.js");
+        assert_eq!(
+            found,
+            [
+                ("a.js".to_string(), vec![], None),
+                (
+                    "c.js".to_string(),
+                    vec!["deep".to_string()],
+                    Some("a.js".to_string())
+                ),
+            ]
+        );
+    }
+
+    /// A file whose exports are another's passes on every importer, however
+    /// many such files deep, whether or not the importer names what it
+    /// takes: `c.js` takes the whole module under its own name.
+    #[test]
+    fn commonjs_re_exports_chain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "t.js",
+            "function deep() { return 1; }\nmodule.exports = { deep };\n",
+        );
+        write(&root, "a.js", "module.exports = require(\"./t\");\n");
+        write(
+            &root,
+            "a2.js",
+            "exports = module.exports = require(\"./a\");\n",
+        );
+        write(
+            &root,
+            "c.js",
+            "const lib = require(\"./a2\");\nmodule.exports = lib.deep;\n",
+        );
+        let found = dependents_of(&root, "t.js");
+        assert_eq!(
+            found,
+            [
+                ("a.js".to_string(), vec![], None),
+                ("a2.js".to_string(), vec![], Some("a.js".to_string())),
+                ("c.js".to_string(), vec![], Some("a2.js".to_string())),
+            ]
+        );
+    }
+
+    /// A spread (`{ ...require("./t"), extra }`) passes on every name of
+    /// `t.js` among others of its own, and `exports.x = require("./t")`
+    /// passes on one name, so their importers import `t.js` when they name
+    /// one of its names. A file whose exports are such a file's inherits
+    /// that rule. `exportsCache = …` is no export at all.
+    #[test]
+    fn commonjs_re_exports_of_some_names_pass_on_the_importers_that_name_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "t.js",
+            "function deep() { return 1; }\nmodule.exports = { deep };\n",
+        );
+        write(
+            &root,
+            "s.js",
+            "module.exports = { ...require(\"./t\"), extra: 1 };\n",
+        );
+        write(&root, "d.js", "const { deep } = require(\"./s\");\n");
+        write(&root, "e.js", "const { extra } = require(\"./s\");\n");
+        write(&root, "s2.js", "module.exports = require(\"./s\");\n");
+        write(&root, "k.js", "const { deep } = require(\"./s2\");\n");
+        write(&root, "j.js", "const { extra } = require(\"./s2\");\n");
+        write(&root, "o.js", "exports.deep = require(\"./t\").deep;\n");
+        write(&root, "f.js", "const { deep } = require(\"./o\");\n");
+        write(&root, "n.js", "exports.tools = require(\"./t\");\n");
+        write(&root, "g.js", "const { tools } = require(\"./n\");\n");
+        write(&root, "h.js", "exportsCache = require(\"./t\");\n");
+        write(&root, "i.js", "const { deep } = require(\"./h\");\n");
+        let found = dependents_of(&root, "t.js");
+        let via = |file: &str, through: Option<&str>| {
+            (file.to_string(), vec![], through.map(str::to_string))
+        };
+        assert_eq!(
+            found,
+            [
+                via("d.js", Some("s.js")),
+                via("f.js", Some("o.js")),
+                via("h.js", None),
+                via("k.js", Some("s2.js")),
+                via("n.js", None),
+                via("o.js", None),
+                via("s.js", None),
+                via("s2.js", Some("s.js")),
+            ]
+        );
+    }
+
+    /// Two files that re-export each other end the chain once each is seen.
+    #[test]
+    fn a_cycle_of_commonjs_re_exports_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(
+            &root,
+            "t.js",
+            "function deep() { return 1; }\nmodule.exports = { deep };\n",
+        );
+        write(
+            &root,
+            "a.js",
+            "module.exports = { ...require(\"./t\"), ...require(\"./b\") };\n",
+        );
+        write(&root, "b.js", "module.exports = require(\"./a\");\n");
+        write(
+            &root,
+            "c.js",
+            "const { deep } = require(\"./b\");\ndeep();\n",
+        );
+        let found = dependents_of(&root, "t.js");
+        assert_eq!(
+            found,
+            [
+                ("a.js".to_string(), vec![], None),
+                ("b.js".to_string(), vec![], Some("a.js".to_string())),
+                (
+                    "c.js".to_string(),
+                    vec!["deep".to_string()],
+                    Some("b.js".to_string())
+                ),
+            ]
+        );
     }
 
     /// Each dependent of `target` under a tree of `files`, with whether it is
