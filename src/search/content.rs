@@ -191,6 +191,7 @@ fn search_capped(
         skipped_large: Vec::new(),
         skipped_for: String::new(),
         other_owners: Vec::new(),
+        hits: matcher,
     })
 }
 

@@ -131,6 +131,7 @@ src/
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
 │   ├── truncate.rs      Diverse-line selection inside long expanded bodies
+│   ├── window.rs        A long line as a window around its first hit
 │   ├── strip.rs         Cognitive-load stripping in expanded source
 │   ├── siblings.rs      Tree-sitter sibling extraction (with cached
 │   │                    Query objects)
@@ -656,6 +657,15 @@ Java/Kotlin/C#, C/C++, Bash).
 `truncate.rs` is a separate step: an expanded body over 80 lines keeps
 at most 40 of them, chosen for variety and for holding the query
 (`select_diverse_lines`).
+
+`window.rs` decides how each printed line of a file looks, in search,
+caller search and grok alike. A line of up to `LINE_WIDTH` (400)
+characters prints whole. A longer one prints as a window of that width
+around its first hit, the hit being what `SearchResult::hits` matches
+(the pattern, or the bare name as a word), and ends with the line's
+length and the count of further hits:
+`…xxx needle xxx… [6011 chars, 2 more matches]`. A line with no hit, or
+a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
 ### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `blast.rs`)
 
