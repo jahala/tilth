@@ -103,6 +103,7 @@ tree-sitter = { workspace = true }
 streaming-iterator = { workspace = true }
 
 # Search (ripgrep internals)
+grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = { workspace = true }
@@ -110,6 +111,9 @@ globset = "0.4"
 
 # Regex escaping (transitive dep of grep-regex, used directly for literal search)
 regex-syntax = "0.8"
+
+# Grapheme boundaries, so a cut line never splits a user-perceived character
+unicode-segmentation = "1"
 
 # Byte scanning (SIMD-accelerated)
 memchr = { workspace = true }

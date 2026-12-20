@@ -11,6 +11,7 @@ pub mod siblings;
 pub mod strip;
 pub mod symbol;
 pub mod truncate;
+mod window;
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -20,6 +21,7 @@ use std::time::SystemTime;
 use crate::format;
 use crate::read;
 use crate::types::{estimate_tokens, Match, SearchResult};
+use grep_regex::RegexMatcher;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::search::walk::{Walk, WalkConfig};
@@ -260,6 +262,7 @@ pub fn search_multi_symbol_expanded(
         let mut segments: Vec<alloc::Block> = Vec::new();
         format_matches(
             &result.matches,
+            &result.hits,
             &result.scope,
             cache,
             &mut shown,
@@ -427,6 +430,7 @@ fn write_hidden_tail(out: &mut String, shown: usize, total: usize, (one, many): 
 )]
 fn format_matches(
     matches: &[Match],
+    hits: &RegexMatcher,
     scope: &Path,
     cache: &OutlineCache,
     shown: &mut ShownBodies,
@@ -452,6 +456,7 @@ fn format_matches(
             let start = out.len();
             let (body_start, shown_body) = format_single_match(
                 group[0],
+                hits,
                 scope,
                 cache,
                 shown,
@@ -623,6 +628,7 @@ fn boost_query(m: &Match) -> Option<&str> {
 )]
 fn format_single_match(
     m: &Match,
+    hits: &RegexMatcher,
     scope: &Path,
     cache: &OutlineCache,
     shown: &mut ShownBodies,
@@ -694,8 +700,7 @@ fn format_single_match(
                     let take_n = total_body_lines.min(MARKDOWN_PREVIEW_MAX_LINES);
                     out.push('\n');
                     for line in &lines[body_start..body_start + take_n] {
-                        out.push_str(line);
-                        out.push('\n');
+                        let _ = writeln!(out, "{}", window::line(line, Some(hits)));
                     }
                     if total_body_lines > take_n {
                         let truncated = total_body_lines - take_n;
@@ -734,12 +739,22 @@ fn format_single_match(
     // Skip outline for small files — the expanded code speaks for itself
     if m.file_lines < 50 {
         if !fence_will_follow {
-            let _ = write!(out, "\n-> [{}]   {}", m.line, m.text);
+            let _ = write!(
+                out,
+                "\n-> [{}]   {}",
+                m.line,
+                window::line(&m.text, Some(hits))
+            );
         }
     } else if let Some(context) = outline_context_for_match(&m.path, m.line, cache) {
         out.push_str(&context);
     } else if !fence_will_follow {
-        let _ = write!(out, "\n-> [{}]   {}", m.line, m.text);
+        let _ = write!(
+            out,
+            "\n-> [{}]   {}",
+            m.line,
+            window::line(&m.text, Some(hits))
+        );
     }
 
     // Everything from here on is the expansion, which a tight budget can
@@ -756,13 +771,13 @@ fn format_single_match(
                     rel(&m.path, scope),
                     start,
                     end,
-                    m.text
+                    window::line(&m.text, Some(hits))
                 );
             }
         } else {
             let skip = multi_file && expanded_files.contains(&m.path);
             if read_whole && !skip {
-                if let Some((code, content)) = expand_match(m, scope) {
+                if let Some((code, content)) = expand_match(m, hits, scope) {
                     let file_type =
                         tilth_core::lang::detect_file_type_with_content(&m.path, &content);
                     let mut skip_lines = strip::strip_noise(&content, &m.path, m.def_range);
@@ -1123,6 +1138,7 @@ fn format_search_result(
             );
             format_matches(
                 &faceted.definitions,
+                &result.hits,
                 &result.scope,
                 cache,
                 &mut shown,
@@ -1148,6 +1164,7 @@ fn format_search_result(
             );
             format_matches(
                 &faceted.implementations,
+                &result.hits,
                 &result.scope,
                 cache,
                 &mut shown,
@@ -1178,7 +1195,7 @@ fn format_search_result(
                     "\n  {}:{} — {}",
                     rel(&m.path, &result.scope),
                     m.line,
-                    m.text.trim()
+                    window::line(m.text.trim(), Some(&result.hits))
                 );
             }
             write_hidden_tail(
@@ -1197,6 +1214,7 @@ fn format_search_result(
             );
             format_matches(
                 &faceted.usages_local,
+                &result.hits,
                 &result.scope,
                 cache,
                 &mut shown,
@@ -1222,6 +1240,7 @@ fn format_search_result(
             );
             format_matches(
                 &faceted.usages_cross,
+                &result.hits,
                 &result.scope,
                 cache,
                 &mut shown,
@@ -1260,6 +1279,7 @@ fn format_search_result(
         // Linear display for ≤5 matches
         format_matches(
             &result.matches,
+            &result.hits,
             &result.scope,
             cache,
             &mut shown,
@@ -1314,7 +1334,7 @@ fn within_parse_limit(path: &Path) -> bool {
 ///
 /// For definitions: use tree-sitter node range (`def_range`).
 /// For usages: ±10 lines around the match.
-fn expand_match(m: &Match, scope: &Path) -> Option<(String, String)> {
+fn expand_match(m: &Match, hits: &RegexMatcher, scope: &Path) -> Option<(String, String)> {
     let content = tilth_core::source::read_source(&m.path).ok().flatten()?;
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
@@ -1372,7 +1392,7 @@ fn expand_match(m: &Match, scope: &Path) -> Option<(String, String)> {
                 continue;
             }
 
-            let _ = write!(out, "\n{i:>4} | {line}");
+            let _ = write!(out, "\n{i:>4} | {}", window::line(line, Some(hits)));
             prev_blank = is_blank;
         }
     }
@@ -1650,6 +1670,11 @@ fn format_glob_result(result: &glob::GlobResult, scope: &Path) -> Result<String,
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// What a symbol search for `name` counts as a hit on a line.
+    fn hits(name: &str) -> RegexMatcher {
+        symbol::word_matcher(name, name).unwrap()
+    }
 
     // ── end-to-end through search functions ──
 
@@ -1969,6 +1994,7 @@ mod tests {
 
         format_single_match(
             &m,
+            &hits("x"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2020,6 +2046,7 @@ mod tests {
 
         format_single_match(
             &m,
+            &hits("exit_code"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2145,6 +2172,7 @@ mod tests {
 
         format_single_match(
             &m,
+            &hits("Session 50"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2203,6 +2231,7 @@ mod tests {
 
         format_single_match(
             &m,
+            &hits("Big Section"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2276,6 +2305,7 @@ mod tests {
 
         format_single_match(
             &m,
+            &hits("Big Section"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2400,6 +2430,7 @@ mod tests {
 
         format_matches(
             &matches,
+            &hits("alpha"),
             tmp.path(),
             &cache,
             &mut ShownBodies::default(),
@@ -2623,6 +2654,48 @@ mod tests {
             out.contains("... and 5 more matches"),
             "faceted content results must emit the global hidden tail: {out}"
         );
+    }
+
+    /// A match in the middle of a 6,011-character line shows as a window
+    /// around the match with the line's length, both in its own block and
+    /// where it is context for a neighbour's match. A short line prints
+    /// whole.
+    #[test]
+    fn a_long_matched_line_shows_as_a_window_in_every_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let x = "x".repeat(3000);
+        std::fs::write(
+            tmp.path().join("long.txt"),
+            format!("short needle_qq here\n{x} needle_qq {x}\n"),
+        )
+        .unwrap();
+
+        let out = search_content_expanded(
+            "needle_qq",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &OutlineCache::new(),
+            2,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+
+        let shown: Vec<&str> = out.lines().filter(|l| l.contains("[6011 chars]")).collect();
+        assert_eq!(shown.len(), 2, "the long line is cut in both blocks: {out}");
+        for line in shown {
+            assert!(
+                line.contains(" needle_qq "),
+                "the window holds the match: {line}"
+            );
+            assert!(line.chars().count() < 2 * window::LINE_WIDTH, "{line}");
+        }
+        assert_eq!(
+            out.matches("   1 | short needle_qq here\n").count(),
+            2,
+            "a short line prints whole: {out}"
+        );
+        assert!(out.len() < 3 * window::LINE_WIDTH, "{}", out.len());
     }
     /// Two things the disclosure must get right on the SYMBOL path, which
     /// carries real per-facet totals: every per-query section header states its

@@ -755,10 +755,13 @@ pub(crate) fn format_grok_within(
     doc.fit(budget, &how)
 }
 
-/// The lines of a body, each without its newline.
+/// The lines of a body, each without its newline. A body line holds no
+/// hit, so one longer than the line width shows its start.
 fn body_entries(body: &str) -> Vec<String> {
     body.split_inclusive('\n')
-        .map(|line| line.strip_suffix('\n').unwrap_or(line).to_string())
+        .map(|line| {
+            crate::search::window::line(line.strip_suffix('\n').unwrap_or(line), None).to_string()
+        })
         .collect()
 }
 
@@ -805,7 +808,8 @@ fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
     if let Some(doc) = &result.target.doc {
         let first = doc.lines().next().unwrap_or("").trim();
         if !first.is_empty() {
-            push("\n## doc\n".to_string(), vec![first.to_string()]);
+            let first = crate::search::window::line(first, None).to_string();
+            push("\n## doc\n".to_string(), vec![first]);
         }
     }
 
@@ -1420,6 +1424,23 @@ mod tests {
                 "{spec}"
             );
         }
+    }
+
+    /// A body line longer than the line width shows its start and its
+    /// length; a short one shows whole.
+    #[test]
+    fn a_long_body_line_shows_its_start() {
+        let long = format!("let s = \"{}\";", "x".repeat(1000));
+        let entries = body_entries(&format!("fn f() {{\n{long}\n}}"));
+        assert_eq!(entries[0], "fn f() {");
+        assert_eq!(
+            entries[1],
+            format!(
+                "{}… [1011 chars]",
+                &long[..crate::search::window::LINE_WIDTH]
+            )
+        );
+        assert_eq!(entries[2], "}");
     }
 
     /// The callers heading carries the note when the callers were matched by

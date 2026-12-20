@@ -296,6 +296,8 @@ claude --disallowedTools "Bash,Grep,Glob"
 
 The rule counts tokens, not lines, so a 120-line module prints whole and a file of a few very long lines gets an outline.
 
+A search prints a line of up to 400 characters whole. A longer line, such as one in a bundle or a data file, prints as a 400-character window around the match and ends with the line's length: `…xxx needle xxx… [6011 chars]`.
+
 When the output is piped to another program, the command-line tool prints the full file, the way `cat` would. MCP reads and terminal reads follow the table.
 
 ## Edit mode
