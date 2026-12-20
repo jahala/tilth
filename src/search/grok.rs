@@ -74,16 +74,16 @@ fn parse_target_spec(s: &str) -> TargetSpec {
 /// language. Single file read; single outline parse downstream.
 fn resolve_with_source(
     spec: &str,
-    scope: &Path,
+    walk: Walk<'_>,
     config: &Config,
 ) -> Result<(ResolvedTarget, String, Lang), TilthError> {
     match parse_target_spec(spec) {
-        TargetSpec::Symbol(name) => resolve_by_name(&name, scope, config),
+        TargetSpec::Symbol(name) => resolve_by_name(&name, walk, config),
         TargetSpec::PathLine { path, line } => {
             let path = if path.is_absolute() {
                 path
             } else {
-                scope.join(path)
+                walk.scope.join(path)
             };
             resolve_by_path_line(&path, line, config.full_size_cap)
         }
@@ -96,16 +96,16 @@ fn resolve_with_source(
 /// name there are, so the next call can name one.
 fn resolve_by_name(
     name: &str,
-    scope: &Path,
+    walk: Walk<'_>,
     config: &Config,
 ) -> Result<(ResolvedTarget, String, Lang), TilthError> {
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
-    let result = search_symbol_raw(name, Walk::new(scope, config.walk), false)?;
+    let result = search_symbol_raw(name, walk, false)?;
     let Some(top) = result.matches.iter().find(|m| m.is_definition) else {
         let suggestion = (!result.other_owners.is_empty())
-            .then(|| crate::search::owner_candidates(name, &result.other_owners, scope));
+            .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
         return Err(TilthError::NotFound {
             path: PathBuf::from(name),
             suggestion,
@@ -441,15 +441,19 @@ pub struct GrokResult {
 /// callees walk happen against the live filesystem — they each carry their own
 /// TOCTOU window, but stitching them into one bundle is bounded by the call
 /// duration and acceptable for an interactive code-intelligence tool.
+///
+/// `walk` bounds both: a symbol target resolves among the files it visits,
+/// and its callers and tests are found there. A `path:line` target is
+/// relative to `walk.scope`.
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub fn grok(
     target_spec: &str,
-    scope: &Path,
+    walk: Walk<'_>,
     bloom: &BloomFilterCache,
     caps: GrokCaps,
     config: &Config,
 ) -> Result<GrokResult, TilthError> {
-    let (target, content, lang) = resolve_with_source(target_spec, scope, config)?;
+    let (target, content, lang) = resolve_with_source(target_spec, walk, config)?;
     let entries = get_outline_entries(&content, lang);
 
     // --- Callees -----------------------------------------------------------
@@ -529,7 +533,6 @@ pub fn grok(
             .then_with(|| a.1.line.cmp(&b.1.line))
     };
     let split: std::sync::Mutex<CallerSplit> = std::sync::Mutex::new(CallerSplit::default());
-    let walk = Walk::new(scope, config.walk);
     let walked = find_callers_batch(&symbols, walk, bloom, None, |sites| {
         let mut file = CallerSplit::default();
         for (_, m) in sites {
@@ -1083,6 +1086,7 @@ fn collect_siblings(entries: &[OutlineEntry], target: &ResolvedTarget) -> Vec<Si
 mod tests {
     use super::*;
     use std::io::Write;
+    use tilth_core::search::walk::WalkConfig;
 
     fn make_entry(kind: OutlineKind, name: &str, start: u32, end: u32) -> OutlineEntry {
         OutlineEntry {
@@ -1162,7 +1166,14 @@ mod tests {
 
     fn grok_target(dir: &Path, spec: &str) -> Result<ResolvedTarget, TilthError> {
         let bloom = BloomFilterCache::default();
-        grok(spec, dir, &bloom, GrokCaps::default(), &Config::default()).map(|r| r.target)
+        grok(
+            spec,
+            Walk::new(dir, WalkConfig::default()),
+            &bloom,
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .map(|r| r.target)
     }
 
     /// A qualified target resolves to the definition its owner holds, with
@@ -1274,7 +1285,7 @@ mod tests {
             let bloom = BloomFilterCache::default();
             let result = grok(
                 spec,
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -1353,7 +1364,7 @@ mod tests {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "Walker.walk",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -1395,8 +1406,14 @@ mod tests {
 
     fn grok_fx_c(dir: &Path, spec: &str) -> GrokResult {
         let bloom = BloomFilterCache::default();
-        grok(spec, dir, &bloom, GrokCaps::default(), &Config::default())
-            .unwrap_or_else(|e| panic!("{spec}: {e}"))
+        grok(
+            spec,
+            Walk::new(dir, WalkConfig::default()),
+            &bloom,
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .unwrap_or_else(|e| panic!("{spec}: {e}"))
     }
 
     /// Callers are found by the target's name. When the syntax of a call
@@ -1569,7 +1586,7 @@ mod tests {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -1816,8 +1833,12 @@ mod tests {
         write_fixture(tmp.path(), "src/a.rs", body);
 
         // Relative path is joined with scope.
-        let (target, _, _) =
-            resolve_with_source("src/a.rs:3", tmp.path(), &Config::default()).unwrap();
+        let (target, _, _) = resolve_with_source(
+            "src/a.rs:3",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &Config::default(),
+        )
+        .unwrap();
         assert_eq!(target.name, "two");
     }
 
@@ -1830,7 +1851,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("notes.md");
         fs::write(&path, "# alpha\ntext\n").unwrap();
-        let err = resolve_by_name("alpha", tmp.path(), &Config::default()).unwrap_err();
+        let err = resolve_by_name(
+            "alpha",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &Config::default(),
+        )
+        .unwrap_err();
         match err {
             TilthError::InvalidQuery { query, .. } => assert_eq!(query, "alpha"),
             other => panic!("expected InvalidQuery, got {other}"),
@@ -1954,7 +1980,7 @@ fn test_calls_target() {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2034,7 +2060,7 @@ pub fn caller_fn() {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2068,7 +2094,7 @@ pub fn caller_fn() {
         let run = || {
             grok(
                 "target_fn",
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -2102,6 +2128,7 @@ pub fn target_fn() -> u32 { 1 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::search::walk::WalkConfig;
 
     #[test]
     fn unit_calls_target() {
@@ -2123,7 +2150,7 @@ fn integration_calls_target() {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2163,7 +2190,7 @@ pub fn target() {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2323,7 +2350,7 @@ pub fn target_fn() -> u32 {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2369,7 +2396,14 @@ fn h() {}
             max_tests: 8,
             max_body_lines: 60,
         };
-        let result = grok("target", tmp.path(), &bloom, caps, &Config::default()).unwrap();
+        let result = grok(
+            "target",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &bloom,
+            caps,
+            &Config::default(),
+        )
+        .unwrap();
         assert_eq!(result.callees_internal.len(), 3, "callees capped");
         assert_eq!(result.siblings.len(), 2, "siblings capped");
         assert!(
@@ -2402,7 +2436,7 @@ fn h() {}
         let grok_big = || {
             grok(
                 "big",
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -2431,7 +2465,7 @@ fn h() {}
             barrier.wait();
             grok(
                 "shared",
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -2457,7 +2491,7 @@ fn h() {}
         let grok_tiny = || {
             grok(
                 "tiny",
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -2479,7 +2513,7 @@ fn h() {}
         let grok_edited = || {
             grok(
                 "edited",
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -2541,7 +2575,7 @@ fn h() {}
             let grok_it = || {
                 grok(
                     query,
-                    tmp.path(),
+                    Walk::new(tmp.path(), WalkConfig::default()),
                     &bloom,
                     GrokCaps::default(),
                     &Config::default(),
@@ -2581,7 +2615,7 @@ pub fn caller_b() { target(); }
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2626,7 +2660,7 @@ pub fn target_fn() {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2706,7 +2740,7 @@ pub fn wrapper(x: u32) -> u32 {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "wrapper",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2769,7 +2803,7 @@ pub fn wrapper(x: u32) -> u32 {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "big_fn",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2803,7 +2837,7 @@ pub fn multi(x: u32) -> u32 {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "multi",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2846,7 +2880,7 @@ pub fn outer(x: u32) -> u32 {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "outer",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2899,7 +2933,7 @@ pub fn outer(x: u32) -> u32 {
 
         let result = grok(
             "biggish",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -2932,8 +2966,12 @@ impl OutlineCache {
         write_fixture(tmp.path(), "src/cache.rs", body);
 
         for spec in ["OutlineCache::get_or_parse", "OutlineCache.get_or_parse"] {
-            let (target, _, _) = resolve_with_source(spec, tmp.path(), &Config::default())
-                .unwrap_or_else(|e| panic!("`{spec}` must resolve, got: {e}"));
+            let (target, _, _) = resolve_with_source(
+                spec,
+                Walk::new(tmp.path(), WalkConfig::default()),
+                &Config::default(),
+            )
+            .unwrap_or_else(|e| panic!("`{spec}` must resolve, got: {e}"));
             assert_eq!(
                 target.name, "get_or_parse",
                 "`{spec}` must resolve to method `get_or_parse`, not the qualified form"
@@ -2964,7 +3002,7 @@ impl OutlineCache {
         );
         let result = grok(
             "max_depth",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &BloomFilterCache::default(),
             GrokCaps::default(),
             &Config::default(),
@@ -2992,7 +3030,7 @@ impl OutlineCache {
         ] {
             let result = grok(
                 name,
-                tmp.path(),
+                Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
                 GrokCaps::default(),
                 &Config::default(),
@@ -3022,7 +3060,7 @@ impl OutlineCache {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),
@@ -3089,7 +3127,7 @@ impl OutlineCache {
         let bloom = BloomFilterCache::default();
         let result = grok(
             "target",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             GrokCaps::default(),
             &Config::default(),

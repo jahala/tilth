@@ -9,8 +9,8 @@ use std::time::Instant;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
-use tilth::{diag, FileScopeHint};
-use tilth_core::{shown, Walk, WalkConfig};
+use tilth::{diag, Scope};
+use tilth_core::{shown, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -245,9 +245,11 @@ fn main() {
                 scope,
                 full,
             } => {
-                let scope = cli_scope(&scope, FileScopeHint::Directory, config.walk)
+                let scope = cli_scope(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
+                let walk = scope
+                    .walk(None, config.walk)
                     .unwrap_or_else(|e| usage_exit(&e));
-                match tilth::run_grok(&target, &scope, full, &config) {
+                match tilth::run_grok(&target, walk, full, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
                         diag::emit(format_args!("grok error: {e}"));
@@ -317,8 +319,12 @@ fn main() {
             None
         } else {
             Some(
-                cli_scope(&cli.scope, FileScopeHint::Directory, config.walk)
-                    .unwrap_or_else(|e| usage_exit(&e)),
+                cli_dir(
+                    &cli.scope,
+                    "the server serves a project directory",
+                    config.walk,
+                )
+                .unwrap_or_else(|e| usage_exit(&e)),
             )
         };
         if let Err(e) = tilth::mcp::run(config, cli.edit, mcp_scope, launch_dir) {
@@ -333,7 +339,7 @@ fn main() {
     // Map mode
     if cli.map {
         let cache = tilth_core::cache::OutlineCache::new();
-        let scope = cli_scope(&cli.scope, FileScopeHint::Directory, config.walk)
+        let scope = cli_dir(&cli.scope, "--map draws a directory's tree", config.walk)
             .unwrap_or_else(|e| usage_exit(&e));
         let output = tilth::map::generate(&scope, 3, cli.budget, &cache, config.walk);
         emit_output(&output, is_tty);
@@ -349,13 +355,7 @@ fn main() {
     };
 
     let cache = tilth_core::cache::OutlineCache::new();
-    // --deps takes no --glob, so only the search modes can offer one.
-    let hint = if cli.deps {
-        FileScopeHint::Directory
-    } else {
-        FileScopeHint::Glob
-    };
-    let scope = cli_scope(&cli.scope, hint, config.walk).unwrap_or_else(|e| usage_exit(&e));
+    let scope = cli_scope(&cli.scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
 
     // When piped (not a TTY), force full output — scripts expect raw content.
     // This promotion exists for FilePath queries (return full file instead of
@@ -374,21 +374,16 @@ fn main() {
     // ignored for FilePath and Glob.
     //
     let expand = compute_expand(cli.expand, cli.full);
-    let walk = Walk {
-        scope: &scope,
-        glob: cli.glob.as_deref(),
-        config: config.walk,
-    };
-
-    // Callers mode
-    if cli.callers {
-        let result = tilth::run_callers(&query, walk, expand, cli.budget, cli.full);
-        emit_result(result, &query, cli.json, is_tty);
-        return;
-    }
 
     // Deps mode
     if cli.deps {
+        let scope = scope
+            .into_dir(
+                &cli.scope,
+                "--deps analyzes the file named by the query, and scope is the directory \
+                 it looks for that file's dependents in",
+            )
+            .unwrap_or_else(|e| usage_exit(&e));
         let path = if Path::new(&query).is_absolute() {
             PathBuf::from(&query)
         } else {
@@ -405,6 +400,17 @@ fn main() {
             }
         };
         let result = tilth::run_deps(&path, &scope, cli.budget, cli.full, config.walk);
+        emit_result(result, &query, cli.json, is_tty);
+        return;
+    }
+
+    let walk = scope
+        .walk(cli.glob.as_deref(), config.walk)
+        .unwrap_or_else(|e| usage_exit(&e));
+
+    // Callers mode
+    if cli.callers {
+        let result = tilth::run_callers(&query, walk, expand, cli.budget, cli.full);
         emit_result(result, &query, cli.json, is_tty);
         return;
     }
@@ -444,23 +450,27 @@ fn main() {
     emit_result(result, &query, cli.json, is_tty);
 }
 
-/// Canonicalize `--scope`, refusing a file the same way the MCP tools do.
-/// A directory that does not exist is refused too, with the close existing
+/// Canonicalize `--scope` into the directory or file it names, as the MCP
+/// tools do. A path that does not exist is refused, with the close existing
 /// directories named. It used to walk nothing and answer "0 matches" with
 /// exit 0, which read as a real result. The MCP tools fall back to `root`
 /// with the same hint instead, because there a typo still finds the answer.
 /// The hint's scan walks with `walk`, the settings the search would use.
-fn cli_scope(raw: &Path, hint: FileScopeHint, walk: WalkConfig) -> Result<PathBuf, String> {
-    let scope = raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf());
-    tilth::refuse_file_scope(raw, &scope, hint)?;
-    if !scope.is_dir() {
-        return Err(format!(
+fn cli_scope(raw: &Path, walk: WalkConfig) -> Result<Scope, String> {
+    let path = raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf());
+    Scope::at(&path).ok_or_else(|| {
+        format!(
             "scope \"{}\" is not a valid directory. {}",
             shown::path(raw),
-            tilth::missing_scope_hint(raw, &scope, Path::new("."), walk)
-        ));
-    }
-    Ok(scope)
+            tilth::missing_scope_hint(raw, &path, Path::new("."), walk)
+        )
+    })
+}
+
+/// [`cli_scope`] for a mode that takes only a directory; `role` says what
+/// the directory is for, in the refusal of a file.
+fn cli_dir(raw: &Path, role: &str, walk: WalkConfig) -> Result<PathBuf, String> {
+    cli_scope(raw, walk)?.into_dir(raw, role)
 }
 
 /// Report a usage error and exit with the invalid-input code.
@@ -714,31 +724,35 @@ mod tests {
         std::fs::create_dir(dir.path().join("binding")).unwrap();
         // A checkout: the hint scans for close names only inside one.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
-        let err = cli_scope(
-            &dir.path().join("bindng"),
-            FileScopeHint::Glob,
-            WalkConfig::default(),
-        )
-        .unwrap_err();
+        let err = cli_scope(&dir.path().join("bindng"), WalkConfig::default()).unwrap_err();
         assert!(
             err.contains("is not a valid directory") && err.contains("binding\"?"),
             "unexpected refusal: {err}"
         );
     }
 
-    /// #195: `--scope <file>` gets the same refusal as the MCP tools. It used
-    /// to walk the lone file and print match headers with no file name.
+    /// #515: `--scope <file>` names that file, as on the MCP tools; each
+    /// mode decides what a file means to it. A mode that takes only a
+    /// directory refuses it, naming the directory.
     #[test]
-    fn cli_scope_refuses_a_file() {
+    fn cli_scope_names_a_directory_or_a_file() {
         let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
-        let err = cli_scope(&file, FileScopeHint::Glob, WalkConfig::default()).unwrap_err();
-        assert!(
-            err.contains("is a file") && err.contains("glob to its name (\"x.py\")"),
-            "unexpected refusal: {err}"
+        assert_eq!(
+            cli_scope(&file, WalkConfig::default()),
+            Ok(Scope::File(canonical.join("x.py")))
         );
-        let ok = cli_scope(dir.path(), FileScopeHint::Glob, WalkConfig::default()).unwrap();
-        assert_eq!(ok, dir.path().canonicalize().unwrap());
+        assert_eq!(
+            cli_scope(dir.path(), WalkConfig::default()),
+            Ok(Scope::Dir(canonical.clone()))
+        );
+        assert_eq!(
+            cli_dir(dir.path(), "why", WalkConfig::default()),
+            Ok(canonical)
+        );
+        let err = cli_dir(&file, "why", WalkConfig::default()).unwrap_err();
+        assert!(err.contains("is a file: why."), "{err}");
     }
 }

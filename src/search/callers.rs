@@ -183,7 +183,7 @@ pub fn search_callers_expanded(
 
     if sites.total == 0 {
         let target_seen = target_seen_in_scope(name, walk);
-        let mut message = no_callers_message(target, scope, target_seen, walk.glob);
+        let mut message = no_callers_message(target, walk.searched(), target_seen, walk.glob);
         message.push_str(&skipped_note);
         return Ok(message);
     }
@@ -196,7 +196,7 @@ pub fn search_callers_expanded(
         target,
         &sites,
         &hits,
-        scope,
+        walk,
         options.expand,
         budget,
     );
@@ -243,7 +243,7 @@ fn write_caller_bucket(
     target: &str,
     sites: &TargetSites,
     hits: &RegexMatcher,
-    scope: &Path,
+    walk: Walk<'_>,
     expand: usize,
     budget: u64,
 ) {
@@ -256,7 +256,7 @@ fn write_caller_bucket(
     let header = |coverage: &str| {
         format!(
             "# Callers of \"{target}\" in {} — {total} {}{coverage}{note}",
-            shown::path(scope),
+            shown::path(walk.searched()),
             noun(total, "call site", "call sites"),
         )
     };
@@ -272,7 +272,7 @@ fn write_caller_bucket(
         let _ = write!(
             body,
             "\n## {}:{} [caller: {}]\n",
-            rel(&caller.path, scope),
+            rel(&caller.path, walk.scope),
             caller.line,
             caller.calling_function
         );
@@ -323,7 +323,7 @@ fn write_caller_bucket(
         total,
         shown: sorted_callers.len(),
         locations: &sites.locations,
-        scope,
+        scope: walk.scope,
     };
     output.push_str(&super::fit_answer(&parts, &body, &mut segments, budget));
 }
@@ -588,7 +588,12 @@ pub fn search_callers_multi_expanded(
 
         if sites.total == 0 {
             let target_seen = target_seen_in_scope(name, walk);
-            output.push_str(&no_callers_message(target, scope, target_seen, walk.glob));
+            output.push_str(&no_callers_message(
+                target,
+                walk.searched(),
+                target_seen,
+                walk.glob,
+            ));
             output.push_str("\n\n");
             continue;
         }
@@ -599,7 +604,7 @@ pub fn search_callers_multi_expanded(
             target,
             sites,
             &hits,
-            scope,
+            walk,
             options.expand,
             share,
         );

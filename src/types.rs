@@ -73,7 +73,11 @@ pub struct Match {
 #[derive(Debug)]
 pub struct SearchResult {
     pub query: String,
+    /// The directory match paths are shown relative to.
     pub scope: PathBuf,
+    /// What the search covered, as its header names it: `scope`, or the
+    /// one file in it that a file scope names.
+    pub searched: PathBuf,
     /// The first matches in display order: the ones an answer shows with
     /// their context.
     pub matches: Vec<Match>,

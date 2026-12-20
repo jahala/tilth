@@ -25,7 +25,7 @@ use crate::types::{estimate_tokens, Match, SearchResult};
 use grep_regex::RegexMatcher;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::Walk;
 use tilth_core::shown;
 use tilth_core::types::FileType;
 
@@ -87,7 +87,7 @@ fn parse_pattern(query: &str) -> (&str, bool) {
 fn result_header(result: &SearchResult, coverage: &str) -> String {
     format::search_header(
         &result.query,
-        &result.scope,
+        &result.searched,
         result.total_found,
         coverage,
         result.definitions,
@@ -390,9 +390,12 @@ pub fn format_raw_result(
     format_search_result(result, walk, cache, &bloom, 0, None)
 }
 
-pub fn search_glob(pattern: &str, scope: &Path, walk: WalkConfig) -> Result<String, TilthError> {
-    let result = glob::search(pattern, scope, walk)?;
-    format_glob_result(&result, scope)
+/// A glob query: the files under the walk whose path matches `pattern`.
+/// The query is the pattern, so the walk's own `glob` is not applied.
+pub fn search_glob(pattern: &str, walk: Walk<'_>) -> Result<String, TilthError> {
+    let walk = Walk { glob: None, ..walk };
+    let result = glob::search(pattern, walk)?;
+    format_glob_result(&result, walk)
 }
 
 /// Render the count for a facet section heading. Returns the bare displayed
@@ -1569,18 +1572,18 @@ fn extract_line_range(line: &str) -> Option<(u32, u32)> {
     clippy::unnecessary_wraps,
     reason = "renderers become functions of a result model in #311"
 )]
-fn format_glob_result(result: &glob::GlobResult, scope: &Path) -> Result<String, TilthError> {
+fn format_glob_result(result: &glob::GlobResult, walk: Walk<'_>) -> Result<String, TilthError> {
     let header = format!(
         "# Glob: \"{}\" in {} — {} {}",
         result.pattern,
-        shown::path(scope),
+        shown::path(walk.searched()),
         result.files.len(),
         format::noun(result.files.len(), "file", "files")
     );
 
     let mut out = header;
     for file in &result.files {
-        let _ = write!(out, "\n  {}", rel(&file.path, scope));
+        let _ = write!(out, "\n  {}", rel(&file.path, walk.scope));
         if let Some(ref preview) = file.preview {
             let _ = write!(out, "  ({preview})");
         }
@@ -1615,6 +1618,7 @@ fn format_glob_result(result: &glob::GlobResult, scope: &Path) -> Result<String,
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use tilth_core::search::walk::WalkConfig;
 
     /// What a symbol search for `name` counts as a hit on a line.
     fn hits(name: &str) -> RegexMatcher {
@@ -1638,6 +1642,7 @@ mod tests {
             "TilthError",
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.rs"),
                 config: WalkConfig::default(),
             },
@@ -1650,6 +1655,7 @@ mod tests {
             "TilthError",
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.toml"),
                 config: WalkConfig::default(),
             },
@@ -1682,6 +1688,7 @@ mod tests {
             "walker",
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.rs"),
                 config: WalkConfig::default(),
             },
@@ -1693,6 +1700,7 @@ mod tests {
             "walker",
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.toml"),
                 config: WalkConfig::default(),
             },
@@ -1726,6 +1734,7 @@ mod tests {
             &single,
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.rs"),
                 config: WalkConfig::default(),
             },
@@ -1738,6 +1747,7 @@ mod tests {
             &single,
             Walk {
                 scope: &scope,
+                file: None,
                 glob: Some("*.toml"),
                 config: WalkConfig::default(),
             },
@@ -3024,7 +3034,7 @@ mod tests {
         .unwrap();
         let grok = crate::run_grok(
             "big_callee",
-            tmp.path(),
+            Walk::new(tmp.path(), WalkConfig::default()),
             false,
             &crate::config::Config::default(),
         )
@@ -3430,7 +3440,8 @@ mod tests {
             for ext in names(count) {
                 std::fs::write(tmp.path().join(format!("a.{ext}")), "x\n").unwrap();
             }
-            let out = search_glob("*.nomatch", tmp.path(), WalkConfig::default()).unwrap();
+            let out =
+                search_glob("*.nomatch", Walk::new(tmp.path(), WalkConfig::default())).unwrap();
             let shown = names(10).join(", ");
             assert!(
                 out.ends_with(&format!("Available extensions in scope: {shown}{tail}")),
@@ -3485,6 +3496,7 @@ mod tests {
         for (query, glob, config, want) in cases {
             let walk = Walk {
                 scope: root,
+                file: None,
                 glob,
                 config,
             };

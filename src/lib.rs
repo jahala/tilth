@@ -57,46 +57,94 @@ use types::QueryType;
 
 pub use search::Options as SearchOptions;
 
-/// What a caller that refuses a file-valued scope can offer instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileScopeHint {
-    /// The caller takes a `glob` filter, so it can still reach one file.
-    Glob,
-    /// The caller has no per-file filter; only the directory can be offered.
-    Directory,
+/// What a resolved `scope` names: a directory, or one file. One rule for
+/// the MCP tools and the CLI.
+///
+/// Scope only ever narrows. A file there used to be refused, so an agent
+/// that named the one file it meant paid a failed call first (#515), and
+/// before that it widened the search to the whole root (#195).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every file under the directory.
+    Dir(PathBuf),
+    /// That one file.
+    File(PathBuf),
 }
 
-/// Refuse a `scope` that names a file. One rule for the MCP tools and the CLI.
-///
-/// Scope only ever narrows a search. A file there used to widen it instead:
-/// the MCP tools fell back to the whole root with a warning, and agents treat
-/// a successful response as authoritative. `raw` is the scope as the caller
-/// wrote it, so the suggested directory stays in the caller's frame (a
-/// relative scope keeps resolving under the same `root`). `resolved` is the
-/// path to inspect. A path that does not exist passes: callers decide how to
-/// treat a missing directory.
-pub fn refuse_file_scope(raw: &Path, resolved: &Path, hint: FileScopeHint) -> Result<(), String> {
-    if !resolved.exists() || resolved.is_dir() {
-        return Ok(());
+impl Scope {
+    /// What `path` names on disk, or `None` when it is neither a directory
+    /// nor a file: callers decide how to treat a scope that does not exist.
+    #[must_use]
+    pub fn at(path: &Path) -> Option<Self> {
+        if path.is_dir() {
+            Some(Self::Dir(path.to_path_buf()))
+        } else if path.is_file() {
+            Some(Self::File(path.to_path_buf()))
+        } else {
+            None
+        }
     }
-    let dir = match raw.parent() {
-        Some(p) if !p.as_os_str().is_empty() => shown::path(p).to_string(),
-        _ => ".".to_string(),
-    };
-    let name = raw.file_name().map_or_else(
-        || shown::path(raw).to_string(),
-        |n| shown::path(n).to_string(),
-    );
-    let fix = match hint {
-        FileScopeHint::Glob => format!(
-            "To search within one file, set scope to its directory (\"{dir}\") and glob to its name (\"{name}\")."
-        ),
-        FileScopeHint::Directory => format!("Set scope to its directory (\"{dir}\") instead."),
-    };
-    Err(format!(
-        "scope \"{}\" is a file, and scope must be an existing directory. {fix}",
-        shown::path(raw)
-    ))
+
+    /// The directory answers show paths relative to: the scope itself, or
+    /// the file's directory.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        match self {
+            Self::Dir(dir) => dir,
+            // A file always has a parent; only `/` has none.
+            Self::File(file) => file.parent().unwrap_or(file),
+        }
+    }
+
+    /// The walk this scope covers, narrowed by `glob`.
+    ///
+    /// A glob filters the files under a directory. Under one file it could
+    /// only repeat the file or hide it and answer "0 matches", which reads
+    /// as a real result, so a non-empty glob with a file is refused.
+    pub fn walk<'a>(
+        &'a self,
+        glob: Option<&'a str>,
+        config: WalkConfig,
+    ) -> Result<Walk<'a>, String> {
+        let walk = Walk {
+            glob,
+            ..Walk::new(self.dir(), config)
+        };
+        match self {
+            Self::Dir(_) => Ok(walk),
+            Self::File(file) if glob.is_some_and(|g| !g.is_empty()) => Err(format!(
+                "scope \"{}\" is one file, and glob filters the files under a directory scope: \
+                 drop glob, or set scope to the file's directory (\"{}\").",
+                shown::path(file),
+                shown::path(self.dir())
+            )),
+            Self::File(file) => Ok(Walk {
+                file: Some(file),
+                ..walk
+            }),
+        }
+    }
+
+    /// The directory this scope names, for a caller that takes only a
+    /// directory; a file is refused. `raw` is the scope as the caller wrote
+    /// it, so the suggested directory stays in the caller's frame (a
+    /// relative scope keeps resolving under the same `root`). `role` says
+    /// what the directory is for in that caller.
+    pub fn into_dir(self, raw: &Path, role: &str) -> Result<PathBuf, String> {
+        match self {
+            Self::Dir(dir) => Ok(dir),
+            Self::File(_) => {
+                let dir = match raw.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => shown::path(p).to_string(),
+                    _ => ".".to_string(),
+                };
+                Err(format!(
+                    "scope \"{}\" is a file: {role}. Set scope to its directory (\"{dir}\") instead.",
+                    shown::path(raw)
+                ))
+            }
+        }
+    }
 }
 
 /// A hint for a `scope` that is not an existing directory, usually a typo.
@@ -104,8 +152,8 @@ pub fn refuse_file_scope(raw: &Path, resolved: &Path, hint: FileScopeHint) -> Re
 /// warn and fall back to `root`.
 ///
 /// `raw` is the scope as the caller wrote it and `resolved` the path that
-/// was checked, as in [`refuse_file_scope`]. The hint names up to three
-/// existing directories whose name is close to the scope's last component,
+/// was checked. The hint names up to three existing directories whose
+/// name is close to the scope's last component,
 /// found under the nearest existing parent and up to three levels below it,
 /// so `src/serach` suggests `src/search` and `read` suggests `src/read`.
 /// Candidates come from the walk every search runs, with `walk`'s gitignore
@@ -368,7 +416,7 @@ pub fn run_deps(
 /// pair (`src/diff/parse.rs:7`), or a `Type::method` reference.
 pub fn run_grok(
     target_spec: &str,
-    scope: &Path,
+    walk: Walk<'_>,
     full: bool,
     config: &Config,
 ) -> Result<String, TilthError> {
@@ -378,8 +426,8 @@ pub fn run_grok(
     } else {
         search::grok::GrokCaps::default()
     };
-    let result = search::grok::grok(target_spec, scope, &bloom, caps, config)?;
-    Ok(search::grok::format_grok(&result, scope))
+    let result = search::grok::grok(target_spec, walk, &bloom, caps, config)?;
+    Ok(search::grok::format_grok(&result, walk.scope))
 }
 
 fn run_inner(
@@ -453,7 +501,7 @@ fn run_inner(
             }
             out
         }
-        QueryType::Glob(pattern) => search::search_glob(&pattern, scope, walk.config)?,
+        QueryType::Glob(pattern) => search::search_glob(&pattern, walk)?,
         _ if use_expanded => run_query_expanded(&query_type, walk, cache, options)?,
         _ => run_query_basic(&query_type, walk, cache, cli_full)?,
     };
@@ -642,24 +690,76 @@ fn multi_word_concept_search(
 mod tests {
     use super::*;
 
-    /// Directories and missing paths pass; only an existing file is refused.
-    /// A bare file name suggests "." so the hint never names an empty scope.
+    /// A directory and a file each resolve to what they are; a missing path
+    /// resolves to nothing, for the caller to treat.
     #[test]
-    fn refuse_file_scope_only_refuses_files() {
+    fn scope_at_names_a_directory_or_a_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
-        let missing = dir.path().join("nope");
 
-        assert!(refuse_file_scope(dir.path(), dir.path(), FileScopeHint::Glob).is_ok());
-        assert!(refuse_file_scope(&missing, &missing, FileScopeHint::Glob).is_ok());
+        assert_eq!(
+            Scope::at(dir.path()),
+            Some(Scope::Dir(dir.path().to_path_buf()))
+        );
+        assert_eq!(Scope::at(&file), Some(Scope::File(file.clone())));
+        assert_eq!(Scope::at(&dir.path().join("nope")), None);
+        assert_eq!(Scope::File(file).dir(), dir.path());
+    }
 
-        let err = refuse_file_scope(Path::new("x.py"), &file, FileScopeHint::Directory)
-            .expect_err("an existing file must be refused");
+    /// A file scope walks that file, shown relative to its directory; a
+    /// directory scope walks the directory. A glob with a file is refused,
+    /// and an empty glob is no glob.
+    #[test]
+    fn scope_walk_narrows_a_file_scope_to_that_file() {
+        let dir = Path::new("/p/src");
+        let file = dir.join("x.py");
+        let config = WalkConfig::default();
+
+        let scope = Scope::Dir(dir.to_path_buf());
+        let walk = scope.walk(Some("*.py"), config).unwrap();
+        assert_eq!(
+            (walk.scope, walk.file, walk.glob),
+            (dir, None, Some("*.py"))
+        );
+
+        let scope = Scope::File(file.clone());
+        let walk = scope.walk(None, config).unwrap();
+        assert_eq!((walk.scope, walk.file), (dir, Some(file.as_path())));
+        assert_eq!(walk.searched(), file);
+        assert!(scope.walk(Some(""), config).is_ok());
+
+        let err = scope.walk(Some("*.py"), config).unwrap_err();
         assert_eq!(
             err,
-            "scope \"x.py\" is a file, and scope must be an existing directory. \
-             Set scope to its directory (\".\") instead."
+            "scope \"/p/src/x.py\" is one file, and glob filters the files under a directory \
+             scope: drop glob, or set scope to the file's directory (\"/p/src\")."
+        );
+    }
+
+    /// A caller that takes only a directory refuses a file and names its
+    /// directory in the caller's frame. A bare file name suggests "." so
+    /// the refusal never names an empty scope.
+    #[test]
+    fn scope_into_dir_refuses_a_file() {
+        let dir = PathBuf::from("/p/src");
+        assert_eq!(
+            Scope::Dir(dir.clone()).into_dir(Path::new("src"), "why"),
+            Ok(dir)
+        );
+        let file = Scope::File(PathBuf::from("/p/src/x.py"));
+        assert_eq!(
+            file.clone().into_dir(Path::new("x.py"), "why"),
+            Err(
+                "scope \"x.py\" is a file: why. Set scope to its directory (\".\") instead.".into()
+            )
+        );
+        assert_eq!(
+            file.into_dir(Path::new("src/x.py"), "why"),
+            Err(
+                "scope \"src/x.py\" is a file: why. Set scope to its directory (\"src\") instead."
+                    .into()
+            )
         );
     }
 
@@ -946,6 +1046,7 @@ mod tests {
                 query,
                 Walk {
                     scope: dir.path(),
+                    file: None,
                     glob: Some("*.rs"),
                     config: WalkConfig::default(),
                 },
@@ -979,6 +1080,7 @@ mod tests {
                 query,
                 Walk {
                     scope: dir.path(),
+                    file: None,
                     glob: Some("*.rs"),
                     config: WalkConfig::default(),
                 },
@@ -1011,6 +1113,7 @@ mod tests {
             path.to_str().unwrap(),
             Walk {
                 scope: dir.path(),
+                file: None,
                 glob: None,
                 config: WalkConfig::default(),
             },

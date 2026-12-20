@@ -157,6 +157,7 @@ fn search_capped(
     Ok(SearchResult {
         query: query.to_string(),
         scope: walk.scope.to_path_buf(),
+        searched: walk.searched().to_path_buf(),
         matches: merged,
         locations,
         total_found: total,

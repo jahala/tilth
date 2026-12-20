@@ -265,6 +265,12 @@ carries the same hint, so a typo still finds the answer and the next
 call can narrow. With no absolute `root` there is no safe directory to
 fall back to, so the call fails with that hint. The CLI refuses a
 missing `--scope` with that hint instead of answering "0 matches".
+A `scope` that names a file resolves to `Scope::File`: search, list,
+grok and the CLI's queries walk that file alone, shown relative to its
+directory, and the header names the file. A `glob` with a file scope
+is refused, since it could only repeat the file or hide it. `tilth_deps`,
+`--deps`, `--map` and the server's launch `--scope` take a directory
+only and refuse a file, saying what the directory is for.
 The hint lists directories for close names only inside the project (the
 CLI's working directory or the call's `root`) or a checkout (a `.git` or
 package manifest above it); above those, such as at `/` or a mount
@@ -478,11 +484,14 @@ is one query per grammar and query text, a fixed set.
 ### Walker and ignore policy (`tilth-core` `search/walk.rs`)
 
 `walker(walk)` builds an `ignore::WalkParallel` with tilth's opinionated
-defaults from a `Walk`: the scope, an optional glob, and the run's
-`WalkConfig`. `base_walk_builder(scope, config)` builds the same walker,
-without the glob, for the sequential map, list, overview and scope-hint walks. `walk_builder(walk)`
+defaults from a `Walk`: the scope, an optional file in it to visit
+alone, an optional glob, and the run's `WalkConfig`. A file, like the
+scope, is a root the caller named: no ignore file hides it and the glob
+does not apply to it. `base_walk_builder(scope, config)` builds the same walker,
+without the glob, for the sequential map, overview and scope-hint walks. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
-overview" fallback walks it in order, six levels deep. `clippy.toml` forbids
+overview" fallback walks it in order, six levels deep, and `tilth_list`
+walks it to its `depth`. `clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
 every walk visits files by the same policy:
 

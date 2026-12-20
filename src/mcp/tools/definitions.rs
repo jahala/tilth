@@ -40,7 +40,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Existing directory only, never a file. Omit for the whole project. To search one file, set scope to its directory and glob to its name."
+                        "description": "Existing directory or file to search. Omit for the whole project. glob filters a directory scope only."
                     },
                     "kind": {
                         "type": "string",
@@ -145,7 +145,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Existing directory to root the tree at, never a file. Omit for the whole project."
+                        "description": "Existing directory to root the tree at, or one file to list. Omit for the whole project."
                     },
                     "budget": {
                         "type": "number",
@@ -204,7 +204,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Existing directory to narrow the search, never a file. Omit for the whole project."
+                        "description": "Existing directory or file to narrow the search. Omit for the whole project."
                     },
                     "full": {
                         "type": "boolean",
@@ -600,8 +600,9 @@ mod tests {
         }
     }
 
-    /// #195: tools that refuse a file scope say so in the schema; `tilth_diff`
-    /// accepts either and says that instead.
+    /// Each tool's schema says what its scope accepts (#195, #515): a file
+    /// or a directory, except for `tilth_deps`, whose scope bounds where
+    /// dependents are looked for and stays a directory.
     #[test]
     fn scope_descriptions_state_what_scope_accepts() {
         let defs = tool_definitions(true);
@@ -613,20 +614,23 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} must advertise scope"))
                 .to_string()
         };
-        for name in ["tilth_search", "tilth_list", "tilth_deps", "tilth_grok"] {
+        for name in ["tilth_search", "tilth_list", "tilth_grok", "tilth_diff"] {
             let desc = scope_desc(name);
             assert!(
-                desc.contains("directory") && desc.contains("never a file"),
-                "{name} scope must be directory-only: {desc}"
+                desc.contains("directory")
+                    && desc.contains("file")
+                    && !desc.contains("never a file"),
+                "{name} scope takes a file or a directory: {desc}"
             );
         }
+        let deps = scope_desc("tilth_deps");
         assert!(
-            scope_desc("tilth_search").contains("glob"),
-            "tilth_search must point at glob for one file"
+            deps.contains("never a file"),
+            "tilth_deps scope is directory-only: {deps}"
         );
         assert!(
-            scope_desc("tilth_diff").contains("file or directory"),
-            "tilth_diff scope accepts a file or a directory"
+            scope_desc("tilth_search").contains("glob filters a directory scope only"),
+            "tilth_search must say glob does not combine with a file scope"
         );
     }
 

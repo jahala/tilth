@@ -43,12 +43,11 @@ pub(in crate::mcp) fn tool_deps(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let path = super::resolve_read_path(request.path, request.root)?;
-    let (scope, scope_warning) = resolve_scope(
-        request.scope,
-        request.root,
-        server_root,
-        crate::FileScopeHint::Directory,
-        walk,
+    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
+    let scope = scope.into_dir(
+        Path::new(request.scope.unwrap_or_default()),
+        "tilth_deps analyzes the file named by path, and scope is the directory it looks \
+         for that file's dependents in",
     )?;
 
     let deps_result =
@@ -183,6 +182,9 @@ mod tests {
     }
 
     /// #195: a file passed as `scope` used to fall back to the whole root.
+    /// `tilth_deps` takes the file as `path`, and its scope bounds where
+    /// dependents are looked for, so a file there is still refused (#515),
+    /// with what scope is for in this tool.
     #[test]
     fn file_scope_with_root_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
@@ -196,14 +198,11 @@ mod tests {
         });
         let err = tool_deps(&args, &bloom(), WalkConfig::default(), None)
             .expect_err("a file scope must be refused, not widened to root");
-        assert!(
-            err.contains("scope \"src/foo.rs\" is a file")
-                && err.contains("scope to its directory (\"src\")"),
-            "refusal must name the file and its directory: {err}"
-        );
-        assert!(
-            !err.contains("glob"),
-            "tilth_deps has no glob parameter to suggest: {err}"
+        assert_eq!(
+            err,
+            "scope \"src/foo.rs\" is a file: tilth_deps analyzes the file named by path, and \
+             scope is the directory it looks for that file's dependents in. Set scope to its \
+             directory (\"src\") instead."
         );
     }
 }
