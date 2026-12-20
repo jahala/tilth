@@ -339,6 +339,9 @@ pub(in crate::mcp) fn tool_write(
         None => None,
     };
 
+    // A relative path or scope is anchored under `root` when supplied, else
+    // under the server's root.
+    let base = root.as_deref().or(server_root);
     // Containment root for the overwrite/append scope guard. This is the write
     // sandbox boundary, NOT a path-resolution channel: an explicit `scope`
     // anchors it. When `scope` is absent, default to `root` if one was
@@ -348,26 +351,23 @@ pub(in crate::mcp) fn tool_write(
     // whenever the server was started for a different directory than `root`
     // (the headline cross-worktree scenario `root` exists to solve). Only
     // when BOTH `scope` and `root` are absent does this fall back to the
-    // server's root. A relative `scope` resolves against the server's root
-    // too. A server without a root leaves those without a boundary, so their
-    // writes are refused with that cause.
+    // server's root. A relative `scope` is anchored the same way: under
+    // `root` when supplied, else under the server's root. A server without a
+    // root leaves those without a boundary, so their writes are refused with
+    // that cause.
     let scope_arg = args.get("scope").and_then(Value::as_str).map(Path::new);
-    let scope_root: Result<PathBuf, String> = match (scope_arg, &root) {
-        (Some(scope), _) if scope.is_relative() => {
-            super::require_root(server_root).map(|r| r.join(scope))
-        }
+    let scope_root: Result<PathBuf, String> = match (scope_arg, base) {
+        (Some(scope), Some(base)) if scope.is_relative() => Ok(base.join(scope)),
+        (Some(scope), None) if scope.is_relative() => Err(super::NO_ROOT.to_string()),
         (Some(scope), _) => Ok(scope.to_path_buf()),
-        (None, Some(root)) => Ok(root.clone()),
-        (None, None) => super::require_root(server_root).map(Path::to_path_buf),
+        (None, Some(base)) => Ok(base.to_path_buf()),
+        (None, None) => Err(super::NO_ROOT.to_string()),
     };
     // Canonicalize the scope once for the overwrite/append containment check.
     // Fail closed on canonicalize failure: an unresolvable scope refuses
     // writes rather than silently disabling the guard.
     let scope_canon: Result<PathBuf, String> =
         scope_root.and_then(|scope| scope.canonicalize().map_err(|e| e.to_string()));
-    // A relative path is anchored under `root` when supplied, else under the
-    // server's root.
-    let base = root.as_deref().or(server_root);
     // The cross-worktree warning for a write that landed at `path`: only a
     // relative path with no `root` can land somewhere the caller did not
     // name, so only those are checked, against the server's root.
@@ -1413,6 +1413,154 @@ mod tests {
             std::fs::read_to_string(&expected).unwrap(),
             "root-only write\n"
         );
+    }
+
+    /// #409: a relative `scope` with an explicit `root` is the containment
+    /// boundary under `root`, not under the server's root. The headline
+    /// call is `root: <checkout>` and `scope: "src"`: the write to
+    /// `<checkout>/src` must land, even when the server was started for
+    /// another directory.
+    #[test]
+    fn relative_scope_with_root_anchors_under_root_not_server_root() {
+        let server_root = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        // A same-named directory under the server root must not become the
+        // boundary: that is the pre-fix resolution.
+        std::fs::create_dir(server_root.path().join("src")).unwrap();
+
+        let args = serde_json::json!({
+            "root": checkout.path().to_str().unwrap(),
+            "scope": "src",
+            "files": [{
+                "path": "src/under_root.txt",
+                "mode": "overwrite",
+                "content": "anchored\n",
+            }],
+        });
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            Some(server_root.path()),
+            &no_limit(),
+        )
+        .expect("relative scope under root must succeed");
+        assert!(
+            !out.contains("error: refusing write outside scope"),
+            "write under root/src must not be refused: {out}"
+        );
+        let expected = checkout.path().join("src/under_root.txt");
+        assert!(
+            expected.exists(),
+            "file must land under root/src, not under the server root: {}",
+            expected.display()
+        );
+        assert_eq!(std::fs::read_to_string(&expected).unwrap(), "anchored\n");
+        assert!(
+            !server_root.path().join("src/under_root.txt").exists(),
+            "relative scope must not resolve against the server root"
+        );
+    }
+
+    /// A relative `scope` still bounds writes: a path under `root` but
+    /// outside `root/scope` is refused.
+    #[test]
+    fn relative_scope_with_root_still_refuses_writes_outside_it() {
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        let outside = checkout.path().join("outside.txt");
+        let args = serde_json::json!({
+            "root": checkout.path().to_str().unwrap(),
+            "scope": "src",
+            "files": [{
+                "path": outside.to_str().unwrap(),
+                "mode": "overwrite",
+                "content": "nope\n",
+            }],
+        });
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            None,
+            &no_limit(),
+        )
+        .unwrap();
+        assert!(
+            out.contains("outside scope"),
+            "path outside root/src must be refused: {out}"
+        );
+        assert!(!outside.exists(), "out-of-scope path must not be written");
+    }
+
+    /// An absolute `scope` is used as-is even when `root` is set: `root`
+    /// anchors relative paths, it does not rewrite an absolute boundary.
+    #[test]
+    fn absolute_scope_is_unaffected_by_root() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let scope_dir = tempfile::tempdir().unwrap();
+        let target = scope_dir.path().join("in_scope.txt");
+        let args = serde_json::json!({
+            "root": root_dir.path().to_str().unwrap(),
+            "scope": scope_dir.path().to_str().unwrap(),
+            "files": [{
+                "path": target.to_str().unwrap(),
+                "mode": "overwrite",
+                "content": "absolute scope\n",
+            }],
+        });
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            None,
+            &no_limit(),
+        )
+        .expect("absolute scope must succeed");
+        assert!(
+            !out.contains("error:"),
+            "absolute scope write must succeed: {out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "absolute scope\n"
+        );
+    }
+
+    /// With `root` omitted, a relative `scope` still resolves against the
+    /// server's root, matching the pre-#409 default for that case.
+    #[test]
+    fn relative_scope_without_root_anchors_under_the_server_root() {
+        let server_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(server_root.path().join("src")).unwrap();
+        let args = serde_json::json!({
+            "scope": "src",
+            "files": [{
+                "path": "src/under_server.txt",
+                "mode": "overwrite",
+                "content": "server\n",
+            }],
+        });
+        let out = tool_write(
+            &args,
+            &Session::new(),
+            &fresh_bloom(),
+            WalkConfig::default(),
+            Some(server_root.path()),
+            &no_limit(),
+        )
+        .expect("relative scope without root must succeed under the server root");
+        assert!(
+            !out.contains("error:"),
+            "relative scope without root must write under the server root: {out}"
+        );
+        let expected = server_root.path().join("src/under_server.txt");
+        assert!(expected.exists(), "file must land under server_root/src");
+        assert_eq!(std::fs::read_to_string(&expected).unwrap(), "server\n");
     }
 
     /// A relative path with no `root` lands under the server's root, never

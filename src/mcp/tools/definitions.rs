@@ -361,7 +361,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Optional directory that every write in this call must land inside; it replaces `root` as that boundary but does not anchor relative file paths, and a relative scope resolves against the server's project root, not against `root`."
+                        "description": "Optional directory that every write in this call must land inside; it replaces `root` as that boundary but does not anchor relative file paths. A relative scope is anchored under `root` when provided, otherwise under the server's project root."
                     }
                 }
             }
