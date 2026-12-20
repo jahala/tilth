@@ -952,6 +952,26 @@ mod tests {
         );
     }
 
+    /// A shell has no `/*` comment: `${p%/*}` is a glob. Read as a comment's
+    /// opening, it hid the call that follows from the bloom pre-filter, and
+    /// the script that sources the library and calls it named no symbol
+    /// (#418).
+    #[test]
+    fn a_call_after_a_shell_glob_names_the_symbol_it_depends_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "lib.sh", "fmtx() {\n  echo \"$1\"\n}\n");
+        write(
+            &root,
+            "main.sh",
+            ". ./lib.sh\nmain() {\n  d=${p%/*}\n  fmtx 1\n}\n",
+        );
+        assert_eq!(
+            dependents_of(&root, "lib.sh"),
+            [("main.sh".to_string(), vec!["fmtx".to_string()], None)]
+        );
+    }
+
     /// A re-export is a use of the module it names (#271): a barrel that
     /// only re-exports used nothing.
     #[test]

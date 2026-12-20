@@ -570,6 +570,62 @@ mod tests {
         }
     }
 
+    /// `//` and `/*` open comments only in the languages whose grammar says
+    /// so. Elsewhere they are code: Python's floor division, Ruby's empty
+    /// regex, Elixir's range step, the glob in a shell's `${p%/*}`. The bloom
+    /// pre-filter once read them as comments in every language, so it never
+    /// held a name called after one, and the walk skipped the file before it
+    /// was parsed (#418).
+    #[test]
+    fn a_call_after_a_slash_that_opens_no_comment_is_a_call_site() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, source) in [
+            ("a.py", "def fmtx(n):\n    return str(n)\n"),
+            ("b.py", "def main(a, b):\n    n = a // b; fmtx(n)\n"),
+            ("a.sh", "fmtx() {\n  echo \"$1\"\n}\n"),
+            ("b.sh", "main() {\n  d=${p%/*}\n  fmtx 1\n}\n"),
+            (
+                "b.rb",
+                "def main(s)\n  s.split(//).map { |c| fmtx(c) }\nend\n",
+            ),
+            (
+                "b.ex",
+                "defmodule B do\n  def main, do: Enum.map(1..9//2, fn x -> A.fmtx(x) end)\nend\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), source).unwrap();
+        }
+        let root = dir.path().canonicalize().unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once("fmtx".to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(&root, WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| {
+                        let file = crate::test_paths::relative(&m.path, &root);
+                        (file, m.line, m.calling_function)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        let mut sites: Vec<(String, u32, String)> = found.per_file.into_iter().flatten().collect();
+        sites.sort();
+        let want = [
+            ("b.ex", 2, "B.main"),
+            ("b.py", 2, "main"),
+            ("b.rb", 2, "main"),
+            ("b.sh", 3, "main"),
+        ]
+        .map(|(file, line, caller)| (file.to_string(), line, caller.to_string()));
+        assert_eq!(sites, want);
+    }
+
     /// A string may hold code: a JavaScript template's `${…}`, Ruby's
     /// `#{…}`, a Python f-string's `{…}`, a shell's `$(…)`. The bloom
     /// pre-filter once skipped such a string whole, so a file whose only

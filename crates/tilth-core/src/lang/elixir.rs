@@ -6,7 +6,9 @@
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 
-use crate::lang::spec::{DefinitionOps, Hole, Interpolation, LangSpec, NameRule, StdlibRule};
+use crate::lang::spec::{
+    Comments, DefinitionOps, Hole, Interpolation, LangSpec, NameRule, StdlibRule,
+};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
@@ -106,7 +108,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
     has_lifetimes: false,
     triple_quoted_strings: true,
-    hash_comments: true,
+    comments: Comments::HASH,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],

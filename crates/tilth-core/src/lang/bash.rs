@@ -1,7 +1,7 @@
 //! Bash language spec.
 
 use crate::lang::spec::{
-    Hole, Interpolation, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS,
+    Comments, Hole, Interpolation, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS,
     DEFAULT_DEF_KINDS,
 };
 
@@ -38,7 +38,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: DEFAULT_DEF_KINDS,
     has_lifetimes: false,
     triple_quoted_strings: false,
-    hash_comments: true,
+    comments: Comments::HASH,
     names: NameRule {
         letters: &['-'],
         marks: &[],

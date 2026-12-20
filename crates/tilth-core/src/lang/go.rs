@@ -3,7 +3,7 @@
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -95,7 +95,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: GO_DEFINITION_KINDS,
     has_lifetimes: false,
     triple_quoted_strings: false,
-    hash_comments: false,
+    comments: Comments::SLASH,
     names: NameRule::PLAIN,
     interpolation: None,
     strip_family: Some(StripFamily::Go),

@@ -1,7 +1,7 @@
 //! C++ language spec. Shares its callee query with C.
 
 use crate::lang::c::CALLEE_QUERY;
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
 
 /// C++ definition node kinds: the C kinds (macros included) plus classes, namespaces and
 /// `using X = ...` aliases. In-class method declarations and prototypes are
@@ -32,7 +32,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definition_kinds: CPP_DEFINITION_KINDS,
     has_lifetimes: false,
     triple_quoted_strings: false,
-    hash_comments: false,
+    comments: Comments::SLASH,
     names: NameRule::PLAIN,
     interpolation: None,
     strip_family: Some(StripFamily::CppC),

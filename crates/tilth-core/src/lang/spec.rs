@@ -51,9 +51,8 @@ pub struct LangSpec {
     /// Whether `"""` and `'''` delimit a string that may hold bare quotes
     /// (`Lang::has_triple_quoted_strings`).
     pub triple_quoted_strings: bool,
-    /// Whether a `#` that starts a word opens a line comment
-    /// (`Lang::has_hash_comments`).
-    pub hash_comments: bool,
+    /// Which comment markers the language has (`Lang::comments`).
+    pub comments: Comments,
     /// What a name is made of (`Lang::names`).
     pub names: NameRule,
     /// How a string holds code, or `None` when no string does
@@ -106,6 +105,38 @@ impl StdlibRule {
             Self::GoRoots(set) => set.contains(&source.split('/').next().unwrap_or(source)),
         }
     }
+}
+
+/// The comment markers a language has. Where a language has no such
+/// comment the same bytes are code: `//` is Python's floor division, `/*`
+/// is a glob in a shell's `${p%/*}`, `#` starts a C preprocessor line.
+#[derive(Debug, Clone, Copy)]
+pub struct Comments {
+    /// Whether a `#` that starts a word opens a line comment.
+    pub hash: bool,
+    /// Whether `//` opens a line comment and `/*` a block comment.
+    pub slash: bool,
+}
+
+impl Comments {
+    /// No comment markers: a file in no known language.
+    pub const NONE: Self = Self {
+        hash: false,
+        slash: false,
+    };
+
+    /// `#` line comments alone: Python, Ruby, Elixir, a shell, a Makefile,
+    /// a Dockerfile.
+    pub const HASH: Self = Self {
+        hash: true,
+        slash: false,
+    };
+
+    /// `//` and `/* */` comments alone: the C family and its heirs.
+    pub const SLASH: Self = Self {
+        hash: false,
+        slash: true,
+    };
 }
 
 /// What a language's names are made of, as its grammar reads them: letters,
@@ -378,7 +409,7 @@ mod tests {
     fn hash_comment_languages() {
         for &lang in mod_all_langs_for_test() {
             assert_eq!(
-                spec(lang).hash_comments,
+                spec(lang).comments.hash,
                 matches!(
                     lang,
                     Lang::Python
@@ -390,6 +421,25 @@ mod tests {
                         | Lang::Php
                 ),
                 "{lang:?} hash comment flag mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn slash_comment_languages() {
+        for &lang in mod_all_langs_for_test() {
+            assert_eq!(
+                spec(lang).comments.slash,
+                !matches!(
+                    lang,
+                    Lang::Python
+                        | Lang::Ruby
+                        | Lang::Bash
+                        | Lang::Elixir
+                        | Lang::Make
+                        | Lang::Dockerfile
+                ),
+                "{lang:?} slash comment flag mismatch"
             );
         }
     }
