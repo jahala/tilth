@@ -50,6 +50,11 @@ memchr = { workspace = true }
 # Concurrent cache
 dashmap = { workspace = true }
 
+# Project manifests import resolution reads: Cargo.toml, and the globs of
+# a workspace's members
+toml = { workspace = true }
+globset = { workspace = true }
+
 # Error types
 thiserror = "2"
 

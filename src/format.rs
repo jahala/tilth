@@ -2,7 +2,7 @@ use std::fmt::{Display, Write};
 use std::path::Path;
 
 use crate::types::{estimate_tokens, ViewMode};
-use tilth_core::shown;
+use tilth_core::{shown, Unit};
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
 /// `many` otherwise, as in "0 lines", "1 line", "2 lines". In "3 of 5 lines"
@@ -235,6 +235,24 @@ pub(crate) fn parse_anchor(s: &str) -> Option<(usize, u16)> {
 /// Falls back to full path.
 pub(crate) fn rel(path: &Path, scope: &Path) -> String {
     shown::path(path.strip_prefix(scope).unwrap_or(path)).to_string()
+}
+
+/// `unit` relative to `scope`, as [`rel`] shows a path (see [`shown_unit`]).
+pub(crate) fn rel_unit(unit: &Unit, scope: &Path) -> String {
+    let path = unit.path();
+    shown_unit(unit, path.strip_prefix(scope).unwrap_or(path))
+}
+
+/// `unit` shown at `path`, its path as the reader sees it: a file as the
+/// path, and a package as the directory and a `/`, so it reads as no file.
+/// A package at the empty path, the directory it is relative to, is `./`.
+pub(crate) fn shown_unit(unit: &Unit, path: &Path) -> String {
+    let path = shown::path(path).to_string();
+    match unit {
+        Unit::File(_) => path,
+        Unit::Package(_) if path.is_empty() => "./".to_string(),
+        Unit::Package(_) => format!("{path}/"),
+    }
 }
 
 #[cfg(test)]

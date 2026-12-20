@@ -441,9 +441,9 @@ fn run_inner(
         QueryType::FilePath(path) => {
             let mut out = read::read_file(&path, section, full_cap, cache, false, budget_tokens)?;
             if section.is_none() && full_cap.is_none() && read::would_outline(&path) {
-                let related = tilth_core::imports::resolve_related_files(&path, cache);
+                let related = tilth_core::imports::resolve_related_units(&path, cache);
                 out.push_str(&read::related_hint(
-                    related.iter().map(|p| p.strip_prefix(scope).unwrap_or(p)),
+                    related.iter().map(|unit| format::rel_unit(unit, scope)),
                 ));
             }
             out
@@ -1113,6 +1113,47 @@ mod tests {
         let shown: Vec<String> = (0..8).map(|i| format!("helper{i:02}.js")).collect();
         assert!(
             out.ends_with(&format!("\n\n> Related: {}, and 4 more", shown.join(", "))),
+            "{}",
+            &out[out.floor_char_boundary(out.len().saturating_sub(400))..]
+        );
+    }
+
+    /// #314: a Go import names a package, so the `> Related:` line names
+    /// the package's directory, which a read lists. Named file by file, the
+    /// files of one package took the line's places and pushed the rest out.
+    #[test]
+    fn read_related_line_names_a_go_package_once() {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scope = dir.path().canonicalize().unwrap();
+        let write = |rel: &str, content: &str| {
+            let path = scope.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        };
+        write("go.mod", "module example.com/web\n\ngo 1.22\n");
+        for i in 0..10 {
+            write(&format!("render/r{i:02}.go"), "package render\n");
+        }
+        write("binding/binding.go", "package binding\n");
+        let mut src = String::from(
+            "package web\n\nimport (\n\t\"example.com/web/binding\"\n\t\"example.com/web/render\"\n)\n\n",
+        );
+        for i in 0..3000 {
+            writeln!(src, "func F{i:05}(a, b int) int {{ return a + b }}").unwrap();
+        }
+        write("context.go", &src);
+
+        let out = run(
+            "context.go",
+            Walk::new(&scope, WalkConfig::default()),
+            None,
+            None,
+            &OutlineCache::new(),
+        )
+        .unwrap();
+        assert!(
+            out.ends_with("\n\n> Related: binding/, render/"),
             "{}",
             &out[out.floor_char_boundary(out.len().saturating_sub(400))..]
         );

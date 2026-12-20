@@ -403,15 +403,16 @@ pub fn read_file(
 }
 
 /// The "Related:" hint under an outlined read of a file whose local imports
-/// are `related`, in import order: the first [`RELATED_HINT_LIMIT`], then
-/// how many more there are. Empty when there are none.
-pub(crate) fn related_hint<'a>(related: impl ExactSizeIterator<Item = &'a Path>) -> String {
+/// name `related`, each as the reader is shown it, in import order: the
+/// first [`RELATED_HINT_LIMIT`], then how many more there are. Empty when
+/// there are none.
+pub(crate) fn related_hint(related: impl ExactSizeIterator<Item = String>) -> String {
     if related.len() == 0 {
         return String::new();
     }
     format!(
         "\n\n> Related: {}",
-        format::capped_list(related.map(shown::path), RELATED_HINT_LIMIT)
+        format::capped_list(related, RELATED_HINT_LIMIT)
     )
 }
 
