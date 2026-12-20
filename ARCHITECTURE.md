@@ -811,7 +811,8 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    lines out of each chunk and only counts the others, to the end of the
    file, for its length. A heading needs the whole text to find its
    lines. An empty file shows as empty, whatever its well-formed ranges; a
-   malformed range fails there as on any file.
+   malformed range fails there as on any file. A batch read (`paths`) refuses
+   `section` and `sections`: a section names lines of one file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
    the generated markers (`@generated`, `DO NOT EDIT`, …, or a name such
