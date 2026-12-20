@@ -415,12 +415,16 @@ pub struct GrokResult {
     pub total_callees_external: usize,
     pub total_callers: usize,
     /// The callers were matched by the target's name, and the syntax of
-    /// some of them does not name the target's owner (`o.run()` for
-    /// `Engine::run`), so they may call another owner's definition. False
-    /// for a target no type or module holds.
+    /// some of them does not name the target's holder (`o.run()` for
+    /// `Engine::run`, `errors.New()` for a top-level `New` of package `m`),
+    /// so they may call another definition of the name (see
+    /// `scope::Holder::matched_by_name`).
     pub callers_matched_by_name: bool,
     pub total_siblings: usize,
     pub total_tests: usize,
+    /// The tests were matched by the target's name in the same way as its
+    /// callers (see `callers_matched_by_name`).
+    pub tests_matched_by_name: bool,
     /// When the target is a thin wrapper (small body delegating to exactly one
     /// internal callee with no external callees), this holds that callee and
     /// its sliced body so the formatter can render it inline. `None` otherwise.
@@ -495,10 +499,21 @@ pub fn grok(
     };
 
     // --- Callers + tests (one walk, partitioned by is_test_file) ----------
-    // Callers are found by the target's bare name. Its definition's owner
-    // tells which of them may call another owner's definition of the name,
-    // however the target was spelled.
-    let owner = scope::definition_owner_at(&content, lang, target.start_line, &target.name);
+    // Callers and tests are found by the target's bare name. Its definition's
+    // holder, its owner or else its module, tells which of them may call
+    // another definition of the name, however the target was spelled.
+    let holder = scope::definition_holder_at(
+        &content,
+        lang,
+        &target.path,
+        target.start_line,
+        &target.name,
+    );
+    let matched_by_name = |m: &CallerMatch| {
+        holder
+            .as_ref()
+            .is_some_and(|h| h.matched_by_name(m.named_owner()))
+    };
 
     // Both are counted in full. The ones kept are spread across files: every
     // file's first call site, by path, before any file's second, so a few
@@ -522,13 +537,13 @@ pub fn grok(
                 continue;
             }
             if !is_test_file(&m.path) && !m.in_test {
-                file.callers_matched_by_name |=
-                    scope::matched_by_name(owner.as_deref(), m.named_owner());
+                file.callers_matched_by_name |= matched_by_name(&m);
                 if file.callers.len() < caps.max_callers {
                     file.callers.push((file.total_callers, m));
                 }
                 file.total_callers += 1;
             } else {
+                file.tests_matched_by_name |= matched_by_name(&m);
                 if file.tests.len() < caps.max_tests {
                     file.tests.push((file.total_tests, m));
                 }
@@ -541,6 +556,7 @@ pub fn grok(
         all.total_callers += file.total_callers;
         all.total_tests += file.total_tests;
         all.callers_matched_by_name |= file.callers_matched_by_name;
+        all.tests_matched_by_name |= file.tests_matched_by_name;
         all.callers.extend(file.callers);
         all.callers.sort_by(spread);
         all.callers.truncate(caps.max_callers);
@@ -554,6 +570,7 @@ pub fn grok(
     let total_callers = all.total_callers;
     let total_tests = all.total_tests;
     let callers_matched_by_name = all.callers_matched_by_name;
+    let tests_matched_by_name = all.tests_matched_by_name;
     let prod_callers: Vec<CallerMatch> = all.callers.into_iter().map(|(_, m)| m).collect();
 
     // --- Siblings ----------------------------------------------------------
@@ -638,6 +655,7 @@ pub fn grok(
         callers_matched_by_name,
         total_siblings,
         total_tests,
+        tests_matched_by_name,
         delegate_body,
         skipped_large: walked.skipped_large,
     })
@@ -931,13 +949,18 @@ fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
                 result.total_tests - result.tests.len()
             ));
         }
-        push(
-            format!(
-                "\n## tests ({})\n",
-                count_label(result.tests.len(), result.total_tests)
-            ),
-            entries,
+        let mut heading = format!(
+            "\n## tests ({})\n",
+            count_label(result.tests.len(), result.total_tests)
         );
+        if result.tests_matched_by_name {
+            let _ = writeln!(
+                heading,
+                "{}",
+                crate::search::callers::matched_by_name_note(&result.target.name)
+            );
+        }
+        push(heading, entries);
     }
 
     // The walk looked for the target's bare name, whatever qualified it.
@@ -989,9 +1012,11 @@ fn is_self_definition(
 #[derive(Default)]
 struct CallerSplit {
     total_callers: usize,
-    /// Some caller's syntax does not name the target's owner.
+    /// Some caller's syntax does not name the target's holder.
     callers_matched_by_name: bool,
     total_tests: usize,
+    /// Some test's syntax does not name the target's holder.
+    tests_matched_by_name: bool,
     callers: Vec<(usize, CallerMatch)>,
     tests: Vec<(usize, CallerMatch)>,
 }
@@ -1403,7 +1428,7 @@ mod tests {
     fn format_grok_notes_callers_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
-        let note = "> Calls are matched by the name `run`; the receiver's type is not checked.";
+        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
         let out = format_grok(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
@@ -1412,6 +1437,88 @@ mod tests {
         let out = format_grok(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
         assert!(!out.contains("matched by the name"), "{out}");
+    }
+
+    /// The issue's fixture: `Engine` and `Other` both define `run`, and the
+    /// one test calls `o.run()` on an `Other`.
+    fn engine_and_other_tests(dir: &Path) {
+        write_fixture(
+            dir,
+            "src/lib.rs",
+            "pub struct Engine;\nimpl Engine { pub fn run(&self) -> u32 { 1 } }\n\
+             pub struct Other;\nimpl Other { pub fn run(&self) -> u32 { 2 } }\n\
+             pub fn step() -> u32 { 3 }\n",
+        );
+        write_fixture(
+            dir,
+            "tests/t.rs",
+            "use demo::{step, Other};\n#[test]\nfn t() { let o = Other; assert_eq!(o.run(), 2); }\n\
+             #[test]\nfn s() { assert_eq!(step(), 3); }\n",
+        );
+    }
+
+    /// Tests are found by the target's name, like its callers, and the same
+    /// rule says when one of them may call another owner's definition.
+    #[test]
+    fn grok_says_when_its_tests_were_matched_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        engine_and_other_tests(tmp.path());
+        for (spec, total, by_name) in [("Engine::run", 1, true), ("step", 1, false)] {
+            let result = grok_fx_c(tmp.path(), spec);
+            assert_eq!(
+                (result.total_tests, result.tests_matched_by_name),
+                (total, by_name),
+                "{spec}"
+            );
+        }
+    }
+
+    /// The tests heading carries the note when the tests were matched by
+    /// name, and only then.
+    #[test]
+    fn format_grok_notes_tests_matched_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        engine_and_other_tests(tmp.path());
+        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
+        let out = format_grok(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
+        assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
+        let out = format_grok(&grok_fx_c(tmp.path(), "step"), tmp.path());
+        assert!(out.contains("## tests (1)\ns "), "{out}");
+        assert!(!out.contains("matched by the name"), "{out}");
+    }
+
+    /// A top-level function is called by its bare name or through its
+    /// module. `errors.New("x")` names another package's `New`, so a count
+    /// that holds it says it was matched by name; `m.Make()` from another
+    /// package names this one by its package clause, though neither the
+    /// file nor its directory is called `m`.
+    #[test]
+    fn grok_says_when_a_top_level_functions_callers_were_matched_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(
+            tmp.path(),
+            "lib/core.go",
+            "package m\n\nimport \"errors\"\n\nfunc New() int { return 1 }\n\n\
+             func use() error { return errors.New(\"x\") }\n\nfunc Make() int { return 2 }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "app/main.go",
+            "package main\n\nimport \"example.com/demo/lib\"\n\nfunc main() { _ = m.Make() }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "lib/extra.go",
+            "package m\n\nfunc twice() int { return Make() + Make() }\n",
+        );
+        for (spec, total, by_name) in [("New", 1, true), ("Make", 3, false)] {
+            let result = grok_fx_c(tmp.path(), spec);
+            assert_eq!(
+                (result.total_callers, result.callers_matched_by_name),
+                (total, by_name),
+                "{spec}"
+            );
+        }
     }
 
     /// Many callers in test files fill the tests section; the callers section
@@ -2083,6 +2190,7 @@ pub fn target() {
             callers_matched_by_name: false,
             total_siblings: 0,
             total_tests: 0,
+            tests_matched_by_name: false,
             delegate_body: None,
             skipped_large: Vec::new(),
         };
@@ -2124,6 +2232,7 @@ pub fn target() {
             callers_matched_by_name: false,
             total_siblings: 17,
             total_tests: 0,
+            tests_matched_by_name: false,
             delegate_body: None,
             skipped_large: Vec::new(),
         };

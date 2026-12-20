@@ -203,7 +203,7 @@ fn called_name(target: &str) -> &str {
 /// be of another owner's definition of the name (see
 /// `scope::matched_by_name`). Caller search and grok print it the same way.
 pub(crate) fn matched_by_name_note(name: &str) -> String {
-    format!("> Calls are matched by the name `{name}`; the receiver's type is not checked.")
+    format!("> Calls are matched by the name `{name}`; what each is called on is not checked.")
 }
 
 /// Render one target's caller bucket in the canonical shape shared by both

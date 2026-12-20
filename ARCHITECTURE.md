@@ -690,9 +690,15 @@ machinery:
   `e.run()`), and `scope::matched_by_name` says whether its syntax
   leaves its owner open; `self`, `Self`, `this` and `cls` name the owner
   of the function the call sits in. When some site of a qualified
-  target does, the header says the receiver's type is not checked.
-  grok applies the same rule to its callers with the owner of the
-  definition it resolved (`scope::definition_owner_at`). The 2nd hop looks for the bare names of these labels. A call
+  target does, the header says what each call is called on is not
+  checked. grok and the blast radius apply the same rule with the
+  holder of the definition they resolved (`scope::definition_holder_at`):
+  a member's owner, or else the names of a top-level definition's
+  module (`scope::module_names`: the file's stem, its directory, a Go
+  package clause). A top-level definition is called for certain by its
+  bare name or through its module, so `errors.New()` leaves a `New` of
+  package `m` open and `m.New()` does not. grok judges its callers and
+  its tests apart, and notes each section. The 2nd hop looks for the bare names of these labels. A call
   names a method without its type, so a method name that more than one
   type defines cannot be traced by name; `find_callers_and_owners`
   finds the sites and those types in one walk and one parse. Its sites
@@ -763,6 +769,9 @@ machinery:
   reached the bound reads "at least N". A touched symbol the walk found
   no call for by then reads "callers not counted". A write's own file
   is no part of its blast radius, so its own calls raise the bound.
+  A symbol whose production callers include one its holder's syntax
+  leaves open (see callers above) gets the same matched-by-name line
+  as caller search and grok.
 
 ### Glob (`glob.rs`)
 
