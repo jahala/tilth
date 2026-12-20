@@ -507,6 +507,26 @@ mod tests {
         tmp
     }
 
+    #[test]
+    fn tool_search_rejects_invalid_glob() {
+        let tmp = two_file_checkout();
+        let args = serde_json::json!({
+            "query": "needle",
+            "glob": "[",
+            "scope": tmp.path().to_str().unwrap(),
+        });
+        let cache = OutlineCache::new();
+        let bloom = Arc::new(BloomFilterCache::new());
+        let err = tool_search(&args, &cache, &bloom, WalkConfig::default(), None)
+            .expect_err("expected invalid glob error");
+        assert!(err.contains("\"[\""), "missing quoted glob: {err}");
+        assert!(err.contains("invalid glob"), "unexpected error: {err}");
+        assert!(
+            err.contains("unclosed character class"),
+            "missing parser error: {err}"
+        );
+    }
+
     /// #515: a file as `scope` searches that file, in every kind of search,
     /// and the header names the file. It used to be refused, so searching
     /// one file cost a failed call first.
