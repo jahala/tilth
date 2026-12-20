@@ -1,7 +1,7 @@
 use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
 use crate::lang::treesitter::{
-    extract_definition_name, is_or_body_of, is_type_reference, node_text_simple, NodeTextMode,
-    NAMESPACE_KINDS, PASS_THROUGH_KINDS,
+    extract_definition_name, is_bodiless_declaration, is_or_body_of, is_type_reference,
+    node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
 };
 use crate::types::{Lang, OutlineEntry, OutlineKind};
 
@@ -147,7 +147,8 @@ fn node_to_entry(
     let end_line = node.end_position().row as u32 + 1;
 
     let (kind, name, signature) = match kind_str {
-        // Functions
+        // Functions, with or without a body: a trait or interface lists the
+        // methods it declares, as a class lists the methods it defines.
         "function_declaration"
         | "function_definition"
         | "function_item"
@@ -157,21 +158,9 @@ fn node_to_entry(
         | "constructor_declaration"
         | "init_declaration"
         | "deinit_declaration"
-        | "protocol_function_declaration"
-        | "abstract_method_signature"
         | "method"
-        | "singleton_method" => {
-            let name = extract_definition_name(node, lines).unwrap_or_else(|| {
-                // Swift deinit has no name field — use the node kind as name
-                if kind_str == "deinit_declaration" {
-                    "deinit".into()
-                } else {
-                    "<anonymous>".into()
-                }
-            });
-            let sig = extract_signature(node, lines);
-            (OutlineKind::Function, name, Some(sig))
-        }
+        | "singleton_method" => function_entry(node, lines),
+        _ if BODILESS_MEMBER_KINDS.contains(&kind_str) => function_entry(node, lines),
 
         // Classes & structs. `class` is Ruby's; a JS/TS class expression
         // never sits where outline entries are read.
@@ -211,7 +200,11 @@ fn node_to_entry(
             let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
             (OutlineKind::Interface, name, None)
         }
-        "type_item" | "type_definition" | "typealias_declaration" | "alias_declaration" => {
+        "type_item"
+        | "type_definition"
+        | "typealias_declaration"
+        | "alias_declaration"
+        | "associated_type" => {
             // A C `typedef` names its type in a declarator, not a `name` field.
             let name = extract_definition_name(node, lines).unwrap_or_else(|| "<anonymous>".into());
             (OutlineKind::TypeAlias, name, None)
@@ -253,8 +246,8 @@ fn node_to_entry(
             (OutlineKind::Variable, name, None)
         }
 
-        // Properties (C#, Swift, Kotlin)
-        "property_declaration" | "protocol_property_declaration" => {
+        // Properties (C#, Swift, Kotlin, and a TS interface's)
+        "property_declaration" | "protocol_property_declaration" | "property_signature" => {
             let name = find_child_text(node, "name", lines)
                 .or_else(|| first_identifier_text(node, lines))
                 .unwrap_or_else(|| "<property>".into());
@@ -384,8 +377,26 @@ fn node_to_entry(
         signature,
         children,
         doc,
+        bodiless: is_bodiless_declaration(node),
         local_name: None,
     })
+}
+
+/// The kind, name and signature of a function or method entry.
+fn function_entry(
+    node: tree_sitter::Node,
+    lines: &[&str],
+) -> (OutlineKind, String, Option<String>) {
+    let name = extract_definition_name(node, lines).unwrap_or_else(|| {
+        // Swift deinit has no name field — use the node kind as name
+        if node.kind() == "deinit_declaration" {
+            "deinit".into()
+        } else {
+            "<anonymous>".into()
+        }
+    });
+    let signature = extract_signature(node, lines);
+    (OutlineKind::Function, name, Some(signature))
 }
 
 /// Collect child entries from a class/struct/impl body.
@@ -823,6 +834,7 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
             signature: Some(signature.clone()),
             children: Vec::new(),
             doc: doc.clone(),
+            bodiless: false,
             local_name,
         });
     }
@@ -907,14 +919,22 @@ fn go_declaration_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec
         // single declaration's comment sits above its keyword.
         let doc = go_doc(if grouped { spec } else { node }, lines);
 
+        // An interface lists the methods it declares, as one in another
+        // language does. A struct's fields are no entries.
+        let children = match (kind, spec.child_by_field_name("type")) {
+            (OutlineKind::Interface, Some(body)) => collect_children(body, lines, Lang::Go, 1),
+            _ => Vec::new(),
+        };
+
         entries.push(OutlineEntry {
             kind,
             name: names.join(", "),
             start_line: spec.start_position().row as u32 + 1,
             end_line: spec.end_position().row as u32 + 1,
             signature: None,
-            children: Vec::new(),
+            children,
             doc,
+            bodiless: false,
             local_name: None,
         });
     }
@@ -999,6 +1019,7 @@ fn elixir_call_to_entry(
         signature,
         children,
         doc,
+        bodiless: false,
         local_name: None,
     })
 }
@@ -1025,6 +1046,7 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
                 signature: Some(sig),
                 children: Vec::new(),
                 doc: None,
+                bodiless: false,
                 local_name: None,
             })
         }
@@ -1039,6 +1061,7 @@ fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<Outli
                 signature: Some(sig),
                 children: Vec::new(),
                 doc: None,
+                bodiless: true,
                 local_name: None,
             })
         }
@@ -1939,6 +1962,14 @@ mod outline_tree_tests {
         Node(name.to_string(), kind, start, end, Vec::new())
     }
 
+    /// The signature of the first member of the first entry.
+    fn first_member_signature(entries: &[OutlineEntry]) -> Option<String> {
+        entries
+            .first()
+            .and_then(|e| e.children.first())
+            .and_then(|c| c.signature.clone())
+    }
+
     #[test]
     fn c_outline_names_functions_and_types() {
         // Functions carry their bare name whatever wraps it, the include
@@ -2169,6 +2200,201 @@ export default abstract class Fallback {}
         let src = "class X < Y; end\n\nclass Z < Y\nend\n";
         let expected = vec![leaf("X", Class, 1, 1), leaf("Z", Class, 3, 4)];
         assert_eq!(tree(get_outline_entries(src, Lang::Ruby)), expected);
+    }
+
+    /// #284: an interface lists the members it declares, as a class lists
+    /// its methods. Call, construct and index signatures name no member and
+    /// are not entries.
+    #[test]
+    fn a_typescript_interface_lists_its_method_signatures_and_properties() {
+        use OutlineKind::{Function, Interface, Property};
+        let src = "export interface Store {
+  get(key: string): string;
+  set(key: string, value: string): void;
+  readonly size: number;
+  (key: string): string;
+  new (key: string): Store;
+  [key: string]: unknown;
+}
+";
+        let expected = vec![Node(
+            "Store".into(),
+            Interface,
+            1,
+            8,
+            vec![
+                leaf("get", Function, 2, 2),
+                leaf("set", Function, 3, 3),
+                leaf("size", Property, 4, 4),
+            ],
+        )];
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            let entries = get_outline_entries(src, lang);
+            let signature = first_member_signature(&entries);
+            assert_eq!(tree(entries), expected, "{lang:?}");
+            assert_eq!(signature.as_deref(), Some("get(key: string): string;"));
+        }
+    }
+
+    /// #284: a Go interface lists the methods it declares, alone or in a
+    /// group. An embedded interface names no method of its own and is not
+    /// an entry.
+    #[test]
+    fn a_go_interface_lists_its_methods() {
+        use OutlineKind::{Function, Interface};
+        let src = "package store
+
+type Store interface {
+\tio.Reader
+\tGet(key string) string
+\tSet(key, value string)
+}
+
+type (
+\tCloser interface {
+\t\tClose() error
+\t}
+)
+";
+        let expected = vec![
+            Node(
+                "Store".into(),
+                Interface,
+                3,
+                7,
+                vec![leaf("Get", Function, 5, 5), leaf("Set", Function, 6, 6)],
+            ),
+            Node(
+                "Closer".into(),
+                Interface,
+                10,
+                12,
+                vec![leaf("Close", Function, 11, 11)],
+            ),
+        ];
+        let entries = get_outline_entries(src, Lang::Go);
+        let signature = first_member_signature(&entries);
+        assert_eq!(tree(entries), expected);
+        assert_eq!(signature.as_deref(), Some("Get(key string) string"));
+    }
+
+    /// #284: a Rust trait lists every item it declares: methods with and
+    /// without a default body, associated types and associated consts.
+    #[test]
+    fn a_rust_trait_lists_its_items() {
+        use OutlineKind::{Constant, Function, Interface, TypeAlias};
+        let src = "pub trait Store {
+    type Key;
+    const LIMIT: usize;
+    fn get(&self, key: &str) -> String;
+    fn size(&self) -> usize {
+        0
+    }
+}
+";
+        let expected = vec![Node(
+            "Store".into(),
+            Interface,
+            1,
+            8,
+            vec![
+                leaf("Key", TypeAlias, 2, 2),
+                leaf("LIMIT", Constant, 3, 3),
+                leaf("get", Function, 4, 4),
+                leaf("size", Function, 5, 7),
+            ],
+        )];
+        let entries = get_outline_entries(src, Lang::Rust);
+        let signature = entries
+            .first()
+            .and_then(|e| e.children.iter().find(|c| c.name == "get"))
+            .and_then(|c| c.signature.clone());
+        let bodiless: Vec<bool> = entries
+            .iter()
+            .flat_map(|e| &e.children)
+            .map(|c| c.bodiless)
+            .collect();
+        assert_eq!(tree(entries), expected);
+        // Only `get` is declared without a body.
+        assert_eq!(bodiless, [false, false, true, false]);
+        assert_eq!(
+            signature.as_deref(),
+            Some("fn get(&self, key: &str) -> String;")
+        );
+    }
+
+    /// The interfaces that listed their members before #284 list them as
+    /// they did.
+    #[test]
+    fn java_csharp_swift_and_kotlin_interfaces_keep_their_members() {
+        use OutlineKind::{Function, Interface, Property};
+        let java = "public interface Store {
+    String get(String key);
+    void set(String key, String value);
+}
+";
+        let csharp = "public interface Store {
+    string Get(string key);
+    void Set(string key, string value);
+    int Size { get; }
+}
+";
+        let swift = "protocol Store {
+    func get(key: String) -> String
+    func set(key: String, value: String)
+    var size: Int { get }
+}
+";
+        let kotlin = "interface Store {
+    fun get(key: String): String
+    fun set(key: String, value: String)
+    val size: Int
+}
+";
+        let store = |members: Vec<Node>| {
+            let end = members.last().map_or(1, |m| m.3) + 1;
+            vec![Node("Store".into(), Interface, 1, end, members)]
+        };
+        assert_eq!(
+            tree(get_outline_entries(java, Lang::Java)),
+            store(vec![
+                leaf("get", Function, 2, 2),
+                leaf("set", Function, 3, 3)
+            ])
+        );
+        assert_eq!(
+            tree(get_outline_entries(csharp, Lang::CSharp)),
+            store(vec![
+                leaf("Get", Function, 2, 2),
+                leaf("Set", Function, 3, 3),
+                leaf("Size", Property, 4, 4),
+            ])
+        );
+        // The Swift property's name keeps its `var` keyword; see the
+        // property arm of `node_to_entry`.
+        assert_eq!(
+            tree(get_outline_entries(swift, Lang::Swift)),
+            store(vec![
+                leaf("get", Function, 2, 2),
+                leaf("set", Function, 3, 3),
+                leaf("var size", Property, 4, 4),
+            ])
+        );
+        // The Kotlin grammar parses an `interface` as a class declaration.
+        assert_eq!(
+            tree(get_outline_entries(kotlin, Lang::Kotlin)),
+            vec![Node(
+                "Store".into(),
+                OutlineKind::Class,
+                1,
+                5,
+                vec![
+                    leaf("get", Function, 2, 2),
+                    leaf("set", Function, 3, 3),
+                    leaf("size", Property, 4, 4),
+                ],
+            )]
+        );
     }
 
     /// A generator function is an outline function, as a plain one is.

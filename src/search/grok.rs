@@ -1089,6 +1089,7 @@ mod tests {
             signature: None,
             children: Vec::new(),
             doc: None,
+            bodiless: false,
             local_name: None,
         }
     }
