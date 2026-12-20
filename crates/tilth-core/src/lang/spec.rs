@@ -59,7 +59,7 @@ pub struct LangSpec {
     /// How a string holds code, or `None` when no string does
     /// (`Lang::interpolation`).
     pub interpolation: Option<Interpolation>,
-    /// Coarse comment-syntax family for cognitive-load stripping (`StripLang`).
+    /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
     pub extract_receiver: Option<fn(&str, &tree_sitter::Language) -> Option<String>>,

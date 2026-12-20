@@ -236,7 +236,6 @@ fn close_directories(base: &Path, wanted: &str) -> Vec<PathBuf> {
 /// Holds expanded search dependencies, allocated once.
 /// Avoids scattered `Option<T>` + `unwrap()` throughout dispatch.
 struct ExpandedCtx {
-    session: session::Session,
     bloom: tilth_core::BloomFilterCache,
     expand: usize,
     /// Raises the search match cap (10 → 100). Driven by the explicit `--full`
@@ -370,13 +369,12 @@ pub fn run_grok(
     config: &Config,
 ) -> Result<String, TilthError> {
     let bloom = tilth_core::BloomFilterCache::new();
-    let session = session::Session::default();
     let caps = if full {
         search::grok::GrokCaps::full()
     } else {
         search::grok::GrokCaps::default()
     };
-    let result = search::grok::grok(target_spec, scope, &bloom, &session, caps, config)?;
+    let result = search::grok::grok(target_spec, scope, &bloom, caps, config)?;
     Ok(search::grok::format_grok(&result, scope))
 }
 
@@ -422,14 +420,12 @@ fn run_inner(
             });
         }
         if parts.len() >= 2 && parts.len() <= 5 && all_identifiers {
-            let session = session::Session::new();
             let bloom = tilth_core::BloomFilterCache::new();
             let expand = if expand > 0 { expand } else { 2 };
             let output = search::search_multi_symbol_expanded(
                 &parts,
                 walk,
                 cache,
-                &session,
                 &bloom,
                 expand,
                 None,
@@ -461,7 +457,6 @@ fn run_inner(
         QueryType::Glob(pattern) => search::search_glob(&pattern, scope, walk.config)?,
         _ if use_expanded => {
             let ctx = ExpandedCtx {
-                session: session::Session::new(),
                 bloom: tilth_core::BloomFilterCache::new(),
                 expand,
                 full_search: cli_full,
@@ -495,7 +490,6 @@ fn run_query_expanded(
             name,
             walk,
             cache,
-            &ctx.session,
             &ctx.bloom,
             ctx.expand,
             None,
@@ -506,7 +500,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
@@ -520,7 +513,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             &ctx.bloom,
             ctx.expand,
             None,
@@ -531,7 +523,6 @@ fn run_query_expanded(
             text,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
@@ -541,7 +532,6 @@ fn run_query_expanded(
             pattern,
             walk,
             cache,
-            &ctx.session,
             ctx.expand,
             None,
             ctx.full_search,
@@ -729,10 +719,6 @@ mod tests {
     /// A typo in the last component names the close sibling, in the frame
     /// the caller wrote the scope in.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn missing_scope_hint_names_a_close_sibling() {
         let dir = dir_tree();
         let hint = missing_scope_hint(
@@ -745,10 +731,6 @@ mod tests {
 
     /// A directory given without its parent is found deeper in the tree.
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows prints relative paths with backslashes, #426"
-    )]
     fn missing_scope_hint_finds_the_name_deeper() {
         let dir = dir_tree();
         let hint = missing_scope_hint(Path::new("read"), &dir.path().join("read"), dir.path());
@@ -986,6 +968,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A piped read takes the full-read path with no `--full` and no
+    /// `full=true` passed, so the banner over the size cap must not name
+    /// either. It used to say "full=true skipped" (#390).
+    #[test]
+    fn piped_read_over_cap_names_no_parameter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.rs");
+        std::fs::write(&path, "pub fn first() {}\n\npub fn second() {}\n").unwrap();
+        let cache = OutlineCache::new();
+        let out = run_full(
+            path.to_str().unwrap(),
+            Walk {
+                scope: dir.path(),
+                glob: None,
+                config: WalkConfig::default(),
+            },
+            None,
+            None,
+            &cache,
+            false,
+            10,
+        )
+        .unwrap();
+        assert!(
+            out.contains("> **full read skipped**: file is") && !out.contains("full=true"),
+            "{out}"
+        );
     }
 
     /// A word or phrase that matches nothing is a search with no results,

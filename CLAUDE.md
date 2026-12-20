@@ -38,7 +38,7 @@ src/
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
-    write.rs           tilth_write overwrite/append primitives — create-only guard, O_NOFOLLOW symlink refusal, atomic parent-dir creation.
+    write.rs           tilth_write overwrite/append primitives — create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation.
     tools/
       mod.rs           Tool dispatch hub — path/scope resolution under the absolute-path discipline (anchor_path, resolve_scope), budget application.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
@@ -47,9 +47,9 @@ src/
       write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
-      list.rs          tool_list — glob file listing as a directory tree, pattern/patterns batch, scope resolution.
+      list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20, scope resolution.
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
-      session.rs       tool_session — summary/reset actions for grok dedup state.
+      session.rs       tool_session — summary/reset actions for the session counters.
   classify.rs          Query type detection (file path, glob, symbol, content, fallthrough).
   diff/
     mod.rs             Structural diff types, source resolution, orchestrator pipeline (diff()).
@@ -83,7 +83,7 @@ src/
     alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
     glob.rs            File glob search.
     blast.rs           Blast radius — find callers of definitions touched by edits.
-  session.rs           MCP session state — tracks previously expanded definitions for dedup.
+  session.rs           Per-process MCP counters (reads, searches, top queries, hot dirs). Holds no record of what a call showed (#434).
   edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.
   edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
@@ -125,7 +125,7 @@ The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build i
 
 Lints live in `[workspace.lints]` in the root `Cargo.toml` (pedantic, a nursery subset, and restrictions on unwrap, expect, print and unsafe). `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from the unwrap, expect, print and dbg lints, and nothing else: a helper function in `tests/*.rs` needs its own `#[expect]`. An exception is an `#[expect(lint, reason = "...")]` on the item or statement it excuses, never an `allow`: `allow_attributes` fails the build. A temporary exception's reason names its tracking issue, as in `reason = "split by responsibility in #315"`. A permanent one starts with `by design: `. `tests/expect_reasons.rs` fails on any other reason. Results go to stdout through `write_stdout` (CLI) or the MCP transport's writer, and diagnostics through `diag::emit`; `clippy.toml` forbids `std::io::stdout` and `std::io::stderr` everywhere else. The environment is read only through `config::env_var` and never written; `clippy.toml` forbids `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var` and `remove_var`. The working directory is read only through `config::launch_dir` and never changed; the project root travels as a value, and `clippy.toml` forbids `std::env::current_dir`, `set_current_dir` and `std::path::absolute`. A file's bytes become text only through `tilth_core::source::into_text` (binary on a NUL in the first 512 bytes, else lossy UTF-8); `clippy.toml` forbids `std::str::from_utf8`, `String::from_utf8`, `Read::read_to_string` and `std::io::read_to_string`, and the strict `tilth_core::source::read_to_string` outside the hash-anchored writes and, until #312, the structural diff. A path becomes text only through `tilth_core::shown::path`, which quotes and escapes a name holding a control character; `clippy.toml` forbids `Path::display`. The lint is one lint for every forbidden method, so an `#[expect(clippy::disallowed_methods)]` that excuses another method also hides a `display` call in the same item.
 
-CI runs `fmt --all --check`, `clippy --workspace --all-targets --features tilth/panic-probe -D warnings`, the tilth-core publish dry-run and the release-profile panic test on Linux on every push/PR (`ci.yml`). `test.yml` runs `cargo test --workspace` on Linux, macOS and Windows when a push/PR touches the code, tests, prompts, toolchain, manifests or workflows. `release.yml` runs each packaged binary on its own platform with `scripts/check/release_smoke.py` before it publishes anything; a PR that changes the release pipeline runs its build and smoke jobs too.
+CI runs `fmt --all --check`, `clippy --workspace --all-targets --features tilth/panic-probe -D warnings`, the tilth-core publish dry-run and the release-profile panic test on Linux on every push/PR (`ci.yml`). A third `ci.yml` job lints `prompts/` and `AGENTS.md` with markdownlint and fails if `scripts/regen-agents-md.sh` would change `AGENTS.md`. `test.yml` runs `cargo test --workspace` on Linux, macOS and Windows when a push/PR touches the code, tests, prompts, toolchain, manifests or workflows. `release.yml` runs each packaged binary on its own platform with `scripts/check/release_smoke.py` before it publishes anything; a PR that changes the release pipeline runs its build and smoke jobs too.
 
 ## Version bumps
 
@@ -140,7 +140,7 @@ Server instructions sent via MCP protocol live in `prompts/`:
 - `prompts/mcp-base.md` — base instructions for all modes (wired in as `SERVER_INSTRUCTIONS`)
 - `prompts/mcp-edit.md` — appended in edit mode (wired in as `EDIT_MODE_EXTRA`)
 
-`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. The byte-lock tests in `src/mcp/mod.rs` (`server_instructions_byte_lock`, `edit_mode_extra_byte_lock`) flag accidental drift and must be updated alongside intentional prompt edits.
+`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. The tests `server_instructions_byte_lock` and `edit_mode_extra_byte_lock` in `src/mcp/mod.rs` check each string's byte length, its first and last sentence, a few sentences it must hold, and that it has no triple newline. An edit that changes the length or a pinned sentence fails them; an edit elsewhere of the same length passes. Update them alongside intentional prompt edits.
 
 Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to:
 

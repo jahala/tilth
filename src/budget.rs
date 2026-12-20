@@ -1,9 +1,10 @@
 use crate::format::noun;
 use crate::types::estimate_tokens;
 
-/// Default cap applied to MCP tool responses when no explicit `budget` is given.
-/// Sits just under the host's ~25K-token tool-response limit so a broad
-/// `tilth_read full:true`, `regex`, or `diff` can't blow the host budget.
+/// Default cap on a `tilth_read`, `tilth_search` or `tilth_list` response
+/// when the call gives no `budget`. Sits just under the host's ~25K-token
+/// tool-response limit so a broad `tilth_read full:true` or regex search
+/// can't blow the host budget. The other tools have no default cap (#422).
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// Apply token budget to output. Works backwards from the cap:

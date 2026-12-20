@@ -1058,8 +1058,8 @@ mod tests {
         // The success header echoes the resolved absolute (canonicalized) path.
         let a_abs = a.canonicalize().unwrap();
         let b_abs = b.canonicalize().unwrap();
-        assert!(out.contains(&format!("## {}", a_abs.display())));
-        assert!(out.contains(&format!("## {}", b_abs.display())));
+        assert!(out.contains(&format!("## {}", shown::path(&a_abs))));
+        assert!(out.contains(&format!("## {}", shown::path(&b_abs))));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "AAA\nbbb\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "ccc\nDDD\n");
     }
@@ -1113,7 +1113,7 @@ mod tests {
         );
         let out = batch.output;
         assert!(out.contains("hash mismatch"), "bad file reports mismatch");
-        assert!(out.contains(&format!("## {}", bad.display())));
+        assert!(out.contains(&format!("## {}", shown::path(&bad))));
         // good file actually got written
         assert_eq!(std::fs::read_to_string(&good).unwrap(), "X\n");
         // bad file unchanged
@@ -1590,7 +1590,7 @@ mod tests {
             err.to_string(),
             format!(
                 "{}: holds bytes that are not UTF-8, which a hash edit would rewrite as U+FFFD; nothing was written",
-                path.display()
+                shown::path(&path)
             )
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);

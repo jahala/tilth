@@ -451,7 +451,7 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
         ),
         "tilth_list" => tool_list(args, walk, root),
         "tilth_deps" => tool_deps(args, services.bloom(), walk, root),
-        "tilth_grok" => tool_grok(args, services.bloom(), services.session(), &config, root),
+        "tilth_grok" => tool_grok(args, services.bloom(), &config, root),
         "tilth_diff" => tool_diff(args, walk, root),
         "tilth_session" => tool_session(args, services.session()),
         "tilth_write" if edit_mode => tool_write(

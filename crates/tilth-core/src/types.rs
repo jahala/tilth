@@ -110,13 +110,16 @@ pub enum OutlineKind {
     Module,
 }
 
-/// Detect test files by path patterns.
+/// Detect test files by path patterns. A file under a `__tests__`
+/// directory is one, whichever separator the platform writes.
 #[must_use]
 pub fn is_test_file(path: &std::path::Path) -> bool {
     let s = path.to_string_lossy();
     s.contains(".test.")
         || s.contains(".spec.")
-        || s.contains("__tests__/")
+        || path
+            .parent()
+            .is_some_and(|dir| dir.components().any(|c| c.as_os_str() == "__tests__"))
         || path.file_name().is_some_and(|name| {
             let name = name.to_string_lossy();
             name.ends_with("_test.go") || (name.starts_with("test_") && name.ends_with(".py"))

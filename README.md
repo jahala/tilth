@@ -176,9 +176,9 @@ def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
 
 In MCP mode, use the `tilth_grok` tool.
 
-### Session memory
+### Same call, same answer
 
-In MCP mode, a definition that was already expanded comes back as `[shown earlier]` in later searches. The agent does not receive the same body twice.
+In MCP mode tilth keeps no record of what it has shown. A host can run one server for several agents (a chat, its subagents, other chats on the same project), and none of them holds what another was sent, so a repeated call returns the full result again. Inside one response, a definition that comes up twice is printed once, and the second place says `[shown above]`.
 
 ## Structural diff
 
@@ -229,7 +229,7 @@ tilth install claude-code      # ~/.claude.json
 tilth install cursor           # ~/.cursor/mcp.json
 tilth install windsurf         # ~/.codeium/windsurf/mcp_config.json
 tilth install vscode           # .vscode/mcp.json (project scope)
-tilth install claude-desktop
+tilth install claude-desktop   # macOS and Windows
 tilth install opencode         # ~/.config/opencode/opencode.json
 tilth install gemini           # ~/.gemini/settings.json
 tilth install codex            # ~/.codex/config.toml
@@ -256,7 +256,7 @@ Add `--edit` to turn on hash-anchored file editing (see [Edit mode](#edit-mode))
 tilth install claude-code --edit
 ```
 
-For an MCP client that is not in the list, the server entry is the same everywhere. Only the config file location and the top-level key vary (`mcpServers` for most hosts, `amp.mcpServers` for Amp, TOML syntax for Codex):
+For an MCP client that is not in the list, most clients take this entry under `mcpServers`. Some use another key or shape (`servers` in VS Code, `context_servers` in Zed, `mcp` in Crush, `amp.mcpServers` in Amp, a `"type": "local"` entry under `mcp` in opencode, TOML in Codex), so check your client's docs. `"command": "tilth"` works when tilth is on your `PATH`. `tilth install` writes the binary's absolute path instead, or `npx tilth` for an npm install:
 
 ```json
 {
@@ -287,11 +287,12 @@ claude --disallowedTools "Bash,Grep,Glob"
 |-------|-----------|
 | 0 bytes | `[empty]` |
 | Binary | `[skipped]` with mime type |
-| Generated (lockfiles, .min.js) | `[generated]` |
-| Up to ~6,000 tokens | Full content with line numbers |
+| Generated (lockfiles, `@generated` markers) | `[generated — skipped]` |
+| Minified (.min.js, dense long lines) | `[minified — skipped]` |
+| Up to ~6,000 tokens | Full content |
 | Over ~6,000 tokens | Structural outline with line ranges |
 
-The rule counts tokens, so a 1-line minified bundle gets outlined and a 120-line module prints whole.
+The rule counts tokens, not lines, so a 120-line module prints whole and a file of a few very long lines gets an outline.
 
 When the output is piped to another program, the command-line tool prints the full file, the way `cat` would. MCP reads and terminal reads follow the table.
 
@@ -339,12 +340,16 @@ tilth grok <symbol>               # everything about one symbol
 tilth <path> --deps               # what a file uses, and what uses it
 tilth "TODO: fix" --scope <dir>   # content search
 tilth "/<regex>/" --scope <dir>   # regex search
-tilth "*.test.ts" --scope <dir>   # glob files
+tilth "*.test.ts" --scope <dir>   # glob files (the first 20, by path)
+tilth <symbol> --glob "*.rs"      # search only files matching a pattern
+tilth <query> --budget 2000       # cap the response at about N tokens
+tilth <query> --json              # {"query", "output"}: the text view wrapped in JSON
+tilth overview                    # the project summary MCP sends at start-up
 tilth diff HEAD~1                 # structural diff (function-level)
 tilth --map --scope <dir>         # codebase skeleton (CLI only)
 ```
 
-`--map` is a command-line feature only. It is not offered as an MCP tool, because in testing agents called it far more often than it helped.
+`tilth --help` lists every flag. `--map` is a command-line feature only. It is not offered as an MCP tool, because in testing agents called it far more often than it helped.
 
 ## Speed
 
@@ -365,7 +370,7 @@ Search walks the whole tree, so time grows with the size of the repository.
 
 ## What's inside
 
-tilth is about 35,000 lines of Rust with no runtime dependencies.
+tilth is about 29,000 lines of Rust, plus as many again in tests, with no runtime dependencies.
 
 - **tree-sitter** parses 17 languages: Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir and Bash. tilth uses it for definitions, callees, callers and outlines. Dockerfile and Make files are recognised but not parsed.
 - **ripgrep's crates** (`grep-regex`, `grep-searcher`) run content search.

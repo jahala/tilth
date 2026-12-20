@@ -22,9 +22,10 @@ allow-dbg-in-tests = true
 # `tilth_core::source::read_to_string`, and each other strict read carries
 # an #[expect] that names its issue.
 
-# A path becomes text only through `tilth_core::shown::path`, which quotes
-# and escapes a name holding a control character so it cannot end the line
-# it is printed on and forge a result line (#387).
+# A path becomes text only through `tilth_core::shown::path`, which prints
+# `/` between components on every platform (#426), and quotes and escapes a
+# name holding a control character so it cannot end the line it is printed
+# on and forge a result line (#387).
 
 # Every directory walk starts from `tilth_core::search::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
