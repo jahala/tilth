@@ -37,24 +37,20 @@ pub(in crate::mcp) fn tool_grok(
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
-    let (scope, scope_warning) = resolve_scope(
-        request.scope,
-        request.root,
-        server_root,
-        crate::FileScopeHint::Directory,
-        config.walk,
-    )?;
+    let (scope, scope_warning) =
+        resolve_scope(request.scope, request.root, server_root, config.walk)?;
+    let walk = scope.walk(None, config.walk)?;
     let caps = if request.full {
         crate::search::grok::GrokCaps::full()
     } else {
         crate::search::grok::GrokCaps::default()
     };
 
-    let result = crate::search::grok::grok(request.target, &scope, bloom, caps, config)
+    let result = crate::search::grok::grok(request.target, walk, bloom, caps, config)
         .map_err(|e| e.to_string())?;
     Ok(crate::search::grok::format_grok_within(
         &result,
-        &scope,
+        walk.scope,
         &scope_warning.unwrap_or_default(),
         crate::budget::DEFAULT_BUDGET,
     ))
@@ -86,35 +82,48 @@ mod tests {
         let config = Config::default();
         let capped = tool_grok(&args, &bloom, &config, Some(dir.path())).unwrap();
         let caps = crate::search::grok::GrokCaps::full();
-        let result = crate::search::grok::grok("huge", dir.path(), &bloom, caps, &config).unwrap();
+        let result = crate::search::grok::grok(
+            "huge",
+            tilth_core::Walk::new(dir.path(), config.walk),
+            &bloom,
+            caps,
+            &config,
+        )
+        .unwrap();
         let full = crate::search::grok::format_grok(&result, dir.path());
         super::super::assert_fitted(&capped, &full);
         assert!(capped.contains("\n## callers (1)\n"), "{capped:.400}");
     }
 
-    /// #195: a file passed as `scope` used to fall back to the whole root.
-    /// `tilth_grok` has no glob parameter, so the hint names only the directory.
+    /// #515: a file as `scope` groks the target defined in that file, and
+    /// its callers within it. It used to be refused; before that (#195) it
+    /// fell back to the whole root.
     #[test]
-    fn file_scope_with_root_is_refused() {
+    fn file_scope_resolves_the_target_in_that_file() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("src")).unwrap();
-        std::fs::write(tmp.path().join("src/x.py"), "def needle():\n    pass\n").unwrap();
-        let args = serde_json::json!({
-            "target": "needle",
-            "scope": "src/x.py",
-            "root": tmp.path().to_str().unwrap(),
-        });
+        for name in ["x.py", "y.py"] {
+            std::fs::write(
+                tmp.path().join("src").join(name),
+                "def needle():\n    pass\n\nneedle()\n",
+            )
+            .unwrap();
+        }
         let bloom = Arc::new(BloomFilterCache::new());
-        let err = tool_grok(&args, &bloom, &Config::default(), None)
-            .expect_err("a file scope must be refused, not widened to root");
-        assert!(
-            err.contains("scope \"src/x.py\" is a file")
-                && err.contains("scope to its directory (\"src\")"),
-            "refusal must name the file and its directory: {err}"
-        );
-        assert!(
-            !err.contains("glob"),
-            "tilth_grok has no glob parameter to suggest: {err}"
-        );
+        for name in ["x.py", "y.py"] {
+            let args = serde_json::json!({
+                "target": "needle",
+                "scope": format!("src/{name}"),
+                "root": tmp.path().to_str().unwrap(),
+            });
+            let out = tool_grok(&args, &bloom, &Config::default(), None).unwrap();
+            assert!(
+                out.starts_with(&format!("# grok: needle [{name}:1]")),
+                "{out}"
+            );
+            assert!(!out.contains("ambiguous"), "{out}");
+            let other = if name == "x.py" { "y.py" } else { "x.py" };
+            assert!(!out.contains(other), "{out}");
+        }
     }
 }

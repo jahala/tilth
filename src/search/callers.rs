@@ -175,14 +175,14 @@ pub fn search_callers_expanded(
 
     if sites.total == 0 {
         let target_seen = target_seen_in_scope(name, walk);
-        let mut message = no_callers_message(target, scope, target_seen, walk.glob);
+        let mut message = no_callers_message(target, walk.searched(), target_seen, walk.glob);
         message.push_str(&skipped_note);
         return Ok(message);
     }
 
     let hits = word_matcher(target, name)?;
     let mut output = String::new();
-    write_caller_bucket(&mut output, target, &sites, &hits, scope, expand);
+    write_caller_bucket(&mut output, target, &sites, &hits, walk, expand);
     write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
 
     output.push_str(&skipped_note);
@@ -224,7 +224,7 @@ fn write_caller_bucket(
     target: &str,
     sites: &TargetSites,
     hits: &RegexMatcher,
-    scope: &Path,
+    walk: Walk<'_>,
     expand: usize,
 ) {
     let (total, sorted_callers) = (sites.total, &sites.kept);
@@ -237,7 +237,7 @@ fn write_caller_bucket(
         output,
         "# Callers of \"{}\" in {} — {shown}{} {}",
         target,
-        shown::path(scope),
+        shown::path(walk.searched()),
         total,
         noun(total, "call site", "call sites")
     );
@@ -250,7 +250,7 @@ fn write_caller_bucket(
         let _ = write!(
             output,
             "\n## {}:{} [caller: {}]\n",
-            rel(&caller.path, scope),
+            rel(&caller.path, walk.scope),
             caller.line,
             caller.calling_function
         );
@@ -552,13 +552,18 @@ pub fn search_callers_multi_expanded(
 
         if sites.total == 0 {
             let target_seen = target_seen_in_scope(name, walk);
-            output.push_str(&no_callers_message(target, scope, target_seen, walk.glob));
+            output.push_str(&no_callers_message(
+                target,
+                walk.searched(),
+                target_seen,
+                walk.glob,
+            ));
             output.push_str("\n\n");
             continue;
         }
 
         let hits = word_matcher(target, name)?;
-        write_caller_bucket(&mut output, target, sites, &hits, scope, expand);
+        write_caller_bucket(&mut output, target, sites, &hits, walk, expand);
         write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
         output.push('\n');
     }

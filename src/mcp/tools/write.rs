@@ -1064,6 +1064,34 @@ mod tests {
         assert!(!p.exists(), "out-of-scope path must not be written");
     }
 
+    /// #515: a file as `scope` bounds the call's writes to that file. Its
+    /// sibling is outside it, as a path outside a directory scope is.
+    #[test]
+    fn file_scope_allows_writing_that_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        let sibling = dir.path().join("b.rs");
+        std::fs::write(&file, "fn a() {}\n").unwrap();
+        let args = serde_json::json!({
+            "scope": file.to_str().unwrap(),
+            "files": [
+                {"path": file.to_str().unwrap(), "mode": "overwrite", "overwrite": true, "content": "fn a2() {}\n"},
+                {"path": sibling.to_str().unwrap(), "mode": "overwrite", "content": "fn b() {}\n"},
+            ],
+        });
+        let out = tool_write(
+            &args,
+            &fresh_bloom(),
+            WalkConfig::default(),
+            None,
+            &no_limit(),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn a2() {}\n");
+        assert!(out.contains("outside scope"), "{out}");
+        assert!(!sibling.exists(), "a write outside the file scope landed");
+    }
+
     #[test]
     fn refuses_hash_write_outside_scope() {
         let dir = tempfile::tempdir().unwrap();

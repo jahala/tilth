@@ -169,3 +169,84 @@ fn a_missing_scope_is_refused_on_every_path() {
         assert!(out.stdout.is_empty(), "{args:?} printed a result");
     }
 }
+
+/// Run the binary in `cwd` and return its exit code, stdout and stderr.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn run(args: &[&str], cwd: &Path) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tilth");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// #515: `--scope <file>` searches that file on every search path, and the
+/// header names it. `src/lib.rs` defines and calls `shared_helper` too, so
+/// a search that widened past the file would show it.
+#[test]
+fn a_file_scope_searches_that_file_on_every_search_path() {
+    let dir = project();
+    let file = dir.path().canonicalize().unwrap().join("src/main.rs");
+    // A printed path uses `/` on every platform.
+    let in_file = format!(" in {} — ", file.to_str().unwrap().replace('\\', "/"));
+    for args in [
+        &["shared_helper", "--scope", "src/main.rs"][..],
+        &["shared_helper", "--callers", "--scope", "src/main.rs"],
+        &["/shared_hel+per/", "--scope", "src/main.rs"],
+        &["demo::shared_helper()", "--scope", "src/main.rs"],
+        &["*.rs", "--scope", "src/main.rs"],
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!(code, Some(0), "{args:?}: {stderr}");
+        let header = stdout.lines().next().unwrap_or_default();
+        assert!(header.contains(&in_file), "{args:?}: {stdout}");
+        assert!(stdout.contains("main.rs"), "{args:?}: {stdout}");
+        assert!(
+            !stdout.contains("lib.rs"),
+            "{args:?} searched a sibling: {stdout}"
+        );
+    }
+    let (code, stdout, stderr) = run(&["grok", "main", "--scope", "src/main.rs"], dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.starts_with("# grok: main [main.rs:1]"), "{stdout}");
+}
+
+/// The paths that take only a directory refuse a file scope with exit 3,
+/// saying what the directory is for, and so does `--glob` with a file:
+/// a glob filters the files under a directory.
+#[test]
+fn a_file_scope_is_refused_where_only_a_directory_makes_sense() {
+    let dir = project();
+    for (args, says) in [
+        (
+            &["src/lib.rs", "--deps", "--scope", "src/main.rs"][..],
+            "dependents in",
+        ),
+        (
+            &["--map", "--scope", "src/main.rs"],
+            "--map draws a directory's tree",
+        ),
+        (
+            &["--mcp", "--scope", "src/main.rs"],
+            "the server serves a project directory",
+        ),
+        (
+            &["shared_helper", "--glob", "*.rs", "--scope", "src/main.rs"],
+            "drop glob",
+        ),
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!(code, Some(3), "{args:?}: {stderr}");
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?} printed a result");
+    }
+}
