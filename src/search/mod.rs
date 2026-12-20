@@ -81,15 +81,13 @@ fn parse_pattern(query: &str) -> (&str, bool) {
     }
 }
 
-/// A result's header, by the one rule both renderers share. `coverage` says
-/// how much of the result the answer lists and shows, or is empty when it
-/// shows every match.
-fn result_header(result: &SearchResult, coverage: &str) -> String {
+/// A result's header, by the one rule both renderers share, as its first
+/// line and the lines under it.
+fn result_header(result: &SearchResult) -> (String, String) {
     format::search_header(
         &result.query,
         &result.searched,
         result.total_found,
-        coverage,
         result.definitions,
         result.usages,
         result.usages_by_qualified_text,
@@ -286,7 +284,7 @@ pub fn search_multi_symbol_expanded(
         // Each answer gets its share of the budget, so a later one keeps its
         // list through the cut too.
         let share = budget_tokens / queries.len() as u64;
-        let header = |coverage: &str| result_header(&result, coverage);
+        let header = result_header(&result);
         let out = fit_answer(&result_parts(&result, &header), &body, &mut segments, share);
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
@@ -461,6 +459,7 @@ fn format_matches(
                 body_start,
                 end: out.len(),
                 shown: shown_body,
+                matches: 1,
             });
         } else {
             // Multiple usages collapsed into one entry
@@ -477,6 +476,7 @@ fn format_matches(
                 body_start: out.len(),
                 end: out.len(),
                 shown: None,
+                matches: group.len(),
             });
         }
     }
@@ -1129,7 +1129,9 @@ fn format_search_result(
                 "\n\n## Tests ({})",
                 count_label(faceted.tests.len(), totals.tests)
             );
-            // Compact test format — one line per match, no expand budget consumed
+            // Compact test format — one line per match, no expand budget
+            // consumed. The lines are one block, as a group of usages is.
+            let start = out.len();
             for m in &faceted.tests {
                 let _ = write!(
                     out,
@@ -1139,6 +1141,19 @@ fn format_search_result(
                     window::line(m.text.trim(), Some(&result.hits))
                 );
             }
+            segments.push(alloc::Block {
+                value: faceted
+                    .tests
+                    .iter()
+                    .map(|m| i64::from(m.def_weight))
+                    .max()
+                    .unwrap_or(0),
+                start,
+                body_start: out.len(),
+                end: out.len(),
+                shown: None,
+                matches: faceted.tests.len(),
+            });
         }
 
         if !faceted.usages_local.is_empty() {
@@ -1199,7 +1214,7 @@ fn format_search_result(
     out.push_str(&skipped_large_note(result));
 
     let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-    let header = |coverage: &str| result_header(result, coverage);
+    let header = result_header(result);
     let mut out = fit_answer(
         &result_parts(result, &header),
         &out,
@@ -1217,50 +1232,90 @@ fn format_search_result(
 /// What one answer holds besides its shown matches: how it heads itself
 /// and what it can list.
 struct Parts<'a> {
-    /// The header, given the clause that says what the answer lists and
-    /// shows, or `""` when it shows every match.
-    header: &'a dyn Fn(&str) -> String,
+    /// The header's first line. It ends on the count of every match, and
+    /// the answer adds what it lists and shows of them.
+    title: &'a str,
+    /// The header's lines under the first, each after a `\n`, or `""`.
+    note: &'a str,
     /// Every match, counted.
     total: usize,
-    /// The matches the body shows.
+    /// The matches the body shows before any fit.
     shown: usize,
     locations: &'a locations::Locations,
     /// What the list's paths are relative to.
     scope: &'a Path,
 }
 
-/// An answer within `budget` tokens: its header, its location list when it
-/// does not show every match whole, and `body`, the shown matches whose
-/// blocks are `segments`, fitted to what is left. Symbol, text and caller
-/// search answer through it, each answer of a several-name search with its
-/// share of the response's budget.
+/// Tokens an answer leaves of its budget for what follows its last cut:
+/// the header's clause, the line that says what the cut left out, and the
+/// token count, so no later cut of the response takes more.
+const CUT_RESERVE: u64 = 20;
+
+/// An answer within `budget` tokens: its header, the first shown match, its
+/// location list when it does not show every match whole, then the other
+/// shown matches. `body` holds the shown matches as `segments`. Symbol,
+/// text and caller search answer through it, each answer of a several-name
+/// search with its share of the response's budget.
 ///
-/// The list comes right after the header and fits in what `budget::apply`
-/// keeps of a response over budget, so that cut keeps it too. The body's
-/// blocks lose their expansions, then themselves; each block's place stays
-/// in the list.
+/// The body is fitted to the budget first, so the first match keeps what
+/// the answer gave it without a list. The list takes the room after it,
+/// in the first form that fits; the other matches take what is left, cut
+/// at a block boundary as `budget::apply` cuts. The header counts the
+/// matches that are left.
 fn fit_answer(parts: &Parts<'_>, body: &str, segments: &mut [alloc::Block], budget: u64) -> String {
-    let plain = (parts.header)("");
-    let whole = format!("{plain}{body}");
+    let (title, note) = (parts.title, parts.note);
+    let whole = format!("{title}{note}{body}");
     if parts.total <= parts.shown && crate::budget::fits(&whole, budget) {
         return whole;
     }
-    // The header gains a clause that names the list's form; four bytes
-    // more for the `\n\n##` the position cut ends on after the list.
-    let clause = locations::longest_coverage(parts.locations, parts.shown);
+    let header_tokens = estimate_tokens((title.len() + note.len()) as u64);
+    let body = alloc::fit_to_budget(body, segments, budget.saturating_sub(header_tokens));
+    let first_end = segments
+        .iter()
+        .find(|block| block.start < block.end)
+        .map_or(body.len(), |block| block.end);
+    let cut_budget = budget.saturating_sub(CUT_RESERVE);
+    // Four bytes more for the `\n\n##` the cut ends on after the list.
     let room =
-        crate::budget::kept_after_first_line(budget).saturating_sub(plain.len() + clause + 4);
+        crate::budget::kept_after_first_line(cut_budget).saturating_sub(note.len() + first_end + 4);
     let listing = locations::list(parts.locations, parts.scope, room, budget);
-    let header = (parts.header)(&listing.form.coverage(parts.shown));
-    let used = estimate_tokens((header.len() + listing.text.len()) as u64);
-    let body = alloc::fit_to_budget(body, segments, budget.saturating_sub(used));
-    format!("{header}{}{body}", listing.text)
+    let (first, rest) = body.split_at(first_end);
+    let answer = format!("{title}{note}{first}{}{rest}", listing.text);
+    let kept = crate::budget::retained_prefix_len(&answer, cut_budget);
+
+    let mut shown = 0;
+    for block in segments.iter_mut() {
+        // How far the block moved from `body` into `answer`.
+        let shift = title.len()
+            + note.len()
+            + if block.start < first_end {
+                0
+            } else {
+                listing.text.len()
+            };
+        if block.start < block.end && shift + block.start < kept {
+            shown += block.matches;
+        }
+        if shift + block.end > kept {
+            block.shown = None;
+        }
+    }
+    let mut out = format!(
+        "{title}{}{}",
+        listing.form.coverage(shown),
+        &answer[title.len()..kept]
+    );
+    if kept < answer.len() {
+        out.push_str(&crate::budget::truncation_line(answer.len() - kept, budget));
+    }
+    out
 }
 
 /// The parts of a symbol or text search's answer.
-fn result_parts<'a>(result: &'a SearchResult, header: &'a dyn Fn(&str) -> String) -> Parts<'a> {
+fn result_parts<'a>(result: &'a SearchResult, header: &'a (String, String)) -> Parts<'a> {
     Parts {
-        header,
+        title: &header.0,
+        note: &header.1,
         total: result.total_found,
         shown: result.matches.len(),
         locations: &result.locations,
@@ -3740,6 +3795,148 @@ mod tests {
                 files - listed,
                 all - 3 * listed,
             )),
+            "{list}"
+        );
+    }
+
+    /// Two searches whose first shown match is large, each with hundreds of
+    /// matches to list. `Widget`: `widget.go`, named after the query, whose
+    /// overview passes 4,000 tokens. `Depends`: a Python class whose body
+    /// alone fills a small budget.
+    fn large_first_matches(dir: &Path) {
+        let mut widget = String::from("package widget\n\ntype Widget struct {\n\tid int\n}\n");
+        for i in 0..400 {
+            let _ = write!(
+                widget,
+                "\n// Method{i} returns the widget's value number {i}, for its callers.\n\
+                 func (w *Widget) Method{i}() int {{\n\treturn w.id + {i}\n}}\n"
+            );
+        }
+        std::fs::write(dir.join("widget.go"), widget).unwrap();
+        let mut depends = String::from("class Depends:\n");
+        for i in 0..40 {
+            let _ = writeln!(depends, "    field_{i}: int = {i}");
+        }
+        std::fs::write(dir.join("params.py"), depends).unwrap();
+        for f in 0..250 {
+            let mut go = String::from("package widget\n\n");
+            let mut py = String::from("from params import Depends\n\n");
+            for i in 0..3 {
+                let _ = writeln!(go, "func use{f}x{i}(w *Widget) int {{ return 0 }}");
+                let _ = writeln!(py, "def route_{f}_{i}(d=Depends()): pass");
+            }
+            std::fs::write(dir.join(format!("use{f:03}.go")), go).unwrap();
+            std::fs::write(dir.join(format!("route{f:03}.py")), py).unwrap();
+        }
+    }
+
+    /// The location list once sat right under the header, so a budget's
+    /// cut, which keeps whole sections, fell after it whenever the first
+    /// shown match was larger than what was left: the answer showed no
+    /// match, neither the overview of `widget.go` nor `class Depends`.
+    /// That first match keeps what the answer held without a list, and
+    /// the list takes the room after it.
+    #[test]
+    fn a_budget_keeps_the_first_shown_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        large_first_matches(tmp.path());
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let (cache, bloom) = (
+            OutlineCache::new(),
+            tilth_core::index::bloom::BloomFilterCache::new(),
+        );
+        let cases: [(&str, &str, &[u64]); 2] = [
+            (
+                "Widget",
+                "\n\n## File overview: widget.go",
+                &[300, 500, 800, 1000, 1500, 2000, 4000],
+            ),
+            (
+                "Depends",
+                "params.py:1-41 [definition]",
+                &[300, 500, 800, 1000],
+            ),
+        ];
+        for (query, first, budgets) in cases {
+            for &budget in budgets {
+                let options = Options {
+                    expand: 2,
+                    budget: Some(budget),
+                    ..Options::default()
+                };
+                let out = crate::budget::apply(
+                    &search_symbol_expanded(query, walk, &cache, &bloom, options).unwrap(),
+                    budget,
+                );
+                assert!(out.contains(first), "{query} at {budget}: {out}");
+                // The answer spends the budget it was given.
+                assert!(
+                    estimate_tokens(out.len() as u64) * 10 >= budget * 9,
+                    "{query} at {budget} answers in {} tokens: {out}",
+                    estimate_tokens(out.len() as u64)
+                );
+            }
+        }
+    }
+
+    /// The header counted the matches chosen to show before the budget cut
+    /// any of them: "10 shown" over an answer that showed three.
+    #[test]
+    fn the_header_counts_the_matches_the_budget_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        twenty_five_matches(tmp.path());
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let options = Options {
+            expand: 2,
+            budget: Some(250),
+            ..Options::default()
+        };
+        let answer = search_content_expanded("needle_k", walk, &OutlineCache::new(), options);
+        let out = crate::budget::apply(&answer.unwrap(), 250);
+        assert!(crate::budget::fits(&out, 250), "{out}");
+        let shown = out
+            .lines()
+            .filter(|line| line.starts_with("### ") && line.contains(".rs:"))
+            .count();
+        assert!(shown < 10, "the budget cuts some: {out}");
+        assert!(out.contains(&format!(", {shown} shown\n")), "{out}");
+    }
+
+    /// A list sized without the budget fitted the allowance alone, and the
+    /// cut then left "all listed" over a list it had cut short.
+    #[test]
+    fn a_list_takes_the_form_the_budget_leaves_room_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut want = std::collections::BTreeSet::new();
+        for f in 0..15 {
+            let body: String = (1..=10)
+                .map(|i| {
+                    want.insert((format!("f{f:02}.rs"), 2 * i));
+                    "\nneedle_b();\n"
+                })
+                .collect();
+            std::fs::write(tmp.path().join(format!("f{f:02}.rs")), body).unwrap();
+        }
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let search = |budget| {
+            let options = Options {
+                budget: Some(budget),
+                ..Options::default()
+            };
+            crate::budget::apply(
+                &search_content_expanded("needle_b", walk, &OutlineCache::new(), options).unwrap(),
+                budget,
+            )
+        };
+        assert!(search(24_000).contains(": all listed, 10 shown"));
+
+        let out = search(200);
+        assert!(crate::budget::fits(&out, 200), "{out}");
+        assert!(out.contains("— 150 matches: all counted by file"), "{out}");
+        let list = location_list(&out);
+        assert_eq!(
+            list.lines().filter(|row| row.ends_with(" (10)")).count(),
+            15,
             "{list}"
         );
     }

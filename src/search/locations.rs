@@ -1,5 +1,5 @@
-//! Every place a search matched, grouped by file: the answer to a search,
-//! and the last part of it a budget cuts.
+//! Every place a search matched, grouped by file: the list an answer gives
+//! when it does not show every match.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,26 +7,20 @@ use std::path::{Path, PathBuf};
 use crate::format::{noun, rel};
 
 /// The most tokens a location list costs, its heading and closing line
-/// included. Measured on 228 symbol, text and caller searches of the four
-/// benchmark fixture repos (PR #534): at this allowance each of the 71 with
-/// 11 to 200 matches lists every location, the costliest (`Using` in
-/// fastapi, 120 matches) at 985 tokens; at 500, six of them only count.
+/// included. The commit that set it holds its measurement.
 pub(crate) const ALLOWANCE: u64 = 1_000;
 
 const HEADING: &str = "\n\n## Locations";
 
-/// Every line a search matched, by file in path order, each file's lines
-/// ascending and distinct.
+/// The line of every match a search found, by file in path order: one entry
+/// per match, so two matches on one line are two.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Locations(BTreeMap<PathBuf, Vec<u32>>);
 
 impl Locations {
     /// Add `lines` of `path`.
     pub(crate) fn add(&mut self, path: &Path, lines: impl IntoIterator<Item = u32>) {
-        let held = self.0.entry(path.to_path_buf()).or_default();
-        held.extend(lines);
-        held.sort_unstable();
-        held.dedup();
+        self.0.entry(path.to_path_buf()).or_default().extend(lines);
     }
 
     /// Add every location `other` holds.
@@ -36,12 +30,12 @@ impl Locations {
         }
     }
 
-    /// How many distinct lines there are, over all files.
+    /// How many matches there are, over all files.
     pub(crate) fn len(&self) -> usize {
         self.0.values().map(Vec::len).sum()
     }
 
-    /// Each file with its lines, in path order.
+    /// Each file with its matches' lines, in path order.
     pub(crate) fn files(&self) -> impl Iterator<Item = (&Path, &[u32])> {
         self.0
             .iter()
@@ -60,6 +54,9 @@ pub(crate) enum Form {
     /// The first `listed` rows of [`Form::Counts`], of `files`, then a line
     /// that counts the files and locations not listed.
     FirstCounts { listed: usize, files: usize },
+    /// No list: the budget leaves no room for even its heading and the line
+    /// that counts what it leaves out.
+    Omitted,
 }
 
 impl Form {
@@ -72,25 +69,9 @@ impl Form {
             Self::FirstCounts { listed, files } => {
                 format!(": {listed} of {files} files counted, {shown} shown")
             }
+            Self::Omitted => format!(": none listed to fit the budget, {shown} shown"),
         }
     }
-}
-
-/// The longest clause [`Form::coverage`] gives for a list of `locations`.
-pub(crate) fn longest_coverage(locations: &Locations, shown: usize) -> usize {
-    let files = locations.0.len();
-    [
-        Form::Lines,
-        Form::Counts,
-        Form::FirstCounts {
-            listed: files,
-            files,
-        },
-    ]
-    .map(|form| form.coverage(shown).len())
-    .into_iter()
-    .max()
-    .unwrap_or(0)
 }
 
 /// A location list as an answer gives it.
@@ -103,19 +84,20 @@ pub(crate) struct Listing {
 /// The `## Locations` section for `locations`, paths relative to `scope`,
 /// in the first [`Form`] that fits in [`ALLOWANCE`] and in `room` bytes,
 /// which `budget` tokens left it. In [`Form::FirstCounts`] its last line
-/// says how many files and locations it left out, and how to narrow; the
-/// heading and that line go out even when they alone overrun `room`.
+/// says how many files and locations it left out, and how to narrow. Each
+/// row names a line once, however many matches it holds.
 pub(crate) fn list(locations: &Locations, scope: &Path, room: usize, budget: u64) -> Listing {
     // The inverse of `estimate_tokens`.
     let allowance = usize::try_from(ALLOWANCE.saturating_mul(4)).unwrap_or(usize::MAX);
     let cut_by = (room < allowance).then_some(budget);
     let room = room.min(allowance);
 
-    let text = section(
-        locations
-            .files()
-            .map(|(path, lines)| format!("{}:{}", rel(path, scope), line_list(lines))),
-    );
+    let text = section(locations.files().map(|(path, lines)| {
+        let mut lines = lines.to_vec();
+        lines.sort_unstable();
+        lines.dedup();
+        format!("{}:{}", rel(path, scope), line_list(&lines))
+    }));
     if text.len() <= room {
         return Listing {
             text,
@@ -156,6 +138,12 @@ pub(crate) fn list(locations: &Locations, scope: &Path, room: usize, budget: u64
     }
     text.push('\n');
     text.push_str(&rest_line(files - listed, all - named, cut_by));
+    if text.len() > room {
+        return Listing {
+            text: String::new(),
+            form: Form::Omitted,
+        };
+    }
     Listing {
         text,
         form: Form::FirstCounts { listed, files },
@@ -321,11 +309,31 @@ mod tests {
             .coverage(10),
             ": 40 of 120 files counted, 10 shown"
         );
-        let all = locations(120, &[1]);
         assert_eq!(
-            longest_coverage(&all, 10),
-            ": 120 of 120 files counted, 10 shown".len()
+            Form::Omitted.coverage(0),
+            ": none listed to fit the budget, 0 shown"
         );
+    }
+
+    /// A room too small for the heading and the line that counts the rest
+    /// gets no list, where the list once overran it.
+    #[test]
+    fn a_room_too_small_for_any_list_gets_none() {
+        let listing = list(&locations(10, &[5]), Path::new("/r"), 40, 30);
+        assert_eq!(listing.form, Form::Omitted);
+        assert_eq!(listing.text, "");
+    }
+
+    /// Two matches on one line are named once and counted twice.
+    #[test]
+    fn a_line_with_two_matches_is_named_once_and_counted_twice() {
+        let mut all = Locations::default();
+        all.add(Path::new("/r/a.rs"), [9, 4, 9, 1]);
+        assert_eq!(all.len(), 4);
+        let lines = list(&all, Path::new("/r"), usize::MAX, 100);
+        assert_eq!(lines.text, "\n\n## Locations\na.rs:1,4,9");
+        let counts = list(&all, Path::new("/r"), 24, 100);
+        assert_eq!(counts.text, "\n\n## Locations\na.rs (4)");
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::ShownBody;
 /// begins, or `end` when it has none. Over budget, a block can keep
 /// `start..body_start` and lose its expansion. `shown` names the definition
 /// whose body the expansion holds, while the block keeps that body.
+/// `matches` counts the matches the block shows.
 #[derive(Debug)]
 pub(super) struct Block {
     pub value: i64,
@@ -24,6 +25,7 @@ pub(super) struct Block {
     pub body_start: usize,
     pub end: usize,
     pub shown: Option<ShownBody>,
+    pub matches: usize,
 }
 
 /// What survives of one block.
@@ -98,7 +100,8 @@ fn body_omitted_line(tokens: u64) -> String {
 /// whose expansion alone overruns the budget still shows where it is. Byte
 /// ranges come from `String::len()` snapshots taken during assembly, so every
 /// slice lands on a char boundary. A block that loses its expansion no longer
-/// names a shown body.
+/// names a shown body. Each block's offsets then name its place in the
+/// returned text; a dropped block's range is empty.
 pub(super) fn fit_to_budget(body: &str, blocks: &mut [Block], budget_tokens: u64) -> String {
     // Invariant the slicing below relies on: blocks are ascending, non-overlapping,
     // within `body`, and on char boundaries. They come from `String::len()`
@@ -160,21 +163,29 @@ pub(super) fn fit_to_budget(body: &str, blocks: &mut [Block], budget_tokens: u64
     let mut cursor = 0usize;
     let mut dropped = 0usize;
     for (b, fit) in blocks.iter_mut().zip(&fit) {
-        out.push_str(&body[cursor..b.start]); // structural gap before this block
+        let (start, body_start, end) = (b.start, b.body_start, b.end);
+        out.push_str(&body[cursor..start]); // structural gap before this block
+        cursor = end;
+        b.start = out.len();
         match fit {
-            Fit::Whole => out.push_str(&body[b.start..b.end]),
+            Fit::Whole => {
+                out.push_str(&body[start..end]);
+                b.body_start = b.start + (body_start - start);
+            }
             Fit::WithoutBody => {
                 b.shown = None;
-                out.push_str(&body[b.start..b.body_start]);
-                let omitted = estimate_tokens((b.end - b.body_start) as u64);
+                out.push_str(&body[start..body_start]);
+                let omitted = estimate_tokens((end - body_start) as u64);
                 out.push_str(&body_omitted_line(omitted));
+                b.body_start = out.len();
             }
             Fit::Dropped => {
                 b.shown = None;
+                b.body_start = b.start;
                 dropped += 1;
             }
         }
-        cursor = b.end;
+        b.end = out.len();
     }
     out.push_str(&body[cursor..]); // trailing structural bytes
 
@@ -219,6 +230,7 @@ mod tests {
             body_start: end,
             end,
             shown: None,
+            matches: 1,
         }
     }
 
@@ -311,6 +323,8 @@ mod tests {
             out.contains("omitted to fit budget"),
             "omitted marker expected: {out}"
         );
+        assert_eq!(&out[blocks[0].start..blocks[0].end], high);
+        assert_eq!(blocks[1].start, blocks[1].end, "a dropped block is empty");
     }
 
     #[test]

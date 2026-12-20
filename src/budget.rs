@@ -154,12 +154,19 @@ pub fn apply(output: &str, budget: u64) -> String {
     if kept == output.len() {
         return output.to_string();
     }
-
-    let remaining_tokens = estimate_tokens((output.len() - kept) as u64);
     format!(
-        "{}\n\n... truncated ({remaining_tokens} {} omitted, budget: {budget})",
+        "{}{}",
         &output[..kept],
-        noun(remaining_tokens, "token", "tokens")
+        truncation_line(output.len() - kept, budget)
+    )
+}
+
+/// The line that ends a response `budget` cut `omitted` bytes short.
+pub(crate) fn truncation_line(omitted: usize, budget: u64) -> String {
+    let tokens = estimate_tokens(omitted as u64);
+    format!(
+        "\n\n... truncated ({tokens} {} omitted, budget: {budget})",
+        noun(tokens, "token", "tokens")
     )
 }
 

@@ -136,7 +136,7 @@ src/
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
 │   ├── locations.rs     Every match's place, grouped by file: the
-│   │                    `## Locations` list a budget cuts last
+│   │                    `## Locations` list after the first match
 │   ├── truncate.rs      Diverse-line selection inside long expanded bodies
 │   ├── window.rs        A long line as a window around its first hit
 │   ├── strip.rs         Cognitive-load stripping in expanded source
@@ -676,9 +676,10 @@ A search keeps whole only the matches it shows, but it keeps every
 match's place: `SearchResult::locations` for symbol and text search,
 and each caller bucket's `locations` for caller search. When an answer
 does not show every match whole, `fit_answer` in `search/mod.rs` puts a
-`## Locations` section right under the header. Symbol, text and caller
-answers all go through it, and each answer of a several-name search
-gets an equal share of the budget.
+`## Locations` section after its first shown match. Symbol, text and
+caller answers all go through it, and each answer of a several-name
+search gets an equal share of the budget. A caller list counts call
+sites, as its header does, so a line with two calls counts two.
 
 The list costs at most `ALLOWANCE` (1,000 tokens), or less when the
 budget leaves it less, and takes the first of three forms that fits:
@@ -691,11 +692,19 @@ budget leaves it less, and takes the first of three forms that fits:
    and locations not listed and says to narrow with scope or glob. The
    header gains `: 40 of 120 files counted, 10 shown`.
 
+When not even the heading and that last line fit, there is no list and
+the header gains `: none listed to fit the budget, 10 shown`.
+
 The allowance was set on the fixture repos: every search of up to 200
-matches lists every location within it. The list is what a budget cuts
-last: it fits in what `budget::apply` keeps after the first line
-(`kept_after_first_line`), and the shown matches get what is left, so
-`budget::apply`'s position cut falls after the list.
+matches lists every location within it. Under a budget, the body is
+fitted first (`alloc::fit_to_budget`), so the first shown match keeps
+what the answer gave it without a list. The list takes the room after
+it, within what `budget::apply` keeps after the first line
+(`kept_after_first_line`). The other shown matches take what is left:
+`fit_answer` cuts them at a block boundary as `budget::apply` would,
+leaving `CUT_RESERVE` tokens for the header's clause, the truncation
+line and the token count, so no later cut takes more. The header's
+`N shown` counts the matches left after that cut.
 
 `strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,

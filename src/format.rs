@@ -99,21 +99,20 @@ pub(crate) fn binary_summary(byte_len: u64, mime: &str) -> String {
     format!("binary, {size_str}, {mime}")
 }
 
-/// Build header for search results. `coverage` follows the counts: what
-/// the answer lists and shows of the `total` matches, or empty when it
-/// shows them all. `by_qualified_text` says the usages are the lines that
-/// spell a qualified query (`Engine::run`); the line under the usage count
-/// then says that calls through a receiver are not among them, and that
-/// callers, which matches them by the bare name, finds them.
+/// The header of a search's answer: its first line, which ends on the
+/// counts of all `total` matches, and the line under it, or `""`.
+/// `by_qualified_text` says the usages are the lines that spell a qualified
+/// query (`Engine::run`); the line under the usage count then says that
+/// calls through a receiver are not among them, and that callers, which
+/// matches them by the bare name, finds them.
 pub fn search_header(
     query: &str,
     scope: &Path,
     total: usize,
-    coverage: &str,
     defs: usize,
     usages: usize,
     by_qualified_text: bool,
-) -> String {
+) -> (String, String) {
     let count = format!("{total} {}", noun(total, "match", "matches"));
     let parts = match (defs, usages) {
         (0, _) => count,
@@ -123,19 +122,17 @@ pub fn search_header(
             noun(u, "usage", "usages")
         ),
     };
-    let header = format!(
-        "# Search: \"{query}\" in {} — {parts}{coverage}",
-        shown::path(scope)
-    );
+    let title = format!("# Search: \"{query}\" in {} — {parts}", shown::path(scope));
     // Only a header with a definition states a usage count.
     if !by_qualified_text || defs == 0 {
-        return header;
+        return (title, String::new());
     }
     let name = tilth_core::search::scope::split_qualified(query).1;
-    format!(
-        "{header}\n> Usages match the text `{query}`, not calls through a receiver; \
+    let note = format!(
+        "\n> Usages match the text `{query}`, not calls through a receiver; \
          callers finds those by the name `{name}`."
-    )
+    );
+    (title, note)
 }
 
 /// Human-readable file size. Integer math only — no floats.
@@ -272,7 +269,7 @@ mod tests {
         let header = file_header(Path::new("a.rs"), 0, 0, ViewMode::Full);
         assert_eq!(header, "# a.rs (0 lines, ~0 tokens) [full]");
 
-        let search = search_header("q", Path::new("src"), 1, "", 1, 0, false);
+        let (search, _) = search_header("q", Path::new("src"), 1, 1, 0, false);
         assert_eq!(
             search,
             "# Search: \"q\" in src — 1 match (1 definition, 0 usages)"
@@ -315,33 +312,28 @@ mod tests {
         assert_eq!(format_size(8 * 1024 * 1024 * 1024), "8.0GB");
     }
 
-    /// The counts always describe the whole result; the coverage clause
-    /// after them says what the answer lists and shows of it.
+    /// The first line ends on the counts of the whole result; a qualified
+    /// query's note goes under it.
     #[test]
-    fn search_header_counts_the_whole_result_then_its_coverage() {
+    fn search_header_counts_the_whole_result() {
         let scope = Path::new("src");
-        // Every match shown — the bare total.
         assert_eq!(
-            search_header("handleAuth", scope, 6, "", 2, 4, false),
-            "# Search: \"handleAuth\" in src — 6 matches (2 definitions, 4 usages)"
-        );
-        assert_eq!(
-            search_header(
-                "handleAuth",
-                scope,
-                42,
-                ": all listed, 10 shown",
-                2,
-                40,
-                false
-            ),
-            "# Search: \"handleAuth\" in src — 42 matches (2 definitions, 40 usages): \
-             all listed, 10 shown"
+            search_header("handleAuth", scope, 42, 2, 40, false),
+            (
+                "# Search: \"handleAuth\" in src — 42 matches (2 definitions, 40 usages)"
+                    .to_string(),
+                String::new()
+            )
         );
         // Content/regex results report no definitions — count only.
         assert_eq!(
-            search_header("needle", scope, 15, ": 12 listed, 10 shown", 0, 15, false),
-            "# Search: \"needle\" in src — 15 matches: 12 listed, 10 shown"
+            search_header("needle", scope, 15, 0, 15, false).0,
+            "# Search: \"needle\" in src — 15 matches"
+        );
+        let (_, note) = search_header("Engine::run", scope, 3, 1, 2, true);
+        assert!(
+            note.starts_with("\n> Usages match the text `Engine::run`"),
+            "{note}"
         );
     }
 }

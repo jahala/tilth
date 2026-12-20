@@ -253,32 +253,30 @@ fn write_caller_bucket(
     } else {
         String::new()
     };
-    let header = |coverage: &str| {
-        format!(
-            "# Callers of \"{target}\" in {} — {total} {}{coverage}{note}",
-            shown::path(walk.searched()),
-            noun(total, "call site", "call sites"),
-        )
-    };
+    let title = format!(
+        "# Callers of \"{target}\" in {} — {total} {}",
+        shown::path(walk.searched()),
+        noun(total, "call site", "call sites"),
+    );
 
-    // The header's line ends here, so each block below starts on a blank
-    // line. A block's value falls with its rank, so a budget keeps the
-    // first sites longest.
-    let mut body = String::from("\n");
+    // Each block starts on a blank line and ends on its last line, as a
+    // search's blocks do, so the location list fits between two. A block's
+    // value falls with its rank, so a budget keeps the first sites longest.
+    let mut body = String::new();
     let mut segments: Vec<super::alloc::Block> = Vec::new();
     for (i, caller) in sorted_callers.iter().enumerate() {
         let start = body.len();
         // Header: file:line [caller: calling_function]
         let _ = write!(
             body,
-            "\n## {}:{} [caller: {}]\n",
+            "\n\n## {}:{} [caller: {}]\n",
             rel(&caller.path, walk.scope),
             caller.line,
             caller.calling_function
         );
 
         // Show the call text
-        let _ = writeln!(body, "-> {}", window::line(&caller.call_text, Some(hits)));
+        let _ = write!(body, "-> {}", window::line(&caller.call_text, Some(hits)));
         let body_start = body.len();
 
         // Expand if requested and we have the range
@@ -289,8 +287,7 @@ fn write_caller_bucket(
                 let start_idx = (start as usize).saturating_sub(1);
                 let end_idx = (end as usize).min(lines.len());
 
-                body.push('\n');
-                body.push_str("```\n");
+                body.push_str("\n\n```\n");
 
                 for (idx, line) in lines[start_idx..end_idx].iter().enumerate() {
                     let line_num = start_idx + idx + 1;
@@ -306,7 +303,7 @@ fn write_caller_bucket(
                     );
                 }
 
-                body.push_str("```\n");
+                body.push_str("```");
             }
         }
         segments.push(super::alloc::Block {
@@ -315,11 +312,14 @@ fn write_caller_bucket(
             body_start,
             end: body.len(),
             shown: None,
+            matches: 1,
         });
     }
+    body.push('\n');
 
     let parts = super::Parts {
-        header: &header,
+        title: &title,
+        note: &note,
         total,
         shown: sorted_callers.len(),
         locations: &sites.locations,
@@ -701,6 +701,25 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 mod tests {
     use super::*;
     use tilth_core::search::walk::WalkConfig;
+
+    /// The list kept one entry per line and the header one per call, so a
+    /// line with two calls made the list count one less than the header.
+    #[test]
+    fn a_line_with_two_calls_counts_two_call_sites_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.rs"),
+            "fn hot(_: u8) -> u8 { 0 }\nfn twice() { hot(hot(1)); }\nfn once() { hot(2); }\n",
+        )
+        .unwrap();
+        let targets = HashSet::from(["hot".to_string()]);
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let (mut sites, _) =
+            collect_sites(&targets, walk, &BloomFilterCache::new(), None, 10).unwrap();
+        let sites = sites.remove("hot").unwrap();
+        assert_eq!(sites.total, 3);
+        assert_eq!(sites.locations.len(), sites.total);
+    }
 
     /// The caller walk quit on a shared counter at 50 sites, so the header
     /// total was wherever the threads stopped: "175 call sites" for 625, and
