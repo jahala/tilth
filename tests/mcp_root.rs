@@ -7,12 +7,13 @@
 //! the launch directory is a child process's and never this process's. The
 //! cases without any root are in `dropped_errors.rs`.
 
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
-
 /// What one server run printed: its responses.
 struct Run {
     responses: Vec<Value>,
@@ -51,13 +52,16 @@ impl Run {
 }
 
 /// Run `tilth --mcp <flags>` from `launch`, send it `messages`, and close its
-/// stdin. The start-up overview is on only when `overview` is set.
+/// stdin. The start-up overview is on only when `overview` is set. A call
+/// held for the roots answer waits up to ten minutes, so on a loaded machine
+/// it still sees the answer the messages hold.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn serve(launch: &Path, flags: &[&str], overview: bool, messages: &[Value]) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tilth"));
+    command.env("TILTH_ROOTS_WAIT", "600");
     if overview {
         command.env_remove("TILTH_NO_OVERVIEW");
     } else {
@@ -99,12 +103,16 @@ fn initialize(roots: bool) -> Value {
     })
 }
 
-/// The client's answer to the server's roots/list request.
-fn roots_answer(root: &Path) -> Value {
+/// The client's answer to the server's `request`th roots/list request.
+fn roots_answer(request: u64, root: &Path) -> Value {
     json!({
-        "jsonrpc": "2.0", "id": "tilth_roots_1",
+        "jsonrpc": "2.0", "id": format!("tilth_roots_{request}"),
         "result": { "roots": [{ "uri": format!("file://{}", root.to_string_lossy()) }] },
     })
+}
+
+fn roots_changed() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" })
 }
 
 fn call(id: u64, tool: &str, arguments: &Value) -> Value {
@@ -138,7 +146,7 @@ fn the_clients_root_replaces_the_launch_directory() {
         false,
         &[
             initialize(true),
-            roots_answer(client.path()),
+            roots_answer(1, client.path()),
             call(1, "tilth_search", &json!({ "query": "in_client_zq" })),
             call(2, "tilth_search", &json!({ "query": "in_launch_zq" })),
             call(
@@ -167,7 +175,7 @@ fn an_explicit_scope_outranks_the_clients_root() {
         false,
         &[
             initialize(true),
-            roots_answer(client.path()),
+            roots_answer(1, client.path()),
             call(1, "tilth_search", &json!({ "query": "in_scope_zq" })),
         ],
     );
@@ -206,7 +214,7 @@ fn with_client_roots_the_overview_describes_the_clients_root() {
         true,
         &[
             initialize(true),
-            roots_answer(client.path()),
+            roots_answer(1, client.path()),
             call(1, "tilth_search", &search),
             call(2, "tilth_search", &search),
         ],
@@ -224,11 +232,10 @@ fn with_client_roots_the_overview_describes_the_clients_root() {
     assert!(!run.text(2).contains(OVERVIEW), "{}", run.text(2));
 }
 
-/// A call sent before the roots answer runs against the launch directory,
-/// whose overview was never given, so it gets none. The first call after the
-/// answer gets the client root's.
+/// A call sent before the roots answer waits for it, and answers for the
+/// client's root, opened by that root's overview. The next call gets none.
 #[test]
-fn a_call_before_the_roots_answer_gets_no_overview() {
+fn a_call_before_the_roots_answer_waits_for_it() {
     let launch = python_project();
     let client = defining("in_client_zq");
     let search = json!({ "query": "in_client_zq" });
@@ -239,20 +246,213 @@ fn a_call_before_the_roots_answer_gets_no_overview() {
         &[
             initialize(true),
             call(1, "tilth_search", &search),
-            roots_answer(client.path()),
+            roots_answer(1, client.path()),
             call(2, "tilth_search", &search),
         ],
     );
     assert!(
-        !run.text(1).contains(OVERVIEW) && run.text(1).contains("0 matches"),
+        run.text(1).starts_with("[tilth] Rust project") && run.text(1).contains("lib.rs:1"),
         "{}",
         run.text(1)
     );
     assert!(
-        run.text(2).starts_with("[tilth] Rust project"),
+        !run.text(2).contains(OVERVIEW) && run.text(2).contains("lib.rs:1"),
         "{}",
         run.text(2)
     );
+}
+
+/// Whether `text` opens by saying that the client has not answered
+/// roots/list, and that the call used `dir` instead. Only the last component
+/// of `dir` is compared, since Windows may name the rest another way.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn says_it_used(text: &str, dir: &Path) -> bool {
+    let name = dir
+        .file_name()
+        .expect("a named directory")
+        .to_string_lossy();
+    text.strip_prefix("the client has not answered roots/list, so this call used ")
+        .and_then(|rest| rest.lines().next())
+        .and_then(|used| used.strip_suffix('.'))
+        .is_some_and(|used| used.ends_with(&*name))
+}
+
+/// A server whose client sends one message at a time and reads each
+/// response as it comes, so the test decides when the client answers.
+struct Live {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<Value>,
+}
+
+impl Live {
+    /// Start `tilth --mcp` in `launch`, with calls waiting `roots_wait`
+    /// seconds for the roots answer.
+    #[expect(
+        clippy::expect_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    fn start(launch: &Path, roots_wait: u64) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tilth"))
+            .env("TILTH_NO_OVERVIEW", "1")
+            .env("TILTH_ROOTS_WAIT", roots_wait.to_string())
+            .arg("--mcp")
+            .current_dir(launch)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start tilth");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.expect("a line from tilth");
+                let value = serde_json::from_str(&line).expect("a JSON-RPC line");
+                if tx.send(value).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    fn send(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").expect("write a message");
+    }
+
+    /// The next line the server writes whose `id` is `id`. The limit only
+    /// catches a server that hangs.
+    #[expect(
+        clippy::expect_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    fn next(&self, id: &Value) -> Value {
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the server answers");
+            if &line["id"] == id {
+                return line;
+            }
+        }
+    }
+
+    /// The text of the next tool result with `id`.
+    fn text(&self, id: u64) -> String {
+        self.next(&id.into())["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    fn close(mut self) {
+        drop(self.stdin);
+        let status = self.child.wait().expect("run tilth");
+        assert!(status.success(), "tilth exited with {status:?}");
+    }
+}
+
+/// A client that never answers roots/list still gets its call answered,
+/// once the wait passed in runs out. The result says which directory it
+/// used and why.
+#[test]
+fn a_call_whose_roots_answer_never_comes_is_answered_at_the_deadline() {
+    let launch = defining("in_launch_zq");
+    let mut server = Live::start(launch.path(), 1);
+    server.send(&initialize(true));
+    server.next(&0.into());
+    server.next(&"tilth_roots_1".into());
+    server.send(&call(
+        1,
+        "tilth_search",
+        &json!({ "query": "in_launch_zq" }),
+    ));
+    let text = server.text(1);
+    assert!(
+        says_it_used(&text, launch.path()) && text.contains("lib.rs:1"),
+        "{text}"
+    );
+    server.close();
+}
+
+/// A client that closes its input before it answers roots/list still gets
+/// the calls it sent answered, each saying the directory it used.
+#[test]
+fn calls_held_for_the_roots_answer_are_answered_when_the_input_ends() {
+    let launch = defining("in_launch_zq");
+    let search = json!({ "query": "in_launch_zq" });
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(true),
+            call(1, "tilth_search", &search),
+            call(2, "tilth_search", &search),
+        ],
+    );
+    for id in [1, 2] {
+        assert!(
+            says_it_used(run.text(id), launch.path()) && run.text(id).contains("lib.rs:1"),
+            "{}",
+            run.text(id)
+        );
+    }
+}
+
+/// When the client says its roots changed, the server asks again, and later
+/// calls answer for the root of the newest answer. An answer to an older
+/// request that arrives after it changes nothing.
+#[test]
+fn a_roots_change_is_asked_for_and_later_calls_use_the_new_root() {
+    let launch = tempfile::tempdir().unwrap();
+    let first = defining("in_first_zq");
+    let stale = defining("in_stale_zq");
+    let newest = defining("in_newest_zq");
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(true),
+            roots_answer(1, first.path()),
+            call(1, "tilth_search", &json!({ "query": "in_first_zq" })),
+            roots_changed(),
+            roots_changed(),
+            roots_answer(3, newest.path()),
+            roots_answer(2, stale.path()),
+            call(2, "tilth_search", &json!({ "query": "in_newest_zq" })),
+            call(3, "tilth_search", &json!({ "query": "in_stale_zq" })),
+        ],
+    );
+    let asked: Vec<&str> = run
+        .responses
+        .iter()
+        .filter(|line| line["method"] == "roots/list")
+        .filter_map(|line| line["id"].as_str())
+        .collect();
+    assert_eq!(asked, ["tilth_roots_1", "tilth_roots_2", "tilth_roots_3"]);
+    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+    assert!(run.text(2).contains("lib.rs:1"), "{}", run.text(2));
+    assert!(run.text(3).contains("0 matches"), "{}", run.text(3));
 }
 
 /// With `--scope` the root is known at `initialize`, so the overview stays

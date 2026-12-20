@@ -1,6 +1,9 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,8 +42,9 @@ struct Services {
     /// directory could not be read and no other root has arrived.
     root: Option<PathBuf>,
     /// What the next tool result must say first: a client root the server
-    /// could not use, and the overview of a root that arrived after
-    /// `initialize`.
+    /// could not use, the overview of a root that arrived after
+    /// `initialize`, and, for the call being answered, that the client has
+    /// not named its roots yet.
     notice: Option<Arc<str>>,
 }
 
@@ -172,115 +176,295 @@ pub fn run(
         Ok(root) => (Some(root), None),
         Err(e) => (None, Some(e)),
     };
-    // Only a client that will not send roots leaves the server without one,
-    // so the warning waits until that is known.
-    let warn_no_root = |services: &Services| {
-        if let (None, Some(e)) = (services.root(), &no_root) {
-            diag::emit(format_args!(
-                "tilth: warning: {e}; relative paths will not resolve. \
-                 Pass --scope or use absolute paths."
-            ));
-        }
-    };
-
-    let mut services = Services::new(config, edit_mode, root);
-    let stdin = io::stdin();
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the MCP transport's one stdout writer, for JSON-RPC only"
     )]
     let stdout = io::stdout();
-    let mut stdout = stdout.lock();
+    let mut connection = Connection {
+        roots: RootsRequests::new(config.roots_wait),
+        services: Services::new(config, edit_mode, root),
+        out: stdout.lock(),
+        no_root,
+        scope_is_explicit,
+        client_roots: false,
+        held: Vec::new(),
+        described: None,
+    };
 
-    // Track pending roots/list request (for MCP roots protocol)
-    let mut pending_roots_id: Option<Value> = None;
+    let lines = stdin_lines()?;
+    loop {
+        let next = connection.held_until().map_or_else(
+            || lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            |deadline| lines.recv_deadline(deadline),
+        );
+        match next {
+            Ok(line) => connection.read(&line?)?,
+            Err(RecvTimeoutError::Timeout) => connection.answer_held()?,
+            Err(RecvTimeoutError::Disconnected) => return connection.answer_held(),
+        }
+    }
+}
 
-    for line in stdin.lock().lines() {
-        let line = line?;
+/// The lines of stdin, read on a thread of their own so the server can stop
+/// waiting for the next one at a deadline. The channel closes at the end of
+/// the input, or after the error that stopped reading it.
+///
+/// The channel holds no line: the reader hands one over only when the server
+/// asks for the next, as when the server read stdin itself. A client that
+/// writes faster than the server answers waits in its pipe, and nothing
+/// queues in memory.
+fn stdin_lines() -> io::Result<Receiver<io::Result<String>>> {
+    let (send, lines) = crossbeam_channel::bounded(0);
+    std::thread::Builder::new()
+        .name("tilth-stdin".into())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                let failed = line.is_err();
+                if send.send(line).is_err() || failed {
+                    return;
+                }
+            }
+        })?;
+    Ok(lines)
+}
+
+/// One MCP connection: what the server holds between the messages it reads.
+struct Connection<W> {
+    services: Services,
+    out: W,
+    /// Why the server has no root of its own, when it has none.
+    no_root: Option<io::Error>,
+    scope_is_explicit: bool,
+    /// Whether the client names the root: it has the roots capability, and
+    /// no `--scope` outranks it.
+    client_roots: bool,
+    roots: RootsRequests,
+    /// Tool calls waiting for the answer to the newest roots request, in the
+    /// order they arrived.
+    held: Vec<JsonRpcRequest>,
+    /// The root the session's overview last described.
+    described: Option<PathBuf>,
+}
+
+impl<W: Write> Connection<W> {
+    /// When the held tool calls stop waiting for the roots answer, or `None`
+    /// when no call waits or the wait has no end.
+    fn held_until(&self) -> Option<Instant> {
+        self.roots.deadline().filter(|_| !self.held.is_empty())
+    }
+
+    /// Act on one line from the client.
+    fn read(&mut self, line: &str) -> io::Result<()> {
         if line.is_empty() {
-            continue;
+            return Ok(());
         }
-
-        // Parse as generic JSON first — could be a request, notification, or response
-        let msg: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(msg) => msg,
             Err(e) => {
-                write_error(&mut stdout, None, -32700, &format!("parse error: {e}"))?;
-                continue;
+                return self.send(&JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id: None,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32700,
+                        message: format!("parse error: {e}"),
+                    }),
+                })
             }
         };
-
-        // Check if this is a response to our roots/list request
-        if let Some(ref roots_id) = pending_roots_id {
-            if msg.get("id") == Some(roots_id) {
-                pending_roots_id = None;
-                if let Some(root) = extract_root_from_response(&msg) {
-                    services.take_client_root(&root);
-                }
-                warn_no_root(&services);
-                // The root is known now, and `initialize` left its overview
-                // out.
-                if let Some(overview) = services.overview() {
-                    services.say_first(&overview);
-                }
-                continue;
-            }
+        if self.roots.is_answer(&msg) {
+            return self.take_roots_answer(&msg);
         }
-
-        // Must have "method" to be a request or notification
-        let method = match msg.get("method").and_then(Value::as_str) {
-            Some(m) => m.to_string(),
-            None => continue, // Not a request — skip (could be an unexpected response)
+        // Without a method it is a response the server is not waiting for:
+        // one to an older roots request, or one it never asked for.
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            return Ok(());
         };
-
-        let id = msg.get("id").cloned();
-        if id.is_none() {
-            // Notifications have no id — silently drop them per JSON-RPC spec
-            continue;
-        }
-
-        // Parse params
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-
+        let Some(id) = msg.get("id").cloned() else {
+            return self.notified(method);
+        };
         let req = JsonRpcRequest {
             _jsonrpc: "2.0".to_string(),
-            id,
-            method: method.clone(),
-            params,
+            id: Some(id),
+            method: method.to_string(),
+            params: msg.get("params").cloned().unwrap_or(Value::Null),
         };
-
-        // A client with roots names the root after this answer, so the
-        // root is not known yet.
-        let asks_roots = method == "initialize"
-            && pending_roots_id.is_none()
-            && !scope_is_explicit
-            && req.params["capabilities"].get("roots").is_some();
-        let response = if method == "initialize" {
-            let overview = if asks_roots || pending_roots_id.is_some() {
-                None
-            } else {
-                services.overview()
-            };
-            initialize(req.id.clone(), services.edit_mode(), overview.as_deref())
-        } else {
-            handle_request(&req, &services)
-        };
-        if method == "tools/call" {
-            services.notice = None;
-        }
-        serde_json::to_writer(&mut stdout, &response)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
-
-        // After the initialize response: ask a client with roots for them.
-        if asks_roots {
-            pending_roots_id = Some(request_roots(&mut stdout)?);
-        } else if method == "initialize" && pending_roots_id.is_none() {
-            warn_no_root(&services);
+        match method {
+            "initialize" => self.initialize(&req),
+            "tools/call" if self.roots.waiting(Instant::now()) => {
+                self.held.push(req);
+                Ok(())
+            }
+            "tools/call" => {
+                self.answer_held()?;
+                self.answer_call(&req)
+            }
+            _ => {
+                let response = handle_request(&req, &self.services);
+                self.send(&response)
+            }
         }
     }
 
-    Ok(())
+    /// Answer `initialize`, then ask a client that names the root for it.
+    fn initialize(&mut self, req: &JsonRpcRequest) -> io::Result<()> {
+        let asks = !self.client_roots
+            && !self.scope_is_explicit
+            && req.params["capabilities"].get("roots").is_some();
+        self.client_roots |= asks;
+        // A client that names the root does so after this answer, so the
+        // root is not known yet.
+        let overview = if self.client_roots {
+            None
+        } else {
+            self.described = self.services.root().map(Path::to_path_buf);
+            self.services.overview()
+        };
+        let response = initialize(
+            req.id.clone(),
+            self.services.edit_mode(),
+            overview.as_deref(),
+        );
+        self.send(&response)?;
+        if asks {
+            self.roots.send(&mut self.out)?;
+        } else if !self.client_roots {
+            self.warn_no_root();
+        }
+        Ok(())
+    }
+
+    /// Act on a notification. Only a change of the client's roots needs an
+    /// act: a new request for them.
+    fn notified(&mut self, method: &str) -> io::Result<()> {
+        if method == "notifications/roots/list_changed" && self.client_roots {
+            self.roots.send(&mut self.out)?;
+        }
+        Ok(())
+    }
+
+    /// Take the answer to the newest roots request, then answer the calls
+    /// that waited for it.
+    fn take_roots_answer(&mut self, msg: &Value) -> io::Result<()> {
+        self.roots.answered();
+        if let Some(root) = extract_root_from_response(msg) {
+            self.services.take_client_root(&root);
+        }
+        self.warn_no_root();
+        // The overview describes the root the tools answer from, so a root
+        // it has not described gets one.
+        if self.services.root() != self.described.as_deref() {
+            self.described = self.services.root().map(Path::to_path_buf);
+            if let Some(overview) = self.services.overview() {
+                self.services.say_first(&overview);
+            }
+        }
+        self.answer_held()
+    }
+
+    /// Answer the held tool calls, in the order they arrived.
+    fn answer_held(&mut self) -> io::Result<()> {
+        for req in std::mem::take(&mut self.held) {
+            self.answer_call(&req)?;
+        }
+        Ok(())
+    }
+
+    /// Answer the tool call `req`. While the newest roots request is
+    /// unanswered, the result first says which root the call used.
+    fn answer_call(&mut self, req: &JsonRpcRequest) -> io::Result<()> {
+        if self.roots.unanswered() {
+            let used = self.services.root().map_or_else(
+                || "and the server has no project root".to_string(),
+                |root| format!("so this call used {}", shown::path(root)),
+            );
+            self.services
+                .say_first(&format!("the client has not answered roots/list, {used}."));
+        }
+        let response = handle_tool_call(req, &self.services);
+        self.services.notice = None;
+        self.send(&response)
+    }
+
+    /// Warn that relative paths will not resolve, when the server has no
+    /// root. Only a client that will not send roots leaves it without one, so
+    /// this waits until that is known.
+    fn warn_no_root(&self) {
+        if let (None, Some(e)) = (self.services.root(), &self.no_root) {
+            diag::emit(format_args!(
+                "tilth: warning: {e}; relative paths will not resolve. \
+                 Pass --scope or use absolute paths."
+            ));
+        }
+    }
+
+    fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
+        write_line(&mut self.out, message)
+    }
+}
+
+/// The server's `roots/list` requests to the client. Only the newest counts:
+/// the answer to an older one arrives as a response nothing waits for.
+struct RootsRequests {
+    /// How long a tool call waits for the answer, counted from the request.
+    wait: Duration,
+    /// How many requests were sent. It numbers each request's id.
+    sent: u64,
+    /// The newest request's id while it is unanswered, and when calls stop
+    /// waiting for it, if they ever do.
+    pending: Option<(Value, Option<Instant>)>,
+}
+
+impl RootsRequests {
+    fn new(wait: Duration) -> Self {
+        Self {
+            wait,
+            sent: 0,
+            pending: None,
+        }
+    }
+
+    /// Ask the client for its roots, in place of any request still
+    /// unanswered.
+    fn send(&mut self, w: &mut impl Write) -> io::Result<()> {
+        self.sent += 1;
+        let id = Value::String(format!("tilth_roots_{}", self.sent));
+        write_line(
+            w,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }),
+        )?;
+        self.pending = Some((id, Instant::now().checked_add(self.wait)));
+        Ok(())
+    }
+
+    /// Whether `msg` answers the newest request.
+    fn is_answer(&self, msg: &Value) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(id, _)| msg.get("id") == Some(id))
+    }
+
+    fn answered(&mut self) {
+        self.pending = None;
+    }
+
+    fn unanswered(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// When tool calls stop waiting for the unanswered request, or `None`
+    /// when there is none or the wait has no end.
+    fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().and_then(|&(_, deadline)| deadline)
+    }
+
+    /// Whether a tool call that arrives at `now` waits for the answer.
+    fn waiting(&self, now: Instant) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|&(_, deadline)| deadline.is_none_or(|deadline| now < deadline))
+    }
 }
 
 /// The root for a server launched in `dir`: the package around it, or `dir`
@@ -386,8 +570,8 @@ fn initialize(id: Option<Value>, edit_mode: bool, overview: Option<&str>) -> Jso
     }
 }
 
-/// Answer a request other than `initialize`, which `run` answers: only it
-/// knows whether the root is settled yet.
+/// Answer a request other than `initialize` and `tools/call`, which the
+/// connection answers: only it knows whether the root is settled yet.
 fn handle_request(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse {
     let edit_mode = services.edit_mode();
     match req.method.as_str() {
@@ -399,9 +583,6 @@ fn handle_request(req: &JsonRpcRequest, services: &Services) -> JsonRpcResponse 
             })),
             error: None,
         },
-
-        "tools/call" => handle_tool_call(req, services),
-
         "ping" => JsonRpcResponse {
             jsonrpc: "2.0",
             id: req.id.clone(),
@@ -562,32 +743,9 @@ fn build_tool_response(id: Option<Value>, result: Result<String, String>) -> Jso
     }
 }
 
-/// Ask the client for its roots. Returns the request's id, which the answer
-/// carries.
-fn request_roots(w: &mut impl Write) -> io::Result<Value> {
-    let id = Value::String("tilth_roots_1".to_string());
-    let req = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "roots/list"
-    });
-    serde_json::to_writer(&mut *w, &req)?;
-    w.write_all(b"\n")?;
-    w.flush()?;
-    Ok(id)
-}
-
-fn write_error(w: &mut impl Write, id: Option<Value>, code: i32, msg: &str) -> io::Result<()> {
-    let resp = JsonRpcResponse {
-        jsonrpc: "2.0",
-        id,
-        result: None,
-        error: Some(JsonRpcError {
-            code,
-            message: msg.into(),
-        }),
-    };
-    serde_json::to_writer(&mut *w, &resp)?;
+/// Write `message` as one line of JSON, and flush it to the client.
+fn write_line(w: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *w, message)?;
     w.write_all(b"\n")?;
     w.flush()
 }

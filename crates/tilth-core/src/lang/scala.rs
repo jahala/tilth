@@ -8,6 +8,10 @@ use crate::lang::spec::{
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (identifier) @callee))\n",
+    // Type arguments (`f[T]()`, `x.f[T]()`) wrap either shape above in a
+    // `generic_function`.
+    "(call_expression function: (generic_function function: (identifier) @callee))\n",
+    "(call_expression function: (generic_function function: (field_expression field: (identifier) @callee)))\n",
     "(infix_expression operator: (identifier) @callee)\n",
 );
 

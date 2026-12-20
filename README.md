@@ -113,7 +113,7 @@ $ tilth isTrustedProxy --callers --scope .
 -> if (i == 0) || (!engine.isTrustedProxy(ip)) {
 ```
 
-Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`, and says that the receiver's type is not checked. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
+Each call site is labelled with the function it sits in, qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so the header says the calls were matched by name and the receiver's type is not checked. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
 
 In MCP mode, use `kind: "callers"` on `tilth_search`.
 
@@ -173,6 +173,8 @@ def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
   dependencies/utils.py
     [277]   in get_dependant()
 ```
+
+The callers section of a method carries the same line as `--callers` when a call may be another type's method of the same name.
 
 In MCP mode, use the `tilth_grok` tool.
 

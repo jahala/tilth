@@ -23,6 +23,10 @@ pub struct CallerMatch {
     pub line: u32,
     pub calling_function: String,
     pub call_text: String,
+    /// The last name the call is written through: `Engine` in
+    /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
+    /// a bare call and for one through an expression (`make().run()`).
+    pub qualifier: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
     /// The call sits in test code that only the source says is test code: a
@@ -32,6 +36,15 @@ pub struct CallerMatch {
     /// File content, already read during `find_callers_batch` — avoids re-reading during expand.
     /// Shared across all call sites in the same file via reference counting.
     pub content: Arc<String>,
+}
+
+impl CallerMatch {
+    /// The owner the call's own syntax names for the definition it calls
+    /// (see [`named_owner`](super::scope::named_owner)).
+    #[must_use]
+    pub fn named_owner(&self) -> Option<&str> {
+        super::scope::named_owner(self.qualifier.as_deref(), &self.calling_function)
+    }
 }
 
 /// What a caller walk returns: one `per_file` result for each file with a
@@ -394,6 +407,7 @@ fn find_callers_treesitter_batch(
                     line,
                     calling_function,
                     call_text,
+                    qualifier: super::scope::call_qualifier(cap.node, content),
                     caller_range,
                     in_test: test_site
                         .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
@@ -847,6 +861,175 @@ mod tests {
         );
     }
 
+    /// Each row is one way Rust writes a call: `(form, target, line, label)`.
+    /// A turbofish (`fzz::<u8>()`) wraps the called path in a
+    /// `generic_function`, and the call names the function as plainly as a
+    /// call without type arguments does (#444). A turbofish that is not
+    /// called (`let f = fzz::<u8>;`) is a function value, not a call site.
+    #[test]
+    fn rust_calls_in_every_written_form_are_call_sites() {
+        let rust = "pub fn fzz<T>() {}\n\
+                    pub struct L;\n\
+                    impl L {\n\
+                    \x20   pub fn gzz<T>(&self) {}\n\
+                    \x20   pub fn make<T>() -> L { L }\n\
+                    \x20   fn twice(&self) {\n\
+                    \x20       self.gzz::<u8>();\n\
+                    \x20       Self::make::<u8>();\n\
+                    \x20   }\n\
+                    }\n\
+                    fn main() {\n\
+                    \x20   fzz::<()>();\n\
+                    \x20   fzz::<u8>();\n\
+                    \x20   let b = L::make::<u8>();\n\
+                    \x20   b.gzz::<u8>();\n\
+                    \x20   crate::fzz::<u8>();\n\
+                    \x20   b.gzz();\n\
+                    \x20   L::make();\n\
+                    \x20   let f = fzz::<u8>;\n\
+                    }\n";
+        assert_call_forms(
+            "lib.rs",
+            rust,
+            &[
+                ("turbofish through self", "gzz", 7, "L.twice"),
+                ("turbofish through Self", "make", 8, "L.twice"),
+                ("free, unit type argument", "fzz", 12, "main"),
+                ("free turbofish", "fzz", 13, "main"),
+                ("turbofish through the type", "make", 14, "main"),
+                ("turbofish through a value", "gzz", 15, "main"),
+                ("turbofish through a path", "fzz", 16, "main"),
+                ("through a value", "gzz", 17, "main"),
+                ("through the type", "make", 18, "main"),
+            ],
+        );
+    }
+
+    /// Each row is one way Go writes a call: `(form, target, line, label)`.
+    /// One type argument that could be an expression (`fzz[int]`, `fzz[*T]`)
+    /// parses as an index; with one argument after it (`fzz[int](1)`) the
+    /// whole call parses as a conversion to a generic type. Either way the
+    /// call names the function (#444). An index that cannot be a type
+    /// (`fns[0]()`) calls an element, not `fns`, and a generic function that
+    /// is not called (`f := fzz[int]`) is a value.
+    #[test]
+    fn go_calls_in_every_written_form_are_call_sites() {
+        let go = "package main\n\
+                  \n\
+                  import \"example.com/pkg\"\n\
+                  \n\
+                  func fzz[T any](xs ...T) {}\n\
+                  \n\
+                  func main() {\n\
+                  \tfzz(1)\n\
+                  \tfzz[int]()\n\
+                  \tfzz[int](1)\n\
+                  \tfzz[int](1, 2)\n\
+                  \tfzz[*int]()\n\
+                  \tfzz[pkg.T]()\n\
+                  \tpkg.Fzz(1)\n\
+                  \tpkg.Fzz[int]()\n\
+                  \tpkg.Fzz[int](1)\n\
+                  \tfns := []func(){}\n\
+                  \tfns[0]()\n\
+                  \tf := fzz[int]\n\
+                  }\n";
+        assert_call_forms(
+            "main.go",
+            go,
+            &[
+                ("free", "fzz", 8, "main"),
+                ("type argument as an index", "fzz", 9, "main"),
+                ("type argument, one argument", "fzz", 10, "main"),
+                ("type argument, two arguments", "fzz", 11, "main"),
+                ("pointer type argument", "fzz", 12, "main"),
+                ("qualified type argument", "fzz", 13, "main"),
+                ("through a package", "Fzz", 14, "main"),
+                ("type argument through a package", "Fzz", 15, "main"),
+                (
+                    "type argument through a package, one argument",
+                    "Fzz",
+                    16,
+                    "main",
+                ),
+            ],
+        );
+        assert_eq!(caller_labels("main.go", go, "fns"), labels(&[]));
+    }
+
+    /// Each row is one way C# writes a call: `(form, target, line, label)`.
+    /// Type arguments wrap the name in a `generic_name`, and a
+    /// null-conditional call (`book?.Gzz()`) reaches its name through a
+    /// `member_binding_expression`; each still names the method (#444). A
+    /// method group (`System.Action f = Gzz;`) is a value, not a call site.
+    #[test]
+    fn csharp_calls_in_every_written_form_are_call_sites() {
+        let csharp = "class L {\n\
+                      \x20   public L Next;\n\
+                      \x20   public void Fzz<T>() {}\n\
+                      \x20   public void Gzz() {}\n\
+                      \x20   public static void Make<T>() {}\n\
+                      \x20   void Run(L book) {\n\
+                      \x20       Fzz<int>();\n\
+                      \x20       book.Fzz<int>();\n\
+                      \x20       book?.Gzz();\n\
+                      \x20       book?.Fzz<int>();\n\
+                      \x20       book?.Next?.Gzz();\n\
+                      \x20       book?.Next.Gzz();\n\
+                      \x20       book.Gzz();\n\
+                      \x20       Gzz();\n\
+                      \x20       L.Make<int>();\n\
+                      \x20       L.Make();\n\
+                      \x20       System.Action f = Gzz;\n\
+                      \x20   }\n\
+                      }\n";
+        assert_call_forms(
+            "L.cs",
+            csharp,
+            &[
+                ("type argument, free", "Fzz", 7, "L.Run"),
+                ("type argument through a value", "Fzz", 8, "L.Run"),
+                ("null-conditional", "Gzz", 9, "L.Run"),
+                ("null-conditional with a type argument", "Fzz", 10, "L.Run"),
+                ("null-conditional chain", "Gzz", 11, "L.Run"),
+                ("member after a null-conditional", "Gzz", 12, "L.Run"),
+                ("through a value", "Gzz", 13, "L.Run"),
+                ("free", "Gzz", 14, "L.Run"),
+                ("type argument through the type", "Make", 15, "L.Run"),
+                ("through the type", "Make", 16, "L.Run"),
+            ],
+        );
+    }
+
+    /// Each row is one way Scala writes a call with parentheses: `(form,
+    /// target, line, label)`. Type arguments (`fzz[Int]()`) wrap the called
+    /// name in a `generic_function`, and the call names the function as
+    /// plainly as one without them does (#444).
+    #[test]
+    fn scala_calls_in_every_written_form_are_call_sites() {
+        let scala = "object M {\n\
+                     \x20 def fzz[T](): Int = 1\n\
+                     \x20 def run(o: M.type): Int = {\n\
+                     \x20   fzz()\n\
+                     \x20   fzz[Int]()\n\
+                     \x20   o.fzz[Int]()\n\
+                     \x20   M.fzz[Int, String]()\n\
+                     \x20   o.fzz()\n\
+                     \x20 }\n\
+                     }\n";
+        assert_call_forms(
+            "M.scala",
+            scala,
+            &[
+                ("free", "fzz", 4, "M.run"),
+                ("type argument, free", "fzz", 5, "M.run"),
+                ("type argument through a value", "fzz", 6, "M.run"),
+                ("type arguments through the object", "fzz", 7, "M.run"),
+                ("through a value", "fzz", 8, "M.run"),
+            ],
+        );
+    }
+
     /// Every target's call sites in `source` are exactly its rows' `(line,
     /// label)`s: each form is found, and nothing else is.
     fn assert_call_forms(file: &str, source: &str, rows: &[(&str, &str, u32, &str)]) {
@@ -937,6 +1120,132 @@ mod tests {
 
     fn labels(pairs: &[(u32, &str)]) -> Vec<(u32, String)> {
         pairs.iter().map(|&(l, s)| (l, s.to_string())).collect()
+    }
+
+    /// Each call site of `target` in `source`, by line, with the owner its
+    /// syntax names.
+    fn named_owners(file: &str, source: &str, target: &str) -> Vec<(u32, Option<String>)> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file), source).unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once(target.to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| (m.line, m.named_owner().map(str::to_string)))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        found.per_file.into_iter().flatten().collect()
+    }
+
+    /// A call site names the owner it is written through: a type, a module
+    /// or a variable, whatever separator its language uses. Through `self`,
+    /// `Self`, `this` or `cls` it names the owner of the function it sits
+    /// in. A bare call, or one through an expression, names none.
+    #[test]
+    fn a_call_site_names_the_owner_it_is_written_through() {
+        let e = Some("Engine");
+        let v = Some("e");
+        for (file, source, target, want) in [
+            (
+                "m.rs",
+                "impl Engine {\n    fn go(&self) {\n        self.run();\n        Self::run();\n    }\n}\n\
+                 fn drive(e: Engine) {\n    e.run();\n    Engine::run();\n    crate::m::Engine::run();\n    \
+                 run();\n    make().run();\n    self.run();\n}\n",
+                "run",
+                &[
+                    (3, e),
+                    (4, e),
+                    (8, v),
+                    (9, e),
+                    (10, e),
+                    (11, None),
+                    (12, None),
+                    (13, None),
+                ][..],
+            ),
+            (
+                "m.py",
+                "class Engine:\n    def go(self):\n        self.run()\n\n\
+                 def drive(e):\n    e.run()\n    Engine.run(e)\n    run()\n",
+                "run",
+                &[(3, e), (6, v), (7, e), (8, None)],
+            ),
+            (
+                "m.go",
+                "package m\n\nfunc drive(e *Engine) {\n\te.Run()\n\tm.Run()\n\tRun()\n}\n",
+                "Run",
+                &[(4, v), (5, Some("m")), (6, None)],
+            ),
+            (
+                "m.ts",
+                "class Engine {\n  go() {\n    this.run();\n  }\n}\n\
+                 function drive(e: Engine) {\n  e.run();\n  e?.run();\n  run();\n}\n",
+                "run",
+                &[(3, e), (7, v), (8, v), (9, None)],
+            ),
+            (
+                "M.java",
+                "class M {\n  void drive(Engine e) {\n    e.run();\n    Engine.run();\n    run();\n  }\n}\n",
+                "run",
+                &[(3, v), (4, e), (5, None)],
+            ),
+            (
+                "m.kt",
+                "fun drive(e: Engine) {\n    e.run()\n    run()\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+            (
+                "m.swift",
+                "func drive(e: Engine) {\n    e.run()\n    run()\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+            (
+                "M.cs",
+                "class M {\n  void Drive(Engine e) {\n    e.Run();\n    Engine.Run();\n  }\n}\n",
+                "Run",
+                &[(3, v), (4, e)],
+            ),
+            (
+                "m.php",
+                "<?php\nfunction drive($e) {\n    $e->run();\n    $e?->run();\n    Engine::run();\n    run();\n}\n",
+                "run",
+                &[(3, Some("$e")), (4, Some("$e")), (5, e), (6, None)],
+            ),
+            (
+                "m.rb",
+                "def drive(e)\n  e.run\n  e&.run\n  Engine::run\nend\n",
+                "run",
+                &[(2, v), (3, v), (4, e)],
+            ),
+            (
+                "m.ex",
+                "defmodule M do\n  def drive(id) do\n    Shop.Repo.get!(id)\n    get!(id)\n  end\nend\n",
+                "get!",
+                &[(3, Some("Repo")), (4, None)],
+            ),
+            (
+                "m.c",
+                "void drive(struct engine *e) {\n    e->run();\n    run();\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+        ] {
+            let want: Vec<(u32, Option<String>)> = want
+                .iter()
+                .map(|&(line, owner)| (line, owner.map(str::to_string)))
+                .collect();
+            assert_eq!(named_owners(file, source, target), want, "{file}");
+        }
     }
 
     /// A call in a local variable's initializer is made by the function that

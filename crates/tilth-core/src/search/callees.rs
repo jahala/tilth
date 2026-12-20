@@ -464,6 +464,38 @@ mod tests {
         );
     }
 
+    /// A call that passes type arguments calls its function as plainly as one
+    /// without them (#444), and a generic function named without a call
+    /// (`held`) is a value, not a callee. Go's `fns[0]()` calls an element of
+    /// `fns`, not `fns`.
+    #[test]
+    fn calls_with_type_arguments_are_callees() {
+        for (lang, source, want) in [
+            (
+                Lang::Rust,
+                "fn run(b: L) { fzz::<u8>(); b.gzz::<u8>(); L::make::<u8>(); let f = held::<u8>; }",
+                &["fzz", "gzz", "make"][..],
+            ),
+            (
+                Lang::Go,
+                "package main\nfunc run() { fzz[int](); pkg.Gzz[int](1); fns[0](); f := held[int] }",
+                &["Gzz", "fzz"],
+            ),
+            (
+                Lang::CSharp,
+                "class L { void Run(L b) { Fzz<int>(); b.Gzz<int>(); b?.Hzz(); System.Action f = Held; } }",
+                &["Fzz", "Gzz", "Hzz"],
+            ),
+            (
+                Lang::Scala,
+                "object M { def run() = { fzz[Int](); o.gzz[Int](); val f = held } }",
+                &["fzz", "gzz"],
+            ),
+        ] {
+            assert_eq!(extract_callee_names(source, lang, None), want, "{lang:?}");
+        }
+    }
+
     /// A definition's head is a `call` node to tree-sitter-elixir, so the
     /// function a range defines once counted among the functions it calls
     /// (#377). A recursive call in the body still counts.

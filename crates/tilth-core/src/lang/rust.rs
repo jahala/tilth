@@ -11,6 +11,11 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (field_identifier) @callee))\n",
     "(call_expression function: (scoped_identifier name: (identifier) @callee))\n",
+    // A turbofish (`f::<T>()`, `x.f::<T>()`, `T::f::<U>()`) wraps each of the
+    // three shapes above in a `generic_function`.
+    "(call_expression function: (generic_function function: (identifier) @callee))\n",
+    "(call_expression function: (generic_function function: (field_expression field: (field_identifier) @callee)))\n",
+    "(call_expression function: (generic_function function: (scoped_identifier name: (identifier) @callee)))\n",
     "(macro_invocation macro: (identifier) @callee)\n",
     // A macro's arguments are a `token_tree` of raw tokens, so a call written
     // inside `write!(..)` has no `call_expression` node. Requiring the
@@ -27,9 +32,9 @@ const SIBLING_QUERY: &str = concat!(
 /// Drop token-tree captures that the loose half of the query picked up. The
 /// `.` between the identifier and the tree skips anonymous nodes, so the
 /// pattern also matches the `x` in `assert_eq!(x, (a, b))`; requiring the tree
-/// to be the *immediate* next sibling rejects it. Captures from the other four
-/// patterns hang off `call_expression` / `field_expression` /
-/// `scoped_identifier` / `macro_invocation`, never a token tree, so they pass.
+/// to be the *immediate* next sibling rejects it. Captures from every other
+/// pattern hang off a call or a macro invocation, never a token tree, so they
+/// pass.
 ///
 /// Raw tokens are all this can go on, so it neither over- nor under-matches
 /// perfectly: `matches!(x, Foo(_))` and `#[cfg(not(unix))]` still look like

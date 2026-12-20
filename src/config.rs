@@ -35,6 +35,9 @@ pub struct Config {
     /// Whether an MCP session starts with the project fingerprint. `TILTH_NO_OVERVIEW`, set to any value, or the
     /// `--no-overview` flag turns it off.
     pub overview: bool,
+    /// How long an MCP tool call waits for the client to name its roots,
+    /// counted from when the server asked. `TILTH_ROOTS_WAIT`, in seconds.
+    pub roots_wait: Duration,
 }
 
 impl Default for Config {
@@ -45,6 +48,7 @@ impl Default for Config {
             request_timeout: Duration::from_secs(90),
             batch_timeout: Duration::from_secs(60),
             overview: true,
+            roots_wait: Duration::from_secs(2),
         }
     }
 }
@@ -71,6 +75,7 @@ impl Config {
             request_timeout: secs("TILTH_TIMEOUT", default.request_timeout),
             batch_timeout: secs("TILTH_BATCH_TIMEOUT", default.batch_timeout),
             overview: env("TILTH_NO_OVERVIEW").is_none(),
+            roots_wait: secs("TILTH_ROOTS_WAIT", default.roots_wait),
         }
     }
 }
@@ -139,6 +144,7 @@ mod tests {
             ("TILTH_TIMEOUT", "7"),
             ("TILTH_BATCH_TIMEOUT", "8"),
             ("TILTH_NO_OVERVIEW", "1"),
+            ("TILTH_ROOTS_WAIT", "9"),
         ]);
         assert_eq!(
             c,
@@ -151,6 +157,7 @@ mod tests {
                 request_timeout: Duration::from_secs(7),
                 batch_timeout: Duration::from_secs(8),
                 overview: false,
+                roots_wait: Duration::from_secs(9),
             }
         );
     }

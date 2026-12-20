@@ -93,6 +93,8 @@ impl Drop for LockedDir {
     }
 }
 
+/// Run `tilth args` from `cwd` with `stdin` as its input. Calls never wait
+/// for a roots answer, so each runs where it falls among the messages.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
@@ -102,6 +104,7 @@ fn mcp(args: &[&str], cwd: &Path, stdin: &str) -> Output {
         .args(args)
         .current_dir(cwd)
         .env("TILTH_NO_OVERVIEW", "1")
+        .env("TILTH_ROOTS_WAIT", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -280,7 +283,8 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
 /// A roots/list answer that arrives after a tool ran used to be ignored,
 /// because moving the process's working directory would have moved it under
 /// a call still running. The root is a value each call copies now, so the
-/// answer applies to every call after it.
+/// answer applies to every call after it. Here the call gives up waiting
+/// for the answer at once, so it runs before the answer and says so.
 #[test]
 fn mcp_applies_a_roots_answer_that_arrives_after_a_tool_ran() {
     let launch = tempfile::tempdir().expect("create temp dir");
@@ -302,7 +306,8 @@ fn mcp_applies_a_roots_answer_that_arrives_after_a_tool_ran() {
     let out = mcp(&["--mcp"], launch.path(), &session);
     let before = tool_text(&out.stdout, 2);
     assert!(
-        before.contains("0 matches"),
+        before.starts_with("the client has not answered roots/list")
+            && before.contains("0 matches"),
         "before the answer, the launch directory is searched: {before}"
     );
     let after = tool_text(&out.stdout, 3);
