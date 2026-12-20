@@ -21,6 +21,7 @@ pub mod imports;
 pub mod index;
 #[doc(hidden)]
 pub mod lang;
+mod manifests;
 #[doc(hidden)]
 pub mod search;
 #[doc(hidden)]

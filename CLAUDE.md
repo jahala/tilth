@@ -27,6 +27,7 @@ crates/tilth-core/src/
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
   imports.rs           Imports as data, one Import per module a statement names: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
+  manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   cache.rs             OutlineCache — DashMap of path → (mtime, outline) and parsed trees. Shared across tools.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display elsewhere.

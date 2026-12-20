@@ -8,6 +8,7 @@ use streaming_iterator::StreamingIterator;
 use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::outline_language;
 use crate::lang::treesitter::compiled_query;
+use crate::manifests::Manifests;
 use crate::types::{FileType, Lang};
 
 /// The local files a code file's imports resolve to, read through `cache`'s
@@ -24,7 +25,7 @@ pub fn resolve_related_files(file_path: &Path, cache: &crate::cache::OutlineCach
     }
     if let Some(parsed) = cache.get_or_parse(file_path) {
         let references = references_in_tree(parsed.tree.root_node(), &parsed.content, parsed.lang);
-        return resolve_references(file_path, parsed.lang, &references);
+        return resolve_references(file_path, parsed.lang, &references, &Manifests::default());
     }
     // The cache holds no tree for this file (no grammar, or over its size
     // cap): read it and parse here.
@@ -40,7 +41,12 @@ pub fn resolve_related_files_with_content(file_path: &Path, content: &str) -> Ve
     let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
         return Vec::new();
     };
-    resolve_references(file_path, lang, &references(content, lang))
+    resolve_references(
+        file_path,
+        lang,
+        &references(content, lang),
+        &Manifests::default(),
+    )
 }
 
 /// Resolve the local imports of the file at `file_path` to existing files,
@@ -48,20 +54,26 @@ pub fn resolve_related_files_with_content(file_path: &Path, content: &str) -> Ve
 /// imports.
 #[must_use]
 pub fn resolve_imports(file_path: &Path, lang: Lang, imports: &[Import]) -> Vec<PathBuf> {
+    let manifests = Manifests::default();
     first_of_each(
         imports
             .iter()
-            .flat_map(|import| resolve_import(file_path, lang, import)),
+            .flat_map(|import| resolve_import_within(file_path, lang, import, &[], &manifests)),
     )
 }
 
 /// The files `references` of the file at `file_path` name, each once, in
 /// the order they are named.
-fn resolve_references(file_path: &Path, lang: Lang, references: &[Reference]) -> Vec<PathBuf> {
+fn resolve_references(
+    file_path: &Path,
+    lang: Lang,
+    references: &[Reference],
+    manifests: &Manifests,
+) -> Vec<PathBuf> {
     first_of_each(
         references
             .iter()
-            .flat_map(|reference| reference.resolve(file_path, lang)),
+            .flat_map(|reference| reference.resolve(file_path, lang, manifests)),
     )
 }
 
@@ -77,38 +89,47 @@ fn first_of_each(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 }
 
 /// The local files one import of the file at `file_path` names, empty when
-/// it names none. A Python absolute import (`from pkg.mod import x`) is
-/// local when `pkg/mod.py` sits where Python would look for it (see
-/// `resolve_python_absolute`); `is_external` cannot tell that without the
-/// disk. `from pkg import a, b` names the submodule `pkg/a.py` when there is
-/// one, and `pkg` itself for a name that is no submodule. A Rust import
-/// resolves by the module tree (see `resolve_rust_use`), read as a statement
-/// at the file's top level: the inline modules around a statement are in
-/// the syntax tree, which `resolve_related_files_with_content` reads.
+/// it names none. `is_external` reads the import alone, and some imports
+/// it calls external are the project's own, which only the disk tells:
+/// a Python absolute import (`from pkg.mod import x`) is local when
+/// `pkg/mod.py` sits where Python would look for it (see
+/// `resolve_python_absolute`), a Go import when it names a package of the
+/// module `go.mod` declares (see `resolve_go`), and a Rust path when it
+/// starts with the name of a library of the Cargo workspace. `from pkg
+/// import a, b` names the submodule `pkg/a.py` when there is one, and `pkg`
+/// itself for a name that is no submodule. A Rust import resolves by the
+/// module tree (see `resolve_rust_use`), read as a statement at the file's
+/// top level: the inline modules around a statement are in the syntax
+/// tree, which `resolve_related_files_with_content` reads.
 #[must_use]
 pub fn resolve_import(file_path: &Path, lang: Lang, import: &Import) -> Vec<PathBuf> {
-    resolve_import_within(file_path, lang, import, &[])
+    resolve_import_within(file_path, lang, import, &[], &Manifests::default())
 }
 
 /// [`resolve_import`] for a statement inside the Rust inline modules
-/// `within`, outermost first.
+/// `within`, outermost first, reading project manifests through
+/// `manifests`.
 fn resolve_import_within(
     file_path: &Path,
     lang: Lang,
     import: &Import,
     within: &[String],
+    manifests: &Manifests,
 ) -> Vec<PathBuf> {
     let Some(dir) = file_path.parent() else {
         return Vec::new();
     };
-    if is_external(&import.source, lang) && lang != Lang::Python {
-        return Vec::new();
-    }
-    if lang == Lang::Rust {
-        return resolve_rust_use(file_path, &import.source, within)
-            .map(|p| normalize_path(&p))
-            .into_iter()
-            .collect();
+    match lang {
+        Lang::Rust => {
+            return resolve_rust_use(file_path, &import.source, within, manifests)
+                .map(|p| normalize_path(&p))
+                .into_iter()
+                .collect();
+        }
+        Lang::Go => return resolve_go(dir, &import.source, manifests),
+        Lang::Python => {}
+        _ if is_external(&import.source, lang) => return Vec::new(),
+        _ => {}
     }
     if import.names.is_empty() {
         return resolve(dir, &import.source, lang).into_iter().collect();
@@ -228,11 +249,17 @@ pub(crate) enum CommonJsExport {
 }
 
 impl Reference {
-    /// The local files this reference of the file at `file_path` names.
-    pub(crate) fn resolve(&self, file_path: &Path, lang: Lang) -> Vec<PathBuf> {
+    /// The local files this reference of the file at `file_path` names,
+    /// reading project manifests through `manifests`.
+    pub(crate) fn resolve(
+        &self,
+        file_path: &Path,
+        lang: Lang,
+        manifests: &Manifests,
+    ) -> Vec<PathBuf> {
         match self {
             Self::Import { import, within, .. } => {
-                resolve_import_within(file_path, lang, import, within)
+                resolve_import_within(file_path, lang, import, within, manifests)
             }
             Self::Mod(decl) => resolve_rust_mod(file_path, decl)
                 .map(|p| normalize_path(&p))
@@ -1115,20 +1142,23 @@ fn resolve(dir: &Path, source: &str, lang: Lang) -> Option<PathBuf> {
         Lang::C | Lang::Cpp => resolve_c_include(dir, source),
         Lang::Bash => resolve_bash(dir, source),
         // Rust resolves by its module tree, in `resolve_rust_use` and
-        // `resolve_rust_mod`. Elixir, Go, Java, etc. — module-to-file
-        // mapping requires build system conventions.
+        // `resolve_rust_mod`, and Go by its module, in `resolve_go`.
+        // Elixir, Java, etc. — module-to-file mapping requires build system
+        // conventions.
         _ => None,
     };
     raw.map(|p| normalize_path(&p))
 }
 
-/// Whether `lang`'s imports resolve to local files, by `resolve` or, in
-/// Rust, by the module tree. Elsewhere the mapping from a module to its
-/// files lives in build-system conventions tilth does not read.
+/// Whether `lang`'s imports resolve to local files, by `resolve`, by
+/// Rust's module tree, or by Go's module. Elsewhere the mapping from a
+/// module to its files lives in build-system conventions tilth does not
+/// read.
 pub(crate) fn resolves_imports(lang: Lang) -> bool {
     matches!(
         lang,
         Lang::Rust
+            | Lang::Go
             | Lang::TypeScript
             | Lang::Tsx
             | Lang::JavaScript
@@ -1140,11 +1170,19 @@ pub(crate) fn resolves_imports(lang: Lang) -> bool {
 }
 
 /// Whether an import that tilth resolves can name `file`, of `lang`. An
-/// include names a C or C++ header, never a source file.
-pub(crate) fn can_be_imported(file: &Path, lang: Lang) -> bool {
-    resolves_imports(lang)
-        && (!matches!(lang, Lang::C | Lang::Cpp)
-            || file.extension().is_some_and(|e| e == "h" || e == "hpp"))
+/// include names a C or C++ header, never a source file. A Go import names
+/// a package of a module, which holds no test file.
+pub(crate) fn can_be_imported(file: &Path, lang: Lang, manifests: &Manifests) -> bool {
+    match lang {
+        Lang::C | Lang::Cpp => file.extension().is_some_and(|e| e == "h" || e == "hpp"),
+        Lang::Go => {
+            file.file_name().is_some_and(is_go_package_file)
+                && file
+                    .parent()
+                    .is_some_and(|dir| manifests.go_module(dir).is_some())
+        }
+        _ => resolves_imports(lang),
+    }
 }
 
 /// The package `content`, of `lang`, declares, read from its syntax tree:
@@ -1195,7 +1233,7 @@ pub(crate) fn declared_package(content: &str, lang: Lang) -> Option<String> {
 /// `dir.join("../foo")` returns a `PathBuf` containing literal `..`; without this,
 /// distinct spellings of the same target file produce distinct `PathBuf`s and
 /// downstream callers (dedup loops, `HashMap` keys) treat them as different files.
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for comp in path.components() {
@@ -1224,13 +1262,19 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// a statement inside the inline modules `within`. `self` is the module the
 /// statement sits in, whose child modules live in its `module_scope`, and
 /// each `super` is one directory up. `crate::` paths start at the nearest
-/// `src/`. Any other path names another crate.
-fn resolve_rust_use(file: &Path, source: &str, within: &[String]) -> Option<PathBuf> {
+/// `src/`. Any other path names another crate: one of the project's own
+/// libraries (see `resolve_rust_library`), or another project's.
+fn resolve_rust_use(
+    file: &Path,
+    source: &str,
+    within: &[String],
+    manifests: &Manifests,
+) -> Option<PathBuf> {
     if let Some(rest) = source.strip_prefix("crate::") {
         return try_rust_path(find_src_ancestor(file.parent()?)?, rest);
     }
     if !(source.starts_with("self::") || source.starts_with("super::")) {
-        return None;
+        return resolve_rust_library(file, source, manifests);
     }
     let mut base = module_scope(file, within)?;
     let mut rest = source.strip_prefix("self::").unwrap_or(source);
@@ -1239,6 +1283,21 @@ fn resolve_rust_use(file: &Path, source: &str, within: &[String]) -> Option<Path
         rest = after;
     }
     try_rust_path(&base, rest)
+}
+
+/// The file a path into one of the project's own libraries names, from
+/// `file`: `app_core::error::Failure` in a workspace whose member `app-core`
+/// has a library. Its modules hang off the library's root file as a crate
+/// root's do; a name that is no module, such as an item the root defines or
+/// re-exports, is the root file's.
+fn resolve_rust_library(file: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+    let (name, rest) = source.split_once("::").unwrap_or((source, ""));
+    let root = manifests.rust_library(file.parent()?, name)?;
+    let module = root
+        .parent()
+        .filter(|_| !rest.is_empty())
+        .and_then(|dir| try_rust_path(dir, rest));
+    Some(module.unwrap_or(root))
 }
 
 /// The file a `mod` declaration in `file` names: `name.rs` or
@@ -1312,15 +1371,37 @@ fn is_crate_root(file: &Path) -> bool {
 /// Try progressively shorter paths until one resolves.
 /// `cache::OutlineCache` → try cache/OutlineCache.rs (no) → cache.rs (yes).
 /// `read::imports` → try read/imports.rs (yes) → stop.
+/// A module's name is spelled exactly: on a file system that ignores case,
+/// `OutlineCache.rs` would otherwise find `outlinecache.rs`.
 fn try_rust_path(base: &Path, rest: &str) -> Option<PathBuf> {
     let segments: Vec<&str> = rest.split("::").collect();
     for len in (1..=segments.len()).rev() {
         let rel: PathBuf = segments[..len].iter().collect();
         if let Some(found) = try_rust_module(&base.join(&rel)) {
-            return Some(found);
+            if spelled_exactly(base, &found) {
+                return Some(found);
+            }
         }
     }
     None
+}
+
+/// Whether each component of `path` below `base` is the name of an entry
+/// of its directory as spelled, which `exists` does not tell on a file
+/// system that ignores case.
+fn spelled_exactly(base: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .take_while(|ancestor| *ancestor != base)
+        .all(|entry| {
+            let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) else {
+                return false;
+            };
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|found| found.file_name() == name)
+        })
 }
 
 fn try_rust_module(base: &Path) -> Option<PathBuf> {
@@ -1362,6 +1443,9 @@ fn resolve_js(dir: &Path, source: &str) -> Option<PathBuf> {
     if base.exists() && base.is_file() {
         return Some(base);
     }
+    if let Some(source) = typescript_source(&base) {
+        return Some(source);
+    }
     // Index files
     for name in &["index.ts", "index.tsx", "index.js", "index.jsx"] {
         let candidate = base.join(name);
@@ -1370,6 +1454,68 @@ fn resolve_js(dir: &Path, source: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The TypeScript source that `base`, a JavaScript file that is not there,
+/// is the output of. TypeScript keeps a relative specifier as written, so
+/// an ES module source names `./types.js` for `types.ts`. By the
+/// compiler's resolution rule, `.js` is looked for as `.ts`, `.tsx` and
+/// `.d.ts`; `.jsx` as `.tsx`, `.ts` and `.d.ts`; `.mjs` as `.mts` and
+/// `.d.mts`; `.cjs` as `.cts` and `.d.cts`.
+fn typescript_source(base: &Path) -> Option<PathBuf> {
+    let sources: &[&str] = match base.extension()?.to_str()? {
+        "js" => &["ts", "tsx", "d.ts"],
+        "jsx" => &["tsx", "ts", "d.ts"],
+        "mjs" => &["mts", "d.mts"],
+        "cjs" => &["cts", "d.cts"],
+        _ => return None,
+    };
+    sources
+        .iter()
+        .map(|extension| base.with_extension(extension))
+        .find(|candidate| candidate.is_file())
+}
+
+// --- Go ---
+
+/// The files of the package a Go import names, from a file in `dir`: when
+/// the import path is the path of the module `dir` belongs to, or starts
+/// with it and a `/`, the package is the rest of the path under the
+/// module's root. Any other import names another module's package.
+fn resolve_go(dir: &Path, source: &str, manifests: &Manifests) -> Vec<PathBuf> {
+    let package = manifests.go_module(dir).and_then(|module| {
+        match source.strip_prefix(module.path.as_str())? {
+            "" => Some(module.root.clone()),
+            rest => Some(module.root.join(rest.strip_prefix('/')?)),
+        }
+    });
+    package.map_or_else(Vec::new, |dir| go_package_files(&dir))
+}
+
+/// The files the go tool builds into the package in `dir`, sorted: each
+/// `.go` file but the tests (see `is_go_package_file`).
+fn go_package_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_go_package_file(&entry.file_name()))
+        .map(|entry| normalize_path(&entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Whether a file named `name` is part of its directory's package when
+/// another package imports it: a `.go` file that is no test (`_test.go`),
+/// and whose name starts with neither `_` nor `.`, which the go tool
+/// ignores.
+fn is_go_package_file(name: &std::ffi::OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == "go")
+        && name
+            .to_str()
+            .is_some_and(|name| !name.ends_with("_test.go") && !name.starts_with(['_', '.']))
 }
 
 // --- Python ---
@@ -1787,6 +1933,47 @@ mod tests {
         );
         assert_eq!(related(&root, "src/lib.rs"), ["src/a.rs", "src/c.rs"]);
         assert_eq!(related(&root, "src/x/mod.rs"), ["src/d.rs", "src/x/e.rs"]);
+    }
+
+    /// A Rust path names a module by its exact spelling: `crate::Engine`
+    /// is the type the crate root re-exports, not the module in
+    /// `engine.rs`. On a file system that ignores case, the lookup found
+    /// `src/Engine.rs` and `src/Searcher/mod.rs`, files that are not there
+    /// by those names.
+    #[test]
+    fn a_rust_path_names_a_module_by_its_exact_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                (
+                    "src/lib.rs",
+                    "mod engine;
+mod searcher;
+pub use engine::Engine;
+",
+                ),
+                (
+                    "src/engine.rs",
+                    "pub struct Engine;
+",
+                ),
+                (
+                    "src/searcher/mod.rs",
+                    "pub struct Searcher;
+",
+                ),
+                (
+                    "src/other.rs",
+                    "use crate::Engine;
+use crate::Searcher;
+use crate::engine::Engine as E;
+",
+                ),
+            ],
+        );
+        assert_eq!(related(&root, "src/other.rs"), ["src/engine.rs"]);
     }
 
     /// An import written across several lines names its module on the last
