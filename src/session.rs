@@ -3,19 +3,20 @@ use std::fmt::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
-/// Tracks MCP activity across calls.
+/// Counts of MCP activity across calls, for the `tilth_session` summary.
 /// Stored alongside `OutlineCache` in server state.
+///
+/// It holds no record of what a call showed. One server process answers
+/// every client of a host (a chat, its subagents, other chats on the same
+/// project), and a reader's context can drop what it was sent, so the server
+/// cannot know what any reader still holds. A response decides what to
+/// repeat from itself alone (#434).
 pub struct Session {
     reads: AtomicUsize,
     searches: AtomicUsize,
     symbols: Mutex<HashMap<String, usize>>, // query → search count
     dir_hits: Mutex<HashMap<String, usize>>, // dir → count
-    /// `path:line` → file mtime at expand-time. mtime versioning lets
-    /// `is_expanded` detect stale records when the file has been edited
-    /// since the expansion was first shown.
-    expanded: Mutex<HashMap<String, SystemTime>>,
 }
 
 impl Session {
@@ -25,7 +26,6 @@ impl Session {
             searches: AtomicUsize::new(0),
             symbols: Mutex::new(HashMap::new()),
             dir_hits: Mutex::new(HashMap::new()),
-            expanded: Mutex::new(HashMap::new()),
         }
     }
 
@@ -83,47 +83,6 @@ impl Session {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        self.expanded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-    }
-
-    /// Return true only when this `(path, line)` was previously expanded
-    /// AND the recorded mtime matches `current_mtime`. After-edit re-grok
-    /// falls back to a full re-inline.
-    pub fn is_expanded(&self, path: &Path, line: u32, current_mtime: SystemTime) -> bool {
-        let key = format!("{}:{line}", path.to_string_lossy());
-        self.expanded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .is_some_and(|&recorded| recorded == current_mtime)
-    }
-
-    pub fn record_expand(&self, path: &Path, line: u32, mtime: SystemTime) {
-        let key = format!("{}:{line}", path.to_string_lossy());
-        self.expanded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, mtime);
-    }
-
-    /// Check-and-record in one lock acquisition: returns what
-    /// [`Self::is_expanded`] would have returned, and records this expansion
-    /// if it did not.
-    ///
-    /// Callers that check first and record after the body is assembled hold
-    /// no lock in between, so two concurrent calls for the same target both
-    /// see "not expanded" and both inline the full body — the dedup pays for
-    /// itself only when exactly one caller can win the claim.
-    pub fn claim_expand(&self, path: &Path, line: u32, mtime: SystemTime) -> bool {
-        let key = format!("{}:{line}", path.to_string_lossy());
-        let mut expanded = self
-            .expanded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        expanded.insert(key, mtime) == Some(mtime)
     }
 }
 

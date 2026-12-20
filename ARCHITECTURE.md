@@ -114,7 +114,7 @@ src/
 ├── git.rs           The one git runner: Git, GitError
 ├── budget.rs        Token cap (truncate output to a token budget)
 ├── session.rs       Per-MCP-process counters: reads, searches, top
-│                    queries, hot dirs, expanded-set dedup
+│                    queries, hot dirs
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -963,10 +963,33 @@ is why the limit stays where it is.
 
 Per-MCP-process counters for the `tilth_session` tool, which is dispatched
 but not listed in `tools/list` (#408). Tracks read
-counts, search counts, top queries, hot directories (each indexed
-file's parent), and an `expanded` set keyed by `path:line` so re-expanding
-a previously shown definition can return `[shown earlier]` instead of
-duplicating the source body.
+counts, search counts, top queries and hot directories (each indexed
+file's parent).
+
+It holds no record of what a call showed, by rule: **a response leaves
+something out only when the reader is certain to have it.** Across calls
+that is never certain (#434):
+
+- One server process can answer many agents: a chat, the subagents it
+  starts, other chats on the same project.
+- Some hosts say who is asking (opencode sends its session id in a
+  call's `_meta`), but none says what that agent still holds. A context
+  loses what it was sent when the host compacts it, clears it or drops
+  old tool results, and the server is not told.
+- A wrong "shown earlier" costs the agent a round trip to fetch the
+  body, or leaves it working without the code. A repeated body costs
+  its tokens once.
+
+So the same call gives the same answer, whoever sends it and however
+often. A search response dedups within itself only, where the body is
+in the text the reader is given: a definition that comes up twice in
+one response is printed once, and the second place reads
+`[shown above]` (`ShownBodies` in `search/mod.rs`).
+
+Memory across calls could return only for a host that vouches for both
+halves: one opaque token per context, which the host changes whenever
+that context loses anything. tilth would keep memory per token and none
+without one. No host sends such a token today.
 
 Concurrency: `AtomicUsize` counters; `Mutex<HashMap>` for the
 maps. Poison handling is uniform via

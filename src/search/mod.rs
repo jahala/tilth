@@ -19,7 +19,6 @@ use std::time::SystemTime;
 
 use crate::format;
 use crate::read;
-use crate::session::Session;
 use crate::types::{estimate_tokens, Match, SearchResult};
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
@@ -40,83 +39,29 @@ const CHILDREN_SHOWN: usize = 15;
 /// counts the rest.
 const SIBLINGS_SHOWN: usize = 6;
 
-#[derive(Debug)]
-struct Expansion {
-    path: PathBuf,
-    line: u32,
-    mtime: SystemTime,
-    end: usize,
+/// A definition whose body a response shows: its file and the first line of
+/// its range.
+type ShownBody = (PathBuf, u32);
+
+/// The definition bodies one response has shown so far. A later match of the
+/// same definition, in the same response, points up at the body instead of
+/// repeating it.
+///
+/// Nothing here outlives the response. The server cannot know what a reader
+/// still holds from an earlier call: one process answers every client of a
+/// host, and a reader's context can drop what it was sent (#434).
+#[derive(Default)]
+struct ShownBodies {
+    /// Shown in the section being rendered, which its budget has yet to fit.
+    staged: HashSet<ShownBody>,
+    /// Shown in an earlier section, in a body that section's fit kept.
+    fitted: HashSet<ShownBody>,
 }
 
-type ExpansionKey = (PathBuf, u32, SystemTime);
-
-/// Dedup while rendering without updating the shared session until the final
-/// budget is known. Within a section, staged entries avoid duplicate bodies;
-/// only fitted entries from that section can dedup later sections.
-struct RenderSession<'a> {
-    previous: Option<&'a Session>,
-    staged: HashSet<ExpansionKey>,
-    fitted: HashSet<ExpansionKey>,
-}
-
-impl<'a> RenderSession<'a> {
-    fn new(previous: Option<&'a Session>) -> Self {
-        Self {
-            previous,
-            staged: HashSet::new(),
-            fitted: HashSet::new(),
-        }
+impl ShownBodies {
+    fn holds(&self, body: &ShownBody) -> bool {
+        self.staged.contains(body) || self.fitted.contains(body)
     }
-
-    fn is_expanded(&self, path: &Path, line: u32, mtime: SystemTime) -> bool {
-        if self
-            .previous
-            .is_some_and(|session| session.is_expanded(path, line, mtime))
-        {
-            return true;
-        }
-        let key = (path.to_path_buf(), line, mtime);
-        self.staged.contains(&key) || self.fitted.contains(&key)
-    }
-}
-
-/// Record only definitions whose closing fence survives the final position
-/// cut. The caller uses the same prefix when it applies the response budget.
-fn record_visible_expansions(
-    session: &Session,
-    output: &str,
-    budget: Option<u64>,
-    expansions: impl IntoIterator<Item = Expansion>,
-) {
-    let end = budget.map_or(output.len(), |tokens| {
-        crate::budget::retained_prefix_len(output, tokens)
-    });
-    for expansion in expansions {
-        if expansion.end <= end {
-            session.record_expand(&expansion.path, expansion.line, expansion.mtime);
-        }
-    }
-}
-
-/// The line a definition's expansion is marked under in the session, which
-/// grok marks too: the first line of the definition's own node, where its
-/// outline entry starts. That is `start`, the first line of its range,
-/// unless decorators beside the node open the range (a Python decorator, a
-/// TypeScript member's, a Rust attribute).
-fn expansion_line(m: &Match, start: u32) -> u32 {
-    if start == m.line {
-        return start;
-    }
-    let decorated = || {
-        let content = tilth_core::source::read_source(&m.path).ok().flatten()?;
-        let FileType::Code(lang) =
-            tilth_core::lang::detect_file_type_with_content(&m.path, &content)
-        else {
-            return None;
-        };
-        tilth_core::lang::treesitter::decorated_definition_line(&content, lang, start)
-    };
-    decorated().unwrap_or(start)
 }
 
 /// Cap for inlined markdown section bodies in the default preview slot.
@@ -310,7 +255,7 @@ pub fn search_symbol(
 ) -> Result<String, TilthError> {
     let result = symbol::search(query, walk, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, None, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, None)
 }
 
 #[expect(
@@ -321,7 +266,6 @@ pub fn search_symbol_expanded(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    session: &Session,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     expand: usize,
     context: Option<&Path>,
@@ -329,7 +273,7 @@ pub fn search_symbol_expanded(
     budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let result = symbol::search(query, walk, context, full)?;
-    format_search_result(&result, walk, cache, Some(session), bloom, expand, budget)
+    format_search_result(&result, walk, cache, bloom, expand, budget)
 }
 
 #[expect(
@@ -340,7 +284,6 @@ pub fn search_multi_symbol_expanded(
     queries: &[&str],
     walk: Walk<'_>,
     cache: &OutlineCache,
-    session: &Session,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     expand: usize,
     context: Option<&Path>,
@@ -355,9 +298,8 @@ pub fn search_multi_symbol_expanded(
         expand.max(queries.len())
     };
     let mut expanded_files = HashSet::new();
-    let mut render_session = RenderSession::new(Some(session));
+    let mut shown = ShownBodies::default();
     let mut combined = String::new();
-    let mut expansions = Vec::new();
 
     for query in queries {
         let result = symbol::search(query, walk, context, full)?;
@@ -367,7 +309,7 @@ pub fn search_multi_symbol_expanded(
             &result.matches,
             &result.scope,
             cache,
-            &mut render_session,
+            &mut shown,
             bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -390,22 +332,16 @@ pub fn search_multi_symbol_expanded(
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
         }
-        let offset = combined.len();
-        render_session.staged.clear();
-        expansions.extend(segments.into_iter().filter_map(|block| {
-            let mut expansion = block.expansion?;
-            // A later section may say "shown earlier" only if this body
-            // survived the per-section fit. The final cut keeps a prefix.
-            render_session
-                .fitted
-                .insert((expansion.path.clone(), expansion.line, expansion.mtime));
-            expansion.end += offset;
-            Some(expansion)
-        }));
+        // A later section may say "shown above" only of a body this
+        // section's fit kept. The final cut keeps a prefix, so a body above
+        // a line that survives it survives too.
+        shown.staged.clear();
+        shown
+            .fitted
+            .extend(segments.into_iter().filter_map(|block| block.shown));
         combined.push_str(&out);
     }
 
-    record_visible_expansions(session, &combined, budget, expansions);
     Ok(combined)
 }
 
@@ -418,7 +354,7 @@ pub fn search_content(
     let (pattern, is_regex) = parse_pattern(query);
     let result = content::search(pattern, walk, is_regex, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, None, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, None)
 }
 
 pub fn search_regex(
@@ -429,18 +365,13 @@ pub fn search_regex(
 ) -> Result<String, TilthError> {
     let result = content::search(pattern, walk, true, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, None, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, None)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
 pub fn search_content_expanded(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    session: &Session,
     expand: usize,
     context: Option<&Path>,
     full: bool,
@@ -449,19 +380,14 @@ pub fn search_content_expanded(
     let (pattern, is_regex) = parse_pattern(query);
     let result = content::search(pattern, walk, is_regex, context, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, Some(session), &bloom, expand, budget)
+    format_search_result(&result, walk, cache, &bloom, expand, budget)
 }
 
 /// Expanded regex search — takes raw pattern, no slash wrapping needed.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
 pub fn search_regex_expanded(
     pattern: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    session: &Session,
     expand: usize,
     context: Option<&Path>,
     full: bool,
@@ -469,7 +395,7 @@ pub fn search_regex_expanded(
 ) -> Result<String, TilthError> {
     let result = content::search(pattern, walk, true, context, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, Some(session), &bloom, expand, budget)
+    format_search_result(&result, walk, cache, &bloom, expand, budget)
 }
 
 /// Raw symbol search — returns structured result for programmatic inspection.
@@ -508,7 +434,7 @@ pub fn format_raw_result(
     cache: &OutlineCache,
 ) -> Result<String, TilthError> {
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(result, walk, cache, None, &bloom, 0, None)
+    format_search_result(result, walk, cache, &bloom, 0, None)
 }
 
 pub fn search_glob(pattern: &str, scope: &Path, walk: WalkConfig) -> Result<String, TilthError> {
@@ -550,7 +476,7 @@ fn format_matches(
     matches: &[Match],
     scope: &Path,
     cache: &OutlineCache,
-    session: &mut RenderSession<'_>,
+    shown: &mut ShownBodies,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     expand_remaining: &mut usize,
     expanded_files: &mut HashSet<PathBuf>,
@@ -571,11 +497,11 @@ fn format_matches(
         if group.len() == 1 {
             // Single match — format as before
             let start = out.len();
-            let (body_start, expansion) = format_single_match(
+            let (body_start, shown_body) = format_single_match(
                 group[0],
                 scope,
                 cache,
-                session,
+                shown,
                 bloom,
                 expand_remaining,
                 expanded_files,
@@ -587,7 +513,7 @@ fn format_matches(
                 start,
                 body_start,
                 end: out.len(),
-                expansion,
+                shown: shown_body,
             });
         } else {
             // Multiple usages collapsed into one entry
@@ -603,7 +529,7 @@ fn format_matches(
                 start,
                 body_start: out.len(),
                 end: out.len(),
-                expansion: None,
+                shown: None,
             });
         }
     }
@@ -746,13 +672,13 @@ fn format_single_match(
     m: &Match,
     scope: &Path,
     cache: &OutlineCache,
-    session: &mut RenderSession<'_>,
+    shown: &mut ShownBodies,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     expand_remaining: &mut usize,
     expanded_files: &mut HashSet<PathBuf>,
     multi_file: bool,
     out: &mut String,
-) -> (usize, Option<Expansion>) {
+) -> (usize, Option<ShownBody>) {
     let kind = if m.impl_target.is_some() {
         "impl"
     } else if m.is_definition {
@@ -832,18 +758,14 @@ fn format_single_match(
         }
     }
 
-    // Check session dedup for definitions with def_range. The mtime
-    // check ensures a post-edit search re-inlines the body rather than
-    // pointing at stale line numbers.
-    let current_mtime = std::fs::metadata(&m.path)
-        .ok()
-        .and_then(|md| md.modified().ok());
-    let marked_line = m
+    // A definition whose body this response already shows points up at it
+    // instead of repeating it. Only an expansion can repeat a body, so
+    // nothing is looked up when none is left.
+    let body = m
         .def_range
-        .filter(|_| m.is_definition && session.previous.is_some())
-        .map(|(start, _)| expansion_line(m, start));
-    let deduped = marked_line
-        .is_some_and(|line| current_mtime.is_some_and(|t| session.is_expanded(&m.path, line, t)));
+        .filter(|_| m.is_definition && *expand_remaining > 0)
+        .map(|(start, _)| (m.path.clone(), start));
+    let deduped = body.as_ref().is_some_and(|body| shown.holds(body));
     // expand_match always prints a range containing m.line (a definition's
     // def_range holds its name line; the ±10 fallback for def_range: None /
     // usages trivially contains it), so the raw "-> [line] text" preview would
@@ -867,14 +789,14 @@ fn format_single_match(
     // Everything from here on is the expansion, which a tight budget can
     // drop while keeping the lines above.
     let body_start = out.len();
-    let mut expansion = None;
+    let mut shown_body = None;
 
     if *expand_remaining > 0 {
         if deduped {
             if let Some((start, end)) = m.def_range {
                 let _ = write!(
                     out,
-                    "\n\n[shown earlier] {}:{}-{} {}",
+                    "\n\n[shown above] {}:{}-{} {}",
                     rel(&m.path, scope),
                     start,
                     end,
@@ -917,14 +839,9 @@ fn format_single_match(
                     out.push_str(&stripped_code);
 
                     if m.is_definition && m.def_range.is_some() {
-                        if let (Some(line), Some(mtime)) = (marked_line, current_mtime) {
-                            session.staged.insert((m.path.clone(), line, mtime));
-                            expansion = Some(Expansion {
-                                path: m.path.clone(),
-                                line,
-                                mtime,
-                                end: out.len(),
-                            });
+                        if let Some(body) = body {
+                            shown.staged.insert(body.clone());
+                            shown_body = Some(body);
                         }
                         if let tilth_core::types::FileType::Code(lang) = file_type {
                             let callee_names = tilth_core::search::callees::extract_callee_names(
@@ -1047,7 +964,7 @@ fn format_single_match(
             }
         }
     }
-    (body_start, expansion)
+    (body_start, shown_body)
 }
 
 /// Format a symbol/content search result.
@@ -1214,13 +1131,12 @@ fn format_search_result(
     result: &SearchResult,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    session: Option<&Session>,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     expand: usize,
     budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let mut out = result_header(result);
-    let mut render_session = RenderSession::new(session);
+    let mut shown = ShownBodies::default();
     let mut expand_remaining = expand;
     let mut expanded_files = HashSet::new();
     let mut segments: Vec<alloc::Block> = Vec::new();
@@ -1252,7 +1168,7 @@ fn format_search_result(
                 &faceted.definitions,
                 &result.scope,
                 cache,
-                &mut render_session,
+                &mut shown,
                 bloom,
                 &mut expand_remaining,
                 &mut expanded_files,
@@ -1277,7 +1193,7 @@ fn format_search_result(
                 &faceted.implementations,
                 &result.scope,
                 cache,
-                &mut render_session,
+                &mut shown,
                 bloom,
                 &mut expand_remaining,
                 &mut expanded_files,
@@ -1326,7 +1242,7 @@ fn format_search_result(
                 &faceted.usages_local,
                 &result.scope,
                 cache,
-                &mut render_session,
+                &mut shown,
                 bloom,
                 &mut expand_remaining,
                 &mut expanded_files,
@@ -1351,7 +1267,7 @@ fn format_search_result(
                 &faceted.usages_cross,
                 &result.scope,
                 cache,
-                &mut render_session,
+                &mut shown,
                 bloom,
                 &mut expand_remaining,
                 &mut expanded_files,
@@ -1389,7 +1305,7 @@ fn format_search_result(
             &result.matches,
             &result.scope,
             cache,
-            &mut render_session,
+            &mut shown,
             bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -1424,10 +1340,6 @@ fn format_search_result(
     let token_str = format_token_count(tokens);
     let _ = write!(out, "\n\n({token_str} tokens)");
 
-    if let Some(session) = session {
-        let expansions = segments.into_iter().filter_map(|block| block.expansion);
-        record_visible_expansions(session, &out, budget, expansions);
-    }
     Ok(out)
 }
 
@@ -2094,7 +2006,7 @@ mod tests {
             &m,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2145,7 +2057,7 @@ mod tests {
             &m,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2270,7 +2182,7 @@ mod tests {
             &m,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2328,7 +2240,7 @@ mod tests {
             &m,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2401,7 +2313,7 @@ mod tests {
             &m,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2525,7 +2437,7 @@ mod tests {
             &matches,
             tmp.path(),
             &cache,
-            &mut RenderSession::new(None),
+            &mut ShownBodies::default(),
             &bloom,
             &mut expand_remaining,
             &mut expanded_files,
@@ -2592,14 +2504,12 @@ mod tests {
         std::fs::write(tmp.path().join("budget_probe_target.rs"), &usage_body).unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
 
         let out = search_symbol_expanded(
             "budget_probe_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session,
             &bloom,
             2,
             None,
@@ -2642,13 +2552,11 @@ mod tests {
         std::fs::write(tmp.path().join("big.rs"), body).unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let out = search_symbol_expanded(
             "big_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session,
             &bloom,
             1,
             None,
@@ -2683,14 +2591,12 @@ mod tests {
         .unwrap();
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
 
         let with_none = search_symbol_expanded(
             "budget_probe_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session,
             &bloom,
             2,
             None,
@@ -2699,12 +2605,10 @@ mod tests {
         )
         .unwrap();
 
-        let session2 = Session::new();
         let with_explicit_default = search_symbol_expanded(
             "budget_probe_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session2,
             &bloom,
             2,
             None,
@@ -2739,7 +2643,6 @@ mod tests {
             "needle_alpha",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            &Session::new(),
             0,
             None,
             false,
@@ -2774,13 +2677,11 @@ mod tests {
         }
 
         let cache = OutlineCache::new();
-        let session = Session::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let single = search_symbol_expanded(
             "alpha_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session,
             &bloom,
             0,
             None,
@@ -2802,12 +2703,10 @@ mod tests {
             "the global tail belongs to content/regex results only: {single}"
         );
 
-        let session = Session::new();
         let multi = search_multi_symbol_expanded(
             &["alpha_target"],
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
-            &session,
             &bloom,
             0,
             None,
@@ -3234,18 +3133,8 @@ mod tests {
             assert!(cli.contains("(1 definition, 0 usages)"), "{cli}");
             assert_eq!(second_line(&cli), note(query, name), "{cli}");
 
-            let mcp = search_symbol_expanded(
-                query,
-                walk,
-                &cache,
-                &Session::new(),
-                &bloom,
-                0,
-                None,
-                false,
-                None,
-            )
-            .unwrap();
+            let mcp =
+                search_symbol_expanded(query, walk, &cache, &bloom, 0, None, false, None).unwrap();
             assert_eq!(second_line(&mcp), note(query, name), "{mcp}");
         }
 
@@ -3253,7 +3142,6 @@ mod tests {
             &["Engine::run", "Cache.get"],
             walk,
             &cache,
-            &Session::new(),
             &bloom,
             0,
             None,
@@ -3315,7 +3203,6 @@ mod tests {
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            &Session::new(),
             &bloom,
             1,
             None,
@@ -3366,7 +3253,6 @@ mod tests {
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            &Session::new(),
             &bloom,
             1,
             None,
@@ -3430,7 +3316,6 @@ mod tests {
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            &Session::new(),
             &bloom,
             1,
             None,

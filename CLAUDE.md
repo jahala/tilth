@@ -49,7 +49,7 @@ src/
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
       list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20, scope resolution.
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
-      session.rs       tool_session — summary/reset actions for grok dedup state.
+      session.rs       tool_session — summary/reset actions for the session counters.
   classify.rs          Query type detection (file path, glob, symbol, content, fallthrough).
   diff/
     mod.rs             Structural diff types, source resolution, orchestrator pipeline (diff()).
@@ -83,7 +83,7 @@ src/
     alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
     glob.rs            File glob search.
     blast.rs           Blast radius — find callers of definitions touched by edits.
-  session.rs           MCP session state — tracks previously expanded definitions for dedup.
+  session.rs           Per-process MCP counters (reads, searches, top queries, hot dirs). Holds no record of what a call showed (#434).
   edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.
   edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.

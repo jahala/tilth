@@ -10,19 +10,20 @@ use std::fmt::Write;
 
 use crate::types::estimate_tokens;
 
-use super::Expansion;
+use super::ShownBody;
 
 /// One match block in assembled search output: its information value and its
 /// byte range `start..end`. `body_start` is where the block's expanded source
 /// begins, or `end` when it has none. Over budget, a block can keep
-/// `start..body_start` and lose its expansion.
+/// `start..body_start` and lose its expansion. `shown` names the definition
+/// whose body the expansion holds, while the block keeps that body.
 #[derive(Debug)]
 pub(super) struct Block {
     pub value: i64,
     pub start: usize,
     pub body_start: usize,
     pub end: usize,
-    pub expansion: Option<Expansion>,
+    pub shown: Option<ShownBody>,
 }
 
 /// What survives of one block.
@@ -96,8 +97,8 @@ fn body_omitted_line(tokens: u64) -> String {
 /// most relevant matches survive whichever facet they landed in, and a match
 /// whose expansion alone overruns the budget still shows where it is. Byte
 /// ranges come from `String::len()` snapshots taken during assembly, so every
-/// slice lands on a char boundary. Surviving expansion offsets are rebased
-/// to the returned text; omitted expansions are cleared.
+/// slice lands on a char boundary. A block that loses its expansion no longer
+/// names a shown body.
 pub(super) fn fit_to_budget(body: &str, blocks: &mut [Block], budget_tokens: u64) -> String {
     // Invariant the slicing below relies on: blocks are ascending, non-overlapping,
     // within `body`, and on char boundaries. They come from `String::len()`
@@ -161,20 +162,15 @@ pub(super) fn fit_to_budget(body: &str, blocks: &mut [Block], budget_tokens: u64
     for (b, fit) in blocks.iter_mut().zip(&fit) {
         out.push_str(&body[cursor..b.start]); // structural gap before this block
         match fit {
-            Fit::Whole => {
-                if let Some(expansion) = &mut b.expansion {
-                    expansion.end = out.len() + (expansion.end - b.start);
-                }
-                out.push_str(&body[b.start..b.end]);
-            }
+            Fit::Whole => out.push_str(&body[b.start..b.end]),
             Fit::WithoutBody => {
-                b.expansion = None;
+                b.shown = None;
                 out.push_str(&body[b.start..b.body_start]);
                 let omitted = estimate_tokens((b.end - b.body_start) as u64);
                 out.push_str(&body_omitted_line(omitted));
             }
             Fit::Dropped => {
-                b.expansion = None;
+                b.shown = None;
                 dropped += 1;
             }
         }
@@ -222,7 +218,7 @@ mod tests {
             start,
             body_start: end,
             end,
-            expansion: None,
+            shown: None,
         }
     }
 
