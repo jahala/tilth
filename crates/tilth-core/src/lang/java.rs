@@ -29,6 +29,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &[],
     },
     interpolation: None,
+    regex_literals: None,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
     callee_filter: None,

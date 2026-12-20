@@ -58,6 +58,9 @@ pub struct LangSpec {
     /// How a string holds code, or `None` when no string does
     /// (`Lang::interpolation`).
     pub interpolation: Option<Interpolation>,
+    /// How a regex literal is written, or `None` when the language has
+    /// none (`Lang::regex_literals`).
+    pub regex_literals: Option<RegexLiterals>,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
     /// Go-only: extract the method receiver name from file content.
@@ -213,6 +216,26 @@ pub struct Hole {
     pub opens: &'static [u8],
     /// The byte that closes the hole: `}`, `)`, or a shell's `` ` ``.
     pub closes: u8,
+}
+
+/// How a language writes a regex literal: `/'/g` in JavaScript, `%r{"}` in
+/// Ruby, `~r/'/` in Elixir, `#/'/#` in Swift. Its body is text in which a
+/// quote or a comment marker opens nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct RegexLiterals {
+    /// Whether a `/` where an operand may start opens one, closed by the
+    /// next `/` outside a `[…]` class on the same line. After an operand
+    /// (a name, a number, a closing `)` or `]`, a string) a `/` divides.
+    pub slash: bool,
+    /// The words after which an operand starts, so a `/` after one opens a
+    /// regex: `return /x/`, `if /x/ =~ s`.
+    pub operand_words: &'static [&'static str],
+    /// Prefixes that open one delimited by the byte after them, closed by
+    /// that byte or its closing bracket: Ruby's `%r`, Elixir's `~r`.
+    pub prefixes: &'static [&'static [u8]],
+    /// Whether `#`s before a `/` open one that the same `#`s after a `/`
+    /// close, and that may span lines: Swift's `#/…/#`.
+    pub hashes: bool,
 }
 
 /// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
@@ -443,6 +466,22 @@ mod tests {
                 ),
                 "{lang:?} slash comment flag mismatch"
             );
+        }
+    }
+
+    #[test]
+    fn regex_literal_languages() {
+        for &lang in mod_all_langs_for_test() {
+            let rule = spec(lang).regex_literals;
+            let forms = rule.map(|rule| (rule.slash, rule.prefixes, rule.hashes));
+            let want: Option<(bool, &[&[u8]], bool)> = match lang {
+                Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Some((true, &[], false)),
+                Lang::Ruby => Some((true, &[b"%r"], false)),
+                Lang::Elixir => Some((false, &[b"~r", b"~R"], false)),
+                Lang::Swift => Some((true, &[], true)),
+                _ => None,
+            };
+            assert_eq!(forms, want, "{lang:?} regex literal forms mismatch");
         }
     }
 
