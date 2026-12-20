@@ -1,7 +1,38 @@
-//! C++ language spec. Shares its callee query with C.
+//! C++ language spec.
 
-use crate::lang::c::CALLEE_QUERY;
 use crate::lang::spec::{Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+
+/// Every plain and member name; `callee_is_call` keeps the ones a call calls.
+const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
+
+/// Keep a name that is what a call's `function` names. C++ wraps that name
+/// in a node per way of reaching it: `Ledger::forge()` and `a::b::f()` in
+/// `qualified_identifier`s (nested once per scope), `f<int>()` in a
+/// `template_function`, `book.settle()` and `p->settle()` in a
+/// `field_expression`, `book.template f<int>()` in a `dependent_name` over a
+/// `template_method`. Walking up through each wrapper, by the child that
+/// holds the name, reaches the call from all of them, at any depth; a name in
+/// any other place (the `book` of `book.settle()`, an argument) is not the
+/// callee.
+fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
+    let mut name = *node;
+    while let Some(parent) = name.parent() {
+        let holds_name = match parent.kind() {
+            "call_expression" => return parent.child_by_field_name("function") == Some(name),
+            "field_expression" => parent.child_by_field_name("field"),
+            "qualified_identifier" | "template_function" | "template_method" => {
+                parent.child_by_field_name("name")
+            }
+            "dependent_name" => parent.named_child(0),
+            _ => return false,
+        };
+        if holds_name != Some(name) {
+            return false;
+        }
+        name = parent;
+    }
+    false
+}
 
 /// C++ definition node kinds: the C kinds (macros included) plus classes, namespaces and
 /// `using X = ...` aliases. In-class method declarations and prototypes are
@@ -37,7 +68,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     interpolation: None,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
-    callee_filter: None,
+    callee_filter: Some(callee_is_call),
     test_site: None,
     definitions: DEFAULT_DEFS,
 };

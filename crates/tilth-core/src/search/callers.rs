@@ -423,7 +423,7 @@ fn find_enclosing_function(
 mod tests {
     use super::*;
     use crate::search::walk::WalkConfig;
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     /// Each name maps to the types whose definitions of it a caller label
     /// would name. A plain function of the same name adds no type, and
@@ -752,6 +752,115 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    /// Each row is one way C++ writes a call: `(form, target, line, label)`.
+    /// A call through a type or namespace (`Ledger::forge()`, at any depth)
+    /// and a call to a template (`tally<int>(4)`) name the function as
+    /// plainly as a free call does (#439).
+    #[test]
+    fn cpp_calls_in_every_written_form_are_call_sites() {
+        let cpp = "struct Ledger {\n\
+                   \x20 static Ledger forge();\n\
+                   \x20 int settle() const;\n\
+                   \x20 int twice() const;\n\
+                   };\n\
+                   int tally(int n);\n\
+                   int Ledger::twice() const {\n\
+                   \x20 int a = this->settle();\n\
+                   \x20 return a + settle();\n\
+                   }\n\
+                   int main() {\n\
+                   \x20 Ledger book = Ledger::forge();\n\
+                   \x20 Ledger *p = &book;\n\
+                   \x20 int n = tally(1);\n\
+                   \x20 n += book.settle();\n\
+                   \x20 n += p->settle();\n\
+                   \x20 n += ::tally(2);\n\
+                   \x20 n += acct::books::tally(3);\n\
+                   \x20 n += tally<int>(4);\n\
+                   \x20 n += book.template settle<int>();\n\
+                   \x20 Ledger copy = Ledger::template forge<int>();\n\
+                   \x20 return n + Ledger().settle();\n\
+                   }\n";
+        assert_call_forms(
+            "ledger.cpp",
+            cpp,
+            &[
+                ("through this", "settle", 8, "Ledger.twice"),
+                ("bare name in a method", "settle", 9, "Ledger.twice"),
+                ("through the type", "forge", 12, "main"),
+                ("free", "tally", 14, "main"),
+                ("through a value", "settle", 15, "main"),
+                ("through a pointer", "settle", 16, "main"),
+                ("global scope", "tally", 17, "main"),
+                ("nested namespace", "tally", 18, "main"),
+                ("template", "tally", 19, "main"),
+                ("dependent template method", "settle", 20, "main"),
+                ("dependent template through the type", "forge", 21, "main"),
+                ("constructor", "Ledger", 22, "main"),
+                ("through a returned value", "settle", 22, "main"),
+            ],
+        );
+    }
+
+    /// Each row is one way Swift writes a call: `(form, target, line, label)`.
+    /// The grammar gives a call a lower precedence than a binary operator, so
+    /// `tally(2) + book.settle()` parses as `(tally(2) + book.settle)()`: the
+    /// name before the `(` is still what is called, however deep in the
+    /// operator expression it sits (#439).
+    #[test]
+    fn swift_calls_in_every_written_form_are_call_sites() {
+        let swift = "struct Ledger {\n\
+                     \x20   static func forge() -> Ledger { return Ledger() }\n\
+                     \x20   func settle() -> Int { return 0 }\n\
+                     \x20   func twice() -> Int {\n\
+                     \x20       let a = self.settle()\n\
+                     \x20       return a + settle()\n\
+                     \x20   }\n\
+                     }\n\
+                     func tally(_ n: Int) -> Int { return n + 1 }\n\
+                     func run() -> Int {\n\
+                     \x20   let book = Ledger.forge()\n\
+                     \x20   var n = tally(1)\n\
+                     \x20   n += book.settle()\n\
+                     \x20   n = tally(2) + book.settle()\n\
+                     \x20   n = n + 2 * book.settle()\n\
+                     \x20   let other: Ledger = .forge()\n\
+                     \x20   return n\n\
+                     }\n";
+        assert_call_forms(
+            "Ledger.swift",
+            swift,
+            &[
+                ("constructor", "Ledger", 2, "Ledger.forge"),
+                ("through self", "settle", 5, "Ledger.twice"),
+                ("bare name after an operator", "settle", 6, "Ledger.twice"),
+                ("through the type", "forge", 11, "run"),
+                ("free", "tally", 12, "run"),
+                ("through a value", "settle", 13, "run"),
+                ("free before an operator", "tally", 14, "run"),
+                ("through a value after an operator", "settle", 14, "run"),
+                ("through a value two operators deep", "settle", 15, "run"),
+                ("implicit member", "forge", 16, "run"),
+            ],
+        );
+    }
+
+    /// Every target's call sites in `source` are exactly its rows' `(line,
+    /// label)`s: each form is found, and nothing else is.
+    fn assert_call_forms(file: &str, source: &str, rows: &[(&str, &str, u32, &str)]) {
+        let mut want: BTreeMap<&str, Vec<(u32, String)>> = BTreeMap::new();
+        for &(_, target, line, label) in rows {
+            want.entry(target)
+                .or_default()
+                .push((line, label.to_string()));
+        }
+        let got: BTreeMap<&str, Vec<(u32, String)>> = want
+            .keys()
+            .map(|&target| (target, caller_labels(file, source, target)))
+            .collect();
+        assert_eq!(got, want, "{file}");
     }
 
     /// Every Elixir definition is a `call` node, and so is the head it opens
