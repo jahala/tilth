@@ -42,6 +42,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     names: NameRule::PLAIN,
     interpolation: Some(INTERPOLATION),
+    regex_literals: None,
     strip_family: None,
     extract_receiver: None,
     callee_filter: None,

@@ -1,8 +1,8 @@
 //! JavaScript language spec. Shares callee/sibling queries with TS/TSX.
 
 use crate::lang::spec::{
-    Comments, Hole, Interpolation, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    Comments, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule, StripFamily,
+    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
@@ -32,6 +32,29 @@ pub(crate) const INTERPOLATION: Interpolation = Interpolation {
     }],
 };
 
+/// Regex literals shared by JavaScript, TypeScript, and TSX: `/…/flags`.
+pub(crate) const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+    slash: true,
+    operand_words: &[
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "of",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    ],
+    prefixes: &[],
+    hashes: false,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
     extensions: &["js", "jsx"],
@@ -47,6 +70,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     comments: Comments::SLASH,
     names: NAMES,
     interpolation: Some(INTERPOLATION),
+    regex_literals: Some(REGEX_LITERALS),
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,
     callee_filter: None,

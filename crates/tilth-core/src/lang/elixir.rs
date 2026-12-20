@@ -7,7 +7,7 @@
 //! rejects.
 
 use crate::lang::spec::{
-    Comments, DefinitionOps, Hole, Interpolation, LangSpec, NameRule, StdlibRule,
+    Comments, DefinitionOps, Hole, Interpolation, LangSpec, NameRule, RegexLiterals, StdlibRule,
 };
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
@@ -86,6 +86,15 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
+/// The regex sigils, `~r` and `~R`, with any of their delimiters:
+/// `~r/…/`, `~r{…}`, `~R<…>`.
+const REGEX_LITERALS: RegexLiterals = RegexLiterals {
+    slash: false,
+    operand_words: &[],
+    prefixes: &[b"~r", b"~R"],
+    hashes: false,
+};
+
 /// `#{…}` in a string, a charlist and a heredoc.
 const INTERPOLATION: Interpolation = Interpolation {
     quotes: b"\"'",
@@ -114,6 +123,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     interpolation: Some(INTERPOLATION),
+    regex_literals: Some(REGEX_LITERALS),
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

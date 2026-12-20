@@ -626,6 +626,92 @@ mod tests {
         assert_eq!(sites, want);
     }
 
+    /// A regex literal's body is text: a quote or a `/*` in it opens no
+    /// string or comment. The bloom pre-filter once read such a quote or
+    /// marker as code, so it never held a name called after it, and the
+    /// walk skipped the file before it was parsed (#445).
+    #[test]
+    fn a_call_after_a_regex_literal_is_a_call_site() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, source) in [
+            ("lib.js", "function fzz(s) { return s; }\n"),
+            (
+                "a.js",
+                "function main(s) {\n  s = s.replace(/\\/*$/, \"\");\n  return fzz(s);\n}\n",
+            ),
+            (
+                "b.js",
+                "function other(s) {\n  s = s.replace(/'/g, \"\");\n  return fzz(s);\n}\n",
+            ),
+            ("c.js", "function plain(s) {\n  return fzz(s);\n}\n"),
+            (
+                "d.ts",
+                "function d(s: string) {\n  const p = s.split(/[//]/); return fzz(p);\n}\n",
+            ),
+            (
+                "e.tsx",
+                "function e(s: string) {\n  s = s.replace(/`/g, \"\");\n  return fzz(s);\n}\n",
+            ),
+            ("lib.rb", "def fzz(s)\n  s\nend\n"),
+            ("a.rb", "def m1(s)\n  s = s.gsub(/'/, \"\")\n  fzz(s)\nend\n"),
+            ("b.rb", "def m2(s)\n  s = s.gsub(%r{\"}, \"\")\n  fzz(s)\nend\n"),
+            (
+                "b.ex",
+                "defmodule B do\n  def m(s) do\n    s = Regex.replace(~r/'/, s, \"\")\n    A.fzz(s)\n  end\nend\n",
+            ),
+            (
+                "a.swift",
+                "func m(_ s: String) -> String {\n  let r = /'/\n  return fzz(s)\n}\n",
+            ),
+            (
+                "b.swift",
+                "func m2(_ s: String) -> String {\n  let r = #/'/#\n  return fzz(s)\n}\n",
+            ),
+            (
+                "c.swift",
+                "func m3(_ s: String) -> String {\n  let r = /\\/*$/\n  return fzz(s)\n}\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), source).unwrap();
+        }
+        let root = dir.path().canonicalize().unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(&root, WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| {
+                        let file = crate::test_paths::relative(&m.path, &root);
+                        (file, m.line, m.calling_function)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        let mut sites: Vec<(String, u32, String)> = found.per_file.into_iter().flatten().collect();
+        sites.sort();
+        let want = [
+            ("a.js", 3, "main"),
+            ("a.rb", 3, "m1"),
+            ("a.swift", 3, "m"),
+            ("b.ex", 4, "B.m"),
+            ("b.js", 3, "other"),
+            ("b.rb", 3, "m2"),
+            ("b.swift", 3, "m2"),
+            ("c.js", 2, "plain"),
+            ("c.swift", 3, "m3"),
+            ("d.ts", 2, "d"),
+            ("e.tsx", 3, "e"),
+        ]
+        .map(|(file, line, caller)| (file.to_string(), line, caller.to_string()));
+        assert_eq!(sites, want);
+    }
+
     /// A string may hold code: a JavaScript template's `${…}`, Ruby's
     /// `#{…}`, a Python f-string's `{…}`, a shell's `$(…)`. The bloom
     /// pre-filter once skipped such a string whole, so a file whose only

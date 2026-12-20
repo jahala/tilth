@@ -1015,7 +1015,11 @@ strings, and comments by the markers each language has (its
 shell's `${p%/*}` holds a `/*`. It reads
 the code in a string's holes (a JavaScript template's `${…}`, Ruby's
 `#{…}`, a Python f-string's `{…}`) as code, by the language's
-`Interpolation` in the spec table.
+`Interpolation` in the spec table. A regex literal (`/'/g`, Ruby's
+`%r{…}`, Elixir's `~r/…/`, Swift's `#/…/#`) is read by the language's
+`RegexLiterals`: a quote or a `/*` in its body opens nothing, and its
+names are still read. A bare `/` opens one only where an operand may
+start, so after a name, a number or a closing bracket it divides.
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses
