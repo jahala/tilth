@@ -1006,24 +1006,16 @@ is why the limit stays where it is.
 Per-file Bloom filters that answer "does file X contain symbol Y?" in
 constant time. Used by `callers.rs` and `callees.rs` to skip files
 that can't possibly contain a referenced identifier, before the
-expensive tree-sitter parse. Identifier extraction is a byte-level
-state machine — fast enough to run on every cache miss without needing
-a tree-sitter pass. It reads names by each language's `NameRule` in the
-spec table, the rule its grammar reads them by (Ruby's `save!`, Python's
-`größe`), so it never drops a name a parse would find. It skips
-strings, and comments by the markers each language has (its
-`Comments` in the spec table): `//` is Python's floor division, and a
-shell's `${p%/*}` holds a `/*`. It reads
-the code in a string's holes (a JavaScript template's `${…}`, Ruby's
-`#{…}`, a Python f-string's `{…}`) as code, by the language's
-`Interpolation` in the spec table. A regex literal (`/'/g`, Swift's
-`#/…/#`) and a sigil (Ruby's `%w(…)` and `%r{…}`, Elixir's `~s(…)` and
-`~r/…/`) are read by the language's `DelimitedLiterals`: a quote or a
-`/*` in a body opens nothing. A regex's names are still read; a text
-sigil's are hidden, as a string's are, and its holes are code. A bare
-`/` opens a regex, and Ruby's `%` a sigil, only where an operand may
-start, so after a name, a number or a closing bracket they divide and
-take a remainder.
+expensive tree-sitter parse. Name extraction is a plain scan, fast
+enough to run on every cache miss without a tree-sitter pass. It reads
+names by each language's `NameRule` in the spec table, the rule its
+grammar reads them by (Ruby's `save!`, Python's `größe`), so it never
+drops a name a parse would find. It holds every name in the file,
+wherever it stands: in code, a string, a comment, a heredoc or a regex
+alike. Leaving out the names of strings and comments saved the parse
+of files that hold a name only there, but it took a lexer for every
+string and comment form of every language, and each form it misread
+hid every name after it, and with them real call sites (#467).
 
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses

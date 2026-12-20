@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::lang::spec::{
-    Comments, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = concat!(
@@ -107,12 +107,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::Prefixes(&["std::", "core::", "alloc::"]),
     manifests: &["Cargo.toml"],
     definition_kinds: DEFAULT_DEF_KINDS,
-    has_lifetimes: true,
-    triple_quoted_strings: false,
-    comments: Comments::SLASH,
     names: NameRule::PLAIN,
-    interpolation: None,
-    delimited_literals: None,
     strip_family: Some(StripFamily::Rust),
     extract_receiver: None,
     callee_filter: Some(callee_is_call),

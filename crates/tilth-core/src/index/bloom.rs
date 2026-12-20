@@ -4,8 +4,8 @@
 //! in callee/caller resolution. A Bloom filter can definitively say "no"
 //! (symbol is NOT in this file) but may produce false positives.
 //!
-//! Identifier extraction uses a simple byte-level state machine -- no
-//! tree-sitter needed -- making it fast enough to run on every uncached file.
+//! A filter holds every name in its file, read by a plain scan with no
+//! tree-sitter, fast enough to run on every uncached file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,19 +15,21 @@ use std::time::SystemTime;
 use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
-use crate::lang::spec::{Comments, DelimitedLiterals, Interpolation, NameRule, SigilBody, Sigils};
+use crate::lang::spec::NameRule;
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
 // BloomFilterCache
 // ---------------------------------------------------------------------------
 
-/// The most memory the cached filters may hold, by [`entry_bytes`]. A callers
-/// walk over the cargo registry source (1,420 crates, 1.9 GB, 67,762 files
-/// cached) fills 77 MB, so a repeated walk over a tree that size finds every
-/// filter still cached, with room for a tree 1.7 times larger. Half this
-/// budget would not hold it, and a repeated walk over it would rebuild most of
-/// its filters.
+/// The most memory the cached filters may hold, by [`entry_bytes`]. On
+/// 2026-11-11 a callers walk over a cargo registry source of 1,420 crates
+/// (1.9 GB, 67,762 files cached) filled 77 MB, when the filters left out the
+/// names of strings and comments. On 2026-12-20, over a registry source of
+/// 121 crates (281 MB, 5,303 files cached), the filters fill 8.3 MB holding
+/// every name, against 5.2 MB without those names. At that ratio the larger
+/// tree's filters would fill about 123 MB, an estimate not measured: still
+/// within this budget, so a repeated walk over it finds every filter cached.
 const CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Thread-safe cache of per-file Bloom filters, keyed by path and validated
@@ -154,7 +156,7 @@ fn code_lang(path: &Path) -> Option<Lang> {
 /// `tilth_bloom_seed` in ASCII.
 const FILTER_SEED: u128 = 0x7469_6c74_685f_626c_6f6f_6d5f_7365_6564;
 
-/// Build a Bloom filter from file content by extracting all identifiers.
+/// Build a Bloom filter from file content by extracting all names.
 fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
     let idents: Vec<&str> = extract_identifiers(content, lang).collect();
     // Sized for total token count, not unique identifiers -- duplicates over-allocate
@@ -171,572 +173,64 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
 }
 
 // ---------------------------------------------------------------------------
-// Identifier extraction (byte-level state machine)
+// Name extraction
 // ---------------------------------------------------------------------------
 
-/// Extract identifier tokens from source code using a simple byte-level
-/// state machine. Skips string literals and block/line comments, but reads
-/// the code in a string's holes (`${…}` in a JavaScript template, `#{…}` in
-/// Ruby) as code, by the language's [`Interpolation`].
+/// Every name in `content`, wherever it stands: in code, a string, a
+/// comment, a heredoc or a regex alike.
 ///
-/// An identifier is a name by the language's [`NameRule`], the rule its
-/// grammar reads names by, so the filter holds every name a parse of the
-/// file can find (`save!` in Ruby, `größe` in Python). A file in no known
-/// language is read by [`NameRule::PLAIN`].
+/// A name is a name by the language's [`NameRule`], the rule its grammar
+/// reads names by, so the filter holds every name a parse of the file can
+/// find (`save!` in Ruby, `größe` in Python). A file in no known language
+/// is read by [`NameRule::PLAIN`].
 ///
-/// This is intentionally approximate -- it does not understand all language
-/// syntaxes perfectly, but is fast and good enough for Bloom filter population.
-///
-/// `lang` gates language-specific lexing: the Rust lifetime heuristic only
-/// applies when `lang` is `Some(Lang::Rust)`. For every other language a `'`
-/// opens a single-quoted string, matching their actual syntax.
-/// Triple-quoted strings and `#`, `//` and `/* */` comments are read as such
-/// only in the languages that have them. Read quote by quote, a quote or an
-/// apostrophe inside a triple-quoted string would swallow the identifiers
-/// that follow it; read as a comment, so would Python's floor division or a
-/// shell's `${p%/*}`. A regex literal and a sigil are read by the
-/// language's [`DelimitedLiterals`]: a quote or a `/*` in a body opens
-/// nothing, as in `s.replace(/'/g, "")` or Ruby's `%w(don't stop)`.
+/// The scan does not tell code from text. The names of strings and
+/// comments let more files through to the parse, which finds no call site
+/// in them. Leaving them out took a lexer for every string and comment form
+/// of every language, and each form it misread hid the names after it, and
+/// with them real call sites (#467).
 fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item = &str> {
-    IdentifierIter::new(content, lang)
-}
-
-/// States for the identifier extraction state machine.
-#[derive(Clone, Copy)]
-enum ScanState {
-    /// Normal code scanning, also inside a string's hole.
-    Code,
-    /// Inside a string literal.
-    Str(Quoted),
-    /// Inside a line comment (`// ...` or `# ...`, where the language has it).
-    LineComment,
-    /// Inside a block comment (`/* ... */`, where the language has it).
-    BlockComment,
-    /// Inside a regex literal.
-    Regex(RegexBody),
-}
-
-/// A string literal: double-quoted, single-quoted, backtick (a JavaScript
-/// template, a Go raw string), triple-quoted, or a sigil's text
-/// (`%w(…)` in Ruby, `~s(…)` in Elixir).
-#[derive(Clone, Copy)]
-struct Quoted {
-    /// The byte that closes it.
-    closes: u8,
-    /// The opening bracket that nests inside it, when it is delimited by
-    /// a bracket that nests: Ruby's `%w(a (b))`.
-    opens: Option<u8>,
-    /// The brackets of `opens` opened inside it and not yet closed.
-    depth: usize,
-    /// Whether three of `closes` close it.
-    triple: bool,
-    /// Whether its holes are code, by the language's [`Interpolation`].
-    holds_code: bool,
-}
-
-/// A regex literal's body. Its quotes and comment markers are text, but its
-/// names are read: telling a regex's `/` from a division's takes a parser,
-/// and a division misread as a regex then loses no name.
-#[derive(Clone, Copy)]
-struct RegexBody {
-    /// The byte that closes it.
-    closes: u8,
-    /// The opening bracket that nests inside it, when it is delimited by
-    /// a bracket that nests: Ruby's `%r{a{2}}`.
-    opens: Option<u8>,
-    /// How many `#`s must follow `closes` to close it (Swift's `#/…/#`).
-    hashes: usize,
-    /// The brackets of `opens` opened inside it and not yet closed.
-    depth: usize,
-    /// Whether the end of its line ends it, as it does a bare `/…/`.
-    one_line: bool,
-    /// Whether the scan is in a `[…]` class, where a `/` is text.
-    in_class: bool,
-}
-
-/// A hole the scan is in: code inside a string, up to the byte that
-/// closes the hole.
-struct OpenHole {
-    /// The state to resume when the hole closes: the string it is in, or
-    /// code for a shell's backtick outside a string.
-    resume: ScanState,
-    /// The byte that closes the hole.
-    closes: u8,
-    /// The brackets of the closing kind opened inside the hole and not yet
-    /// closed.
-    depth: usize,
-}
-
-/// The opening bracket of `close`, when it is a closing bracket.
-const fn opening_bracket(close: u8) -> Option<u8> {
-    match close {
-        b'}' => Some(b'{'),
-        b')' => Some(b'('),
-        b']' => Some(b'['),
-        b'>' => Some(b'<'),
-        _ => None,
+    Names {
+        src: content,
+        pos: 0,
+        rule: lang.map_or(NameRule::PLAIN, Lang::names),
+        pending: None,
     }
 }
 
-/// The closing bracket of `open`, when it is an opening bracket.
-const fn closing_bracket(open: u8) -> Option<u8> {
-    match open {
-        b'{' => Some(b'}'),
-        b'(' => Some(b')'),
-        b'[' => Some(b']'),
-        b'<' => Some(b'>'),
-        _ => None,
-    }
-}
-
-struct IdentifierIter<'a> {
-    bytes: &'a [u8],
+/// The names of a text, in order, by [`extract_identifiers`].
+struct Names<'a> {
     src: &'a str,
+    /// Where the scan resumes.
     pos: usize,
-    state: ScanState,
-    lang: Option<Lang>,
-    names: NameRule,
-    triple_quotes: bool,
-    comments: Comments,
-    interpolation: Option<Interpolation>,
-    literals: Option<DelimitedLiterals>,
-    /// Whether the scan is just after an operand, where a `/` divides and
-    /// Ruby's `%` takes a remainder, rather than open a literal.
-    after_operand: bool,
-    /// Whether a backtick in code opens a hole, as a shell's command
-    /// substitution does inside a string and out.
-    code_backticks: bool,
-    /// The holes the scan is in, innermost last.
-    holes: Vec<OpenHole>,
+    rule: NameRule,
     /// The name just returned without its trailing mark, returned next.
     pending: Option<&'a str>,
 }
 
-impl<'a> IdentifierIter<'a> {
-    fn new(content: &'a str, lang: Option<Lang>) -> Self {
-        let interpolation = lang.and_then(Lang::interpolation);
-        Self {
-            bytes: content.as_bytes(),
-            src: content,
-            pos: 0,
-            state: ScanState::Code,
-            lang,
-            names: lang.map_or(NameRule::PLAIN, Lang::names),
-            triple_quotes: lang.is_some_and(Lang::has_triple_quoted_strings),
-            comments: lang.map_or(Comments::NONE, Lang::comments),
-            interpolation,
-            literals: lang.and_then(Lang::delimited_literals),
-            after_operand: false,
-            code_backticks: interpolation
-                .is_some_and(|rule| rule.holes.iter().any(|hole| hole.opens == b"`")),
-            holes: Vec::new(),
-            pending: None,
-        }
-    }
-
-    /// Read the name that starts at `start`, leaving `pos` after it. A name
-    /// that ends in a mark is returned with it, and the next call returns it
-    /// without: the mark may be the first character of an operator
-    /// (`count!=0`), which only a parser can tell.
-    fn read_name(&mut self, start: usize, names: NameRule) -> &'a str {
-        let src = self.src;
-        let end = src[start..]
-            .char_indices()
-            .skip(1)
-            .find(|&(_, c)| !names.continues(c))
-            .map_or(src.len(), |(at, _)| start + at);
-        self.pos = end;
-        if let Some(mark) = src[end..].chars().next().filter(|&c| names.ends(c)) {
-            self.pending = Some(&src[start..end]);
-            self.pos += mark.len_utf8();
-        }
-        &src[start..self.pos]
-    }
-
-    /// Open the string whose opening quote, three of them when `triple`,
-    /// starts at `at`, leaving `pos` after it.
-    fn open_string(&mut self, at: usize, quote: u8, triple: bool) {
-        let before = &self.bytes[..at];
-        let holds_code = self.interpolation.is_some_and(|rule| {
-            rule.quotes.contains(&quote) && rule.marked.is_none_or(|marked| marked(before))
-        });
-        self.state = ScanState::Str(Quoted {
-            closes: quote,
-            opens: None,
-            depth: 0,
-            triple,
-            holds_code,
-        });
-        self.pos = at + if triple { 3 } else { 1 };
-    }
-
-    /// The character that starts at `at`, or `None` inside a character.
-    fn char_at(&self, at: usize) -> Option<char> {
-        let b = self.bytes[at];
-        if b.is_ascii() {
-            Some(char::from(b))
-        } else {
-            self.src.get(at..).and_then(|rest| rest.chars().next())
-        }
-    }
-
-    /// Open the regex literal or sigil that starts at `at`, if one does, by
-    /// the language's [`DelimitedLiterals`], leaving `pos` in its body.
-    /// Returns whether one opened.
-    fn open_literal(&mut self, at: usize) -> bool {
-        let Some(rule) = self.literals else {
-            return false;
-        };
-        let rest = &self.bytes[at..];
-        if let Some(sigils) = rule
-            .sigils
-            .filter(|sigils| rest.first() == Some(&sigils.marker))
-        {
-            return self.open_sigil(at, sigils);
-        }
-        let hashes = if rule.hashes {
-            rest.iter().take_while(|&&b| b == b'#').count()
-        } else {
-            0
-        };
-        // A bare `/…/` ends at its line's end; `#/…/#` may span lines.
-        let bare = hashes == 0 && rule.slash && !self.after_operand;
-        if rest.get(hashes) != Some(&b'/') || !(hashes > 0 || bare) {
-            return false;
-        }
-        self.state = ScanState::Regex(RegexBody {
-            closes: b'/',
-            opens: None,
-            hashes,
-            depth: 0,
-            one_line: hashes == 0,
-            in_class: false,
-        });
-        self.pos = at + hashes + 1;
-        true
-    }
-
-    /// Open the sigil whose marker is at `at`, if the bytes after it open
-    /// one, leaving `pos` in its body. Returns whether one opened. After an
-    /// operand, a marker that is also an operator (Ruby's `%`) is that
-    /// operator. A sigil delimited by three quotes is a heredoc (`~s"""`),
-    /// left to the string rule, which reads it.
-    fn open_sigil(&mut self, at: usize, sigils: Sigils) -> bool {
-        if sigils.operator && self.after_operand {
-            return false;
-        }
-        let after = &self.bytes[at + 1..];
-        let Some((body, offset)) = (sigils.opens)(after) else {
-            return false;
-        };
-        let Some(&delimiter) = after.get(offset) else {
-            return false;
-        };
-        let quote = matches!(delimiter, b'"' | b'\'');
-        if quote && self.triple_quotes && after[offset..].starts_with(&[delimiter; 3]) {
-            return false;
-        }
-        let closes = closing_bracket(delimiter).unwrap_or(delimiter);
-        let opens = (sigils.nests && closes != delimiter).then_some(delimiter);
-        self.state = match body {
-            SigilBody::Regex => ScanState::Regex(RegexBody {
-                closes,
-                opens,
-                hashes: 0,
-                depth: 0,
-                one_line: false,
-                in_class: false,
-            }),
-            SigilBody::Text { holds_code } => ScanState::Str(Quoted {
-                closes,
-                opens,
-                depth: 0,
-                triple: false,
-                holds_code,
-            }),
-        };
-        self.pos = at + 1 + offset + 1;
-        true
-    }
-
-    /// Step over the hole opener at `at` in the current string, if one
-    /// starts there, and read what follows as code. A one-byte opener
-    /// written twice is that byte as text (`{{` in a Python f-string), and
-    /// is stepped over whole. Returns whether `pos` moved.
-    fn enter_hole(&mut self, at: usize) -> bool {
-        let rest = &self.bytes[at..];
-        let Some(hole) = self
-            .interpolation
-            .and_then(|rule| rule.holes.iter().find(|hole| rest.starts_with(hole.opens)))
-        else {
-            return false;
-        };
-        if let [opener] = hole.opens {
-            if rest.get(1) == Some(opener) {
-                self.pos = at + 2;
-                return true;
-            }
-        }
-        self.holes.push(OpenHole {
-            resume: self.state,
-            closes: hole.closes,
-            depth: 0,
-        });
-        self.state = ScanState::Code;
-        self.after_operand = false;
-        self.pos = at + hole.opens.len();
-        true
-    }
-}
-
-impl<'a> Iterator for IdentifierIter<'a> {
+impl<'a> Iterator for Names<'a> {
     type Item = &'a str;
 
-    #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
+    /// The next name. A name that ends in a mark is returned with it, and
+    /// the next call returns it without: the mark may be the first
+    /// character of an operator (`count!=0`), which only a parser can tell.
     fn next(&mut self) -> Option<&'a str> {
         if let Some(bare) = self.pending.take() {
             return Some(bare);
         }
-        let bytes = self.bytes;
-        let len = bytes.len();
-
-        while self.pos < len {
-            let i = self.pos;
-            let b = bytes[i];
-
-            match self.state {
-                ScanState::Code => {
-                    // In a hole, its closing byte ends it, unless a bracket
-                    // of the same kind opened inside it is still open.
-                    if let Some(hole) = self.holes.last_mut() {
-                        if b == hole.closes {
-                            if hole.depth == 0 {
-                                self.state = hole.resume;
-                                self.holes.pop();
-                                self.pos += 1;
-                                continue;
-                            }
-                            hole.depth -= 1;
-                        } else if Some(b) == opening_bracket(hole.closes) {
-                            hole.depth += 1;
-                        }
-                    }
-
-                    // A triple-quoted string first: read quote by quote, `"""` is
-                    // an empty string and then an open one, and the first quote
-                    // inside flips code and string for the rest of the file.
-                    if self.triple_quotes
-                        && (b == b'"' || b == b'\'')
-                        && bytes[i..].starts_with(&[b, b, b])
-                    {
-                        self.open_string(i, b, true);
-                        continue;
-                    }
-
-                    // A `#` opens a line comment where the language says so,
-                    // also straight after code (`call()# it's`). It is code
-                    // inside a word (`a#b`), in a shell expansion (`${#name}`,
-                    // `$#`), as a character literal (`?#`), escaped (`\#`) and
-                    // before `[` (an attribute). Misreading code as a comment
-                    // loses one line; misreading a comment as code can lose
-                    // the rest of the file, so the rule leans to comment. A hole
-                    // holds no comment, for the reason given at `/` below.
-                    if b == b'#'
-                        && self.comments.hash
-                        && self.holes.is_empty()
-                        && (i == 0
-                            || !(bytes[i - 1].is_ascii_alphanumeric()
-                                || matches!(bytes[i - 1], b'_' | b'$' | b'{' | b'?' | b'\\')))
-                        && !(i + 1 < len && bytes[i + 1] == b'[')
-                    {
-                        self.state = ScanState::LineComment;
-                        self.pos += 1;
-                        continue;
-                    }
-
-                    // Check for start of string literals
-                    if b == b'"' {
-                        self.open_string(i, b, false);
-                        continue;
-                    }
-                    if b == b'\'' {
-                        // Distinguish a Rust lifetime (`'a`, `'static`) from a char
-                        // literal (`'a'`, `'\n'`). A char literal has a closing quote
-                        // right after a single char/escape; a lifetime is a tick
-                        // followed by an identifier with no closing quote. Treating a
-                        // lifetime as a string opener would swallow every following
-                        // identifier up to the next tick, dropping them from the filter
-                        // and producing a false negative (the one thing Bloom forbids).
-                        // Lifetimes are Rust-only; in other languages a `'` opens a
-                        // single-quoted string, so the heuristic is gated on
-                        // `has_lifetimes` to avoid swallowing identifiers after a
-                        // `'foo'` string there.
-                        let tick = self.src.get(i + 1..).and_then(|rest| rest.chars().next());
-                        let is_lifetime = self.lang.is_some_and(Lang::has_lifetimes)
-                            && tick.is_some_and(|c| {
-                                self.names.starts(c)
-                                    && bytes.get(i + 1 + c.len_utf8()) != Some(&b'\'')
-                            });
-                        if is_lifetime {
-                            self.pos += 1;
-                            continue;
-                        }
-                        self.open_string(i, b, false);
-                        continue;
-                    }
-                    if b == b'`' {
-                        if self.code_backticks {
-                            self.holes.push(OpenHole {
-                                resume: ScanState::Code,
-                                closes: b,
-                                depth: 0,
-                            });
-                            self.pos += 1;
-                        } else {
-                            self.open_string(i, b, false);
-                        }
-                        continue;
-                    }
-
-                    // `//` and `/*` open comments where the language says so,
-                    // but not in a hole, which is one expression: a `//` there
-                    // is a regex's (`${s.replace(/\/\//g, "")}`), and read as
-                    // a line comment it would swallow the hole's closing
-                    // bracket, and the scan would lose its place in the file.
-                    if b == b'/' && self.comments.slash && i + 1 < len && self.holes.is_empty() {
-                        if bytes[i + 1] == b'/' {
-                            self.state = ScanState::LineComment;
-                            self.pos += 2;
-                            continue;
-                        }
-                        if bytes[i + 1] == b'*' {
-                            self.state = ScanState::BlockComment;
-                            self.pos += 2;
-                            continue;
-                        }
-                    }
-
-                    if self.open_literal(i) {
-                        continue;
-                    }
-
-                    // A name, or a character to step over. In code the scan
-                    // stops only on a character boundary; stepping one byte
-                    // keeps a position inside a character total. After a
-                    // name, a number or a closing bracket a `/` divides and
-                    // Ruby's `%` takes a remainder, unless the name is a word
-                    // an operand follows (`return /x/`), or a line break
-                    // ends the expression in the language. So does a `/`
-                    // after a `<`, where `</` closes a JSX tag.
-                    let Some(c) = self.char_at(i) else {
-                        self.pos += 1;
-                        continue;
-                    };
-                    if self.names.starts(c) {
-                        let name = self.read_name(i, self.names);
-                        self.after_operand = self
-                            .literals
-                            .is_none_or(|rule| !rule.operand_words.contains(&name));
-                        return Some(name);
-                    }
-                    if c == '\n' {
-                        self.after_operand &=
-                            self.literals.is_none_or(|rule| !rule.line_ends_expression);
-                    } else if !c.is_whitespace() {
-                        self.after_operand = c.is_ascii_digit() || matches!(c, ')' | ']' | '<');
-                    }
-                    self.pos += c.len_utf8();
-                }
-
-                ScanState::Str(mut string) => {
-                    if string.holds_code && self.enter_hole(i) {
-                        continue;
-                    }
-                    if b == b'\\' && i + 1 < len {
-                        self.pos += 2; // skip escaped character
-                        continue;
-                    }
-                    if Some(b) == string.opens {
-                        string.depth += 1;
-                    } else if b == string.closes && string.depth > 0 {
-                        string.depth -= 1;
-                    } else if b == string.closes
-                        && (!string.triple || bytes[i..].starts_with(&[b, b, b]))
-                    {
-                        self.state = ScanState::Code;
-                        self.after_operand = true;
-                        self.pos += if string.triple { 3 } else { 1 };
-                        continue;
-                    }
-                    self.state = ScanState::Str(string);
-                    self.pos += 1;
-                }
-
-                ScanState::LineComment => {
-                    if b == b'\n' {
-                        self.state = ScanState::Code;
-                    }
-                    self.pos += 1;
-                }
-
-                ScanState::BlockComment => {
-                    if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
-                        self.state = ScanState::Code;
-                        self.pos += 2;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-
-                ScanState::Regex(mut body) => {
-                    if b == b'\n' && body.one_line {
-                        self.state = ScanState::Code;
-                        self.pos += 1;
-                        continue;
-                    }
-                    if b == b'\\' && bytes.get(i + 1).is_some_and(|&next| next != b'\n') {
-                        self.pos += 2;
-                        continue;
-                    }
-                    if body.in_class {
-                        body.in_class = b != b']';
-                    } else if b == b'[' && body.closes == b'/' {
-                        body.in_class = true;
-                    } else if b == body.closes
-                        && bytes
-                            .get(i + 1..i + 1 + body.hashes)
-                            .is_some_and(|after| after.iter().all(|&h| h == b'#'))
-                    {
-                        if body.depth == 0 {
-                            self.state = ScanState::Code;
-                            self.after_operand = true;
-                            self.pos = i + 1 + body.hashes;
-                            continue;
-                        }
-                        body.depth -= 1;
-                    } else if Some(b) == body.opens {
-                        body.depth += 1;
-                    }
-                    self.state = ScanState::Regex(body);
-                    // A name ends at a mark the language allows, which may be
-                    // the closing delimiter (`%r!a!`), so a mark is not read.
-                    let Some(c) = self.char_at(i) else {
-                        self.pos += 1;
-                        continue;
-                    };
-                    if self.names.starts(c) {
-                        let bare = NameRule {
-                            marks: &[],
-                            ..self.names
-                        };
-                        return Some(self.read_name(i, bare));
-                    }
-                    self.pos += c.len_utf8();
-                }
-            }
+        let (src, rule) = (self.src, self.rule);
+        let start = self.pos + src[self.pos..].find(|c| rule.starts(c))?;
+        let end = src[start..]
+            .char_indices()
+            .skip(1)
+            .find(|&(_, c)| !rule.continues(c))
+            .map_or(src.len(), |(at, _)| start + at);
+        self.pos = end;
+        if let Some(mark) = src[end..].chars().next().filter(|&c| rule.ends(c)) {
+            self.pending = Some(&src[start..end]);
+            self.pos += mark.len_utf8();
         }
-
-        None
+        Some(&src[start..self.pos])
     }
 }
 
@@ -770,6 +264,19 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .entries
                 .contains_key(path)
+        }
+    }
+
+    /// Assert that the names read from `src` hold each of `words` as often
+    /// as `src` spells it.
+    fn assert_holds_each(lang: Lang, src: &str, words: &[&str]) {
+        let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
+        for &word in words {
+            assert_eq!(
+                idents.iter().filter(|&&name| name == word).count(),
+                src.matches(word).count(),
+                "{lang:?}: {word:?} in {src:?}: {idents:?}"
+            );
         }
     }
 
@@ -843,31 +350,23 @@ mod tests {
         }
     }
 
+    /// A character literal's name and the names after it are held.
     #[test]
-    fn char_literal_is_still_skipped() {
+    fn a_char_literal_and_the_names_after_it_are_held() {
         let src = "let c = 'a'; let d = '\\n'; fn target() {}";
         let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Rust)).collect();
         assert!(idents.contains(&"target"), "got {idents:?}");
-        assert!(
-            !idents.contains(&"a"),
-            "char-literal body leaked: {idents:?}"
-        );
+        assert!(idents.contains(&"a"), "got {idents:?}");
     }
 
+    /// A single-quoted string's names and the names after it are held.
     #[test]
-    fn non_rust_single_quote_string_does_not_swallow_following_idents() {
-        // In JS/Python/Ruby/PHP a `'...'` is a string, not a Rust lifetime. The
-        // lifetime heuristic must stay off for them: if it fired, the closing
-        // quote of `'foo'` would open a spurious string that swallows every
-        // identifier up to the next quote -- a Bloom false negative.
-        let src = "let x = 'foo'; bar();";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::JavaScript)).collect();
-        assert!(
-            idents.contains(&"bar"),
-            "closing quote opened a swallowing string: {idents:?}"
+    fn a_single_quoted_string_and_the_names_after_it_are_held() {
+        assert_holds_each(
+            Lang::JavaScript,
+            "let x = 'foo'; bar();",
+            &["let", "x", "foo", "bar"],
         );
-        assert!(idents.contains(&"let"), "got {idents:?}");
-        assert!(idents.contains(&"x"), "got {idents:?}");
     }
 
     #[test]
@@ -937,25 +436,29 @@ mod tests {
     }
 
     #[test]
-    fn test_identifier_extraction_skips_strings() {
+    fn test_identifier_extraction_holds_strings() {
         let code = r#"let x = "hello world"; let y = 42;"#;
         let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"let"));
-        assert!(idents.contains(&"x"));
-        assert!(idents.contains(&"y"));
-        // "hello" and "world" are inside a string -- should be skipped
-        assert!(!idents.contains(&"hello"));
-        assert!(!idents.contains(&"world"));
+        assert_eq!(idents, ["let", "x", "hello", "world", "let", "y"]);
     }
 
     #[test]
-    fn test_identifier_extraction_skips_comments() {
+    fn test_identifier_extraction_holds_comments() {
         let code = "fn real() // fn fake()\n/* fn also_fake() */\nfn another()";
         let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"real"));
-        assert!(idents.contains(&"another"));
-        assert!(!idents.contains(&"fake"));
-        assert!(!idents.contains(&"also_fake"));
+        assert_eq!(
+            idents,
+            [
+                "fn",
+                "real",
+                "fn",
+                "fake",
+                "fn",
+                "also_fake",
+                "fn",
+                "another"
+            ]
+        );
     }
 
     #[test]
@@ -1010,11 +513,10 @@ mod tests {
     fn test_identifier_extraction_escaped_strings() {
         let code = r#"let s = "escaped \"quote\" inside"; let t = 1;"#;
         let idents: Vec<&str> = extract_identifiers(code, Some(Lang::Rust)).collect();
-        assert!(idents.contains(&"s"));
-        assert!(idents.contains(&"t"));
-        // "quote" and "inside" are inside the string -- should be skipped
-        assert!(!idents.contains(&"quote"));
-        assert!(!idents.contains(&"inside"));
+        assert_eq!(
+            idents,
+            ["let", "s", "escaped", "quote", "inside", "let", "t"]
+        );
     }
 
     #[test]
@@ -1057,11 +559,11 @@ mod tests {
         );
     }
 
+    /// A triple-quoted string holding a quote and an apostrophe once hid
+    /// every name after it (from a real test file). Its names and the names
+    /// after it are held.
     #[test]
-    fn python_triple_quoted_string_does_not_swallow_following_idents() {
-        // A quote inside a triple-quoted string must not flip the scanner, or the
-        // apostrophe after it opens a string that swallows the rest of the file: a
-        // Bloom false negative (from a real test file).
+    fn a_triple_quoted_string_and_the_names_after_it_are_held() {
         let src = concat!(
             "def before():\n",
             "    pass\n",
@@ -1075,61 +577,36 @@ mod tests {
             "\n",
             "after_the_apostrophe()\n",
         );
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Python)).collect();
-        assert!(idents.contains(&"before"), "got {idents:?}");
-        assert!(
-            idents.contains(&"after_the_apostrophe"),
-            "the triple-quoted string swallowed the code after it: {idents:?}"
+        assert_holds_each(
+            Lang::Python,
+            src,
+            &["before", "prompt", "ripgrep", "after_the_apostrophe"],
         );
-        assert!(
-            !idents.contains(&"prompt"),
-            "the body of the triple-quoted string leaked: {idents:?}"
-        );
+        let single = "DOC = '''it's \"quoted\" here'''\ndef after():\n    pass\n";
+        assert_holds_each(Lang::Python, single, &["quoted", "here", "after"]);
     }
 
+    /// A `#` comment's names, and the names after it, are held, whether the
+    /// comment starts a line or follows code with no space.
     #[test]
-    fn python_single_triple_quoted_string_is_one_string() {
-        let src = "DOC = '''it's \"quoted\" here'''\ndef after():\n    pass\n";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Python)).collect();
-        assert!(idents.contains(&"after"), "got {idents:?}");
-        assert!(!idents.contains(&"quoted"), "got {idents:?}");
-    }
-
-    #[test]
-    fn hash_comment_apostrophe_does_not_swallow_following_idents() {
-        // `#` opens a line comment in Python, Ruby, shell and others. Read as code,
-        // the apostrophe in "don't" opens a string that swallows what follows.
+    fn a_hash_comment_and_the_names_after_it_are_held() {
         let src = "# don't call this twice\ndef after_the_comment():\n    pass\n";
         for lang in [Lang::Python, Lang::Ruby, Lang::Bash, Lang::Elixir] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            assert!(
-                idents.contains(&"after_the_comment"),
-                "{lang:?}: the comment's apostrophe swallowed the code after it: {idents:?}"
-            );
-            assert!(
-                !idents.contains(&"twice"),
-                "{lang:?}: the comment body leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["twice", "after_the_comment"]);
         }
+        let glued = "setup()# don't call this twice\ndef after_the_comment():\n    pass\n";
+        assert_holds_each(
+            Lang::Python,
+            glued,
+            &["setup", "twice", "after_the_comment"],
+        );
     }
 
     #[test]
     fn hash_inside_a_word_is_not_a_comment() {
-        // Shell `${#name}` and `$#` are code. Only a `#` that starts a word opens a
-        // comment, so nothing after such a `#` is lost.
+        // Shell `${#name}` and `$#` are code, and so is a `#` inside a word.
         let src = "count=${#items}; n=$#; url=a#b next_step\n";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Bash)).collect();
-        assert!(idents.contains(&"next_step"), "got {idents:?}");
-    }
-
-    #[test]
-    fn hash_comment_straight_after_code_is_a_comment() {
-        // No space before the `#`: still a comment in Python, so its apostrophe
-        // must not open a string that swallows the next definition.
-        let src = "setup()# don't call this twice\ndef after_the_comment():\n    pass\n";
-        let idents: Vec<&str> = extract_identifiers(src, Some(Lang::Python)).collect();
-        assert!(idents.contains(&"after_the_comment"), "got {idents:?}");
-        assert!(!idents.contains(&"twice"), "got {idents:?}");
+        assert_holds_each(Lang::Bash, src, &["items", "next_step"]);
     }
 
     #[test]
@@ -1188,11 +665,11 @@ mod tests {
         assert_eq!(rust, ["validate", "x"]);
     }
 
-    /// A string's text is skipped, but the code in its holes is read as code,
-    /// by each language's rule (#398). `text` stands in the string's text and
+    /// The code in a string's holes and the string's text are held, by each
+    /// language's form of hole (#398). `text` stands in the string's text and
     /// `code` in a hole.
     #[test]
-    fn interpolated_code_is_read_as_code() {
+    fn a_strings_holes_and_text_are_held() {
         for (lang, src) in [
             (Lang::JavaScript, "s = `text ${code(x)} text`;\n"),
             (Lang::TypeScript, "s = `text ${code(x)} text`;\n"),
@@ -1221,23 +698,39 @@ mod tests {
             (Lang::Bash, "s=`code x`\n"),
             (Lang::Php, "$s = \"text {$code->x()} text\";\n"),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            assert!(
-                idents.contains(&"code"),
-                "{lang:?}: the hole in {src:?} was skipped: {idents:?}"
-            );
-            assert!(
-                !idents.contains(&"text"),
-                "{lang:?}: the text of {src:?} leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["code", "text"]);
         }
     }
 
-    /// A hole is code to its own closing bracket: a bracket or a string
-    /// opened inside it, even a string with holes of its own, closes inside
-    /// it, and the string resumes after it.
+    /// A name is split from what stands before it in a hole and after an
+    /// escape, as the string states that once read holes split it: the
+    /// opener ends the text before it (`"\n#{fzz}"`). A backslash before a
+    /// name in code is no escape: a shell's `\fzz` runs `fzz`, and PHP's
+    /// `\App\fzz()` calls it.
     #[test]
-    fn a_hole_closes_at_its_own_bracket() {
+    fn a_name_in_a_hole_or_after_a_backslash_is_its_own() {
+        for (lang, src) in [
+            (Lang::Ruby, "s = \"#{fzz(x)}\"\n"),
+            (Lang::Ruby, "s = \"\\n#{fzz(x)}\"\n"),
+            (Lang::JavaScript, "s = `${fzz()}`;\n"),
+            (Lang::JavaScript, "s = `\\n${fzz()}`;\n"),
+            (Lang::Kotlin, "val s = \"\\n${fzz()}\"\n"),
+            (Lang::Swift, "let s = \"\\n\\(fzz())\"\n"),
+            (Lang::Python, "s = f\"\\n{fzz()}\"\n"),
+            (Lang::CSharp, "var s = $\"\\n{fzz()}\";\n"),
+            (Lang::Bash, "s=\"\\n$(fzz)\"\n"),
+            (Lang::Php, "$s = \"\\n{$o->fzz()}\";\n"),
+            (Lang::Bash, "\\fzz\n"),
+            (Lang::Php, "<?php\n\\App\\fzz();\n"),
+        ] {
+            assert_holds_each(lang, src, &["fzz"]);
+        }
+    }
+
+    /// A hole and the strings in it, even a string with holes of its own,
+    /// hold their names, and so does the text around them.
+    #[test]
+    fn nested_holes_and_their_text_are_held() {
         for (lang, src) in [
             (
                 Lang::JavaScript,
@@ -1260,26 +753,15 @@ mod tests {
                 "s=\"$( (inner) ) text $(echo \"text $(deep)\") text\"; after\n",
             ),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            for name in ["inner", "deep", "after"] {
-                assert!(
-                    idents.contains(&name),
-                    "{lang:?}: {name:?} not in {idents:?} from {src:?}"
-                );
-            }
-            assert!(
-                !idents.contains(&"text"),
-                "{lang:?}: the text of {src:?} leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["inner", "deep", "after", "text"]);
         }
     }
 
-    /// A hole is one expression and holds no comment. Read as comments, a
-    /// JavaScript regex's `//` or a shell's `#` would swallow the hole's
-    /// closing bracket, and the scan would lose its place for the rest of
-    /// the file. Python's `//` and a shell's `/*` are not comments anywhere.
+    /// A hole whose code holds a comment marker (a JavaScript regex's `//`,
+    /// a shell's `#` and `/*`, Python's floor division) holds its names, and
+    /// so does the text after it.
     #[test]
-    fn a_hole_holds_no_comment() {
+    fn a_comment_marker_in_a_hole_hides_no_name() {
         for (lang, src) in [
             (Lang::Python, "s = f\"{a // inner} text\"; after()\n"),
             (
@@ -1291,27 +773,17 @@ mod tests {
                 "s=\"$(inner ${p##*/}) $(dirname ${p%/*}) text\"; after\n",
             ),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            for name in ["inner", "after"] {
-                assert!(
-                    idents.contains(&name),
-                    "{lang:?}: {name:?} not in {idents:?} from {src:?}"
-                );
-            }
-            assert!(
-                !idents.contains(&"text"),
-                "{lang:?}: the text of {src:?} leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["inner", "after", "text"]);
         }
     }
 
-    /// Each language's own comment markers hide what they hold, and nothing
-    /// else does. `//` and `/*` are code where the language has no such
-    /// comment: Python's floor division, Ruby's empty regex, Elixir's range
-    /// step, a URL or a glob in a shell, a Makefile or a Dockerfile. Read as
-    /// a comment, a `/*` there hid every name up to the next `*/` (#418).
+    /// Each language's comment markers, and the bytes that are code where
+    /// the language has no such comment (Python's floor division, Ruby's
+    /// empty regex, Elixir's range step, a URL or a glob in a shell, a
+    /// Makefile or a Dockerfile), hold their names and hide none after them.
+    /// Every language has a case.
     #[test]
-    fn only_a_languages_own_markers_open_a_comment() {
+    fn every_languages_comment_markers_hold_their_names() {
         const SLASH: &str = "// hidden\n/* hidden */ kept\n";
         let cases = [
             (Lang::Rust, SLASH),
@@ -1353,25 +825,14 @@ mod tests {
             );
         }
         for (lang, src) in cases {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            assert!(
-                !idents.contains(&"hidden"),
-                "{lang:?}: a comment of {src:?} leaked: {idents:?}"
-            );
-            assert_eq!(
-                idents.iter().filter(|&&name| name == "kept").count(),
-                src.matches("kept").count(),
-                "{lang:?}: code of {src:?} was read as a comment: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["hidden", "kept"]);
         }
     }
 
-    /// A regex literal's body is text: a quote or a comment marker in it
-    /// opens nothing, so every name after it is kept (#445). A `/` after an
-    /// operand divides, and the strings and comments after it still hide
-    /// their text.
+    /// A regex literal holding a quote or a comment marker holds its names
+    /// and hides none after it (#445), and so does a division.
     #[test]
-    fn a_regex_literal_hides_no_code() {
+    fn a_regex_literal_and_the_names_after_it_are_held() {
         const SLASH: &str = concat!(
             "s.replace(/\\/*$/, \"\"); kept();\n",
             "s.split(/[//]/); kept();\n",
@@ -1420,26 +881,15 @@ mod tests {
                 ),
             ),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            assert_eq!(
-                idents.iter().filter(|&&name| name == "kept").count(),
-                src.matches("kept").count(),
-                "{lang:?}: a regex literal in {src:?} hid code: {idents:?}"
-            );
-            assert!(
-                !idents.contains(&"hidden"),
-                "{lang:?}: a division in {src:?} was read as a regex: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["hidden", "kept"]);
         }
     }
 
-    /// A sigil's body is text: a quote, a comment marker and its own closing
-    /// delimiter, nested where the language nests it and escaped where it
-    /// does not, open nothing and close nothing early, so every name after
-    /// it is kept (#459). Its text is hidden, as a string's is, but for a
-    /// regex's, whose names are read.
+    /// A sigil holds its names and hides none after it, whatever its type
+    /// and delimiter, and whatever quote, comment marker or escaped or
+    /// nested delimiter its body holds (#459).
     #[test]
-    fn a_sigil_hides_no_code() {
+    fn a_sigil_and_the_names_after_it_are_held() {
         const PAIRS: [(&str, &str); 8] = [
             ("(", ")"),
             ("[", "]"),
@@ -1470,28 +920,17 @@ mod tests {
                     let src = format!(
                         "x = {marker}{ty}{open}text {apostrophe} {double} {comment} # {nested} text{close}; kept\n"
                     );
-                    let idents: Vec<&str> = extract_identifiers(&src, Some(lang)).collect();
-                    assert!(
-                        idents.contains(&"kept"),
-                        "{lang:?}: the sigil in {src:?} hid code: {idents:?}"
-                    );
-                    let regex = matches!(*ty, "r" | "R");
-                    assert!(
-                        regex || !idents.contains(&"text"),
-                        "{lang:?}: the text of {src:?} leaked: {idents:?}"
-                    );
+                    assert_holds_each(lang, &src, &["text", "kept"]);
                 }
             }
         }
     }
 
-    /// A sigil that interpolates holds code in its holes, and one written
-    /// as a heredoc is read by the string rule. An Elixir sigil closes at
-    /// its first closing delimiter. Ruby's `%` after an operand on its line
-    /// takes a remainder, and the strings after it still hide their text;
-    /// at the start of a line it opens a sigil.
+    /// A sigil that interpolates, one written as a heredoc, and the forms a
+    /// sigil's marker takes as an operator (Ruby's remainder, Elixir's
+    /// `~~~`) hold their names and hide none after them.
     #[test]
-    fn a_sigil_is_read_by_its_languages_rule() {
+    fn every_form_of_a_sigil_holds_its_names() {
         for (lang, src) in [
             (Lang::Ruby, "x = %W[text #{code(y)} text]; kept\n"),
             (Lang::Ruby, "x = %(text #{ {k: code}[:k] } (text)); kept\n"),
@@ -1507,27 +946,15 @@ mod tests {
             (Lang::Ruby, "m = (n) %[kept].size; q = \"text\"; code\n"),
             (Lang::Elixir, "m = ~~~n; q = \"text\" |> code(kept)\n"),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            for name in ["code", "kept"] {
-                assert!(
-                    idents.contains(&name),
-                    "{lang:?}: {name:?} not in {idents:?} from {src:?}"
-                );
-            }
-            assert!(
-                !idents.contains(&"text"),
-                "{lang:?}: the text of {src:?} leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["code", "kept", "text"]);
         }
     }
 
-    /// Text that only looks like a hole stays text: an escaped opener, a
-    /// doubled brace in a format string, and a string the language does not
-    /// interpolate. Read as a hole, a lone `{` in such a string would leave
-    /// the scan in code at its closing quote, and the next quote would open a
-    /// string that swallows the rest of the file.
+    /// Text that only looks like a hole (an escaped opener, a doubled brace
+    /// in a format string, a string the language does not interpolate)
+    /// holds its names and hides none after it.
     #[test]
-    fn text_that_only_looks_like_a_hole_stays_text() {
+    fn text_that_only_looks_like_a_hole_holds_its_names() {
         for (lang, src) in [
             (Lang::JavaScript, "s = `\\${text}`; after();\n"),
             (Lang::Ruby, "s = \"\\#{text}\" + 'it#{text}'; after\n"),
@@ -1550,15 +977,7 @@ mod tests {
             (Lang::Php, "$s = \"${text}\"; after();\n"),
             (Lang::Php, "$s = '{$text}'; after();\n"),
         ] {
-            let idents: Vec<&str> = extract_identifiers(src, Some(lang)).collect();
-            assert!(
-                idents.contains(&"after"),
-                "{lang:?}: {src:?} swallowed the code after it: {idents:?}"
-            );
-            assert!(
-                !idents.contains(&"text"),
-                "{lang:?}: the text of {src:?} leaked: {idents:?}"
-            );
+            assert_holds_each(lang, src, &["text", "after"]);
         }
     }
 
