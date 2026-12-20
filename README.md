@@ -130,7 +130,7 @@ context.go                     Abort, AbortWithStatus, Error, Next
 debug.go                       IsDebugging
 fs.go                          Open
 gin.go                         New
-internal/bytesconv/bytesconv.go BytesToString
+internal/bytesconv/            BytesToString
 routergroup.go                 handle
 
 ## Used by
@@ -143,6 +143,8 @@ benchmarks_test.go:36          BenchmarkManyHandlers → Recovery
 recovery_test.go:22            TestPanicClean       → RecoveryWithWriter (same package)
 ...
 ```
+
+"Uses (local)" lists each file the file imports or calls into, with the names it uses from it. A Go import names a package, so a package of the module shows once, as its directory (`internal/bytesconv/`), with the names used from any of its files.
 
 "Used by" lists the files that call the file's names, and the files that import it without a call (`imports it`), also through a re-exporting `index.ts`, `__init__.py`, CommonJS `module.exports = require(…)` or `Object.assign(module.exports, require(…))`, or TypeScript `export = require(…)` (`imports it through …`). The dependents an import confirms come first, marked `imports it` on their first row, together with the files in the file's package, which reach it without an import (`same package`: a Go file of its directory with the same `package` clause, or a Java, Kotlin or Scala file that declares the same package). Then come the dependents found by a call alone, marked `by name`, since such a call may reach another function of the same name. It lists the first 15 confirmed dependents and the first 5 found by name, and counts the rest. Where no import tilth resolves can name the file, it lists every dependent found by name, since nothing tells them from real ones: in Java, Kotlin, Scala, Ruby, PHP, C#, Swift and Elixir, for a Go test file or a Go file outside a module, and for a C or C++ source file, which an include never names. `--full` lists them all, and so does `full` on `tilth_deps`. The header counts the dependents found by name (`3 dependents, 1 of them by name only`), and the note under it stays under any budget.
 

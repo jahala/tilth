@@ -49,6 +49,43 @@ pub fn resolve_related_files_with_content(file_path: &Path, content: &str) -> Ve
     )
 }
 
+/// The local units the imports of the file at `file_path`, holding
+/// `content`, name, each once, in the order they are named: the same
+/// imports [`resolve_related_files_with_content`] gives as files, with a
+/// package named as one [`Unit`].
+#[must_use]
+pub fn resolve_units_with_content(file_path: &Path, content: &str) -> Vec<Unit> {
+    let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
+        return Vec::new();
+    };
+    let manifests = Manifests::default();
+    first_of_each(
+        references(content, lang)
+            .iter()
+            .flat_map(|reference| reference.resolve_units(file_path, lang, &manifests)),
+    )
+}
+
+/// What a reader opens a local dependency as: a file, or a package, the
+/// directory whose files the language builds as one. A Go import names a
+/// package; every other import tilth resolves names files.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Unit {
+    File(PathBuf),
+    /// The package's directory.
+    Package(PathBuf),
+}
+
+impl Unit {
+    /// The file, or the package's directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::File(path) | Self::Package(path) => path,
+        }
+    }
+}
+
 /// Resolve the local imports of the file at `file_path` to existing files,
 /// each once, in import order. For a caller that already holds the file's
 /// imports.
@@ -77,12 +114,12 @@ fn resolve_references(
     )
 }
 
-/// `paths` without repeats, each where it first appears.
-fn first_of_each(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+/// `items` without repeats, each where it first appears.
+fn first_of_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut out = Vec::new();
-    for path in paths {
-        if !out.contains(&path) {
-            out.push(path);
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
         }
     }
     out
@@ -266,6 +303,31 @@ impl Reference {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    /// What this reference of the file at `file_path` names, as the units
+    /// a reader opens: the package a Go import names, or the files any
+    /// other reference names. A package with no file the go tool builds
+    /// names nothing.
+    pub(crate) fn resolve_units(
+        &self,
+        file_path: &Path,
+        lang: Lang,
+        manifests: &Manifests,
+    ) -> Vec<Unit> {
+        if let (Self::Import { import, .. }, Lang::Go) = (self, lang) {
+            return file_path
+                .parent()
+                .and_then(|dir| go_package(dir, &import.source, manifests))
+                .filter(|package| !go_package_files(package).is_empty())
+                .map(Unit::Package)
+                .into_iter()
+                .collect();
+        }
+        self.resolve(file_path, lang, manifests)
+            .into_iter()
+            .map(Unit::File)
+            .collect()
     }
 
     /// The 1-based first and last lines of the statement or declaration.
@@ -1478,18 +1540,23 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
 
 // --- Go ---
 
-/// The files of the package a Go import names, from a file in `dir`: when
-/// the import path is the path of the module `dir` belongs to, or starts
-/// with it and a `/`, the package is the rest of the path under the
-/// module's root. Any other import names another module's package.
+/// The files of the package a Go import names, from a file in `dir` (see
+/// `go_package`).
 fn resolve_go(dir: &Path, source: &str, manifests: &Manifests) -> Vec<PathBuf> {
-    let package = manifests.go_module(dir).and_then(|module| {
-        match source.strip_prefix(module.path.as_str())? {
-            "" => Some(module.root.clone()),
-            rest => Some(module.root.join(rest.strip_prefix('/')?)),
-        }
-    });
-    package.map_or_else(Vec::new, |dir| go_package_files(&dir))
+    go_package(dir, source, manifests).map_or_else(Vec::new, |package| go_package_files(&package))
+}
+
+/// The directory of the package a Go import names, from a file in `dir`:
+/// when the import path is the path of the module `dir` belongs to, or
+/// starts with it and a `/`, the package is the rest of the path under the
+/// module's root. Any other import names another module's package.
+fn go_package(dir: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+    let module = manifests.go_module(dir)?;
+    let package = match source.strip_prefix(module.path.as_str())? {
+        "" => module.root.clone(),
+        rest => module.root.join(rest.strip_prefix('/')?),
+    };
+    Some(normalize_path(&package))
 }
 
 /// The files the go tool builds into the package in `dir`, sorted: each

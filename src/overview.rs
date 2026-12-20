@@ -12,6 +12,7 @@ use tilth_core::lang::detect_file_type;
 use tilth_core::search::walk::{base_walk_builder, WalkConfig};
 use tilth_core::shown;
 use tilth_core::types::{FileType, Lang};
+use tilth_core::Unit;
 
 /// How many directories the `dirs:` line lists before it counts the rest.
 const DIRS_SHOWN: usize = 10;
@@ -907,11 +908,13 @@ fn test_style(
 // Hot files — most imported local files
 // ---------------------------------------------------------------------------
 
-/// The most imported local files, from the imports of the 100 smallest code
-/// files, `None` when no file is hot or the project has no primary
-/// language. The file limit is a count, so a loaded machine reads the same
-/// files as an idle one (#281); a `deadline` that passes before they are
-/// all read gives `Err` rather than a partial count.
+/// The most imported local files and packages, from the imports of the 100
+/// smallest code files, `None` when none is hot or the project has no
+/// primary language. A package (what a Go import names) counts once per
+/// importer and shows as its directory. The file limit is a count, so a
+/// loaded machine reads the same files as an idle one (#281); a `deadline`
+/// that passes before they are all read gives `Err` rather than a partial
+/// count.
 fn hot_files(
     root: &Path,
     sample: Result<&Sample, OutOfTime>,
@@ -928,9 +931,9 @@ fn hot_files(
     files.sort_by_key(|(_, size)| *size);
     files.truncate(100);
 
-    // Use resolve_related_files to get real file paths for imports.
-    // Count how many files import each target path.
-    let mut path_counts: HashMap<std::path::PathBuf, usize> = HashMap::new();
+    // Count how many files import each unit an import names: a file, or a
+    // package.
+    let mut unit_counts: HashMap<Unit, usize> = HashMap::new();
     // Also collect every local import source for symbol extraction later
     let mut all_import_sources: Vec<String> = Vec::new();
 
@@ -950,10 +953,10 @@ fn hot_files(
             continue;
         };
 
-        // Resolve imports to actual file paths using the proven import
+        // Resolve imports to what they name using the proven import
         // resolver, which counts a Rust `mod` declaration as an import too.
-        for target_path in tilth_core::resolve_related_files_with_content(&full, &content) {
-            *path_counts.entry(target_path).or_insert(0) += 1;
+        for unit in tilth_core::resolve_units_with_content(&full, &content) {
+            *unit_counts.entry(unit).or_insert(0) += 1;
         }
 
         // Collect import source strings for symbol extraction
@@ -964,34 +967,36 @@ fn hot_files(
         }
     }
 
-    // A file is hot when two or more files import it. Most importers first,
+    // A unit is hot when two or more files import it. Most importers first,
     // ties by path.
-    let mut sorted: Vec<(std::path::PathBuf, usize)> = path_counts
+    let mut sorted: Vec<(Unit, usize)> = unit_counts
         .into_iter()
         .filter(|(_, count)| *count >= 2)
         .collect();
     if sorted.is_empty() {
         return Ok(None);
     }
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.path().cmp(b.0.path())));
 
-    // For each hot file shown, find the most commonly imported symbol by
-    // scanning import sources that reference this file's module name.
-    let parts = sorted.iter().map(|(path, count)| {
-        let rel = path.strip_prefix(root).unwrap_or(path);
-        let rel_str = shown::path(rel).to_string();
+    // For each hot unit shown, find the most commonly imported symbol by
+    // scanning import sources that reference its module name.
+    let parts = sorted.iter().map(|(unit, count)| {
+        let shown = format::rel_unit(unit, root);
 
-        // Derive the module name from the file path
-        // src/types.rs → "types", src/lang/mod.rs → "lang", src/error.rs → "error"
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let module_name = if stem == "mod" || stem == "index" || stem == "__init__" {
-            path.parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or(stem)
-        } else {
-            stem
-        };
+        // The module name: the package directory's name, the file's stem,
+        // or for a package entry file its directory's name.
+        // src/types.rs → "types", src/lang/mod.rs → "lang", codec/json/ → "json"
+        let module_name = match unit {
+            Unit::Package(dir) => dir.file_name(),
+            Unit::File(file) => match file.file_stem() {
+                Some(stem) if stem == "mod" || stem == "index" || stem == "__init__" => {
+                    file.parent().and_then(Path::file_name).or(Some(stem))
+                }
+                stem => stem,
+            },
+        }
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("");
 
         // Count symbols imported from this module across all import sources
         let mut symbol_counts: HashMap<String, usize> = HashMap::new();
@@ -1017,8 +1022,8 @@ fn hot_files(
             .map(|(sym, _)| sym);
 
         top_sym.map_or_else(
-            || format!("{rel_str} ×{count}"),
-            |sym| format!("{rel_str}({sym}) ×{count}"),
+            || format!("{shown} ×{count}"),
+            |sym| format!("{shown}({sym}) ×{count}"),
         )
     });
 
@@ -1083,6 +1088,34 @@ mod tests {
                 "src/other.rs ×2, src/types.rs(Outline) ×2".to_string()
             ))
         );
+    }
+
+    /// #314: a Go import names a package, so the package is what is hot,
+    /// counted once per importer and named by its directory. Counted per
+    /// file, each file of `codec/json/` was hot with the same count.
+    #[test]
+    fn hot_files_count_a_go_package_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let write = |rel: &str, content: &str| {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        write("go.mod", "module example.com/web\n\ngo 1.22\n");
+        for file in ["api.go", "std.go", "fast.go"] {
+            write(&format!("codec/json/{file}"), "package json\n");
+        }
+        for user in ["context.go", "render.go"] {
+            write(
+                user,
+                "package web\n\nimport \"example.com/web/codec/json\"\n\nvar _ = json.API\n",
+            );
+        }
+        let deadline = Deadline::new(far_off());
+        let sample = sample_files(root, WalkConfig::default(), deadline).unwrap();
+        let hot = hot_files(root, Ok(&sample), Ok(Some(Lang::Go)), deadline);
+        assert_eq!(hot, Ok(Some("codec/json/ ×2".to_string())));
     }
 
     /// The header line of the overview of the Python project in `dir`: it

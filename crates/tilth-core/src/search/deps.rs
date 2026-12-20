@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use crate::error::TilthError;
 use crate::imports::{
     can_be_imported, declared_package, is_external, references, resolves_imports, CommonJsExport,
-    Reference,
+    Reference, Unit,
 };
 use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::get_outline_entries;
@@ -53,10 +53,11 @@ pub struct DepsResult {
     pub importable: bool,
 }
 
-/// A local file dependency with the symbols used from it.
+/// A local file or package the target uses, with the names it uses from it.
 #[derive(Debug)]
 pub struct LocalDep {
-    pub path: PathBuf,
+    /// A file, or the package a Go import names.
+    pub unit: Unit,
     pub symbols: Vec<String>,
 }
 
@@ -200,29 +201,15 @@ pub fn analyze_deps(
 
     // ── Phase 2: Forward dependencies ────────────────────────────────────────
 
-    // Local deps via callee resolution
-    let callee_names = extract_callee_names(&content, lang, None);
-    let resolved = resolve_callees(&callee_names, path, &content, bloom);
-
-    // Group resolved callees by file
-    let mut local_by_file: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for callee in resolved {
-        if callee.file != *path {
-            local_by_file
-                .entry(callee.file)
-                .or_default()
-                .push(callee.name);
-        }
-    }
-
-    // Merge in import-resolved files (may not have resolved callees if symbols
-    // weren't matched, but the import relationship itself is meaningful)
+    // What the imports name, whether or not a name is used from it: a file,
+    // or the package a Go import names.
+    let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
     let mut external_set: HashSet<String> = HashSet::new();
     for reference in references(&content, lang) {
-        let local = reference.resolve(path, lang, manifests);
-        if !local.is_empty() {
-            for import_path in local {
-                local_by_file.entry(import_path).or_default();
+        let units = reference.resolve_units(path, lang, manifests);
+        if !units.is_empty() {
+            for unit in units {
+                local.entry(unit).or_default();
             }
         } else if let Reference::Import { import, .. } = reference {
             if is_external(&import.source, lang)
@@ -234,19 +221,33 @@ pub fn analyze_deps(
         }
     }
 
+    // The names used from them, by callee resolution. A name defined in a
+    // file of an imported package is used from the package; any other is
+    // used from its file, as one of the target's own package is.
+    let callee_names = extract_callee_names(&content, lang, None);
+    for callee in resolve_callees(&callee_names, path, &content, bloom) {
+        if callee.file == *path {
+            continue;
+        }
+        let package = callee
+            .file
+            .parent()
+            .map(|dir| Unit::Package(dir.to_path_buf()))
+            .filter(|package| local.contains_key(package));
+        let unit = package.unwrap_or(Unit::File(callee.file));
+        local.entry(unit).or_default().push(callee.name);
+    }
+
     // Sort symbols within each dep, then build the list sorted by path
-    let mut uses_local: Vec<LocalDep> = local_by_file
+    let mut uses_local: Vec<LocalDep> = local
         .into_iter()
-        .map(|(dep_path, mut syms)| {
-            syms.sort();
-            syms.dedup();
-            LocalDep {
-                path: dep_path,
-                symbols: syms,
-            }
+        .map(|(unit, mut symbols)| {
+            symbols.sort();
+            symbols.dedup();
+            LocalDep { unit, symbols }
         })
         .collect();
-    uses_local.sort_by(|a, b| a.path.cmp(&b.path));
+    uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
 
     // External deps: one per module the imports name that is not local
     let mut uses_external: Vec<String> = external_set.into_iter().collect();
@@ -942,7 +943,14 @@ mod tests {
         let mut local: Vec<String> = deps
             .uses_local
             .iter()
-            .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|d| {
+                d.unit
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         local.sort();
         assert_eq!(local, ["b.h", "c.h"]);
@@ -1090,7 +1098,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = result
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         assert_eq!(
             local,
@@ -1151,7 +1159,7 @@ mod tests {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("index.ts"), &root, &bloom, WalkConfig::default()).unwrap();
-        let local: Vec<&Path> = result.uses_local.iter().map(|d| d.path.as_path()).collect();
+        let local: Vec<&Path> = result.uses_local.iter().map(|d| d.unit.path()).collect();
         assert_eq!(local, [root.join("y.ts"), root.join("z.ts")]);
     }
 
@@ -1611,7 +1619,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = main
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         assert_eq!(
             local,
@@ -1662,7 +1670,7 @@ mod tests {
         let local: Vec<(&Path, &[String])> = app
             .uses_local
             .iter()
-            .map(|d| (d.path.as_path(), d.symbols.as_slice()))
+            .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
         let taken = ["forge", "settle", "tally"].map(String::from);
         assert_eq!(local, [(root.join("ledger.js").as_path(), &taken[..])]);
@@ -2155,8 +2163,19 @@ mod tests {
         assert_eq!(found, pairs(&[("Far.scala", false), ("Same.scala", true)]));
     }
 
-    /// The paths of the local files `rel` uses, relative to `root`, and the
-    /// external modules it uses.
+    /// `unit` relative to `root`: a file as its path, a package as its
+    /// directory and a `/`, the root's as `./`.
+    fn shown_unit(unit: &Unit, root: &Path) -> String {
+        let path = crate::test_paths::relative(unit.path(), root);
+        match unit {
+            Unit::File(_) => path,
+            Unit::Package(_) if path.is_empty() => "./".to_string(),
+            Unit::Package(_) => format!("{path}/"),
+        }
+    }
+
+    /// The local units `rel` uses, relative to `root` (see `shown_unit`),
+    /// and the external modules it uses.
     fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
@@ -2164,7 +2183,7 @@ mod tests {
         let local = result
             .uses_local
             .iter()
-            .map(|d| crate::test_paths::relative(&d.path, root))
+            .map(|d| shown_unit(&d.unit, root))
             .collect();
         (local, result.uses_external)
     }
@@ -2260,7 +2279,7 @@ mod tests {
             "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/shop\"\n\t\"example.com/shop/cart\"\n\t\"example.com/shopping/other\"\n)\n\nfunc main() { fmt.Println(cart.Total() + shop.Open()) }\n",
         );
         let (local, external) = uses_of(&root, "cmd/main.go");
-        assert_eq!(local, ["cart/cart.go", "cart/item.go", "shop.go"]);
+        assert_eq!(local, ["./", "cart/"]);
         assert_eq!(external, ["example.com/shopping/other"]);
         assert_eq!(
             links_of(&root, "cart/cart.go"),
@@ -2272,6 +2291,75 @@ mod tests {
         assert_eq!(
             links_of(&root, "shop.go"),
             [("cmd/main.go".to_string(), true, None)]
+        );
+    }
+
+    /// The local units `rel` uses (see `shown_unit`), each with the names
+    /// it uses from the unit.
+    fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
+        let root = &root.canonicalize().unwrap();
+        result
+            .uses_local
+            .into_iter()
+            .map(|d| (shown_unit(&d.unit, root), d.symbols))
+            .collect()
+    }
+
+    /// #314: a Go import names a package, a directory, and the reader opens
+    /// it as one. Resolved to each file of the package, `cmd/main.go` used
+    /// four files of `store/`, two of them with no name beside them, and
+    /// counted each. A file of its own package is still a file it uses.
+    #[test]
+    fn a_go_package_is_used_as_one_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "go.mod", "module example.com/shop\n\ngo 1.22\n");
+        write(
+            &root,
+            "store/cart.go",
+            "package store\n\nfunc Total() int { return 1 }\n",
+        );
+        write(
+            &root,
+            "store/item.go",
+            "package store\n\nfunc NewItem() int { return 2 }\n",
+        );
+        write(
+            &root,
+            "store/tax.go",
+            "package store\n\nfunc Rate() int { return 3 }\n",
+        );
+        write(
+            &root,
+            "store/doc.go",
+            "// Package store keeps carts.\npackage store\n",
+        );
+        write(
+            &root,
+            "store/cart_test.go",
+            "package store\n\nfunc TestTotal() { Total() }\n",
+        );
+        write(
+            &root,
+            "cmd/flags.go",
+            "package main\n\nfunc parseFlags() int { return 4 }\n",
+        );
+        write(
+            &root,
+            "cmd/main.go",
+            "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() { _ = store.Total() + store.NewItem() + parseFlags() }\n",
+        );
+        assert_eq!(
+            units_used_by(&root, "cmd/main.go"),
+            [
+                ("cmd/flags.go".to_string(), vec!["parseFlags".to_string()]),
+                (
+                    "store/".to_string(),
+                    vec!["NewItem".to_string(), "Total".to_string()]
+                ),
+            ]
         );
     }
 

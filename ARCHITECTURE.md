@@ -768,7 +768,14 @@ machinery:
   claims is its own) resolves into that library's module tree, and to
   its root file for a name that is no module. A Go import resolves when
   it names a package of the module the nearest `go.mod` declares: every
-  `.go` file of the package's directory but the tests. One `Manifests`
+  `.go` file of the package's directory but the tests. Where a reader
+  sees what a file uses, a Go import is one `Unit::Package`, the
+  package's directory, not its files (`Reference::resolve_units`,
+  `resolve_units_with_content`): `uses_local` holds one `LocalDep` per
+  package, with the names a callee resolution finds in any of its files,
+  and the overview's `hot` line counts a package once per importer and
+  shows it as `dir/`. A file of the target's own package stays a file
+  of its own. One `Manifests`
   per call reads each `go.mod` and `Cargo.toml` once. Java, Kotlin and
   Scala imports do not resolve to files, but a file in the target's
   package reaches its names without one: `same_package` marks a Go file
@@ -1432,7 +1439,8 @@ user-facing.
   overview uses (a workspace member's `version.workspace = true`) is
   left out, and the rest is read. It reads `git` context
   (branch and uncommitted file count from one `git status`), and emits a
-  few hot-file lines. Every part takes one deadline, 250 ms
+  few hot-file lines (a Go package counts as one, shown as its
+  directory). Every part takes one deadline, 250 ms
   (`overview::LIMIT`) from the call, and checks it between its steps: a
   count cut short reads as a lower bound, and any other part not done in
   time is left out, so a deadline already past gives an empty overview.
