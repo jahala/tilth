@@ -24,9 +24,9 @@ use crate::types::{is_test_file, FileType, Lang, OutlineKind};
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
 /// parse most of the tree. Past this many, the names other files import
-/// by name come first, the most imported first; then the longest. A short
-/// name (`new`, `fmt`) is one other files define too, so its calls say
-/// least about this file.
+/// by name come first, the most imported first; then the longest, with the
+/// methods an interface only declares last. A short name (`new`, `fmt`) is
+/// one other files define too, so its calls say least about this file.
 pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 
 /// Result of a full dependency analysis for a single file.
@@ -142,6 +142,21 @@ pub fn analyze_deps(
     let entries = get_outline_entries(&content, lang);
 
     let mut all_names: Vec<String> = Vec::new();
+    // The names only declared here, without a body: an interface's or a
+    // trait's methods. Past the cap they are searched last.
+    let mut bodied: HashSet<&str> = HashSet::new();
+    let mut declared: HashSet<&str> = HashSet::new();
+    for entry in entries
+        .iter()
+        .chain(entries.iter().flat_map(|e| &e.children))
+    {
+        if entry.bodiless {
+            declared.insert(&entry.name);
+        } else {
+            bodied.insert(&entry.name);
+        }
+    }
+    let declared_only: HashSet<&str> = declared.difference(&bodied).copied().collect();
     for entry in &entries {
         match entry.kind {
             OutlineKind::Import => {}
@@ -181,7 +196,7 @@ pub fn analyze_deps(
         },
         &mut skipped_importers,
     )?;
-    let (searched, unsearched) = choose_names(all_names, &direct);
+    let (searched, unsearched) = choose_names(all_names, &direct, &declared_only);
 
     // ── Phase 2: Forward dependencies ────────────────────────────────────────
 
@@ -390,31 +405,39 @@ enum PassesOn {
 
 /// The names to search for call sites, and the ones left out: all of
 /// them up to `MAX_EXPORTED_SYMBOLS`; past it, the names the most
-/// `importers` name in their import statements, then the longest. Ranked
-/// by how many files mention a name, in the whole tree or in the
+/// `importers` name in their import statements, then the names defined
+/// with a body before those only `declared` without one, then the longest.
+/// Ranked by how many files mention a name, in the whole tree or in the
 /// importers' text, the generic names won: `new`, `default` and `build`
 /// took ripgrep's searcher from 14 dependents to 68, nearly all of them
-/// false. An import statement names what a file takes from this one.
-fn choose_names(names: Vec<String>, importers: &[Importer]) -> (Vec<String>, Vec<String>) {
+/// false. An import statement names what a file takes from this one. A
+/// call of an interface method by name may run any implementation, so it
+/// is weaker evidence of a dependent than a call of a function.
+fn choose_names(
+    names: Vec<String>,
+    importers: &[Importer],
+    declared: &HashSet<&str>,
+) -> (Vec<String>, Vec<String>) {
     if names.len() <= MAX_EXPORTED_SYMBOLS {
         return (names, Vec::new());
     }
-    let mut ranked: Vec<(usize, String)> = names
+    let mut ranked: Vec<(usize, bool, String)> = names
         .into_iter()
         .map(|name| {
             let imported_by = importers
                 .iter()
                 .filter(|i| mentions(i.statements.as_bytes(), &name))
                 .count();
-            (imported_by, name)
+            (imported_by, declared.contains(name.as_str()), name)
         })
         .collect();
     ranked.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| b.1.len().cmp(&a.1.len()))
             .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| b.2.len().cmp(&a.2.len()))
+            .then_with(|| a.2.cmp(&b.2))
     });
-    let mut searched: Vec<String> = ranked.into_iter().map(|(_, name)| name).collect();
+    let mut searched: Vec<String> = ranked.into_iter().map(|(_, _, name)| name).collect();
     let unsearched = searched.split_off(MAX_EXPORTED_SYMBOLS);
     (searched, unsearched)
 }
@@ -1401,6 +1424,28 @@ mod tests {
     /// Past the cap, the names other files import are searched first, and
     /// the rest are reported. By length alone, the short and central `run`
     /// was the one left out (#285).
+    /// Past the cap, a function's name is searched before the methods an
+    /// interface declares: a call of those by name may run any
+    /// implementation.
+    #[test]
+    fn past_the_cap_declared_methods_are_searched_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let mut target = String::from("package p\n\nfunc Run() {}\n\ntype Big interface {\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS + 4 {
+            let _ = writeln!(target, "\tARatherLongMethodName{i:02}()");
+        }
+        target.push_str("}\n");
+        write(&root, "lib.go", &target);
+        write(&root, "app.go", "package p\n\nfunc main() {\n\tRun()\n}\n");
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result =
+            analyze_deps(&root.join("lib.go"), &root, &bloom, WalkConfig::default()).unwrap();
+        assert_eq!(result.exported_count, MAX_EXPORTED_SYMBOLS + 6);
+        assert!(!result.unsearched.contains(&"Run".to_string()));
+        assert!(result.used_by.iter().any(|d| d.path.ends_with("app.go")));
+    }
+
     #[test]
     fn past_the_cap_the_names_importers_use_are_searched() {
         let tmp = tempfile::tempdir().unwrap();
