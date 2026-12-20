@@ -25,7 +25,7 @@ pub(in crate::mcp) fn tool_search(
         .ok_or("missing required parameter: query")?;
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
     let (scope, scope_warning) =
-        resolve_scope(args, root, server_root, crate::FileScopeHint::Glob)?;
+        resolve_scope(args, root, server_root, crate::FileScopeHint::Glob, config)?;
     let kind = args
         .get("kind")
         .and_then(|v| v.as_str())

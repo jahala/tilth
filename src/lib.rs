@@ -45,12 +45,13 @@ pub mod __fuzz {
     }
 }
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use classify::classify;
 use config::Config;
 use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
 use tilth_core::TilthError;
 use types::QueryType;
@@ -106,6 +107,8 @@ pub fn refuse_file_scope(raw: &Path, resolved: &Path, hint: FileScopeHint) -> Re
 /// existing directories whose name is close to the scope's last component,
 /// found under the nearest existing parent and up to three levels below it,
 /// so `src/serach` suggests `src/search` and `read` suggests `src/read`.
+/// Candidates come from the walk every search runs, with `walk`'s gitignore
+/// setting, so the hint never names a directory a search would skip.
 /// With nothing close, it names that nearest existing parent. Suggested
 /// paths stay in the caller's frame: a relative scope gets relative paths.
 /// The scan runs only when that parent lies inside `project` (the CLI's
@@ -113,12 +116,18 @@ pub fn refuse_file_scope(raw: &Path, resolved: &Path, hint: FileScopeHint) -> Re
 /// neither is the filesystem root or the home directory; anywhere else, the
 /// hint names the parent alone.
 #[must_use]
-pub fn missing_scope_hint(raw: &Path, resolved: &Path, project: &Path) -> String {
-    scope_hint(raw, resolved, project, home::home_dir().as_deref())
+pub fn missing_scope_hint(raw: &Path, resolved: &Path, project: &Path, walk: WalkConfig) -> String {
+    scope_hint(raw, resolved, project, home::home_dir().as_deref(), walk)
 }
 
 /// [`missing_scope_hint`] with the home directory given.
-fn scope_hint(raw: &Path, resolved: &Path, project: &Path, home: Option<&Path>) -> String {
+fn scope_hint(
+    raw: &Path,
+    resolved: &Path,
+    project: &Path,
+    home: Option<&Path>,
+    walk: WalkConfig,
+) -> String {
     let Some(wanted) = resolved
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
@@ -158,7 +167,7 @@ fn scope_hint(raw: &Path, resolved: &Path, project: &Path, home: Option<&Path>) 
             || in_a_checkout(&base, scannable)
     });
     let close = if in_project {
-        close_directories(&base, &wanted)
+        close_directories(&base, &wanted, walk)
     } else {
         Vec::new()
     };
@@ -185,48 +194,59 @@ fn in_a_checkout(dir: &Path, scannable: impl Fn(&Path) -> bool) -> bool {
 
 /// Directories under `base` (relative to it) whose name is within a small
 /// edit distance of `wanted`, one edit per three characters and at least
-/// one, closest and shallowest first. The search goes three levels down and
-/// stops after 2,000 directories, skips the walker's `SKIP_DIRS` and hidden
-/// directories, and returns at most three names.
-fn close_directories(base: &Path, wanted: &str) -> Vec<PathBuf> {
-    /// Directories at depth 0 (`base`) to 2 are listed, so their children
-    /// reach three levels below `base`.
+/// one, closest and shallowest first. The walk is the one every search runs
+/// (`SKIP_DIRS`, `.tilthignore`, and the gitignore setting in `walk`). It
+/// goes three levels down, one level at a time and in file-name order
+/// within each, looks at no more than 10,000 entries, and returns at most
+/// three names. A tree too large to scan whole still has its shallow
+/// directories seen.
+fn close_directories(base: &Path, wanted: &str, walk: WalkConfig) -> Vec<PathBuf> {
+    /// Entries looked at, files included, before the scan gives up: the
+    /// hint runs on an error path and must stay cheap on a huge tree.
+    const MAX_ENTRIES: usize = 10_000;
+    close_directories_within(base, wanted, walk, MAX_ENTRIES)
+}
+
+/// [`close_directories`], looking at no more than `max_entries` entries.
+fn close_directories_within(
+    base: &Path,
+    wanted: &str,
+    walk: WalkConfig,
+    max_entries: usize,
+) -> Vec<PathBuf> {
+    /// Candidates sit one to three levels below `base`.
     const MAX_DEPTH: usize = 3;
-    const MAX_DIRS: usize = 2_000;
     let limit = (wanted.chars().count() / 3).max(1);
     let mut found: Vec<(usize, usize, PathBuf)> = Vec::new();
-    let mut queue = std::collections::VecDeque::from([(PathBuf::new(), 0usize)]);
-    let mut visited = 0;
-    while let Some((rel, depth)) = queue.pop_front() {
-        if depth >= MAX_DEPTH || visited >= MAX_DIRS {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(base.join(&rel)) else {
-            continue;
-        };
-        let mut children: Vec<PathBuf> = entries
+    // One level at a time, shallowest first, so a scan cut short has still
+    // seen every directory nearer `base` than the one it stopped in: the
+    // walker goes depth-first, and one deep directory early in name order
+    // would otherwise use the whole count. A level's walk passes the
+    // levels above it again, which the count pays for too.
+    let mut left = max_entries;
+    for depth in 1..=MAX_DEPTH {
+        let mut seen = 0;
+        let level = base_walk_builder(base, walk)
+            .max_depth(Some(depth))
+            // A fixed order, so a scan cut short always sees the same entries.
+            .sort_by_file_name(OsStr::cmp)
+            .build()
             .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter_map(|e| {
-                let name = e.file_name().to_str()?.to_string();
-                let skip = name.starts_with('.')
-                    || tilth_core::search::walk::SKIP_DIRS.contains(&name.as_str());
-                (!skip).then(|| rel.join(name))
-            })
-            .collect();
-        children.sort();
-        for child in children {
-            visited += 1;
-            let name = child
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
-            // Optimal string alignment counts a swapped pair (`scr` for
-            // `src`) as one edit, the most common typo in a path.
-            let distance = strsim::osa_distance(wanted, &name);
-            if distance <= limit {
-                found.push((distance, depth, child.clone()));
-            }
-            queue.push_back((child, depth + 1));
+            .take(left)
+            .inspect(|_| seen += 1)
+            .filter(|entry| entry.depth() == depth && entry.file_type().is_some_and(|t| t.is_dir()))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                // Optimal string alignment counts a swapped pair (`scr` for
+                // `src`) as one edit, the most common typo in a path.
+                let distance = strsim::osa_distance(wanted, &name);
+                let rel = entry.path().strip_prefix(base).ok()?;
+                (distance <= limit).then(|| (distance, depth, rel.to_path_buf()))
+            });
+        found.extend(level);
+        left = left.saturating_sub(seen);
+        if left == 0 {
+            break;
         }
     }
     found.sort();
@@ -726,6 +746,7 @@ mod tests {
             Path::new("src/serach"),
             &dir.path().join("src/serach"),
             dir.path(),
+            WalkConfig::default(),
         );
         assert_eq!(hint, "Did you mean \"src/search\"?");
     }
@@ -734,7 +755,12 @@ mod tests {
     #[test]
     fn missing_scope_hint_finds_the_name_deeper() {
         let dir = dir_tree();
-        let hint = missing_scope_hint(Path::new("read"), &dir.path().join("read"), dir.path());
+        let hint = missing_scope_hint(
+            Path::new("read"),
+            &dir.path().join("read"),
+            dir.path(),
+            WalkConfig::default(),
+        );
         assert_eq!(hint, "Did you mean \"src/read\"?");
     }
 
@@ -743,7 +769,7 @@ mod tests {
     fn missing_scope_hint_falls_back_to_the_nearest_parent() {
         let dir = dir_tree();
         let raw = dir.path().join("src/zzqqxx/deeper");
-        let hint = missing_scope_hint(&raw, &raw, dir.path());
+        let hint = missing_scope_hint(&raw, &raw, dir.path(), WalkConfig::default());
         let src = dir.path().join("src");
         assert_eq!(
             hint,
@@ -766,7 +792,7 @@ mod tests {
         }
         let project = dir.path().join("src");
         let raw = dir.path().join("dosc");
-        let hint = missing_scope_hint(&raw, &raw, &project);
+        let hint = missing_scope_hint(&raw, &raw, &project, WalkConfig::default());
         assert_eq!(
             hint,
             format!(
@@ -787,16 +813,20 @@ mod tests {
             "The nearest existing directory is \"{}\".",
             shown::path(dir.path())
         );
-        assert_eq!(missing_scope_hint(&raw, &raw, Path::new("/")), nearest);
+        let walk = WalkConfig::default();
         assert_eq!(
-            scope_hint(&raw, &raw, dir.path(), Some(dir.path())),
+            missing_scope_hint(&raw, &raw, Path::new("/"), walk),
+            nearest
+        );
+        assert_eq!(
+            scope_hint(&raw, &raw, dir.path(), Some(dir.path()), walk),
             nearest
         );
         // A checkout at home is no project either.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let elsewhere = tempfile::tempdir().expect("tempdir");
         assert_eq!(
-            scope_hint(&raw, &raw, elsewhere.path(), Some(dir.path())),
+            scope_hint(&raw, &raw, elsewhere.path(), Some(dir.path()), walk),
             nearest
         );
     }
@@ -808,9 +838,66 @@ mod tests {
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let elsewhere = tempfile::tempdir().expect("tempdir");
         let raw = dir.path().join("dosc");
-        let hint = missing_scope_hint(&raw, &raw, elsewhere.path());
+        let hint = missing_scope_hint(&raw, &raw, elsewhere.path(), WalkConfig::default());
         let docs = dir.path().join("docs");
         assert_eq!(hint, format!("Did you mean \"{}\"?", shown::path(&docs)));
+    }
+
+    /// `.tilthignore` and `SKIP_DIRS` hide a directory from every search, so
+    /// the hint must not offer it as a scope either. All three candidates
+    /// below are one edit from `node_module`; only the visible one is named.
+    #[test]
+    fn close_directories_skips_what_the_walker_hides() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for d in ["src/node-module", "src/node_modulex", "src/node_modules"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join(".tilthignore"), "src/node_modulex/\n").unwrap();
+        let close = close_directories(
+            &dir.path().join("src"),
+            "node_module",
+            WalkConfig::default(),
+        );
+        assert_eq!(close, [PathBuf::from("node-module")]);
+    }
+
+    /// A tree with more entries than the scan looks at still gets its
+    /// shallow directories named: `aaa`, first in name order, holds more
+    /// files than the cap, and `src` beside it is one edit from `srcc`.
+    #[test]
+    fn close_directories_sees_the_shallow_levels_of_a_tree_over_the_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deep = dir.path().join("aaa/deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        for i in 0..40 {
+            std::fs::write(deep.join(format!("f{i:02}.txt")), "").unwrap();
+        }
+        let close = close_directories_within(dir.path(), "srcc", WalkConfig::default(), 20);
+        assert_eq!(close, [PathBuf::from("src")]);
+    }
+
+    /// A directory `.gitignore` hides is a candidate only while the walk
+    /// ignores gitignore files, as it is for a search.
+    #[test]
+    fn close_directories_follows_the_gitignore_setting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for d in [".git", "src/node-module", "src/node_modulex"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join(".gitignore"), "src/node_modulex/\n").unwrap();
+        for (respect_gitignore, want) in [
+            (false, &["node-module", "node_modulex"][..]),
+            (true, &["node-module"][..]),
+        ] {
+            let walk = WalkConfig {
+                respect_gitignore,
+                ..WalkConfig::default()
+            };
+            let close = close_directories(&dir.path().join("src"), "node_module", walk);
+            let want: Vec<PathBuf> = want.iter().map(PathBuf::from).collect();
+            assert_eq!(close, want, "respect_gitignore={respect_gitignore}");
+        }
     }
 
     /// 15 files, each carrying one instance of every query shape that reaches

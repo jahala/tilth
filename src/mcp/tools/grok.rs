@@ -19,8 +19,13 @@ pub(in crate::mcp) fn tool_grok(
         .and_then(|v| v.as_str())
         .ok_or("missing required parameter: target")?;
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
-    let (scope, scope_warning) =
-        resolve_scope(args, root, server_root, crate::FileScopeHint::Directory)?;
+    let (scope, scope_warning) = resolve_scope(
+        args,
+        root,
+        server_root,
+        crate::FileScopeHint::Directory,
+        config.walk,
+    )?;
     let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
     let caps = if full {
         crate::search::grok::GrokCaps::full()

@@ -262,7 +262,10 @@ missing `--scope` with that hint instead of answering "0 matches".
 The hint lists directories for close names only inside the project (the
 CLI's working directory or the call's `root`) or a checkout (a `.git` or
 package manifest above it); above those, such as at `/` or a mount
-point, it names the nearest existing directory and lists nothing.
+point, it names the nearest existing directory and lists nothing. It
+lists them with `base_walk_builder` and the caller's `WalkConfig`, three
+levels down and at most 10,000 entries, so it never names a directory a
+search would skip.
 
 The request loop in `mcp::run` takes each line from a thread that reads
 stdin, and a `Connection` parses it as JSON and acts on it. The connection
@@ -471,7 +474,7 @@ is one query per grammar and query text, a fixed set.
 `walker(walk)` builds an `ignore::WalkParallel` with tilth's opinionated
 defaults from a `Walk`: the scope, an optional glob, and the run's
 `WalkConfig`. `base_walk_builder(scope, config)` builds the same walker,
-without the glob, for the sequential map, list and overview walks. `walk_builder(walk)`
+without the glob, for the sequential map, list, overview and scope-hint walks. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep. `clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
