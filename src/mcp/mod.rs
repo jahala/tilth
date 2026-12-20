@@ -629,7 +629,7 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
         "tilth_read" => tool_read(args, services.cache(), edit_mode, config),
         "tilth_search" => tool_search(args, services.cache(), services.bloom(), walk, root),
         "tilth_list" => tool_list(args, walk, root),
-        "tilth_deps" => tool_deps(args, services.bloom(), walk, root),
+        "tilth_deps" => tool_deps(args, services.bloom(), walk, root, config.ab.deps_by_name),
         "tilth_grok" => tool_grok(args, services.bloom(), config, root),
         "tilth_diff" => tool_diff(args, walk, root),
         "tilth_write" if edit_mode => tool_write(

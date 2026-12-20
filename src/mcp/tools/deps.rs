@@ -7,12 +7,14 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::resolve_scope;
+use crate::config::ByName;
 
 pub(in crate::mcp) fn tool_deps(
     args: &Value,
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
     server_root: Option<&Path>,
+    by_name: ByName,
 ) -> Result<String, String> {
     let path_str = args
         .get("path")
@@ -41,6 +43,7 @@ pub(in crate::mcp) fn tool_deps(
         &scope_warning.unwrap_or_default(),
         Some(budget as usize),
         full,
+        by_name,
     ))
 }
 
@@ -60,7 +63,8 @@ mod tests {
         // frozen server cwd before this spec. The `?` on the path resolution must
         // propagate the refusal, naming the path and the root escape hatch.
         let args = serde_json::json!({ "path": "src/foo.rs" });
-        let err = tool_deps(&args, &bloom(), WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_deps(&args, &bloom(), WalkConfig::default(), None, ByName::Listed).unwrap_err();
         assert!(
             err.contains("src/foo.rs") && err.contains("root"),
             "relative deps path without root must refuse: {err}"
@@ -78,8 +82,14 @@ mod tests {
         let abs = tmp.path().join("foo.rs");
         std::fs::write(&abs, "fn foo() {}\n").unwrap();
         let args = serde_json::json!({ "path": abs.to_str().unwrap() });
-        let out = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path()))
-            .expect("absolute path + omitted scope must default to the server root, not refuse");
+        let out = tool_deps(
+            &args,
+            &bloom(),
+            WalkConfig::default(),
+            Some(tmp.path()),
+            ByName::Listed,
+        )
+        .expect("absolute path + omitted scope must default to the server root, not refuse");
         assert!(
             !out.contains("cannot be resolved"),
             "unexpected refusal: {out}"
@@ -98,7 +108,8 @@ mod tests {
             "path": abs.to_str().unwrap(),
             "scope": "some/relative/dir",
         });
-        let err = tool_deps(&args, &bloom(), WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_deps(&args, &bloom(), WalkConfig::default(), None, ByName::Listed).unwrap_err();
         assert!(
             err.contains("relative scope") && err.contains("root"),
             "explicit relative scope without root must refuse: {err}"
@@ -124,6 +135,7 @@ mod tests {
             &bloom(),
             WalkConfig::default(),
             Some(tmp.path()),
+            ByName::Listed,
         )
         .unwrap();
         assert_eq!(rows(&capped), 5, "{capped}");
@@ -133,6 +145,7 @@ mod tests {
             &bloom(),
             WalkConfig::default(),
             Some(tmp.path()),
+            ByName::Listed,
         )
         .unwrap();
         assert_eq!(rows(&full), 7, "{full}");
@@ -153,10 +166,18 @@ mod tests {
         }
         std::fs::write(tmp.path().join("user.rs"), user).unwrap();
         let args = serde_json::json!({ "path": target.to_str().unwrap() });
-        let capped = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path())).unwrap();
+        let capped = tool_deps(
+            &args,
+            &bloom(),
+            WalkConfig::default(),
+            Some(tmp.path()),
+            ByName::Listed,
+        )
+        .unwrap();
         let result =
             tilth_core::analyze_deps(&target, tmp.path(), &bloom(), WalkConfig::default()).unwrap();
-        let full = crate::search::deps::format_deps(&result, tmp.path(), "", None, false);
+        let full =
+            crate::search::deps::format_deps(&result, tmp.path(), "", None, false, ByName::Listed);
         // Both end in a `[~N tokens]` line whose count differs.
         let body = |out: &str| out.rsplit_once("\n\n[~").unwrap().0.to_string();
         assert!(crate::budget::fits(&capped, crate::budget::DEFAULT_BUDGET));
@@ -176,7 +197,7 @@ mod tests {
             "scope": "src/foo.rs",
             "root": tmp.path().to_str().unwrap(),
         });
-        let err = tool_deps(&args, &bloom(), WalkConfig::default(), None)
+        let err = tool_deps(&args, &bloom(), WalkConfig::default(), None, ByName::Listed)
             .expect_err("a file scope must be refused, not widened to root");
         assert!(
             err.contains("scope \"src/foo.rs\" is a file")

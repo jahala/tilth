@@ -55,6 +55,9 @@ pub struct Ab {
     /// Whether a `tilth_write` answer ends in its blast radius.
     /// `TILTH_AB_NO_BLAST=1` turns it off.
     pub blast: Blast,
+    /// How `tilth_deps` gives the dependents found by name only.
+    /// `TILTH_AB_DEPS_BY_NAME=count` counts them in one line.
+    pub deps_by_name: ByName,
 }
 
 /// Whether a write's answer ends in the blast radius of its edits.
@@ -66,6 +69,17 @@ pub enum Blast {
     Shown,
     /// No caller is searched, and the answer ends with the edits.
     Off,
+}
+
+/// How `tilth_deps` gives the dependents it found by name only, which no
+/// import or package confirms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ByName {
+    /// Listed after the confirmed ones, up to the usual cap.
+    #[default]
+    Listed,
+    /// Left out of the list, and counted in one line.
+    Counted,
 }
 
 impl Default for Config {
@@ -112,6 +126,11 @@ impl Config {
                     Blast::Off
                 } else {
                     Blast::Shown
+                },
+                deps_by_name: if env("TILTH_AB_DEPS_BY_NAME").as_deref() == Some("count") {
+                    ByName::Counted
+                } else {
+                    ByName::Listed
                 },
             },
         }
@@ -186,6 +205,7 @@ mod tests {
             ("TILTH_AB_NEWLINE_HINT", "1"),
             ("TILTH_AB_EXPAND_HINT", "1"),
             ("TILTH_AB_NO_BLAST", "1"),
+            ("TILTH_AB_DEPS_BY_NAME", "count"),
         ]);
         assert_eq!(
             c,
@@ -203,6 +223,7 @@ mod tests {
                     newline_hint: true,
                     expand_hint: true,
                     blast: Blast::Off,
+                    deps_by_name: ByName::Counted,
                 },
             }
         );
@@ -212,13 +233,18 @@ mod tests {
     /// leaves `main`'s behaviour.
     #[test]
     fn an_ab_switch_needs_its_value() {
-        for name in [
-            "TILTH_AB_NEWLINE_HINT",
-            "TILTH_AB_EXPAND_HINT",
-            "TILTH_AB_NO_BLAST",
-        ] {
-            for off in ["0", "", "true", "yes"] {
-                assert_eq!(config(&[(name, off)]).ab, Ab::default(), "{name}={off:?}");
+        let switches = [
+            ("TILTH_AB_NEWLINE_HINT", "1"),
+            ("TILTH_AB_EXPAND_HINT", "1"),
+            ("TILTH_AB_NO_BLAST", "1"),
+            ("TILTH_AB_DEPS_BY_NAME", "count"),
+        ];
+        for (name, on) in switches {
+            assert_ne!(config(&[(name, on)]).ab, Ab::default(), "{name}={on:?}");
+            for off in ["0", "", "true", "yes", "1", "count", "Count", " 1"] {
+                if off != on {
+                    assert_eq!(config(&[(name, off)]).ab, Ab::default(), "{name}={off:?}");
+                }
             }
         }
     }

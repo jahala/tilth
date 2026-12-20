@@ -382,6 +382,7 @@ pub fn run_deps(
         "",
         budget_usize,
         full,
+        crate::config::ByName::Listed,
     ))
 }
 

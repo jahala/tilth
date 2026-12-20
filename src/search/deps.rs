@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::config::ByName;
 use crate::format::{and_more, noun, rel};
 use tilth_core::search::deps::{Dependent, DepsResult, LocalDep, MAX_EXPORTED_SYMBOLS};
 
@@ -68,7 +69,8 @@ impl Link {
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where no
 /// import can name the target, every dependent found by name is listed:
-/// nothing tells them from real ones.
+/// nothing tells them from real ones. With `ByName::Counted`, none found by
+/// name is listed, whatever `full` says, and one line counts them.
 ///
 /// Budget truncation priority (when `budget` tokens is too tight):
 /// 1. Leave out the tests, then the "Used by" rows past the ones that fit,
@@ -87,6 +89,7 @@ pub fn format_deps(
     lead: &str,
     budget: Option<usize>,
     full: bool,
+    by_name_rows: ByName,
 ) -> String {
     // The result's paths are canonical; shown relative to the same scope.
     let scope = &scope.canonicalize().unwrap_or_else(|_| scope.to_path_buf());
@@ -107,9 +110,13 @@ pub fn format_deps(
             deps.len().min(max)
         }
     };
+    let by_name_listed = match by_name_rows {
+        ByName::Listed => cap(&by_name, by_name_cap),
+        ByName::Counted => 0,
+    };
     let listed: Vec<&Dependent> = confirmed[..cap(&confirmed, MAX_DEPENDENTS)]
         .iter()
-        .chain(&by_name[..cap(&by_name, by_name_cap)])
+        .chain(&by_name[..by_name_listed])
         .copied()
         .collect();
     let section = |is_test: bool| -> Vec<&Dependent> {
@@ -533,7 +540,7 @@ mod tests {
             unsearched: vec!["get_dependant".to_string(), "x_y".to_string()],
             importable: true,
         };
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false, ByName::Listed);
         assert!(
             out.contains("\na.py:3                         imports it\n"),
             "{out}"
@@ -559,13 +566,20 @@ mod tests {
         for d in &mut result.used_by[..12] {
             d.import_lines.clear();
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false, ByName::Listed);
         assert!(
             out.contains("20 dependents, 12 of them by name only"),
             "{out}"
         );
         assert!(out.contains("> By name only:"), "{out}");
-        let all_imported = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
+        let all_imported = format_deps(
+            &twenty_dependents(),
+            Path::new("/r"),
+            "",
+            None,
+            false,
+            ByName::Listed,
+        );
         assert!(!all_imported.contains("by name only"), "{all_imported}");
         assert!(!all_imported.contains("By name only"), "{all_imported}");
     }
@@ -623,7 +637,14 @@ mod tests {
     /// matches, and the 15 listed ones hid the 4 an import confirms.
     #[test]
     fn dependents_an_import_confirms_come_first_and_by_name_ones_are_capped() {
-        let out = format_deps(&mostly_by_name(), Path::new("/r"), "", None, false);
+        let out = format_deps(
+            &mostly_by_name(),
+            Path::new("/r"),
+            "",
+            None,
+            false,
+            ByName::Listed,
+        );
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 7, "{out}");
         assert!(rows[0].starts_with("user08.ts:2") && rows[0].ends_with("(imports it)"));
@@ -635,9 +656,63 @@ mod tests {
         assert!(out.contains("\n... and 3 more by name only"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
 
-        let full = format_deps(&mostly_by_name(), Path::new("/r"), "", None, true);
+        let full = format_deps(
+            &mostly_by_name(),
+            Path::new("/r"),
+            "",
+            None,
+            true,
+            ByName::Listed,
+        );
         assert_eq!(listed(&full), 10, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
+    }
+
+    /// `TILTH_AB_DEPS_BY_NAME=count`: the dependents an import confirms are
+    /// listed, and those found by name only are left out of the list and
+    /// counted in one line, even with `full`. The rest of the answer is the
+    /// listed one's.
+    #[test]
+    fn counted_by_name_dependents_leave_only_the_confirmed_listed() {
+        let deps = |result: &DepsResult, full, by_name| {
+            let out = format_deps(result, Path::new("/r"), "", None, full, by_name);
+            // The token count ends the answer and follows its length.
+            out.rsplit_once("\n\n[~").unwrap().0.to_owned()
+        };
+        let listed = deps(&mostly_by_name(), false, ByName::Listed);
+        let counted = deps(&mostly_by_name(), false, ByName::Counted);
+        let rows = |out: &str| -> Vec<String> {
+            out.lines()
+                .filter(|l| l.starts_with("user"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(rows(&listed).len(), 7, "{listed}");
+        assert_eq!(
+            rows(&counted),
+            rows(&listed)[..2],
+            "only the confirmed rows: {counted}"
+        );
+        assert!(
+            listed.ends_with("\n... and 3 more by name only"),
+            "{listed}"
+        );
+        assert!(
+            counted.ends_with("\n... and 8 more by name only"),
+            "{counted}"
+        );
+        let without_by_name = |out: &str| -> String {
+            out.lines()
+                .filter(|l| !l.ends_with("(by name)") && !l.ends_with("more by name only"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(without_by_name(&counted), without_by_name(&listed));
+
+        assert_eq!(deps(&mostly_by_name(), true, ByName::Counted), counted);
+        let mut unimportable = mostly_by_name();
+        unimportable.importable = false;
+        assert_eq!(deps(&unimportable, false, ByName::Counted), counted);
     }
 
     /// The header kept the by-name count under a budget while the note that
@@ -646,7 +721,7 @@ mod tests {
     fn the_by_name_note_stays_with_the_header_under_any_budget() {
         let result = mostly_by_name();
         for budget in [None, Some(60), Some(40), Some(1)] {
-            let out = format_deps(&result, Path::new("/r"), "", budget, false);
+            let out = format_deps(&result, Path::new("/r"), "", budget, false, ByName::Listed);
             assert!(
                 out.starts_with(
                     "# Deps: lib.ts — 0 local, 0 external, 10 dependents, 8 of them by name only\n\
@@ -713,7 +788,7 @@ mod tests {
             d.import_lines.clear();
             d.same_package = true;
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false, ByName::Listed);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 15, "{out}");
         assert!(rows[0].ends_with("(same package)"), "{out}");
@@ -726,7 +801,7 @@ mod tests {
             d.import_lines.clear();
             d.same_package = true;
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false, ByName::Listed);
         assert!(out.contains("\n... and 5 more in its package"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
     }
@@ -738,7 +813,7 @@ mod tests {
     fn dependents_by_name_are_all_listed_when_no_import_can_name_the_target() {
         let mut result = mostly_by_name();
         result.importable = false;
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = format_deps(&result, Path::new("/r"), "", None, false, ByName::Listed);
         assert_eq!(listed(&out), 10, "{out}");
         assert!(!out.contains("more by name only"), "{out}");
         assert!(
@@ -753,7 +828,14 @@ mod tests {
 
     #[test]
     fn default_lists_fifteen_and_counts_the_rest() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
+        let out = format_deps(
+            &twenty_dependents(),
+            Path::new("/r"),
+            "",
+            None,
+            false,
+            ByName::Listed,
+        );
         assert!(out.contains("20 dependents"), "{out}");
         assert_eq!(listed(&out), 15, "{out}");
         assert!(out.contains("... and 5 more importing it"), "{out}");
@@ -762,7 +844,14 @@ mod tests {
     /// `--full` used to change nothing: the cap sat in the analysis.
     #[test]
     fn full_lists_every_dependent() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, true);
+        let out = format_deps(
+            &twenty_dependents(),
+            Path::new("/r"),
+            "",
+            None,
+            true,
+            ByName::Listed,
+        );
         assert_eq!(listed(&out), 20, "{out}");
         assert!(out.contains("## Used by (tests)"), "{out}");
         assert!(!out.contains("more importing it"), "{out}");
@@ -774,17 +863,31 @@ mod tests {
     #[test]
     fn a_budget_cut_says_how_many_dependents_are_not_listed() {
         let result = twenty_dependents();
-        let full = format_deps(&result, Path::new("/r"), "", None, true);
+        let full = format_deps(&result, Path::new("/r"), "", None, true, ByName::Listed);
         let full_tokens = crate::types::estimate_tokens(full.len() as u64) as usize;
 
-        let no_tests = format_deps(&result, Path::new("/r"), "", Some(full_tokens - 20), true);
+        let no_tests = format_deps(
+            &result,
+            Path::new("/r"),
+            "",
+            Some(full_tokens - 20),
+            true,
+            ByName::Listed,
+        );
         assert_eq!(listed(&no_tests), 15, "{no_tests}");
         assert!(
             no_tests.contains("... and 5 more importing it"),
             "{no_tests}"
         );
 
-        let some = format_deps(&result, Path::new("/r"), "", Some(full_tokens / 2), true);
+        let some = format_deps(
+            &result,
+            Path::new("/r"),
+            "",
+            Some(full_tokens / 2),
+            true,
+            ByName::Listed,
+        );
         assert!((1..15).contains(&listed(&some)), "{some}");
         let left = 15 - listed(&some);
         assert!(
@@ -794,7 +897,7 @@ mod tests {
         );
 
         // The budget holds the note and the closing token count too.
-        let none = format_deps(&result, Path::new("/r"), "", Some(60), true);
+        let none = format_deps(&result, Path::new("/r"), "", Some(60), true, ByName::Listed);
         assert_eq!(listed(&none), 0, "{none}");
         assert!(none.contains("truncated: 20 dependents left out"), "{none}");
         assert!(crate::budget::fits(&none, 60), "{none}");
