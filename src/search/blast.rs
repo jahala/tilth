@@ -131,26 +131,32 @@ impl BlastQuery {
         let scope = &self.scope;
 
         // Calls from the edited file itself are not part of its blast radius.
-        // The walk counts every call site toward its bound, so the bound is
-        // raised by the file's own calls: it then stops after
-        // `BLAST_STOP_AFTER` sites of other files, wherever in the walk the
-        // edited file comes.
-        let own_calls: usize = find_callers_batch(
+        // The walk counts every call site toward a symbol's limit, so each
+        // limit is raised by the file's own calls of that symbol: the walk
+        // then retires it after `BLAST_STOP_AFTER` sites in other files,
+        // wherever in the walk the edited file comes.
+        let mut limits: HashMap<String, usize> = symbol_names
+            .iter()
+            .map(|name| (name.clone(), BLAST_STOP_AFTER))
+            .collect();
+        let own = find_callers_batch(
             &symbol_names,
             Walk::new(canonical, walk),
             bloom,
             None,
-            |s| s.len(),
+            |sites| sites,
         )
-        .ok()?
-        .per_file
-        .iter()
-        .sum();
+        .ok()?;
+        for (symbol, _) in own.per_file.into_iter().flatten() {
+            if let Some(limit) = limits.get_mut(&symbol) {
+                *limit += 1;
+            }
+        }
         let walked = find_callers_batch(
             &symbol_names,
             Walk::new(scope, walk),
             bloom,
-            Some(BLAST_STOP_AFTER + own_calls),
+            Some(&limits),
             |sites| {
                 let mut file = FileCallers::default();
                 for (symbol, m) in sites {
@@ -188,7 +194,7 @@ impl BlastQuery {
         }
 
         // A file skipped for size may hold callers the counts miss.
-        let mut out = format_blast_radius(&self.touched, &files, walked.reached_bound, scope);
+        let mut out = format_blast_radius(&self.touched, &files, &walked.retired, scope);
         if let Some(sentence) =
             crate::search::skipped_files_note(&skipped_large, &self.names(), scope)
         {
@@ -246,9 +252,10 @@ pub(crate) fn blast_within(
         .collect()
 }
 
-/// Call sites after which a blast walk stops. Blast runs on every write
-/// that touches a definition, so it must stay fast on a huge tree; past
-/// this many sites its counts are labelled lower bounds.
+/// Call sites of one touched symbol after which a blast walk stops looking
+/// for it. Blast runs on every write that touches a definition, so it must
+/// stay fast on a huge tree; past this many sites a symbol's counts are
+/// labelled lower bounds.
 pub(crate) const BLAST_STOP_AFTER: usize = 50;
 
 /// `n` as a count, prefixed "at least" when the walk stopped early.
@@ -285,26 +292,28 @@ struct SymbolCallers {
 }
 
 /// `files` come in path order, so a symbol's listed callers are its first
-/// by (path, line). `partial` says the walk stopped at `BLAST_STOP_AFTER`,
-/// so every count is a lower bound.
+/// by (path, line). The walk stopped looking for each `retired` symbol at
+/// `BLAST_STOP_AFTER` sites, so its counts are lower bounds; it counted
+/// every call of the others.
 fn format_blast_radius(
     touched: &[TouchedSymbol],
     files: &[FileCallers],
-    partial: bool,
+    retired: &HashSet<String>,
     scope: &Path,
 ) -> String {
     let mut out = String::from("\n── blast radius ──\n");
 
     // Emit per-symbol prod callers in touched order (preserves definition order).
     for ts in touched {
+        let partial = retired.contains(&ts.name);
         let total: usize = files
             .iter()
             .filter_map(|f| f.by_symbol.get(&ts.name))
             .map(|c| c.total)
             .sum();
         if total == 0 {
-            // The walk stopped before it may have reached this symbol's
-            // callers; no line would read as "no callers".
+            // The walk stopped looking for this symbol on test calls alone;
+            // no line would read as "no callers".
             if partial {
                 let _ = writeln!(
                     out,
@@ -349,7 +358,9 @@ fn format_blast_radius(
         }
     }
 
-    // Test summary — test files by how many calls they make, across all symbols.
+    // Test summary — test files by how many calls they make, across all
+    // symbols. Any retired symbol may have test calls the walk did not reach.
+    let partial = !retired.is_empty();
     let mut test_files: Vec<(String, usize)> = files
         .iter()
         .filter_map(|f| f.test_path.as_ref().map(|p| (rel(p, scope), f.tests)))
@@ -567,10 +578,10 @@ mod tests {
         assert!(out.contains("  ... and at least "), "{out}");
     }
 
-    /// A walk that stops at the bound may never reach a touched symbol's
-    /// callers. Leaving that symbol out reads as "no callers".
-    #[test]
-    fn a_symbol_the_stopped_walk_found_no_calls_for_is_not_counted() {
+    /// The blast radius of an edit to the signatures of `target`, called 120
+    /// times across 40 files, and `quiet`, called by `quiet_calls` in one
+    /// more file.
+    fn blast_of_busy_and_quiet(quiet_calls: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
         let lib = dir.path().join("lib.rs");
         std::fs::write(
@@ -582,18 +593,41 @@ mod tests {
         for i in 0..40 {
             std::fs::write(dir.path().join(format!("c{i:02}.rs")), calls).unwrap();
         }
+        std::fs::write(dir.path().join("zz.rs"), quiet_calls).unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let scope = dir.path().canonicalize().unwrap();
-        let out = blast_radius(
+        blast_radius(
             &lib,
             &[make_edit(1, 5)],
             &scope,
             &bloom,
             WalkConfig::default(),
         )
-        .expect("blast radius");
+        .expect("blast radius")
+    }
+
+    /// Each touched symbol has its own allowance of call sites, so a busy
+    /// one stops counting at its bound while the walk goes on for the
+    /// others: a quiet symbol's callers are counted exactly (#485).
+    #[test]
+    fn a_busy_symbol_does_not_use_up_a_quiet_symbols_allowance() {
+        let out =
+            blast_of_busy_and_quiet("fn a() {\n    quiet(1);\n}\n\nfn b() {\n    quiet(2);\n}\n");
         assert!(out.contains("target: at least "), "{out}");
-        assert!(out.contains("quiet: callers not counted"), "{out}");
+        assert!(
+            out.contains("quiet: 2 callers\n  zz.rs:2  a\n  zz.rs:6  b\n"),
+            "{out}"
+        );
+        assert!(!out.contains("not counted"), "{out}");
+    }
+
+    /// The walk finished for `quiet`, so finding none of its calls means it
+    /// has none: it gets no line, as in a walk that was never stopped.
+    #[test]
+    fn a_symbol_with_no_calls_gets_no_line_beside_a_stopped_one() {
+        let out = blast_of_busy_and_quiet("fn a() {}\n");
+        assert!(out.contains("target: at least "), "{out}");
+        assert!(!out.contains("quiet"), "{out}");
     }
 
     /// A file over the size cap is not searched. When it names the touched
