@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 
-use super::{apply_budget, resolve_scope};
+use super::{apply_budget, resolve_scope, walk_for_call};
 
 pub(in crate::mcp) fn tool_list(
     args: &Value,
@@ -17,6 +17,7 @@ pub(in crate::mcp) fn tool_list(
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     use globset::Glob;
+    let walk = walk_for_call(args, walk)?;
     let root = args.get("root").and_then(|v| v.as_str()).map(Path::new);
     let (scope, scope_warning) = resolve_scope(
         args,

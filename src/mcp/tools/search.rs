@@ -8,7 +8,7 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
 
-use super::{apply_budget, resolve_scope};
+use super::{apply_budget, resolve_scope, walk_for_call};
 
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub(in crate::mcp) fn tool_search(
@@ -19,6 +19,7 @@ pub(in crate::mcp) fn tool_search(
     config: WalkConfig,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
+    let config = walk_for_call(args, config)?;
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
