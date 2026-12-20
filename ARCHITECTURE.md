@@ -806,8 +806,15 @@ machinery:
   C++ source file, since an include names a header. `format_deps` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
-  alone, and each dependent's first row says which (`imports it`,
-  `same package`, `by name`). It lists the first 15 of the first kind
+  alone. Each `Call` of a dependent has its own `Link`: `Imports` when
+  an import statement of the target names the called name or what the
+  call is written through (its `named_owner`: a name the statement
+  binds, or one of the target's own), `SamePackage` in the target's
+  package, else `ByName`. A Rust name no item declares `pub` (trait
+  members count as `pub`) is not searched in files of another Cargo
+  package. The first row of each kind in a dependent shows its mark
+  (`imports it`, `same package`, `by name`), and a file whose import
+  accounts for none of its calls keeps a bare `imports it` line. It lists the first 15 of the first kind
   and 5 of the second, or all of them with `--full` (`full` on
   `tilth_deps`), and says how many of each it left out, under a budget
   too. Over a budget it leaves out the tests first, then the "Used by"

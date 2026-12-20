@@ -35,7 +35,7 @@ are shared with the `tilth` binary and carry no stability promise.
 | `analyze_deps(&Path, &Path, &BloomFilterCache, WalkConfig) -> Result<DepsResult, TilthError>` | What a file uses and what uses it. |
 | `Walk` | Where and how one walk runs: its directory, an optional glob that narrows the files it visits (`*.rs`, or `!*.md` to leave some out), and its `WalkConfig`. `Walk::new(scope, config)` visits every file. |
 | `WalkConfig` | How a walk runs: its worker threads (`None` lets the walker choose) and whether `.gitignore`, `.ignore` and Git exclude rules apply. `WalkConfig::default()` uses half the cores, between 2 and 6, and ignores gitignore-style files. |
-| `DepsResult`, `LocalDep`, `Dependent` | The shape of a dependency report. |
+| `DepsResult`, `LocalDep`, `Dependent`, `Call`, `Link` | The shape of a dependency report. |
 | `TilthError` | The crate's error type: `std::error::Error + Send + Sync`. |
 
 `tests/api.rs` exercises each item from outside the crate.

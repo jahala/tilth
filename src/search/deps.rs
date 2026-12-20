@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::format::{and_more, noun, rel, rel_unit};
-use tilth_core::search::deps::{Dependent, DepsResult, LocalDep, MAX_EXPORTED_SYMBOLS};
+use tilth_core::search::deps::{Dependent, DepsResult, Link, LocalDep, MAX_EXPORTED_SYMBOLS};
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
@@ -16,55 +16,34 @@ const MAX_DEPENDENTS: usize = 15;
 /// the caller asks for the full list or no import can name the target.
 const MAX_BY_NAME: usize = 5;
 
-/// How a dependent is known to reach the target.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Link {
-    /// One of its imports names the target.
-    Imports,
-    /// It is in the target's package, which needs no import.
-    SamePackage,
-    /// It calls a name the target defines, which another definition may own.
-    ByName,
+/// Each kind of `Link`, in the order the lines counting unlisted dependents
+/// come.
+const LINKS: [Link; 3] = [Link::Imports, Link::SamePackage, Link::ByName];
+
+/// The mark on a row that says how it is tied to the target.
+const fn mark(link: Link) -> &'static str {
+    match link {
+        Link::Imports => "imports it",
+        Link::SamePackage => "same package",
+        Link::ByName => "by name",
+    }
 }
 
-impl Link {
-    /// In the order the lines counting unlisted dependents come.
-    const ALL: [Self; 3] = [Self::Imports, Self::SamePackage, Self::ByName];
-
-    fn of(dependent: &Dependent) -> Self {
-        if !dependent.import_lines.is_empty() {
-            Self::Imports
-        } else if dependent.same_package {
-            Self::SamePackage
-        } else {
-            Self::ByName
-        }
-    }
-
-    /// The mark on the dependent's first row.
-    const fn mark(self) -> &'static str {
-        match self {
-            Self::Imports => "imports it",
-            Self::SamePackage => "same package",
-            Self::ByName => "by name",
-        }
-    }
-
-    /// The dependents of this kind, in the line that counts unlisted ones.
-    const fn unlisted(self) -> &'static str {
-        match self {
-            Self::Imports => "importing it",
-            Self::SamePackage => "in its package",
-            Self::ByName => "by name only",
-        }
+/// The dependents of this kind, in the line that counts unlisted ones.
+const fn unlisted(link: Link) -> &'static str {
+    match link {
+        Link::Imports => "importing it",
+        Link::SamePackage => "in its package",
+        Link::ByName => "by name only",
     }
 }
 
 /// Format a `DepsResult` as a compact, readable string.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
-/// package confirms first, then those found by name only, and each
-/// dependent's first row says which it is. `full` lists every dependent;
+/// package confirms first, then those found by name only. Each row says
+/// how its calls are tied to the target, on the first row of each kind.
+/// `full` lists every dependent;
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where no
 /// import can name the target, every dependent found by name is listed:
@@ -94,7 +73,7 @@ pub fn format_deps(
     let (confirmed, by_name): (Vec<&Dependent>, Vec<&Dependent>) = result
         .used_by
         .iter()
-        .partition(|d| Link::of(d) != Link::ByName);
+        .partition(|d| d.link() != Link::ByName);
     let by_name_cap = if result.importable {
         MAX_BY_NAME
     } else {
@@ -135,12 +114,14 @@ pub fn format_deps(
         noun(dep_count, "dependent", "dependents"),
     );
     if !by_name.is_empty() {
-        let _ = write!(
-            header,
-            ", {} of them by name only\n> By name only: the file calls a name the target \
-             defines, and no import of the target was found, so the call may reach another \
+        let _ = write!(header, ", {} of them by name only", by_name.len());
+    }
+    let mut calls = result.used_by.iter().flat_map(|d| &d.calls);
+    if calls.any(|call| call.link == Link::ByName) {
+        header.push_str(
+            "\n> By name: the call is of a name the target defines, but no import of the \
+             target names it or what it is called through, so it may reach another \
              definition of the name.",
-            by_name.len()
         );
     }
 
@@ -226,12 +207,12 @@ fn unsearched_note(result: &DepsResult) -> String {
 /// The lines that count the dependents of `all` left out of `listed`, one
 /// per kind of `Link` with any left out. Empty when all are listed.
 fn unlisted_dependents(all: &[Dependent], listed: &[&Dependent]) -> String {
-    Link::ALL
+    LINKS
         .into_iter()
         .filter_map(|link| {
-            let total = all.iter().filter(|d| Link::of(d) == link).count();
-            let shown = listed.iter().filter(|d| Link::of(d) == link).count();
-            and_more(total, shown).map(|more| format!("... {more} {}", link.unlisted()))
+            let total = all.iter().filter(|d| d.link() == link).count();
+            let shown = listed.iter().filter(|d| d.link() == link).count();
+            and_more(total, shown).map(|more| format!("... {more} {}", unlisted(link)))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -278,32 +259,22 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
     let mut out = String::from(heading);
     for dep in deps {
         let file = rel(&dep.path, scope);
-        // Group by (caller, line) for readability — keep the earliest line per caller
-        let mut by_caller: HashMap<&str, (u32, Vec<&str>)> = HashMap::new();
-        for (caller, symbol, line) in &dep.symbols {
+        // One row per caller and link, at the caller's first line of it.
+        let mut by_caller: HashMap<(&str, Link), (u32, Vec<&str>)> = HashMap::new();
+        for call in &dep.calls {
             let entry = by_caller
-                .entry(caller.as_str())
-                .or_insert((*line, Vec::new()));
-            entry.0 = entry.0.min(*line);
-            entry.1.push(symbol.as_str());
+                .entry((call.caller.as_str(), call.link))
+                .or_insert((call.line, Vec::new()));
+            entry.0 = entry.0.min(call.line);
+            entry.1.push(call.name.as_str());
         }
-        let mut callers: Vec<(&str, u32, Vec<&str>)> = by_caller
+        let mut rows: Vec<(Link, u32, &str, Vec<&str>)> = by_caller
             .into_iter()
-            .map(|(caller, (line, syms))| (caller, line, syms))
+            .map(|((caller, link), (line, names))| (link, line, caller, names))
             .collect();
-        callers.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
-        let how = Link::of(dep).mark();
-        // The file's first row says how it was found, and its other rows follow it.
-        for (i, (caller, line, syms)) in callers.iter().enumerate() {
-            let loc = format!("{file}:{line}");
-            let joined = syms.join(", ");
-            let _ = write!(out, "\n{loc:<30} {caller:<20} \u{2192} {joined}");
-            if i == 0 {
-                let _ = write!(out, " ({how})");
-            }
-        }
-        // A file that imports the target without calling it.
-        if callers.is_empty() {
+        rows.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        // A file whose import of the target accounts for none of its calls.
+        if rows.first().is_none_or(|row| row.0 != Link::Imports) {
             if let Some(line) = dep.import_lines.first() {
                 let loc = format!("{file}:{line}");
                 match &dep.via {
@@ -315,6 +286,17 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
                         let _ = write!(out, "\n{loc:<30} imports it");
                     }
                 }
+            }
+        }
+        // The first row of each kind says how it is tied, and the rest follow it.
+        let mut marked = None;
+        for (link, line, caller, names) in &rows {
+            let loc = format!("{file}:{line}");
+            let joined = names.join(", ");
+            let _ = write!(out, "\n{loc:<30} {caller:<20} \u{2192} {joined}");
+            if marked != Some(*link) {
+                let _ = write!(out, " ({})", mark(*link));
+                marked = Some(*link);
             }
         }
     }
@@ -483,13 +465,32 @@ fn assemble(parts: &[&str]) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use tilth_core::search::deps::Call;
+
+    /// Ties `dependent` and each of its calls to the target as `link` says.
+    fn tie(dependent: &mut Dependent, link: Link) {
+        dependent.import_lines = if link == Link::Imports {
+            vec![1]
+        } else {
+            Vec::new()
+        };
+        dependent.same_package = link == Link::SamePackage;
+        for call in &mut dependent.calls {
+            call.link = link;
+        }
+    }
 
     /// 20 dependents, the last 5 of them tests, as `analyze_deps` orders them.
     fn twenty_dependents() -> DepsResult {
         let used_by = (0..20)
             .map(|i| Dependent {
                 path: PathBuf::from(format!("/r/user{i:02}.ts")),
-                symbols: vec![(format!("user{i}"), "libFn".to_string(), 2)],
+                calls: vec![Call {
+                    caller: format!("user{i}"),
+                    name: "libFn".to_string(),
+                    line: 2,
+                    link: Link::Imports,
+                }],
                 is_test: i >= 15,
                 import_lines: vec![1],
                 via: None,
@@ -514,7 +515,7 @@ mod tests {
     fn importers_and_unsearched_names_are_shown() {
         let dependent = |name: &str, via: Option<&str>| Dependent {
             path: PathBuf::from(format!("/r/{name}")),
-            symbols: Vec::new(),
+            calls: Vec::new(),
             is_test: false,
             import_lines: vec![3],
             via: via.map(|v| PathBuf::from(format!("/r/{v}"))),
@@ -549,6 +550,27 @@ mod tests {
         assert!(!out.contains("barrel file detected"), "{out}");
     }
 
+    /// #526: a file whose import of the target accounts for none of its
+    /// calls keeps its `imports it` line, and its calls are by name.
+    #[test]
+    fn an_importer_whose_calls_are_all_by_name_keeps_its_import_line() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let importer = &mut result.used_by[0];
+        importer.import_lines = vec![1];
+        importer.calls[0].link = Link::ByName;
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        assert!(
+            out.contains(
+                "## Used by\n\
+                 user00.ts:1                    imports it\n\
+                 user00.ts:2                    user0                \u{2192} libFn (by name)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("1 dependent\n> By name:"), "{out}");
+    }
+
     /// A dependent found only because it calls a name the target defines,
     /// with no import of the target, may call another definition of that
     /// name: on a short name such as `new`, most of them do. The count says
@@ -557,23 +579,24 @@ mod tests {
     fn dependents_matched_by_name_only_are_counted_apart() {
         let mut result = twenty_dependents();
         for d in &mut result.used_by[..12] {
-            d.import_lines.clear();
+            tie(d, Link::ByName);
         }
         let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert!(
             out.contains("20 dependents, 12 of them by name only"),
             "{out}"
         );
-        assert!(out.contains("> By name only:"), "{out}");
+        assert!(out.contains("> By name:"), "{out}");
         let all_imported = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
         assert!(!all_imported.contains("by name only"), "{all_imported}");
-        assert!(!all_imported.contains("By name only"), "{all_imported}");
+        assert!(!all_imported.contains("By name:"), "{all_imported}");
     }
 
     /// #379: `main.rs` reaches `foo.rs` through `mod foo;` and `bar.rs`
     /// through `use`, while `unrelated.rs` calls its own `new` and `render`.
     /// The rows looked the same, so the real dependents could not be told
-    /// from the coincidence.
+    /// from the coincidence. #526: in a file that imports the target, a
+    /// call on a value (`w.render()`) is by name, as no import names it.
     #[test]
     fn each_dependent_says_whether_an_import_confirms_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -602,7 +625,8 @@ mod tests {
                 "## Used by\n\
                  src/bar.rs:4                   build                \u{2192} new, run_engine (imports it)\n\
                  src/bar.rs:5                   rebuild              \u{2192} run_engine\n\
-                 src/main.rs:5                  main                 \u{2192} new, render, run_engine (imports it)\n\
+                 src/main.rs:5                  main                 \u{2192} new, run_engine (imports it)\n\
+                 src/main.rs:7                  main                 \u{2192} render (by name)\n\
                  src/a_unrelated.rs:3           go                   \u{2192} new, render (by name)\n"
             ),
             "{out}"
@@ -614,7 +638,7 @@ mod tests {
         let mut result = twenty_dependents();
         result.used_by.truncate(10);
         for d in &mut result.used_by[..8] {
-            d.import_lines.clear();
+            tie(d, Link::ByName);
         }
         result
     }
@@ -650,7 +674,7 @@ mod tests {
             assert!(
                 out.starts_with(
                     "# Deps: lib.ts — 0 local, 0 external, 10 dependents, 8 of them by name only\n\
-                     > By name only: "
+                     > By name: "
                 ),
                 "{budget:?}: {out}"
             );
@@ -710,8 +734,7 @@ mod tests {
     fn unlisted_dependents_are_counted_by_how_they_reach_the_target() {
         let mut result = twenty_dependents();
         for d in &mut result.used_by[..10] {
-            d.import_lines.clear();
-            d.same_package = true;
+            tie(d, Link::SamePackage);
         }
         let out = format_deps(&result, Path::new("/r"), "", None, false);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
@@ -723,8 +746,7 @@ mod tests {
         assert!(!out.contains("by name"), "{out}");
 
         for d in &mut result.used_by[10..] {
-            d.import_lines.clear();
-            d.same_package = true;
+            tie(d, Link::SamePackage);
         }
         let out = format_deps(&result, Path::new("/r"), "", None, false);
         assert!(out.contains("\n... and 5 more in its package"), "{out}");

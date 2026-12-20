@@ -11,8 +11,9 @@ use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
     extract_imports, find_callers_batch, get_outline_entries, is_external, is_import_line,
     is_test_file, resolve_related_files_with_content, rust_mod_declarations, test_entries,
-    BloomFilterCache, CallerMatch, Dependent, DepsResult, FileType, Import, Lang, LocalDep,
-    ModDecl, OutlineEntry, OutlineKind, TestEntry, TestKind, TilthError, Walk, WalkConfig,
+    BloomFilterCache, Call, CallerMatch, Dependent, DepsResult, FileType, Import, Lang, Link,
+    LocalDep, ModDecl, OutlineEntry, OutlineKind, TestEntry, TestKind, TilthError, Walk,
+    WalkConfig,
 };
 
 struct Sample {
@@ -403,6 +404,18 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
     let used_by: &Vec<Dependent> = &result.used_by;
     assert_eq!(used_by.len(), 1, "{used_by:?}");
     assert_eq!(used_by[0].path.file_name().unwrap(), "b.rs");
+    let calls: &Vec<Call> = &used_by[0].calls;
+    assert_eq!(
+        *calls,
+        [Call {
+            caller: "main".to_string(),
+            name: "greet".to_string(),
+            line: 4,
+            link: Link::Imports,
+        }],
+        "the import names greet"
+    );
+    assert_eq!(used_by[0].link(), Link::Imports);
     let uses: &Vec<LocalDep> = &result.uses_local;
     assert!(uses.is_empty(), "a.rs imports nothing: {uses:?}");
 }
