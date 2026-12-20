@@ -2528,10 +2528,12 @@ fn h() {}
                     Walk::new(tmp.path(), Config::default().walk),
                     &cache,
                     &bloom,
-                    1,
-                    None,
-                    false,
-                    None,
+                    crate::search::Options {
+                        expand: 1,
+                        context: None,
+                        full: false,
+                        budget: None,
+                    },
                 )
                 .unwrap()
             };

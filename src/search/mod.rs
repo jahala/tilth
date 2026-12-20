@@ -213,38 +213,44 @@ pub fn search_symbol(
     format_search_result(&result, walk, cache, &bloom, 0, None)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
+/// How one expanded search shows its matches. The options travel together
+/// from the caller to the renderer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options<'a> {
+    /// How many of the top matches show their source.
+    pub expand: usize,
+    /// The file the caller works in: matches near it rank first.
+    pub context: Option<&'a Path>,
+    /// Raise the match cap from 10 to 100.
+    pub full: bool,
+    /// The response's token budget. `None` fits it to `DEFAULT_BUDGET`.
+    pub budget: Option<u64>,
+}
+
 pub fn search_symbol_expanded(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
-    budget: Option<u64>,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
-    let result = symbol::search(query, walk, context, full)?;
-    format_search_result(&result, walk, cache, bloom, expand, budget)
+    let result = symbol::search(query, walk, options.context, options.full)?;
+    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
 pub fn search_multi_symbol_expanded(
     queries: &[&str],
     walk: Walk<'_>,
     cache: &OutlineCache,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
-    budget: Option<u64>,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
+    let Options {
+        expand,
+        context,
+        full,
+        budget,
+    } = options;
     // Shared expand budget: at least 1 slot per query, or explicit expand if higher.
     // expand=0 means no expansion at all.
     let mut expand_remaining = if expand == 0 {
@@ -328,15 +334,12 @@ pub fn search_content_expanded(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
-    budget: Option<u64>,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
     let (pattern, is_regex) = parse_pattern(query);
-    let result = content::search(pattern, walk, is_regex, context, full)?;
+    let result = content::search(pattern, walk, is_regex, options.context, options.full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, expand, budget)
+    format_search_result(&result, walk, cache, &bloom, options.expand, options.budget)
 }
 
 /// Expanded regex search — takes raw pattern, no slash wrapping needed.
@@ -344,14 +347,11 @@ pub fn search_regex_expanded(
     pattern: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
-    budget: Option<u64>,
+    options: Options<'_>,
 ) -> Result<String, TilthError> {
-    let result = content::search(pattern, walk, true, context, full)?;
+    let result = content::search(pattern, walk, true, options.context, options.full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, expand, budget)
+    format_search_result(&result, walk, cache, &bloom, options.expand, options.budget)
 }
 
 /// Raw symbol search — returns structured result for programmatic inspection.
@@ -2507,10 +2507,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            2,
-            None,
-            false,
-            Some(400),
+            Options {
+                expand: 2,
+                context: None,
+                full: false,
+                budget: Some(400),
+            },
         )
         .unwrap();
 
@@ -2554,10 +2556,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            1,
-            None,
-            false,
-            Some(300),
+            Options {
+                expand: 1,
+                context: None,
+                full: false,
+                budget: Some(300),
+            },
         )
         .unwrap();
 
@@ -2594,10 +2598,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            2,
-            None,
-            false,
-            None,
+            Options {
+                expand: 2,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
 
@@ -2606,10 +2612,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            2,
-            None,
-            false,
-            Some(crate::budget::DEFAULT_BUDGET),
+            Options {
+                expand: 2,
+                context: None,
+                full: false,
+                budget: Some(crate::budget::DEFAULT_BUDGET),
+            },
         )
         .unwrap();
 
@@ -2639,10 +2647,12 @@ mod tests {
             "needle_alpha",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            0,
-            None,
-            false,
-            None,
+            Options {
+                expand: 0,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
 
@@ -2674,10 +2684,12 @@ mod tests {
             "needle_qq",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            2,
-            None,
-            false,
-            None,
+            Options {
+                expand: 2,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
 
@@ -2721,10 +2733,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            0,
-            None,
-            false,
-            None,
+            Options {
+                expand: 0,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
 
@@ -2746,10 +2760,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
-            0,
-            None,
-            false,
-            None,
+            Options {
+                expand: 0,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
         assert!(
@@ -2855,10 +2871,12 @@ mod tests {
             "needle_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
-            2,
-            None,
-            false,
-            None,
+            Options {
+                expand: 2,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
         assert!(
@@ -3228,8 +3246,19 @@ mod tests {
             assert!(cli.contains("(1 definition, 0 usages)"), "{cli}");
             assert_eq!(second_line(&cli), note(query, name), "{cli}");
 
-            let mcp =
-                search_symbol_expanded(query, walk, &cache, &bloom, 0, None, false, None).unwrap();
+            let mcp = search_symbol_expanded(
+                query,
+                walk,
+                &cache,
+                &bloom,
+                Options {
+                    expand: 0,
+                    context: None,
+                    full: false,
+                    budget: None,
+                },
+            )
+            .unwrap();
             assert_eq!(second_line(&mcp), note(query, name), "{mcp}");
         }
 
@@ -3238,10 +3267,12 @@ mod tests {
             walk,
             &cache,
             &bloom,
-            0,
-            None,
-            false,
-            None,
+            Options {
+                expand: 0,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
         for (section, (query, name)) in multi
@@ -3299,10 +3330,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
             &bloom,
-            1,
-            None,
-            false,
-            None,
+            Options {
+                expand: 1,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap()
     }
@@ -3349,10 +3382,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
             &bloom,
-            1,
-            None,
-            false,
-            None,
+            Options {
+                expand: 1,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap()
     }
@@ -3412,10 +3447,12 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
             &bloom,
-            1,
-            None,
-            false,
-            None,
+            Options {
+                expand: 1,
+                context: None,
+                full: false,
+                budget: None,
+            },
         )
         .unwrap();
         let calls = footer_block(&out, "-- calls --");

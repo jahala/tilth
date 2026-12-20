@@ -1106,10 +1106,127 @@ mod tests {
         for (tool, args) in calls {
             assert_eq!(
                 dispatch_tool(tool, &args, &Services::new(Config::default(), false, None)),
-                Err("gitignore must be a boolean".to_string()),
+                Err("gitignore must be a boolean, got \"yes\"".to_string()),
                 "{tool}"
             );
         }
+    }
+
+    // -- dispatch_tool: argument types and ranges (#350) ----------------------
+
+    /// One call to every tool on `dir` that succeeds as given, on a server
+    /// rooted at `dir`. The write puts back what the file holds, so every
+    /// call of it answers the same.
+    fn valid_calls(dir: &Path) -> [(&'static str, Value); 7] {
+        let lib = dir.join("src/lib.rs");
+        let next = dir.join("src/next.rs");
+        [
+            ("tilth_search", serde_json::json!({ "query": "target" })),
+            ("tilth_read", serde_json::json!({ "path": lib })),
+            ("tilth_list", serde_json::json!({ "patterns": ["*.rs"] })),
+            ("tilth_deps", serde_json::json!({ "path": lib })),
+            ("tilth_grok", serde_json::json!({ "target": "target" })),
+            ("tilth_diff", serde_json::json!({ "a": lib, "b": next })),
+            (
+                "tilth_write",
+                serde_json::json!({ "files": [{
+                    "path": lib, "mode": "overwrite", "overwrite": true, "content": LIB,
+                }] }),
+            ),
+        ]
+    }
+
+    /// Values an argument its schema describes as `property` refuses: first
+    /// values of another type, then values of its type out of its range.
+    fn refused_values(property: &Value) -> Vec<Value> {
+        let mut values = match property["type"].as_str() {
+            Some("string") => vec![serde_json::json!(5), serde_json::json!(true)],
+            Some("number") => vec![
+                serde_json::json!("300"),
+                serde_json::json!(true),
+                serde_json::json!(-1),
+                serde_json::json!(2.5),
+            ],
+            Some("boolean") => vec![serde_json::json!("yes"), serde_json::json!(1)],
+            Some("array") => vec![serde_json::json!("*.rs"), serde_json::json!([5])],
+            other => panic!("no refused values for a property of type {other:?}"),
+        };
+        if property.get("enum").is_some() {
+            values.push(serde_json::json!("nope"));
+        }
+        values
+    }
+
+    /// Every argument of every tool refuses a value of the wrong type or out
+    /// of range, with a message that names the argument and what was sent.
+    /// Before #350 most of these answered as if the argument were absent.
+    #[test]
+    fn every_argument_refuses_a_wrong_type_or_an_out_of_range_value() {
+        let tmp = tree_with_an_ignored_caller();
+        let services = Services::new(Config::default(), true, Some(tmp.path().to_path_buf()));
+        let schemas = tools::tool_definitions(true);
+        for (tool, base) in valid_calls(tmp.path()) {
+            dispatch_tool(tool, &base, &services).unwrap_or_else(|e| panic!("{tool}: {e}"));
+            let schema = schemas.iter().find(|t| t["name"] == tool).unwrap();
+            let properties = schema["inputSchema"]["properties"].as_object().unwrap();
+            for (name, property) in properties {
+                for value in refused_values(property) {
+                    let mut args = base.clone();
+                    args[name] = value.clone();
+                    let answer = dispatch_tool(tool, &args, &services);
+                    let named = answer.as_ref().is_err_and(|e| {
+                        e.starts_with(&format!("{name} must be "))
+                            && e.ends_with(&format!(", got {value}"))
+                    });
+                    assert!(named, "{tool} with {name}: {value} answered {answer:.200?}");
+                }
+            }
+        }
+    }
+
+    /// `null`, an empty string and an empty array read as an argument not
+    /// given, since some clients send one for every optional argument.
+    #[test]
+    fn null_and_empty_arguments_read_as_absent() {
+        let tmp = tree_with_an_ignored_caller();
+        let services = Services::new(Config::default(), true, Some(tmp.path().to_path_buf()));
+        let schemas = tools::tool_definitions(true);
+        for (tool, base) in valid_calls(tmp.path()) {
+            let schema = schemas.iter().find(|t| t["name"] == tool).unwrap();
+            for name in schema["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+            {
+                let mut absent = base.clone();
+                absent.as_object_mut().unwrap().remove(name);
+                let expected = dispatch_tool(tool, &absent, &services);
+                for empty in [Value::Null, "".into(), serde_json::json!([])] {
+                    let mut args = absent.clone();
+                    args[name] = empty.clone();
+                    assert_eq!(
+                        dispatch_tool(tool, &args, &services),
+                        expected,
+                        "{tool} with {name}: {empty}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Arguments that are not an object are refused; absent ones are none.
+    #[test]
+    fn arguments_that_are_not_an_object_are_refused() {
+        let services = Services::new(Config::default(), false, None);
+        let answer = dispatch_tool("tilth_diff", &serde_json::json!(["a"]), &services);
+        assert_eq!(
+            answer,
+            Err("arguments must be an object, got [\"a\"]".to_string())
+        );
+        assert_eq!(
+            dispatch_tool("tilth_search", &Value::Null, &services),
+            Err("missing required parameter: query".to_string())
+        );
     }
 
     // -- dispatch_tool: removed tools ----------------------------------------

@@ -20,6 +20,8 @@ use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
 use crate::mcp::write::Overwrite;
 use crate::timeout::TimeLimit;
+
+use super::args::Args;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
@@ -84,7 +86,10 @@ fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
         .ok_or_else(|| format!("edit[{i}]: missing 'start'"))?;
     let (start_line, start_hash) = crate::format::parse_anchor(start_str)
         .ok_or_else(|| format!("edit[{i}]: invalid start anchor '{start_str}'"))?;
-    let (end_line, end_hash) = match e.get("end").and_then(|v| v.as_str()) {
+    let end = Args::new(e)
+        .and_then(|edit| edit.string("end"))
+        .map_err(|msg| format!("edit[{i}]: {msg}"))?;
+    let (end_line, end_hash) = match end {
         Some(end_str) => crate::format::parse_anchor(end_str)
             .ok_or_else(|| format!("edit[{i}]: invalid end anchor '{end_str}'"))?,
         None => (start_line, start_hash),
@@ -102,14 +107,49 @@ fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
     })
 }
 
-/// Strict boolean parse for the per-file `overwrite` flag. Absent → `false`;
-/// a non-bool (e.g. the string `"true"`) → `None` so the caller can reject it
-/// rather than silently coercing.
-fn parse_overwrite_flag(f: &Value) -> Option<bool> {
-    match f.get("overwrite") {
-        None => Some(false),
-        Some(Value::Bool(b)) => Some(*b),
-        _ => None,
+/// How a `files` entry writes its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Hash,
+    Overwrite,
+    Append,
+}
+
+/// The `mode` and `overwrite` of a `files` entry.
+fn mode_of(entry: &Value) -> Result<(Mode, bool), String> {
+    const MODES: [(&str, Mode); 6] = [
+        ("hash", Mode::Hash),
+        ("h", Mode::Hash),
+        ("overwrite", Mode::Overwrite),
+        ("w", Mode::Overwrite),
+        ("append", Mode::Append),
+        ("a", Mode::Append),
+    ];
+    let entry = Args::new(entry)?;
+    let mode = entry.one_of("mode", &MODES)?.unwrap_or(Mode::Hash);
+    Ok((mode, entry.boolean("overwrite")?.unwrap_or(false)))
+}
+
+/// What a `tilth_write` call asks for, read from its arguments. Each entry
+/// of `files` is an object, read when its file is written, so a bad entry
+/// fails that file alone.
+pub(super) struct Request<'a> {
+    files: &'a [Value],
+    diff: bool,
+    root: Option<&'a str>,
+    scope: Option<&'a Path>,
+}
+
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            files: args
+                .objects("files")?
+                .ok_or("missing required parameter: files (array of {path, mode, ...})")?,
+            diff: args.boolean("diff")?.unwrap_or(false),
+            root: args.string("root")?,
+            scope: args.string("scope")?.map(Path::new),
+        })
     }
 }
 
@@ -311,14 +351,8 @@ pub(in crate::mcp) fn tool_write(
     server_root: Option<&Path>,
     limit: &TimeLimit,
 ) -> Result<String, String> {
-    let files_val = args
-        .get("files")
-        .and_then(|v| v.as_array())
-        .ok_or("missing required parameter: files (array of {path, mode, ...})")?;
-
-    if files_val.is_empty() {
-        return Err("files array is empty".into());
-    }
+    let request = Request::parse(&Args::new(args)?)?;
+    let files_val = request.files;
     if files_val.len() > 20 {
         return Err(format!(
             "batch write limited to 20 files (got {})",
@@ -344,15 +378,12 @@ pub(in crate::mcp) fn tool_write(
         }
     }
 
-    let show_diff = args
-        .get("diff")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let show_diff = request.diff;
 
     // Optional per-call anchor root. When provided it must be absolute;
     // relative file paths in this call are anchored to it instead of the
     // server's root.
-    let root: Option<PathBuf> = match args.get("root").and_then(|v| v.as_str()) {
+    let root: Option<PathBuf> = match request.root {
         Some(r) => {
             let p = PathBuf::from(r);
             if !p.is_absolute() {
@@ -368,7 +399,7 @@ pub(in crate::mcp) fn tool_write(
     let base = root.as_deref().or(server_root);
     // Containment root for the scope guard. This is the write sandbox
     // boundary, NOT a path-resolution channel: it never anchors file paths.
-    let scope_arg = args.get("scope").and_then(Value::as_str).map(Path::new);
+    let scope_arg = request.scope;
     let scope_root = write_boundary(scope_arg, base);
     // Canonicalize the scope once for the overwrite/append containment check.
     // Fail closed on canonicalize failure: an unresolvable scope refuses
@@ -399,7 +430,6 @@ pub(in crate::mcp) fn tool_write(
     let mut direct_results: Vec<WriteReport> = Vec::new();
 
     for (i, f) in files_val.iter().enumerate() {
-        let mode = f.get("mode").and_then(|v| v.as_str()).unwrap_or("hash");
         let Some(path_str) = f.get("path").and_then(|v| v.as_str()) else {
             direct_results.push(plain(format!("## files[{i}]\nerror: missing 'path'")));
             continue;
@@ -441,22 +471,22 @@ pub(in crate::mcp) fn tool_write(
             }
         }
 
+        let (mode, overwrite) = match mode_of(f) {
+            Ok(read) => read,
+            Err(e) => {
+                direct_results.push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
+                continue;
+            }
+        };
         match mode {
-            "hash" | "h" => {
+            Mode::Hash => {
                 hash_given.push((path.clone(), path_str));
                 hash_tasks.push(parse_file_edit(i, f, path));
             }
-            "overwrite" | "w" => {
+            Mode::Overwrite => {
                 let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
                     direct_results.push(plain(format!(
                         "## {}\nerror: 'content' must be a string",
-                        shown::path(&path)
-                    )));
-                    continue;
-                };
-                let Some(overwrite) = parse_overwrite_flag(f) else {
-                    direct_results.push(plain(format!(
-                        "## {}\nerror: 'overwrite' must be a boolean",
                         shown::path(&path)
                     )));
                     continue;
@@ -503,7 +533,7 @@ pub(in crate::mcp) fn tool_write(
                     }
                 }
             }
-            "append" | "a" => {
+            Mode::Append => {
                 let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
                     direct_results.push(plain(format!(
                         "## {}\nerror: 'content' must be a string",
@@ -534,10 +564,6 @@ pub(in crate::mcp) fn tool_write(
                     }
                 }
             }
-            other => direct_results.push(plain(format!(
-                "## {}\nerror: unknown mode '{other}' (use hash, overwrite, append)",
-                shown::path(&path)
-            ))),
         }
     }
 
@@ -677,17 +703,24 @@ mod tests {
         }
     }
 
+    /// An entry's `mode` and `overwrite` take their own types: absent, they
+    /// are a hash edit that replaces nothing, and the string `"true"` is no
+    /// boolean, so it is refused rather than coerced.
     #[test]
-    fn parse_overwrite_flag_strict_bool() {
-        assert_eq!(parse_overwrite_flag(&serde_json::json!({})), Some(false));
+    fn mode_of_takes_strict_types() {
+        let read = |entry: Value| mode_of(&entry);
+        assert_eq!(read(serde_json::json!({})), Ok((Mode::Hash, false)));
         assert_eq!(
-            parse_overwrite_flag(&serde_json::json!({"overwrite": true})),
-            Some(true)
+            read(serde_json::json!({ "mode": "w", "overwrite": true })),
+            Ok((Mode::Overwrite, true))
         );
-        // String "true" is NOT a bool — reject rather than coerce.
         assert_eq!(
-            parse_overwrite_flag(&serde_json::json!({"overwrite": "true"})),
-            None
+            read(serde_json::json!({ "overwrite": "true" })),
+            Err("overwrite must be a boolean, got \"true\"".to_string())
+        );
+        assert_eq!(
+            read(serde_json::json!({ "mode": 5 })),
+            Err("mode must be one of hash, h, overwrite, w, append, a, got 5".to_string())
         );
     }
 
@@ -949,7 +982,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            out.contains("unknown mode"),
+            out.contains(
+                "error: mode must be one of hash, h, overwrite, w, append, a, got \"bogus\""
+            ),
             "expected unknown-mode error: {out}"
         );
     }
