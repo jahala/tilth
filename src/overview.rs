@@ -40,7 +40,8 @@ pub const LIMIT: Duration = Duration::from_millis(250);
 pub const DEADLINE_NOTE: &str = "[tilth] the overview stopped at its deadline";
 
 /// Compute a project fingerprint for the start of an MCP session, walking
-/// `root` by the `walk` settings every search uses.
+/// `root` by the `walk` settings every search uses. Its first line names
+/// `root`, which callers pass as an absolute path.
 ///
 /// Every part stops at `deadline`, and a part that has not finished by then
 /// is left out: a file count cut short reads as a lower bound (`N+`), and a
@@ -105,9 +106,11 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Instan
 
     let modules = sample.as_ref().map(|sample| modules(sample, primary_lang));
 
-    // Header line
+    // Header line. It names the directory it describes, since a reader may
+    // work in another one: a worktree, or a client root elsewhere.
     let mut header = format!(
-        "[tilth] {lang_name} project — {total_files}{at_least} source {}",
+        "[tilth] {lang_name} project in {} — {total_files}{at_least} source {}",
+        shown::path(root),
         noun(total_files, "file", "files")
     );
     if let Some(modules) = &modules {
@@ -922,6 +925,12 @@ mod tests {
         );
     }
 
+    /// The header line of the overview of the Python project in `dir`: it
+    /// names the directory it describes, then `counts`.
+    fn python_header(dir: &Path, counts: &str) -> String {
+        format!("[tilth] Python project in {} — {counts}", shown::path(dir))
+    }
+
     /// Counts that tie are ordered by name, so the same tree gives the same
     /// overview on every build. The counts came out of hash maps, and each
     /// map iterates in its own random order, so ties used to land anywhere
@@ -940,8 +949,10 @@ mod tests {
                 fs::write(path.join(file), "x = 1\n").unwrap();
             }
         }
-        let expected = "[tilth] Python project — 16 source files, 8 directories\n  \
-             dirs: alpha/ bravo/ charlie/ delta/ echo/ foxtrot/ golf/ hotel/";
+        let expected = format!(
+            "{}\n  dirs: alpha/ bravo/ charlie/ delta/ echo/ foxtrot/ golf/ hotel/",
+            python_header(tmp.path(), "16 source files, 8 directories")
+        );
         for _ in 0..10 {
             assert_eq!(
                 fingerprint(tmp.path(), WalkConfig::default(), far_off()),
@@ -968,16 +979,20 @@ mod tests {
     #[test]
     fn the_startup_summary_counts_the_dirs_it_leaves_out() {
         let tmp = tree_of_dirs(DIRS_SHOWN + 1);
-        let expected = "[tilth] Python project — 22 source files, 11 directories\n  \
-             dirs: d00/ d01/ d02/ d03/ d04/ d05/ d06/ d07/ d08/ d09/ and 1 more";
+        let expected = format!(
+            "{}\n  dirs: d00/ d01/ d02/ d03/ d04/ d05/ d06/ d07/ d08/ d09/ and 1 more",
+            python_header(tmp.path(), "22 source files, 11 directories")
+        );
         assert_eq!(
             fingerprint(tmp.path(), WalkConfig::default(), far_off()),
             expected
         );
 
         let tmp = tree_of_dirs(DIRS_SHOWN);
-        let expected = "[tilth] Python project — 20 source files, 10 directories\n  \
-             dirs: d00/ d01/ d02/ d03/ d04/ d05/ d06/ d07/ d08/ d09/";
+        let expected = format!(
+            "{}\n  dirs: d00/ d01/ d02/ d03/ d04/ d05/ d06/ d07/ d08/ d09/",
+            python_header(tmp.path(), "20 source files, 10 directories")
+        );
         assert_eq!(
             fingerprint(tmp.path(), WalkConfig::default(), far_off()),
             expected
@@ -1008,7 +1023,10 @@ mod tests {
         ]);
         assert_eq!(
             fingerprint(tmp.path(), WalkConfig::default(), far_off()),
-            "[tilth] Python project — 4 source files, 1 directory\n  dirs: pkg/mod/"
+            format!(
+                "{}\n  dirs: pkg/mod/",
+                python_header(tmp.path(), "4 source files, 1 directory")
+            )
         );
     }
 
@@ -1020,7 +1038,10 @@ mod tests {
         fs::write(tmp.path().join(".tilthignore"), "gen/\n").unwrap();
         assert_eq!(
             fingerprint(tmp.path(), WalkConfig::default(), far_off()),
-            "[tilth] Python project — 2 source files, 1 directory\n  dirs: app/"
+            format!(
+                "{}\n  dirs: app/",
+                python_header(tmp.path(), "2 source files, 1 directory")
+            )
         );
     }
 
@@ -1040,12 +1061,12 @@ mod tests {
                 .map(str::to_string)
         };
         assert_eq!(
-            header(false).as_deref(),
-            Some("[tilth] Python project — 3 source files, 1 directory")
+            header(false),
+            Some(python_header(tmp.path(), "3 source files, 1 directory"))
         );
         assert_eq!(
-            header(true).as_deref(),
-            Some("[tilth] Python project — 2 source files, 1 directory")
+            header(true),
+            Some(python_header(tmp.path(), "2 source files, 1 directory"))
         );
     }
 
@@ -1062,12 +1083,12 @@ mod tests {
                 .map(str::to_string)
         };
         assert_eq!(
-            header(4).as_deref(),
-            Some("[tilth] Python project — 2+ source files, 1 directory")
+            header(4),
+            Some(python_header(tmp.path(), "2+ source files, 1 directory"))
         );
         assert_eq!(
-            header(5).as_deref(),
-            Some("[tilth] Python project — 3 source files, 1 directory")
+            header(5),
+            Some(python_header(tmp.path(), "3 source files, 1 directory"))
         );
     }
 

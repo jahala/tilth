@@ -84,12 +84,14 @@ impl Services {
         self.root.as_deref()
     }
 
-    /// The start-up overview of the root, or `None` when it is turned off,
-    /// there is no root, or nothing was ready by its deadline.
-    fn overview(&self) -> Option<String> {
-        let root = self.root().filter(|_| self.config().overview)?;
-        let deadline = std::time::Instant::now() + crate::overview::LIMIT;
-        let overview = crate::overview::fingerprint(root, self.config().walk, deadline);
+    /// The start-up overview of `dir`, or `None` when it is turned off or
+    /// nothing was ready by its deadline.
+    fn overview(&self, dir: &Path) -> Option<String> {
+        if !self.config().overview {
+            return None;
+        }
+        let deadline = Instant::now() + crate::overview::LIMIT;
+        let overview = crate::overview::fingerprint(dir, self.config().walk, deadline);
         (!overview.is_empty()).then_some(overview)
     }
 
@@ -129,11 +131,12 @@ const EDIT_MODE_EXTRA: &str = include_str!("../../prompts/mcp-edit.md");
 /// that supports MCP roots replaces it with its first root, unless `scope`
 /// was given. This fixes MCP hosts that launch tilth with cwd=/ (e.g., Codex).
 ///
-/// The start-up overview describes the root the tools answer from, so it
-/// waits for that root. Without roots to wait for, it opens the
-/// `initialize` instructions. Otherwise it opens the first tool result after
-/// the roots answer, and the instructions, which start every prompt the
-/// host sends, never change.
+/// The start-up overview opens the `initialize` instructions, the one text
+/// every agent of a session gets, and no tool result: one process can
+/// answer many agents, and the same call gives the same answer whoever
+/// sends it (#437). It describes what the server knows then: `scope` when
+/// given, else the project it was launched in. Launched outside any
+/// project, there is none, even when the client names a root later.
 pub fn run(
     config: Config,
     edit_mode: bool,
@@ -156,6 +159,17 @@ pub fn run(
         Ok(root) => (Some(root), None),
         Err(e) => (None, Some(e)),
     };
+    // What the overview describes: the scope, else the project the server
+    // was launched in. An "overview" of `/` or the home folder is none.
+    let described = if scope_is_explicit {
+        root.clone()
+    } else {
+        let home = home::home_dir().and_then(|h| h.canonicalize().ok());
+        root.clone().filter(|root| {
+            root.canonicalize()
+                .is_ok_and(|root| crate::in_a_checkout(&root, home.as_deref()))
+        })
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the MCP transport's one stdout writer, for JSON-RPC only"
@@ -169,8 +183,7 @@ pub fn run(
         scope_is_explicit,
         client_roots: false,
         held: Vec::new(),
-        described: None,
-        overview: None,
+        described,
         refused_root: None,
     };
 
@@ -225,12 +238,9 @@ struct Connection<W> {
     /// Tool calls waiting for the answer to the newest roots request, in the
     /// order they arrived.
     held: Vec<JsonRpcRequest>,
-    /// The root the session's overview last described.
+    /// The directory the start-up overview describes, or `None` when the
+    /// server was launched outside any project.
     described: Option<PathBuf>,
-    /// The overview of a root that arrived after `initialize`, for the next
-    /// tool result. The one message still said once, so only the agent that
-    /// sends the next call gets it (#437).
-    overview: Option<String>,
     /// Why the root the client names cannot be used, while it names one.
     refused_root: Option<String>,
 }
@@ -301,14 +311,10 @@ impl<W: Write> Connection<W> {
             && !self.scope_is_explicit
             && req.params["capabilities"].get("roots").is_some();
         self.client_roots |= asks;
-        // A client that names the root does so after this answer, so the
-        // root is not known yet.
-        let overview = if self.client_roots {
-            None
-        } else {
-            self.described = self.services.root().map(Path::to_path_buf);
-            self.services.overview()
-        };
+        let overview = self
+            .described
+            .as_deref()
+            .and_then(|dir| self.services.overview(dir));
         let response = initialize(
             req.id.clone(),
             self.services.edit_mode(),
@@ -342,12 +348,6 @@ impl<W: Write> Connection<W> {
             diag::emit(format_args!("tilth: warning: {warning}"));
         }
         self.warn_no_root();
-        // The overview describes the root the tools answer from, so a root
-        // it has not described gets one.
-        if self.services.root() != self.described.as_deref() {
-            self.described = self.services.root().map(Path::to_path_buf);
-            self.overview = self.services.overview();
-        }
         self.answer_held()
     }
 
@@ -372,16 +372,11 @@ impl<W: Write> Connection<W> {
             );
             format!("the client has not answered roots/list, {used}.")
         });
-        let notes: Vec<&str> = [
-            self.refused_root.as_deref(),
-            self.overview.as_deref(),
-            unanswered.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let notes: Vec<&str> = [self.refused_root.as_deref(), unanswered.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
         let response = handle_tool_call(req, &self.services, &notes.join("\n\n"));
-        self.overview = None;
         self.send(&response)
     }
 
