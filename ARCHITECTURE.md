@@ -1224,6 +1224,15 @@ the server ask again; only the newest request counts, and an answer to an
 older one is dropped. When the answer names a root the overview has not
 described, the next tool result opens with that root's overview.
 
+When the answer names a root the server cannot enter, the server keeps
+its old root, and stderr and every tool result say so, until a newer
+answer names another root. The warning is state, not an event: one
+process can answer many agents (#434), so a message said once reaches
+only the agent that sends the next call. The overview is the one message
+still said once (#437): no protocol slot reaches every reader after the
+roots answer, since `instructions` are fixed at `initialize`, and on
+every result it would cost each call 100 to 200 tokens.
+
 A tool call that arrives while the newest roots request is unanswered
 waits for the answer, for at most `Config::roots_wait` after the request
 was sent (2s unless `TILTH_ROOTS_WAIT` sets it). Waiting calls are
