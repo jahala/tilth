@@ -226,16 +226,19 @@ fn main() {
                     diag::emit(format_args!("overview error: {e}"));
                     process::exit(1);
                 });
-                let output = tilth::overview::fingerprint(
+                let overview = tilth::overview::fingerprint(
                     &cwd,
                     config.walk,
                     Instant::now() + tilth::overview::LIMIT,
                 );
-                if output.is_empty() {
+                if let Some(note) = overview.deadline_note() {
+                    diag::emit(format_args!("{note}"));
+                }
+                if overview.text.is_empty() {
                     diag::emit(format_args!("No project fingerprint could be generated."));
                     process::exit(1);
                 }
-                write_stdout(&output);
+                write_stdout(&overview.text);
             }
             Command::Grok {
                 target,
