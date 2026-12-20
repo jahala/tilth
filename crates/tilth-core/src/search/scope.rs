@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::cache::OutlineCache;
 use crate::lang::elixir::{extract_elixir_definition_name, is_elixir_definition};
+use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{
     binds_in_function, extract_definition_name, node_text_simple, NodeTextMode, DEFINITION_KINDS,
     TYPE_KINDS,
@@ -185,9 +186,11 @@ pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
 
 /// An identifier: letters, digits, `_` and `$`.
 fn is_word(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    !s.is_empty() && s.chars().all(is_word_char)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 /// A name a member can have: an identifier, optionally led by `#` (a JS
@@ -235,6 +238,89 @@ pub fn names_definition(query: &str, defined: &str, owner: Option<&str>) -> bool
     let shared = wanted.len().min(path.len());
     (wanted.len() == 1 || shared >= 2)
         && wanted[wanted.len() - shared..] == path[path.len() - shared..]
+}
+
+/// The separators a member call is written with, each before any it ends
+/// with: `::`, `.`, `->`, and the null-safe `?->`, `?.` and `&.`.
+const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", "."];
+
+/// The last name a call of `callee` is written through: `Engine` in
+/// `Engine::run()` and `crate::Engine::run()`, `e` in `e.run()`, `$e` in
+/// `$e->run()`, `self` in `self.run()`. `None` for a bare call (`run()`)
+/// and for one through an expression (`make().run()`, `a[0].run()`).
+///
+/// In every grammar tilth parses, the node that holds the called name
+/// starts with what the call is written through and a separator. Where it
+/// starts at the separator (Swift's `navigation_suffix`), the node above
+/// it holds the rest.
+pub(super) fn call_qualifier(callee: tree_sitter::Node, content: &str) -> Option<String> {
+    let mut holder = callee.parent()?;
+    loop {
+        let before = content
+            .get(holder.start_byte()..callee.start_byte())?
+            .trim_end();
+        if before.is_empty() {
+            return None;
+        }
+        let rest = MEMBER_SEPARATORS
+            .iter()
+            .find_map(|sep| before.strip_suffix(sep))?
+            .trim_end();
+        if !rest.is_empty() {
+            let last = rest.rsplit(|c| !is_word_char(c)).next()?;
+            return (!last.is_empty()).then(|| last.to_string());
+        }
+        holder = holder.parent()?;
+    }
+}
+
+/// The owner a call's own syntax names for the definition it calls: its
+/// `qualifier` (see [`call_qualifier`]), or, when that is `self`, `Self`,
+/// `this` or `cls`, the owner in `calling_function`, the label of the
+/// function the call sits in.
+#[must_use]
+pub fn named_owner<'a>(qualifier: Option<&'a str>, calling_function: &'a str) -> Option<&'a str> {
+    let qualifier = qualifier?;
+    if SELF_QUALIFIERS.contains(&qualifier) {
+        split_qualified(calling_function).0
+    } else {
+        Some(qualifier)
+    }
+}
+
+/// Whether a call found by the name of `owner`'s definition may call
+/// another definition of that name: its syntax does not name `owner`
+/// (`named`, see [`named_owner`]). `e.run()` and `Other::run()` may;
+/// `Engine::run()` and, inside `Engine`'s methods, `self.run()` call
+/// `Engine`'s. The owner is compared by its last segment (`Order` for
+/// `Shop.Order`), the one a call names. A definition no type or module
+/// holds (`owner` is `None`) has no owner to compare, so this is false.
+#[must_use]
+pub fn matched_by_name(owner: Option<&str>, named: Option<&str>) -> bool {
+    owner.is_some_and(|owner| named != Some(split_qualified(owner).1))
+}
+
+/// The owner of the definition named `name` around `line` of `content`, as
+/// a caller label names it (see [`definition_owner`]): `Engine` for a
+/// method in `impl Engine`. `None` when no type or module holds it, or no
+/// definition of that name is there.
+#[must_use]
+pub fn definition_owner_at(content: &str, lang: Lang, line: u32, name: &str) -> Option<String> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&outline_language(lang)?).ok()?;
+    let tree = parser.parse(content, None)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let row = line.checked_sub(1)? as usize;
+    let text = lines.get(row)?;
+    // Column 0 of an indented line is in the block around the definition.
+    let column = text.len() - text.trim_start().len();
+    let point = tree_sitter::Point { row, column };
+    let start = tree.root_node().descendant_for_point_range(point, point)?;
+    let (def, _, _) = walk_to_enclosing_definition(start, &lines, lang)?;
+    if definition_name(def, &lines, lang)? != name {
+        return None;
+    }
+    definition_owner(def, &lines, lang)
 }
 
 /// Whether `qualifier` names the module a top-level definition in `path`
@@ -714,6 +800,84 @@ mod tests {
             ("User.#", None, "User.#"),
         ] {
             assert_eq!(split_qualified(name), (owner, bare), "{name}");
+        }
+    }
+
+    /// A call may be of another owner's definition unless its syntax names
+    /// the owner, compared by the owner's last segment. A definition no
+    /// owner holds has nothing to compare.
+    #[test]
+    fn a_call_is_matched_by_name_unless_it_names_the_owner() {
+        for (owner, named, by_name) in [
+            (Some("Engine"), Some("Engine"), false),
+            (Some("Shop.Order"), Some("Order"), false),
+            (Some("Engine"), Some("e"), true),
+            (Some("Engine"), Some("Other"), true),
+            (Some("Engine"), None, true),
+            (None, Some("e"), false),
+            (None, None, false),
+        ] {
+            assert_eq!(
+                matched_by_name(owner, named),
+                by_name,
+                "{owner:?} {named:?}"
+            );
+        }
+    }
+
+    /// The owner of a definition is the one its callers' labels name, found
+    /// from the line the definition starts on, however it is indented.
+    #[test]
+    fn definition_owner_at_names_the_owner_a_label_names() {
+        for (source, lang, line, name, owner) in [
+            (
+                "struct E;\nimpl E {\n    pub fn run(&self) {}\n}\nfn run() {}\n",
+                Lang::Rust,
+                3,
+                "run",
+                Some("E"),
+            ),
+            (
+                "struct E;\nimpl E {\n    pub fn run(&self) {}\n}\nfn run() {}\n",
+                Lang::Rust,
+                5,
+                "run",
+                None,
+            ),
+            (
+                "class Cache:\n    @cached\n    def get(self, key):\n        return key\n",
+                Lang::Python,
+                3,
+                "get",
+                Some("Cache"),
+            ),
+            (
+                "package m\n\nfunc (e *Engine) Run() {}\n",
+                Lang::Go,
+                3,
+                "Run",
+                Some("Engine"),
+            ),
+            (
+                "defmodule Shop.Order do\n  def show(id), do: id\nend\n",
+                Lang::Elixir,
+                2,
+                "show",
+                Some("Shop.Order"),
+            ),
+            (
+                "struct E;\nimpl E {\n    pub fn run(&self) {}\n}\n",
+                Lang::Rust,
+                3,
+                "walk",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                definition_owner_at(source, lang, line, name).as_deref(),
+                owner,
+                "{name} at {line}"
+            );
         }
     }
 }

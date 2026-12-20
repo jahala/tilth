@@ -16,6 +16,7 @@ use tilth_core::lang::detect_file_type;
 use tilth_core::lang::outline::get_outline_entries;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::search::callers::{find_callers_batch, CallerMatch};
+use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
 use tilth_core::shown;
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
@@ -412,6 +413,11 @@ pub struct GrokResult {
     pub total_callees_internal: usize,
     pub total_callees_external: usize,
     pub total_callers: usize,
+    /// The callers were matched by the target's name, and the syntax of
+    /// some of them does not name the target's owner (`o.run()` for
+    /// `Engine::run`), so they may call another owner's definition. False
+    /// for a target no type or module holds.
+    pub callers_matched_by_name: bool,
     pub total_siblings: usize,
     pub total_tests: usize,
     /// When the target is a thin wrapper (small body delegating to exactly one
@@ -488,6 +494,11 @@ pub fn grok(
     };
 
     // --- Callers + tests (one walk, partitioned by is_test_file) ----------
+    // Callers are found by the target's bare name. Its definition's owner
+    // tells which of them may call another owner's definition of the name,
+    // however the target was spelled.
+    let owner = scope::definition_owner_at(&content, lang, target.start_line, &target.name);
+
     // Both are counted in full. The ones kept are spread across files: every
     // file's first call site, by path, before any file's second, so a few
     // shown callers name as many places as they can. Each file offers its
@@ -510,6 +521,8 @@ pub fn grok(
                 continue;
             }
             if !is_test_file(&m.path) && !m.in_test {
+                file.callers_matched_by_name |=
+                    scope::matched_by_name(owner.as_deref(), m.named_owner());
                 if file.callers.len() < caps.max_callers {
                     file.callers.push((file.total_callers, m));
                 }
@@ -526,6 +539,7 @@ pub fn grok(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         all.total_callers += file.total_callers;
         all.total_tests += file.total_tests;
+        all.callers_matched_by_name |= file.callers_matched_by_name;
         all.callers.extend(file.callers);
         all.callers.sort_by(spread);
         all.callers.truncate(caps.max_callers);
@@ -538,6 +552,7 @@ pub fn grok(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let total_callers = all.total_callers;
     let total_tests = all.total_tests;
+    let callers_matched_by_name = all.callers_matched_by_name;
     let prod_callers: Vec<CallerMatch> = all.callers.into_iter().map(|(_, m)| m).collect();
 
     // --- Siblings ----------------------------------------------------------
@@ -619,6 +634,7 @@ pub fn grok(
         total_callees_internal,
         total_callees_external,
         total_callers,
+        callers_matched_by_name,
         total_siblings,
         total_tests,
         delegate_body,
@@ -813,6 +829,13 @@ pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
             "\n## callers ({})",
             count_label(result.callers.len(), result.total_callers)
         );
+        if result.callers_matched_by_name {
+            let _ = writeln!(
+                out,
+                "{}",
+                crate::search::callers::matched_by_name_note(&result.target.name)
+            );
+        }
         // Group callers by file — collapses the common case of multiple
         // call sites in the same file under one header.
         let mut by_file: std::collections::BTreeMap<&Path, Vec<&CallerMatch>> =
@@ -925,6 +948,8 @@ fn is_self_definition(
 #[derive(Default)]
 struct CallerSplit {
     total_callers: usize,
+    /// Some caller's syntax does not name the target's owner.
+    callers_matched_by_name: bool,
     total_tests: usize,
     callers: Vec<(usize, CallerMatch)>,
     tests: Vec<(usize, CallerMatch)>,
@@ -946,7 +971,7 @@ fn is_recursive_call_site(
     (m.path == canonical_target || m.path == target.path)
         && m.line >= target.start_line
         && m.line <= target.end_line
-        && tilth_core::search::scope::split_qualified(&m.calling_function).1 == target.name
+        && scope::split_qualified(&m.calling_function).1 == target.name
 }
 
 /// Collect siblings of the target: peer methods if the target is a method,
@@ -1270,6 +1295,82 @@ mod tests {
             .collect();
         assert_eq!(callers, ["start"]);
         assert_eq!(result.total_callers, 1);
+    }
+
+    /// The review's `fxC` fixture: `Engine` and `Other` both define `run`,
+    /// `drive` calls `e.run() + o.run()`, and `Engine::run` calls
+    /// `self.step()` and `Self::helper()`. `Cache.get` is called once on a
+    /// plain argument, `d.get("b")`.
+    fn fx_c(dir: &Path) {
+        write_fixture(
+            dir,
+            "src/engine.rs",
+            "pub struct Engine { n: u32 }\n\nimpl Engine {\n    \
+             pub fn new() -> Self { Engine { n: 0 } }\n    \
+             pub fn run(&self) -> u32 { self.step() + Self::helper() }\n    \
+             fn step(&self) -> u32 { self.n }\n    fn helper() -> u32 { 1 }\n}\n\n\
+             pub struct Other;\nimpl Other {\n    pub fn new() -> Self { Other }\n    \
+             pub fn run(&self) -> u32 { 2 }\n}\n\npub fn drive() -> u32 {\n    \
+             let e = Engine::new();\n    let o = Other::new();\n    e.run() + o.run()\n}\n",
+        );
+        write_fixture(
+            dir,
+            "py/svc.py",
+            "class Cache:\n    def get(self, key):\n        return self._store.get(key)\n\n    \
+             def expensive(self, key):\n        return self.get(key)\n\n\
+             def use(d):\n    c = Cache()\n    return c.get(\"a\"), d.get(\"b\")\n",
+        );
+    }
+
+    fn grok_fx_c(dir: &Path, spec: &str) -> GrokResult {
+        let bloom = BloomFilterCache::default();
+        grok(spec, dir, &bloom, GrokCaps::default(), &Config::default())
+            .unwrap_or_else(|e| panic!("{spec}: {e}"))
+    }
+
+    /// Callers are found by the target's name. When the syntax of a call
+    /// does not name the target's owner, the call may be another owner's,
+    /// and the result says so. A call through `self` or `Self` inside the
+    /// owner's own methods, or through the owner's name, names it.
+    #[test]
+    fn grok_says_when_its_callers_were_matched_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        fx_c(tmp.path());
+        for (spec, total, by_name) in [
+            ("Engine::run", 2, true),
+            ("run", 2, true),
+            ("src/engine.rs:5", 2, true),
+            ("Cache.get", 3, true),
+            ("Engine::new", 2, true),
+            ("step", 1, false),
+            ("Engine::helper", 1, false),
+            ("Cache.expensive", 0, false),
+            ("drive", 0, false),
+        ] {
+            let result = grok_fx_c(tmp.path(), spec);
+            assert_eq!(
+                (result.total_callers, result.callers_matched_by_name),
+                (total, by_name),
+                "{spec}"
+            );
+        }
+    }
+
+    /// The callers heading carries the note when the callers were matched by
+    /// name, and only then.
+    #[test]
+    fn format_grok_notes_callers_matched_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        fx_c(tmp.path());
+        let note = "> Calls are matched by the name `run`; the receiver's type is not checked.";
+        let out = format_grok(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
+        assert!(
+            out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
+            "{out}"
+        );
+        let out = format_grok(&grok_fx_c(tmp.path(), "step"), tmp.path());
+        assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
+        assert!(!out.contains("matched by the name"), "{out}");
     }
 
     /// Many callers in test files fill the tests section; the callers section
@@ -1938,6 +2039,7 @@ pub fn target() {
             total_callees_internal: 0,
             total_callees_external: 0,
             total_callers: 0,
+            callers_matched_by_name: false,
             total_siblings: 0,
             total_tests: 0,
             delegate_body: None,
@@ -1978,6 +2080,7 @@ pub fn target() {
             total_callees_internal: 0,
             total_callees_external: 0,
             total_callers: 0,
+            callers_matched_by_name: false,
             total_siblings: 17,
             total_tests: 0,
             delegate_body: None,

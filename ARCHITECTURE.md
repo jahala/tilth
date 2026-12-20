@@ -669,8 +669,14 @@ machinery:
   function (`binds_in_function`), qualified by its owner (`Service.run`,
   `Context.reset`): a call in `const result = target()` inside `outer`
   is labelled `outer`. A label passed back as a target is looked up by
-  its bare name, and the header says the receiver's type is not
-  checked. The 2nd hop looks for the bare names of these labels. A call
+  its bare name. Each site records the last name it is written through
+  (`scope::call_qualifier`: `Engine` in `Engine::run()`, `e` in
+  `e.run()`), and `scope::matched_by_name` says whether its syntax
+  leaves its owner open; `self`, `Self`, `this` and `cls` name the owner
+  of the function the call sits in. When some site of a qualified
+  target does, the header says the receiver's type is not checked.
+  grok applies the same rule to its callers with the owner of the
+  definition it resolved (`scope::definition_owner_at`). The 2nd hop looks for the bare names of these labels. A call
   names a method without its type, so a method name that more than one
   type defines cannot be traced by name; `find_callers_and_owners`
   finds the sites and those types in one walk and one parse. Its sites

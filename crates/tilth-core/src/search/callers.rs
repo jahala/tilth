@@ -23,6 +23,10 @@ pub struct CallerMatch {
     pub line: u32,
     pub calling_function: String,
     pub call_text: String,
+    /// The last name the call is written through: `Engine` in
+    /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
+    /// a bare call and for one through an expression (`make().run()`).
+    pub qualifier: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
     /// The call sits in test code that only the source says is test code: a
@@ -32,6 +36,15 @@ pub struct CallerMatch {
     /// File content, already read during `find_callers_batch` — avoids re-reading during expand.
     /// Shared across all call sites in the same file via reference counting.
     pub content: Arc<String>,
+}
+
+impl CallerMatch {
+    /// The owner the call's own syntax names for the definition it calls
+    /// (see [`named_owner`](super::scope::named_owner)).
+    #[must_use]
+    pub fn named_owner(&self) -> Option<&str> {
+        super::scope::named_owner(self.qualifier.as_deref(), &self.calling_function)
+    }
 }
 
 /// What a caller walk returns: one `per_file` result for each file with a
@@ -394,6 +407,7 @@ fn find_callers_treesitter_batch(
                     line,
                     calling_function,
                     call_text,
+                    qualifier: super::scope::call_qualifier(cap.node, content),
                     caller_range,
                     in_test: test_site
                         .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
@@ -937,6 +951,132 @@ mod tests {
 
     fn labels(pairs: &[(u32, &str)]) -> Vec<(u32, String)> {
         pairs.iter().map(|&(l, s)| (l, s.to_string())).collect()
+    }
+
+    /// Each call site of `target` in `source`, by line, with the owner its
+    /// syntax names.
+    fn named_owners(file: &str, source: &str, target: &str) -> Vec<(u32, Option<String>)> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file), source).unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once(target.to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| (m.line, m.named_owner().map(str::to_string)))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        found.per_file.into_iter().flatten().collect()
+    }
+
+    /// A call site names the owner it is written through: a type, a module
+    /// or a variable, whatever separator its language uses. Through `self`,
+    /// `Self`, `this` or `cls` it names the owner of the function it sits
+    /// in. A bare call, or one through an expression, names none.
+    #[test]
+    fn a_call_site_names_the_owner_it_is_written_through() {
+        let e = Some("Engine");
+        let v = Some("e");
+        for (file, source, target, want) in [
+            (
+                "m.rs",
+                "impl Engine {\n    fn go(&self) {\n        self.run();\n        Self::run();\n    }\n}\n\
+                 fn drive(e: Engine) {\n    e.run();\n    Engine::run();\n    crate::m::Engine::run();\n    \
+                 run();\n    make().run();\n    self.run();\n}\n",
+                "run",
+                &[
+                    (3, e),
+                    (4, e),
+                    (8, v),
+                    (9, e),
+                    (10, e),
+                    (11, None),
+                    (12, None),
+                    (13, None),
+                ][..],
+            ),
+            (
+                "m.py",
+                "class Engine:\n    def go(self):\n        self.run()\n\n\
+                 def drive(e):\n    e.run()\n    Engine.run(e)\n    run()\n",
+                "run",
+                &[(3, e), (6, v), (7, e), (8, None)],
+            ),
+            (
+                "m.go",
+                "package m\n\nfunc drive(e *Engine) {\n\te.Run()\n\tm.Run()\n\tRun()\n}\n",
+                "Run",
+                &[(4, v), (5, Some("m")), (6, None)],
+            ),
+            (
+                "m.ts",
+                "class Engine {\n  go() {\n    this.run();\n  }\n}\n\
+                 function drive(e: Engine) {\n  e.run();\n  e?.run();\n  run();\n}\n",
+                "run",
+                &[(3, e), (7, v), (8, v), (9, None)],
+            ),
+            (
+                "M.java",
+                "class M {\n  void drive(Engine e) {\n    e.run();\n    Engine.run();\n    run();\n  }\n}\n",
+                "run",
+                &[(3, v), (4, e), (5, None)],
+            ),
+            (
+                "m.kt",
+                "fun drive(e: Engine) {\n    e.run()\n    run()\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+            (
+                "m.swift",
+                "func drive(e: Engine) {\n    e.run()\n    run()\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+            (
+                "M.cs",
+                "class M {\n  void Drive(Engine e) {\n    e.Run();\n    Engine.Run();\n  }\n}\n",
+                "Run",
+                &[(3, v), (4, e)],
+            ),
+            (
+                "m.php",
+                "<?php\nfunction drive($e) {\n    $e->run();\n    $e?->run();\n    Engine::run();\n    run();\n}\n",
+                "run",
+                &[(3, Some("$e")), (4, Some("$e")), (5, e), (6, None)],
+            ),
+            (
+                "m.rb",
+                "def drive(e)\n  e.run\n  e&.run\n  Engine::run\nend\n",
+                "run",
+                &[(2, v), (3, v), (4, e)],
+            ),
+            (
+                "m.ex",
+                "defmodule M do\n  def drive(id) do\n    Shop.Repo.get!(id)\n    get!(id)\n  end\nend\n",
+                "get!",
+                &[(3, Some("Repo")), (4, None)],
+            ),
+            (
+                "m.c",
+                "void drive(struct engine *e) {\n    e->run();\n    run();\n}\n",
+                "run",
+                &[(2, v), (3, None)],
+            ),
+        ] {
+            let want: Vec<(u32, Option<String>)> = want
+                .iter()
+                .map(|&(line, owner)| (line, owner.map(str::to_string)))
+                .collect();
+            assert_eq!(named_owners(file, source, target), want, "{file}");
+        }
     }
 
     /// A call in a local variable's initializer is made by the function that
