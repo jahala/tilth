@@ -55,6 +55,8 @@ use tilth_core::shown;
 use tilth_core::TilthError;
 use types::QueryType;
 
+pub use search::Options as SearchOptions;
+
 /// What a caller that refuses a file-valued scope can offer instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileScopeHint {
@@ -259,22 +261,6 @@ fn close_directories_within(
     found.into_iter().take(3).map(|(_, _, p)| p).collect()
 }
 
-/// Holds expanded search dependencies, allocated once.
-/// Avoids scattered `Option<T>` + `unwrap()` throughout dispatch.
-struct ExpandedCtx {
-    bloom: tilth_core::BloomFilterCache,
-    expand: usize,
-    /// Raises the search match cap (10 → 100). Driven by the explicit `--full`
-    /// flag, NOT by `full = !is_tty`. Piped invocation must preserve the
-    /// concise outline — see the `piped_invocation_does_not_auto_expand`
-    /// pin in `main.rs` for the larger design rule this enforces.
-    full_search: bool,
-    /// Caller's real token budget, threaded into `fit_to_budget` so
-    /// value-based match selection engages at the caller's actual cap
-    /// instead of only above `DEFAULT_BUDGET`.
-    budget: Option<u64>,
-}
-
 /// The single public API. Everything flows through here:
 /// classify → match on query type → return formatted string.
 pub fn run(
@@ -284,7 +270,11 @@ pub fn run(
     budget_tokens: Option<u64>,
     cache: &OutlineCache,
 ) -> Result<String, TilthError> {
-    run_inner(query, walk, section, budget_tokens, None, 0, cache, false)
+    let options = search::Options {
+        budget: budget_tokens,
+        ..search::Options::default()
+    };
+    run_inner(query, walk, section, None, options, cache)
 }
 
 /// Full variant — forces full file output, bypassing smart views.
@@ -304,47 +294,29 @@ pub fn run_full(
     cli_full: bool,
     full_size_cap: u64,
 ) -> Result<String, TilthError> {
-    run_inner(
-        query,
-        walk,
-        section,
-        budget_tokens,
-        Some(full_size_cap),
-        0,
-        cache,
-        cli_full,
-    )
+    let options = search::Options {
+        full: cli_full,
+        budget: budget_tokens,
+        ..search::Options::default()
+    };
+    run_inner(query, walk, section, Some(full_size_cap), options, cache)
 }
 
 /// Run with expanded search — inline source for top N matches.
 /// `full_cap` shows a `FilePath` query's whole file, up to that many bytes
-/// (driven by `cli.full || !is_tty`). `cli_full` is the *parsed* `--full`
+/// (driven by `cli.full || !is_tty`). `options.full` is the *parsed* `--full`
 /// flag and alone gates the search match-cap bump; piped invocation must not
 /// raise the cap (see `piped_invocation_does_not_auto_expand` pin).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
+/// `options.budget` caps the whole response, a file read's too.
 pub fn run_expanded(
     query: &str,
     walk: Walk<'_>,
     section: Option<&str>,
-    budget_tokens: Option<u64>,
     full_cap: Option<u64>,
-    expand: usize,
+    options: search::Options<'_>,
     cache: &OutlineCache,
-    cli_full: bool,
 ) -> Result<String, TilthError> {
-    run_inner(
-        query,
-        walk,
-        section,
-        budget_tokens,
-        full_cap,
-        expand,
-        cache,
-        cli_full,
-    )
+    run_inner(query, walk, section, full_cap, options, cache)
 }
 
 /// Find all callers of a symbol.
@@ -405,20 +377,20 @@ pub fn run_grok(
     Ok(search::grok::format_grok(&result, scope))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "per-call options become one Request in #350"
-)]
 fn run_inner(
     query: &str,
     walk: Walk<'_>,
     section: Option<&str>,
-    budget_tokens: Option<u64>,
     full_cap: Option<u64>,
-    expand: usize,
+    options: search::Options<'_>,
     cache: &OutlineCache,
-    cli_full: bool,
 ) -> Result<String, TilthError> {
+    let search::Options {
+        expand,
+        full: cli_full,
+        budget: budget_tokens,
+        ..
+    } = options;
     let scope = walk.scope;
     let query_type = classify(query, scope);
 
@@ -448,17 +420,12 @@ fn run_inner(
         }
         if parts.len() >= 2 && parts.len() <= 5 && all_identifiers {
             let bloom = tilth_core::BloomFilterCache::new();
-            let expand = if expand > 0 { expand } else { 2 };
-            let output = search::search_multi_symbol_expanded(
-                &parts,
-                walk,
-                cache,
-                &bloom,
-                expand,
-                None,
-                cli_full,
-                budget_tokens,
-            )?;
+            let options = search::Options {
+                expand: if expand > 0 { expand } else { 2 },
+                ..options
+            };
+            let output =
+                search::search_multi_symbol_expanded(&parts, walk, cache, &bloom, options)?;
             // fit_to_budget (inside search_multi_symbol_expanded) already applied
             // the real budget_tokens with value-based selection; budget::apply's
             // own fast path is a no-op once output is already under budget.
@@ -482,15 +449,7 @@ fn run_inner(
             out
         }
         QueryType::Glob(pattern) => search::search_glob(&pattern, scope, walk.config)?,
-        _ if use_expanded => {
-            let ctx = ExpandedCtx {
-                bloom: tilth_core::BloomFilterCache::new(),
-                expand,
-                full_search: cli_full,
-                budget: budget_tokens,
-            };
-            run_query_expanded(&query_type, walk, cache, &ctx)?
-        }
+        _ if use_expanded => run_query_expanded(&query_type, walk, cache, options)?,
         _ => run_query_basic(&query_type, walk, cache, cli_full)?,
     };
 
@@ -510,60 +469,25 @@ fn run_query_expanded(
     query_type: &QueryType,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    ctx: &ExpandedCtx,
+    options: search::Options<'_>,
 ) -> Result<String, TilthError> {
+    let bloom = tilth_core::BloomFilterCache::new();
     match query_type {
-        QueryType::Symbol(name) => search::search_symbol_expanded(
-            name,
-            walk,
-            cache,
-            &ctx.bloom,
-            ctx.expand,
-            None,
-            ctx.full_search,
-            ctx.budget,
-        ),
-        QueryType::Concept(text) if text.contains(' ') => search::search_content_expanded(
-            text,
-            walk,
-            cache,
-            ctx.expand,
-            None,
-            ctx.full_search,
-            ctx.budget,
-        ),
+        QueryType::Symbol(name) => {
+            search::search_symbol_expanded(name, walk, cache, &bloom, options)
+        }
+        QueryType::Concept(text) if text.contains(' ') => {
+            search::search_content_expanded(text, walk, cache, options)
+        }
         // Single-word Concept and Fallthrough share the same expanded path:
         // both go straight to symbol_expanded, intentionally bypassing the
         // definitions>0 / content fallback cascade in single_query_search.
         // The expanded variant already provides richer results with inline source.
-        QueryType::Concept(text) | QueryType::Fallthrough(text) => search::search_symbol_expanded(
-            text,
-            walk,
-            cache,
-            &ctx.bloom,
-            ctx.expand,
-            None,
-            ctx.full_search,
-            ctx.budget,
-        ),
-        QueryType::Content(text) => search::search_content_expanded(
-            text,
-            walk,
-            cache,
-            ctx.expand,
-            None,
-            ctx.full_search,
-            ctx.budget,
-        ),
-        QueryType::Regex(pattern) => search::search_regex_expanded(
-            pattern,
-            walk,
-            cache,
-            ctx.expand,
-            None,
-            ctx.full_search,
-            ctx.budget,
-        ),
+        QueryType::Concept(text) | QueryType::Fallthrough(text) => {
+            search::search_symbol_expanded(text, walk, cache, &bloom, options)
+        }
+        QueryType::Content(text) => search::search_content_expanded(text, walk, cache, options),
+        QueryType::Regex(pattern) => search::search_regex_expanded(pattern, walk, cache, options),
         // FilePath/Glob never reach here (gated by use_expanded)
         QueryType::FilePath(_) | QueryType::Glob(_) => {
             unreachable!("non-search query type in expanded path")

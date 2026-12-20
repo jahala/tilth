@@ -1,3 +1,4 @@
+mod args;
 mod definitions;
 mod deps;
 mod diff;
@@ -18,7 +19,6 @@ pub(super) use write::tool_write;
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
 use tilth_core::shown;
 use tilth_core::WalkConfig;
 
@@ -70,7 +70,7 @@ pub(super) fn require_root(server_root: Option<&Path>) -> Result<&Path, String> 
     server_root.ok_or_else(|| NO_ROOT.to_string())
 }
 
-/// Resolve the `scope` arg under the absolute-path discipline (`anchor_path`).
+/// Resolve a call's `scope` under the absolute-path discipline (`anchor_path`).
 ///
 /// The require-root discipline fires ONLY when a caller EXPLICITLY passes a
 /// relative `scope` without an absolute `root` — that is a deliberate but
@@ -98,14 +98,14 @@ pub(super) fn require_root(server_root: Option<&Path>) -> Result<&Path, String> 
 ///   to fall back to, and silently searching the server's root is the worktree
 ///   hazard.
 pub(super) fn resolve_scope(
-    args: &Value,
+    scope: Option<&str>,
     root: Option<&Path>,
     server_root: Option<&Path>,
     hint: crate::FileScopeHint,
     walk: WalkConfig,
 ) -> Result<(PathBuf, Option<String>), String> {
     let absolute_root = root.filter(|r| r.is_absolute());
-    let Some(raw_str) = args.get("scope").and_then(|v| v.as_str()) else {
+    let Some(raw_str) = scope else {
         let scope = absolute_root.map_or_else(|| require_root(server_root), Ok)?;
         return Ok((scope.to_path_buf(), None));
     };
@@ -152,17 +152,16 @@ pub(super) fn resolve_scope(
 /// The walk settings for one call: the server's `walk`, with the call's
 /// `gitignore` argument, when it has one, deciding for this call alone.
 ///
-/// Only a tool whose schema lists `gitignore` calls this, so no other tool
+/// Only a tool whose schema lists `gitignore` reads it, so no other tool
 /// honours or refuses the argument.
-pub(super) fn walk_for_call(args: &Value, walk: WalkConfig) -> Result<WalkConfig, String> {
-    let Some(value) = args.get("gitignore") else {
-        return Ok(walk);
-    };
-    let respect_gitignore = value.as_bool().ok_or("gitignore must be a boolean")?;
-    Ok(WalkConfig {
-        respect_gitignore,
-        ..walk
-    })
+const fn walk_for_call(gitignore: Option<bool>, walk: WalkConfig) -> WalkConfig {
+    match gitignore {
+        Some(respect_gitignore) => WalkConfig {
+            respect_gitignore,
+            ..walk
+        },
+        None => walk,
+    }
 }
 
 /// Resolve a relative read path under the absolute-path discipline
@@ -216,9 +215,9 @@ mod tests {
     #[test]
     fn resolve_scope_no_arg_no_root_defaults_to_the_server_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let args = serde_json::json!({});
+        let scope = None;
         let (scope, warning) =
-            resolve_scope(&args, None, Some(tmp.path()), Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, None, Some(tmp.path()), Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, tmp.path());
         assert!(warning.is_none());
     }
@@ -227,17 +226,17 @@ mod tests {
     /// search, and says so in its result.
     #[test]
     fn resolve_scope_no_arg_without_any_root_is_refused() {
-        let args = serde_json::json!({});
-        let err = resolve_scope(&args, None, None, Glob, WalkConfig::default()).unwrap_err();
+        let scope = None;
+        let err = resolve_scope(scope, None, None, Glob, WalkConfig::default()).unwrap_err();
         assert_eq!(err, NO_ROOT);
     }
 
     #[test]
     fn resolve_scope_explicit_absolute_arg() {
         let tmp = tempfile::tempdir().unwrap();
-        let args = serde_json::json!({ "scope": tmp.path().to_str().unwrap() });
+        let scope = Some(tmp.path().to_str().unwrap());
         let (scope, warning) =
-            resolve_scope(&args, None, None, Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, None, None, Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, tmp.path().canonicalize().unwrap());
         assert!(warning.is_none());
     }
@@ -247,10 +246,10 @@ mod tests {
         // `root` is the caller's checkout. With scope omitted, searching the
         // server's root instead answered from the wrong tree in worktree setups
         // (0 matches, header "in ."), so an omitted scope means "all of root".
-        let args = serde_json::json!({});
+        let scope = None;
         let tmp = tempfile::tempdir().unwrap();
         let (scope, warning) =
-            resolve_scope(&args, Some(tmp.path()), None, Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, Some(tmp.path()), None, Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, tmp.path());
         assert!(warning.is_none());
     }
@@ -260,9 +259,9 @@ mod tests {
         // A relative root cannot anchor anything (the server cannot see the
         // caller's cwd), so an omitted scope keeps the default flow.
         let tmp = tempfile::tempdir().unwrap();
-        let args = serde_json::json!({});
+        let scope = None;
         let (scope, warning) = resolve_scope(
-            &args,
+            scope,
             Some(Path::new("rel")),
             Some(tmp.path()),
             Glob,
@@ -276,17 +275,17 @@ mod tests {
     #[test]
     fn resolve_scope_relative_arg_no_root_errors() {
         // A relative scope with no root is unresolvable (same hazard as omitted).
-        let args = serde_json::json!({ "scope": "src" });
-        let err = resolve_scope(&args, None, None, Glob, WalkConfig::default()).unwrap_err();
+        let scope = Some("src");
+        let err = resolve_scope(scope, None, None, Glob, WalkConfig::default()).unwrap_err();
         assert!(err.contains("relative scope"), "got: {err}");
     }
 
     #[test]
     fn resolve_scope_relative_arg_relative_root_errors() {
         // A relative root reintroduces the cwd hazard, so it must be refused.
-        let args = serde_json::json!({ "scope": "src" });
+        let scope = Some("src");
         let err = resolve_scope(
-            &args,
+            scope,
             Some(std::path::Path::new("relative/root")),
             None,
             Glob,
@@ -307,9 +306,9 @@ mod tests {
         // the fallback.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let args = serde_json::json!({ "scope": "/nonexistent/directory/zzz" });
+        let scope = Some("/nonexistent/directory/zzz");
         let (scope, warning) =
-            resolve_scope(&args, Some(root), None, Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, Some(root), None, Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, root, "fallback must be root, not the server root");
         assert!(
             warning.is_some() && warning.unwrap().contains("not a valid directory"),
@@ -323,9 +322,9 @@ mod tests {
     fn resolve_scope_missing_dir_warning_suggests_the_close_directory() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src/search")).unwrap();
-        let args = serde_json::json!({ "scope": "src/serach" });
+        let scope = Some("src/serach");
         let (scope, warning) =
-            resolve_scope(&args, Some(tmp.path()), None, Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, Some(tmp.path()), None, Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, tmp.path());
         let warning = warning.unwrap();
         assert!(
@@ -342,8 +341,8 @@ mod tests {
         // A checkout: the hint scans for close names only inside one.
         std::fs::create_dir(tmp.path().join(".git")).unwrap();
         let typo = tmp.path().join("src/serach");
-        let args = serde_json::json!({ "scope": typo.to_str().unwrap() });
-        let err = resolve_scope(&args, None, None, Glob, WalkConfig::default()).unwrap_err();
+        let scope = Some(typo.to_str().unwrap());
+        let err = resolve_scope(scope, None, None, Glob, WalkConfig::default()).unwrap_err();
         let want = tmp.path().join("src/search");
         assert!(
             err.contains(&format!("Did you mean \"{}\"?", shown::path(&want))),
@@ -358,8 +357,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("zzz");
         let missing = missing.to_str().unwrap();
-        let args = serde_json::json!({ "scope": missing });
-        let err = resolve_scope(&args, None, None, Glob, WalkConfig::default()).unwrap_err();
+        let scope = Some(missing);
+        let err = resolve_scope(scope, None, None, Glob, WalkConfig::default()).unwrap_err();
         assert!(
             err.contains(missing) && err.contains("not a valid directory"),
             "error must name the missing scope: {err}"
@@ -444,9 +443,9 @@ mod tests {
         let root = tmp.path();
         let sub = root.join("sub");
         std::fs::create_dir(&sub).unwrap();
-        let args = serde_json::json!({ "scope": "sub" });
+        let scope = Some("sub");
         let (scope, warning) =
-            resolve_scope(&args, Some(root), None, Glob, WalkConfig::default()).unwrap();
+            resolve_scope(scope, Some(root), None, Glob, WalkConfig::default()).unwrap();
         assert_eq!(scope, sub.canonicalize().unwrap());
         assert!(warning.is_none());
     }
