@@ -699,10 +699,11 @@ fn test_style(
         .code_files
         .iter()
         .any(|(path, _)| path.ends_with("_test.go"));
-    let has_py_tests = sample
-        .code_files
-        .iter()
-        .any(|(path, _)| path.starts_with("test_") || path.contains("/test_"));
+    let has_py_tests = sample.code_files.iter().any(|(path, _)| {
+        Path::new(path)
+            .components()
+            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"test_"))
+    });
 
     if has_test_files && !sample.has_dunder_tests {
         styles.push("*.test/spec files".to_string());

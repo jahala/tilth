@@ -135,12 +135,7 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Match>) -> FacetTotals 
 fn is_test_match(m: &Match) -> bool {
     // Path-based detection
     let path_str = m.path.to_string_lossy();
-    if path_str.contains("_test.")
-        || path_str.contains("/test/")
-        || path_str.contains("/tests/")
-        || path_str.contains("_spec.")
-        || path_str.contains("/spec/")
-    {
+    if path_str.contains("_test.") || path_str.contains("_spec.") || in_test_dir(&m.path) {
         return true;
     }
 
@@ -155,6 +150,15 @@ fn is_test_match(m: &Match) -> bool {
         || text.contains("describe(\"")
         || text.contains("describe('")
         || text.contains("func Test")
+}
+
+/// Whether a directory above `path` is named `test`, `tests` or `spec`. It
+/// reads components, so it holds for either separator.
+fn in_test_dir(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| {
+        dir.components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("test" | "tests" | "spec")))
+    })
 }
 
 /// Check if path is in the same package as the primary definition.
