@@ -171,9 +171,14 @@ pub(crate) fn line_hash(bytes: &[u8]) -> u16 {
 /// Format lines with hashline anchors: `{line}:{hash}|{content}`
 /// Used in edit mode so the agent can reference lines by content hash.
 pub fn hashlines(content: &str, start: u32) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut out = String::with_capacity(content.len() + lines.len() * 8);
-    for (i, line) in lines.iter().enumerate() {
+    hashlines_of(content.lines(), start)
+}
+
+/// [`hashlines`] over lines already split, so an empty last line, which
+/// `str::lines` gives no line of its own, shows with its anchor.
+pub fn hashlines_of<'a>(lines: impl IntoIterator<Item = &'a str>, start: u32) -> String {
+    let mut out = String::new();
+    for (i, line) in lines.into_iter().enumerate() {
         let num = start as usize + i;
         let hash = line_hash(line.as_bytes());
         let _ = writeln!(out, "{num}:{hash:03x}|{line}");
