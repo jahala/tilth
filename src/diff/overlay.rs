@@ -47,6 +47,7 @@ pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
         is_generated: file_diff.is_generated,
         is_binary: file_diff.is_binary,
         read_error: None,
+        untracked: false,
     };
 
     // Binary or generated files: counts only, the formatter summarizes them.
