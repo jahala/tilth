@@ -183,20 +183,50 @@ pub struct OtherOwner {
     pub owner: Option<String>,
 }
 
-/// Pre-cap counts per subfacet. Defaults to all-zero for callers that don't
-/// facet (`content::search`, `regex` paths) — the renderer renders a bare
-/// count when displayed == total, so zero totals never surface a header.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct FacetTotals {
-    pub definitions: usize,
-    pub implementations: usize,
-    pub tests: usize,
-    pub usages_local: usize,
-    pub usages_cross: usize,
+/// The facets an answer lists a symbol search's hits under, in its order.
+#[derive(Clone, Copy)]
+pub enum FacetKind {
+    Definitions,
+    Implementations,
+    Tests,
+    /// Usages in the primary definition's package.
+    UsagesLocal,
+    UsagesCross,
 }
+
+impl FacetKind {
+    /// Every facet, in declaration order, so `kind as usize` is its index.
+    pub const ALL: [Self; 5] = [
+        Self::Definitions,
+        Self::Implementations,
+        Self::Tests,
+        Self::UsagesLocal,
+        Self::UsagesCross,
+    ];
+}
+
+/// Pre-cap counts per facet, indexed by `FacetKind as usize`. All zero for
+/// callers that don't facet (`content::search`, `regex` paths) — the
+/// renderer renders a bare count when displayed == total, so zero totals
+/// never surface a header.
+pub type FacetTotals = [usize; FacetKind::ALL.len()];
 
 /// Tokens ≈ bytes / 4. Ceiling division, no float.
 #[must_use]
 pub fn estimate_tokens(byte_len: u64) -> u64 {
     byte_len.div_ceil(4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FacetKind;
+
+    /// `FacetTotals` and `facets::facet` index by `kind as usize`, which
+    /// holds only while `ALL` lists the kinds in declaration order.
+    #[test]
+    fn facet_kinds_list_in_declaration_order() {
+        for (i, kind) in FacetKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, i);
+        }
+    }
 }
