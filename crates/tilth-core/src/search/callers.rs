@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,15 +16,33 @@ use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{compiled_query, is_bodiless_declaration};
 use crate::lang::{detect_file_type, detect_file_type_with_content};
 use crate::parsed::Parsed;
+use crate::search::scope::SymbolPath;
 use crate::search::walk::Walk;
 use crate::types::FileType;
+
+/// Where a call sits: in a definition, by its path, or at the top level.
+/// It prints as the path, or as `<top-level>`, and pads like a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Caller {
+    Definition(SymbolPath),
+    TopLevel,
+}
+
+impl fmt::Display for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Definition(path) => path.fmt(f),
+            Self::TopLevel => f.pad("<top-level>"),
+        }
+    }
+}
 
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
 pub struct CallerMatch {
     pub path: PathBuf,
     pub line: u32,
-    pub calling_function: String,
+    pub caller: Caller,
     pub call_text: String,
     /// The last name the call is written through: `Engine` in
     /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
@@ -49,7 +68,7 @@ impl CallerMatch {
     /// (see [`named_owner`](super::scope::named_owner)).
     #[must_use]
     pub fn named_owner(&self) -> Option<&str> {
-        super::scope::named_owner(self.qualifier.as_deref(), &self.calling_function)
+        super::scope::named_owner(self.qualifier.as_deref(), &self.caller)
     }
 }
 
@@ -446,14 +465,14 @@ fn find_callers_treesitter_batch(
                 .map_or_else(|| matched_target.clone(), |l| l.trim().to_string());
 
             // Walk up the tree to find the enclosing function
-            let (calling_function, caller_range) = find_enclosing_function(cap.node, &lines, lang);
+            let (caller, caller_range) = find_enclosing_function(cap.node, &lines, lang);
 
             callers.push((
                 matched_target,
                 CallerMatch {
                     path: path.to_path_buf(),
                     line,
-                    calling_function,
+                    caller,
                     call_text,
                     qualifier: super::scope::call_qualifier(cap.node, content),
                     head: super::scope::call_head(cap.node, content),
@@ -468,16 +487,16 @@ fn find_callers_treesitter_batch(
     (callers, owners)
 }
 
-/// Walk up the AST from a node to find the enclosing function definition.
-/// Returns (`function_name`, `line_range`). Top-level renders as `"<top-level>"`.
+/// Walk up the AST from a node to the definition it sits in. Returns the
+/// caller and the definition's line range.
 fn find_enclosing_function(
     node: tree_sitter::Node,
     lines: &[&str],
     lang: crate::types::Lang,
-) -> (String, Option<(u32, u32)>) {
+) -> (Caller, Option<(u32, u32)>) {
     match super::scope::walk_to_enclosing_definition(node, lines, lang) {
-        Some((_, name, range)) => (name, Some(range)),
-        None => ("<top-level>".to_string(), None),
+        Some((_, path, range)) => (Caller::Definition(path), Some(range)),
+        None => (Caller::TopLevel, None),
     }
 }
 
@@ -487,6 +506,69 @@ mod tests {
     use crate::canonical;
     use crate::search::walk::WalkConfig;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    fn path(owner: Option<&str>, name: &str) -> SymbolPath {
+        SymbolPath {
+            owner: owner.map(str::to_string),
+            name: name.to_string(),
+        }
+    }
+
+    /// A call site's caller is data: the definition around it, its owner
+    /// and its name apart, or the top level when no definition holds it.
+    #[test]
+    fn a_call_sites_caller_holds_its_owner_and_name_apart_or_is_the_top_level() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("m.py"),
+            "class Service:\n    def run(self):\n        helper()\n\n\
+             def main():\n    helper()\n\nhelper()\n",
+        )
+        .unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let targets: HashSet<String> = std::iter::once("helper".to_string()).collect();
+        let found = find_callers_batch(
+            &targets,
+            Walk::new(dir.path(), WalkConfig::default()),
+            &bloom,
+            None,
+            |sites| {
+                sites
+                    .into_iter()
+                    .map(|(_, m)| (m.line, m.caller))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
+        let callers: Vec<(u32, Caller)> = found.per_file.into_iter().flatten().collect();
+        assert_eq!(
+            callers,
+            [
+                (3, Caller::Definition(path(Some("Service"), "run"))),
+                (6, Caller::Definition(path(None, "main"))),
+                (8, Caller::TopLevel),
+            ]
+        );
+    }
+
+    /// A caller prints as the label it stood for as text, and pads like one.
+    #[test]
+    fn a_caller_prints_as_owner_dot_name_or_top_level_and_pads_like_a_string() {
+        let printed = [
+            Caller::Definition(path(Some("Engine"), "run")),
+            Caller::Definition(path(None, "run")),
+            Caller::TopLevel,
+        ]
+        .map(|c| format!("{c}|{c:<12}|{c:.3}"));
+        assert_eq!(
+            printed,
+            [
+                "Engine.run|Engine.run  |Eng",
+                "run|run         |run",
+                "<top-level>|<top-level> |<to",
+            ]
+        );
+    }
 
     /// Each name maps to the types whose definitions of it a caller label
     /// would name. A plain function of the same name adds no type, and
@@ -551,7 +633,7 @@ mod tests {
             |sites| {
                 sites
                     .into_iter()
-                    .map(|(_, m)| m.calling_function)
+                    .map(|(_, m)| m.caller.to_string())
                     .collect::<Vec<_>>()
             },
         )
@@ -748,7 +830,7 @@ mod tests {
                     .into_iter()
                     .map(|(_, m)| {
                         let file = crate::test_paths::relative(&m.path, &root);
-                        (file, m.line, m.calling_function)
+                        (file, m.line, m.caller.to_string())
                     })
                     .collect::<Vec<_>>()
             },
@@ -827,7 +909,7 @@ mod tests {
                     .into_iter()
                     .map(|(_, m)| {
                         let file = crate::test_paths::relative(&m.path, &root);
-                        (file, m.line, m.calling_function)
+                        (file, m.line, m.caller.to_string())
                     })
                     .collect::<Vec<_>>()
             },
@@ -885,7 +967,7 @@ mod tests {
                     .into_iter()
                     .map(|(_, m)| {
                         let file = crate::test_paths::relative(&m.path, &root);
-                        (file, m.line, m.calling_function)
+                        (file, m.line, m.caller.to_string())
                     })
                     .collect::<Vec<_>>()
             },
@@ -1404,7 +1486,7 @@ mod tests {
             |sites| {
                 sites
                     .into_iter()
-                    .map(|(_, m)| (m.line, m.calling_function))
+                    .map(|(_, m)| (m.line, m.caller.to_string()))
                     .collect::<Vec<_>>()
             },
         )

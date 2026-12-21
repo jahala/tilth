@@ -775,12 +775,16 @@ machinery:
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
   text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees
-  `[caller: foo]` instead of just a line number. The label is the
-  nearest enclosing definition that is not a variable declared in a
-  function (`binds_in_function`), qualified by its owner (`Service.run`,
-  `Context.reset`): a call in `const result = target()` inside `outer`
-  is labelled `outer`. A label passed back as a target is looked up by
-  its bare name. Each site records the last name it is written through
+  `[caller: foo]` instead of just a line number. A site's `Caller` is
+  `Caller::Definition` with the `SymbolPath` of the nearest enclosing
+  definition that is not a variable declared in a function
+  (`binds_in_function`), or `Caller::TopLevel`. A `SymbolPath` holds the
+  definition's owner and its name apart and prints them as `Service.run`
+  or `Context.reset`; a `Caller` at the top level prints as
+  `<top-level>`. Nothing parses that text back: the second hop, grok's
+  recursion check and `scope::named_owner` read the parts. A call in
+  `const result = target()` inside `outer` sits in `outer`. A caller
+  passed back as a target is looked up by its bare name. Each site records the last name it is written through
   (`scope::call_qualifier`: `Engine` in `Engine::run()`, `e` in
   `e.run()`) and the first (`scope::call_head`); among a Rust macro's
   tokens, a call is bare unless a path stands right before it.

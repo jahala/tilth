@@ -7,6 +7,7 @@ use std::path::Path;
 use tilth_core::canonical;
 
 use crate::format::{and_more, noun, rel, rel_unit};
+use tilth_core::search::callers::Caller;
 use tilth_core::search::deps::{Dependent, DepsResult, Link, LocalDep, MAX_EXPORTED_SYMBOLS};
 
 /// Dependents an import or the target's package confirms listed before the
@@ -282,24 +283,25 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> U
         let file = rel(&dep.path, scope);
         // One row per caller and link, at its first line. Rows follow their
         // callers' first lines, then their own lines, then the order of `Link`.
-        let mut by_caller: BTreeMap<(&str, Link), (u32, Vec<&str>)> = BTreeMap::new();
+        let mut by_caller: BTreeMap<(&Caller, Link), (u32, Vec<&str>)> = BTreeMap::new();
         for call in &dep.calls {
             let row = by_caller
-                .entry((call.caller.as_str(), call.link))
+                .entry((&call.caller, call.link))
                 .or_insert((call.line, Vec::new()));
             row.0 = row.0.min(call.line);
             row.1.push(call.name.as_str());
         }
-        let mut rows: Vec<(&str, u32, Link, Vec<&str>)> = by_caller
+        let mut rows: Vec<(&Caller, u32, Link, Vec<&str>)> = by_caller
             .into_iter()
             .map(|((caller, link), (line, names))| (caller, line, link, names))
             .collect();
-        let first_line = |caller: &str| {
-            let lines = dep.calls.iter().filter(|call| call.caller == caller);
+        let first_line = |caller: &Caller| {
+            let lines = dep.calls.iter().filter(|call| call.caller == *caller);
             lines.map(|call| call.line).min()
         };
+        // Callers that start on one line keep the order of their text.
         rows.sort_by_cached_key(|&(caller, line, link, _)| {
-            (first_line(caller), caller, line, link)
+            (first_line(caller), caller.to_string(), line, link)
         });
         // A file whose imports of the target tie none of its calls.
         if !dep.calls.iter().any(|call| call.link == Link::Imports) {
@@ -481,6 +483,15 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tilth_core::search::deps::Call;
+    use tilth_core::search::scope::SymbolPath;
+
+    /// The caller of a call in the definition `name`, held by `owner`.
+    fn caller(owner: Option<&str>, name: &str) -> Caller {
+        Caller::Definition(SymbolPath {
+            owner: owner.map(str::to_string),
+            name: name.to_string(),
+        })
+    }
 
     /// Ties `dependent` and each of its calls to the target as `link` says.
     fn tie(dependent: &mut Dependent, link: Link) {
@@ -501,7 +512,7 @@ mod tests {
             .map(|i| Dependent {
                 path: PathBuf::from(format!("/r/user{i:02}.ts")),
                 calls: vec![Call {
-                    caller: format!("user{i}"),
+                    caller: caller(None, &format!("user{i}")),
                     name: "libFn".to_string(),
                     line: 2,
                     link: Link::Imports,
@@ -593,8 +604,8 @@ mod tests {
     fn a_files_rows_follow_its_callers_and_name_each_change_of_tie() {
         let mut result = twenty_dependents();
         result.used_by.truncate(1);
-        let call = |caller: &str, name: &str, line, link| Call {
-            caller: caller.to_string(),
+        let call = |name_of_caller: &str, name: &str, line, link| Call {
+            caller: caller(None, name_of_caller),
             name: name.to_string(),
             line,
             link,
@@ -625,7 +636,7 @@ mod tests {
         let mut result = twenty_dependents();
         result.used_by.truncate(1);
         let call = |name: &str, link| Call {
-            caller: "build".to_string(),
+            caller: caller(None, "build"),
             name: name.to_string(),
             line: 4,
             link,
@@ -645,6 +656,32 @@ mod tests {
                 first
             );
         }
+    }
+
+    /// Callers whose first calls share a line keep the order of their
+    /// printed text: `Zed.run` before `alpha`, as `Z` sorts before `a`.
+    #[test]
+    fn callers_on_one_first_line_follow_the_order_of_their_text() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let call = |caller, line| Call {
+            caller,
+            name: "libFn".to_string(),
+            line,
+            link: Link::Imports,
+        };
+        result.used_by[0].calls = vec![
+            call(caller(None, "alpha"), 4),
+            call(caller(Some("Zed"), "run"), 4),
+        ];
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        assert!(
+            out.contains(
+                "user00.ts:4                    Zed.run              \u{2192} libFn (imports it)\n\
+                 user00.ts:4                    alpha                \u{2192} libFn\n"
+            ),
+            "{out}"
+        );
     }
 
     /// A dependent found only because it calls a name the target defines,
