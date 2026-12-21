@@ -1,11 +1,14 @@
 mod alloc;
+mod answer;
 pub mod blast;
 pub mod callers;
 pub mod content;
 pub mod deps;
+mod enrich;
 pub mod facets;
 pub mod glob;
 pub mod grok;
+mod print;
 pub mod rank;
 pub mod siblings;
 #[cfg(test)]
@@ -34,7 +37,6 @@ use tilth_core::types::FileType;
 
 use crate::format::rel;
 
-const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
 /// How many callees the `-- calls --` footer under an expanded definition
 /// lists before it counts the rest.
 const CALLS_SHOWN: usize = 8;
@@ -677,18 +679,6 @@ fn format_line_list(lines: &[u32]) -> String {
     parts.join(",")
 }
 
-/// The symbol to feed query-aware truncation when expanding a match's body.
-///
-/// For an impl the user searched for the trait or interface: its label
-/// (`"impl Trait for Type"` / `"Type implements Trait"`) never appears
-/// verbatim in the body, so boosting on it would be a no-op.
-fn boost_query(m: &Hit) -> Option<&str> {
-    match &m.kind {
-        HitKind::Impl { target, .. } => Some(target),
-        _ => m.name(),
-    }
-}
-
 /// Format a single match entry (unchanged from original behavior).
 #[expect(
     clippy::too_many_arguments,
@@ -824,37 +814,11 @@ fn format_single_match(
         } else {
             let skip = multi_file && expanded_files.contains(&m.path);
             if read_whole && !skip {
-                if let Some((code, content)) = expand_match(m, hits, scope) {
+                if let Ok(Some(content)) = tilth_core::source::read_source(&m.path) {
                     let file_type =
                         tilth_core::lang::detect_file_type_with_content(&m.path, &content);
-                    let mut skip_lines = strip::strip_noise(&content, &m.path, range);
-
-                    if let Some((def_start, def_end)) = range {
-                        if let tilth_core::types::FileType::Code(_) = file_type {
-                            if let Some(keep) = truncate::select_diverse_lines(
-                                &content,
-                                def_start,
-                                def_end,
-                                boost_query(m),
-                            ) {
-                                let keep_set: HashSet<u32> = keep.into_iter().collect();
-                                for ln in def_start..=def_end {
-                                    if !keep_set.contains(&ln) {
-                                        skip_lines.insert(ln);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let stripped_code = if skip_lines.is_empty() {
-                        code
-                    } else {
-                        filter_code_lines(&code, &skip_lines)
-                    };
-
                     out.push('\n');
-                    out.push_str(&stripped_code);
+                    print::fence(out, &enrich::fence(m, &content, file_type), &path, hits);
 
                     if let Some(def_range) = range {
                         if let Some(body) = body {
@@ -1366,123 +1330,6 @@ fn format_search_result(
 /// in bigger files, and those show only their matched line.
 fn within_parse_limit(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
-}
-
-/// Inline the actual code for a match. Returns `(formatted_block, raw_content)`.
-/// The raw content is returned so the caller can reuse it (e.g. for related-file hints)
-/// without a redundant file read.
-///
-/// For definitions: the range the hit spans.
-/// For usages: ±10 lines around the match.
-fn expand_match(m: &Hit, hits: &RegexMatcher, scope: &Path) -> Option<(String, String)> {
-    let content = tilth_core::source::read_source(&m.path).ok().flatten()?;
-    let lines: Vec<&str> = content.lines().collect();
-    let total = lines.len() as u32;
-
-    let (mut start, end) = if estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD {
-        (1, total)
-    } else {
-        let (s, e) = m
-            .range()
-            .unwrap_or_else(|| (m.line.saturating_sub(10), m.line.saturating_add(10)));
-        (s.max(1), e.min(total))
-    };
-
-    // Skip leading import blocks in expanded definitions near top of file
-    if m.is_definition() && start <= 5 {
-        let mut first_non_import = start;
-        for i in start..=end {
-            let idx = (i - 1) as usize;
-            if idx >= lines.len() {
-                break;
-            }
-            let trimmed = lines[idx].trim();
-            let is_import = trimmed.starts_with("use ")
-                || trimmed.starts_with("import ")
-                || trimmed.starts_with("from ")
-                || trimmed.starts_with("#include")
-                || trimmed.starts_with("require(")
-                || trimmed.starts_with("require ")
-                || (trimmed.starts_with("const ") && trimmed.contains("= require("));
-
-            if !is_import && !trimmed.is_empty() {
-                first_non_import = i;
-                break;
-            }
-        }
-        // Guard: only skip if we found at least one non-import line
-        if first_non_import > start && first_non_import <= end {
-            start = first_non_import;
-        }
-    }
-
-    let mut out = String::new();
-    let _ = write!(out, "\n```{}:{}-{}", rel(&m.path, scope), start, end);
-
-    // Track consecutive blank lines for collapsing
-    let mut prev_blank = false;
-    for i in start..=end {
-        let idx = (i - 1) as usize;
-        if idx < lines.len() {
-            let line = lines[idx];
-            let is_blank = line.trim().is_empty();
-
-            // Skip consecutive blank lines (keep first, drop rest)
-            if is_blank && prev_blank {
-                continue;
-            }
-
-            let _ = write!(out, "\n{i:>4} | {}", window::line(line, Some(hits)));
-            prev_blank = is_blank;
-        }
-    }
-    out.push_str("\n```");
-    Some((out, content))
-}
-
-/// Filter formatted code lines using a set of line numbers to skip.
-/// Input is the fenced code block from `expand_match` (opening/closing fence lines
-/// plus numbered content lines). Inserts gap markers for runs of >3 skipped lines.
-fn filter_code_lines(code: &str, skip_lines: &HashSet<u32>) -> String {
-    let mut kept: Vec<String> = Vec::new();
-    let mut consecutive_skipped: u32 = 0;
-
-    for segment in code.split('\n') {
-        // Fence lines and the leading empty segment pass through unchanged
-        if segment.starts_with("```") || segment.is_empty() {
-            flush_gap_marker(&mut kept, &mut consecutive_skipped);
-            kept.push(segment.to_owned());
-            continue;
-        }
-
-        // Extract line number from formatted line: "  42 | content"
-        let line_num = segment
-            .find('|')
-            .and_then(|pos| segment[..pos].trim().parse::<u32>().ok());
-
-        if let Some(num) = line_num {
-            if skip_lines.contains(&num) {
-                consecutive_skipped += 1;
-                continue;
-            }
-        }
-
-        flush_gap_marker(&mut kept, &mut consecutive_skipped);
-        kept.push(segment.to_owned());
-    }
-
-    kept.join("\n")
-}
-
-/// If >3 lines were skipped consecutively, push a gap marker and reset counter.
-fn flush_gap_marker(kept: &mut Vec<String>, consecutive_skipped: &mut u32) {
-    if *consecutive_skipped > 3 {
-        kept.push(format!(
-            "       ... ({} lines omitted)",
-            *consecutive_skipped
-        ));
-    }
-    *consecutive_skipped = 0;
 }
 
 /// Get cached outline string for a file. Returns None for non-code or huge files.
@@ -2157,7 +2004,7 @@ mod tests {
             range: Some((1, 200)),
             weight: 0,
         });
-        assert_eq!(boost_query(&plain), Some("handle_request"));
+        assert_eq!(enrich::boost_query(&plain), Some("handle_request"));
 
         // impl: the label ("impl Iterator for Counter") never appears in the
         // body — the searched trait is the target. Regression guard for the
@@ -2168,10 +2015,10 @@ mod tests {
             target: "Iterator".to_string(),
             range: (1, 200),
         });
-        assert_eq!(boost_query(&impl_match), Some("Iterator"));
+        assert_eq!(enrich::boost_query(&impl_match), Some("Iterator"));
 
         // A usage names nothing: no boost.
-        assert_eq!(boost_query(&hit(HitKind::Usage)), None);
+        assert_eq!(enrich::boost_query(&hit(HitKind::Usage)), None);
     }
 
     #[test]
