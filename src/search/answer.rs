@@ -1,9 +1,11 @@
-//! A search's answer as data: what `enrich` read from the disk for the hits
-//! a search found, which `print` writes without reading anything.
+//! A search's answer as data: what `enrich`, or `callers::answer` for a
+//! caller search, read from the disk for the hits a search found, which
+//! `print` writes without reading anything.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCalleeNode;
 
 use crate::types::{FacetKind, Hit, SearchResult};
@@ -121,4 +123,79 @@ impl<T> Default for Capped<T> {
             found: 0,
         }
     }
+}
+
+/// The answer to a caller search: one part per target, in query order.
+pub(super) struct Callers<'a> {
+    /// What the walk covered, as each header names it.
+    pub searched: &'a Path,
+    /// The directory a site's path is shown relative to.
+    pub root: &'a Path,
+    /// Whether a glob narrowed the walk.
+    pub glob: bool,
+    pub parts: Vec<CallerPart<'a>>,
+    /// The code files the walk skipped for size that name a target.
+    pub skipped: Vec<PathBuf>,
+}
+
+/// One target of a caller search.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "by design: an answer holds at most five parts, so boxing saves nothing"
+)]
+pub(super) enum CallerPart<'a> {
+    Sites {
+        target: &'a str,
+        /// How many call sites the walk found.
+        total: usize,
+        /// Whether a site may call another owner's definition of the name.
+        by_name: bool,
+        /// The called name as a word, which places a long line's window.
+        marker: RegexMatcher,
+        /// The first sites in rank order.
+        sites: Vec<Site>,
+        impact: Option<Impact>,
+    },
+    /// No call site; `seen` is whether the name appears in scope at all.
+    NoSites { target: &'a str, seen: bool },
+}
+
+/// A call site, and the source of its caller when it expands.
+pub(super) struct Site {
+    pub path: PathBuf,
+    pub line: u32,
+    /// The function the call sits in, qualified by its owner.
+    pub caller: String,
+    /// The call's line.
+    pub text: String,
+    /// The caller's lines. Its fence opens bare, so no range is kept.
+    pub fence: Option<Vec<FenceLine>>,
+}
+
+/// The second hop: the functions that call the target's callers.
+pub(super) struct Impact {
+    /// The first functions by depth, path and line, each at its first call.
+    pub functions: Capped<Reached>,
+    /// The method names several types define, whose sites are counted
+    /// apart, by name.
+    pub unattributed: Vec<Unattributed>,
+    /// The callers and their callers, each counted once.
+    pub affected: usize,
+    /// Whether a method call was traced by the method's name alone.
+    pub method_calls_by_name: bool,
+}
+
+/// A function the second hop reaches, and where it calls `via`.
+pub(super) struct Reached {
+    pub function: String,
+    pub path: PathBuf,
+    pub line: u32,
+    pub via: String,
+}
+
+/// The call sites of a method name that `types` types define.
+pub(super) struct Unattributed {
+    pub name: String,
+    pub sites: usize,
+    pub types: usize,
 }

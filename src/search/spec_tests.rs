@@ -51,7 +51,8 @@ impl Tree {
     /// times; every 40th implements `Router` and every 80th defines a
     /// 30-line `Handle`. 40 tests, and a guide with a 60-line `## Context`.
     /// A C `typedef struct` names one body twice, and a Python function
-    /// ends in lines a fence leaves out.
+    /// ends in lines a fence leaves out. A Python `enqueue` has one caller,
+    /// which 17 functions call: more than a second hop lists.
     fn write_files(&self) {
         self.write("lib.rs", "pub mod core;\n");
         self.write(
@@ -118,6 +119,16 @@ impl Tree {
             "tools/ledger.py",
             "def settle(ledger):\n    total = sum(ledger)\n    print(\"total\", total)\n    \
              print(\"entries\", len(ledger))\n    print(\"first\", ledger[0])\n    print(\"last\", ledger[-1])\n",
+        );
+        let jobs = lines(17, |k| {
+            format!("\n\ndef job_{k:02}():\n    return submit({k})\n")
+        });
+        self.write(
+            "jobs/queue.py",
+            &format!(
+                "def enqueue(job):\n    return [job]\n\n\n\
+                 def submit(job):\n    return enqueue(job)\n{jobs}"
+            ),
         );
     }
 
