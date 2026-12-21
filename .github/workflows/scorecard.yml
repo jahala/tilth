@@ -1,4 +1,4 @@
-# OpenSSF Scorecard — runs on push to main and weekly.
+# OpenSSF Scorecard: runs on push to main, on no timer.
 # Publishes results to scorecard.dev (badge data) and uploads SARIF
 # to the repo's Code scanning view.
 # See: https://github.com/ossf/scorecard-action
@@ -6,8 +6,6 @@ name: scorecard
 
 on:
   branch_protection_rule:
-  schedule:
-    - cron: "26 4 * * 1"
   push:
     branches: [main]
 
