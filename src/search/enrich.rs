@@ -269,7 +269,13 @@ impl<'r> Reader<'r> {
         }
         // The second hop only under the callees shown, so a hidden one
         // spends none of the budget.
-        let rows = callees::resolve_second_hops(shown, &first_hop, self.bloom, CHILDREN_SHOWN);
+        let rows = callees::resolve_second_hops(
+            shown,
+            &first_hop,
+            (&hit.path, parsed),
+            self.bloom,
+            CHILDREN_SHOWN,
+        );
         Capped { rows, found }
     }
 }

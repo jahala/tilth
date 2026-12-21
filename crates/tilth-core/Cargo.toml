@@ -14,7 +14,8 @@ categories = ["development-tools", "parser-implementations"]
 workspace = true
 
 [features]
-# Source fixtures the tilth binary's tests share with this crate's tests.
+# Source fixtures, and the count of parses per text, the tilth binary's
+# tests share with this crate's tests.
 # Enabled only by tilth's dev-dependency, so it never reaches a release build.
 test-fixtures = []
 
