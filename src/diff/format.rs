@@ -990,7 +990,7 @@ mod tests {
             .collect();
         let overlay = make_overlay("src/lib.rs", vec![change]);
         let out = function_detail(&overlay, "big", Some(500));
-        assert!(crate::budget::fits(&out, 500), "{out}");
+        assert!(crate::fit::fits(&out, 500), "{out}");
         assert!(out.contains("  +   1| let value"), "{out}");
         assert!(
             out.ends_with("(budget: 500). Read L42-53 of src/lib.rs with tilth_read, or pass a larger budget."),

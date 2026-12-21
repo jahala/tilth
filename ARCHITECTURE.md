@@ -142,7 +142,8 @@ src/
 │                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── budget.rs        Token cap (fit or truncate output to a token budget)
+├── fit.rs           What every fit shares: fits, the left-out line, prefix
+├── budget.rs        DEFAULT_BUDGET, and the older cuts: apply, Sections
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -475,7 +476,7 @@ a pointer whose body is not kept. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
 what the cut answer holds, and a cut part ends in one line that counts
-what was left out of it (`budget::left_out`).
+what was left out of it (`fit::left_out`).
 
 ## Classification (`src/classify.rs`)
 

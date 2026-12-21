@@ -10,7 +10,6 @@ use std::path::Path;
 
 use super::answer::{Body, CallSites, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Part};
 use super::print;
-use crate::budget;
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +249,8 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         }
         CallerPart::NoSites { .. } => 0,
     };
-    let room = budget::bytes(budget).saturating_sub(whole - parts.iter().map(len).sum::<usize>());
+    let room =
+        crate::fit::bytes(budget).saturating_sub(whole - parts.iter().map(len).sum::<usize>());
     let shapes: Vec<Shape> = parts
         .iter()
         .map(|part| match part {

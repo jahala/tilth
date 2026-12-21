@@ -8,6 +8,7 @@ pub mod diag;
 pub mod diff;
 pub(crate) mod edit;
 pub(crate) mod edit_parse_check;
+pub(crate) mod fit;
 pub(crate) mod format;
 pub(crate) mod git;
 pub mod install;
@@ -82,7 +83,7 @@ pub mod __fuzz {
     /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
     #[must_use]
     pub fn fits(text: &str, budget: u64) -> bool {
-        crate::budget::fits(text, budget)
+        crate::fit::fits(text, budget)
     }
 
     /// The response `head` and `sections` (each a heading and its entries)

@@ -1,3 +1,4 @@
+use crate::fit::{bytes, counted, fits, left_out, prefix};
 use crate::format::{and_more, noun};
 use crate::types::estimate_tokens;
 
@@ -12,61 +13,11 @@ use crate::types::estimate_tokens;
 /// MCP; the other commands have no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
-/// Whether `text` fits in `budget` tokens, by tilth's own estimate.
-pub(crate) fn fits(text: &str, budget: u64) -> bool {
-    estimate_tokens(text.len() as u64) <= budget
-}
-
-/// The most bytes [`fits`] allows in `budget` tokens.
-pub(crate) fn bytes(budget: u64) -> usize {
-    usize::try_from(budget.saturating_mul(4)).unwrap_or(usize::MAX)
-}
-
-/// The last line of a response a budget cut: what was left out, and how to
-/// get it.
-pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
-    format!("... truncated: {what} left out (budget: {budget}). {how}")
-}
-
-/// Each count of `counts` that is not zero with its noun, singular or
-/// plural, as a list: `7 matches, 2 expansions and 1 section`.
-pub(crate) fn counted<const N: usize>(counts: [(usize, (&str, &str)); N]) -> String {
-    let mut what: Vec<String> = counts
-        .into_iter()
-        .filter(|&(n, _)| n > 0)
-        .map(|(n, (one, many))| format!("{n} {}", noun(n, one, many)))
-        .collect();
-    let last = what.pop().unwrap_or_default();
-    if what.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", what.join(", "))
-    }
-}
-
-/// The largest `n` in `0..=max` for which `fits(n)` holds, or `None` when
-/// `fits(0)` does not. A binary search: the `n` it returns always fits, and
-/// it is the largest one when `fits` holds for every `n` below one that does.
-pub(crate) fn largest_fitting(max: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
-    if !fits(0) {
-        return None;
-    }
-    let (mut lo, mut hi) = (0, max);
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    Some(lo)
-}
-
 /// A response as a budget fits it: a head kept whole, then sections, each a
 /// heading kept whole and entries a budget takes from the end. An entry is
 /// one rendered line (or one multi-line item, such as a signature), shown
-/// whole or not at all, so a fitted response never ends inside one.
+/// whole or not at all, so a fitted response never ends inside one. Its
+/// last users go with rows 4 of diff and of grok in #585.
 pub(crate) struct Sections {
     /// The first line or lines, ending in a newline.
     pub head: String,
@@ -119,10 +70,10 @@ impl Sections {
         let all = self.sections.len();
         let most = self.sections.iter().map(|s| s.entries.len()).max();
         let per_section = |n| self.cut(n, all, budget, how);
-        if let Some(n) = largest_fitting(most.unwrap_or(0), |n| fits(&per_section(n), budget)) {
+        if let Some(n) = prefix(most.unwrap_or(0), |n| fits(&per_section(n), budget)) {
             return per_section(n);
         }
-        let kept = largest_fitting(all, |kept| fits(&self.cut(0, kept, budget, how), budget));
+        let kept = prefix(all, |kept| fits(&self.cut(0, kept, budget, how), budget));
         // Below the size of the head and the note no budget holds; they
         // still go out, so the caller learns what was asked for.
         self.cut(0, kept.unwrap_or(0), budget, how)
@@ -162,7 +113,9 @@ impl Sections {
 /// of the rest as fits, cut at a section, paragraph or line boundary, and a
 /// last line that counts the tokens left out. The result fits whenever the
 /// first line and that last line do; when they alone exceed the budget, they
-/// are returned with nothing between them.
+/// are returned with nothing between them. Its last users go with diff's
+/// row 7, read's rows 4, 6 and 7, and list's rows 3 and 4 in #585, and the
+/// map's rebuild.
 pub fn apply(output: &str, budget: u64) -> String {
     if fits(output, budget) {
         return output.to_string();
@@ -260,23 +213,6 @@ mod tests {
             out.contains(" sections left out (budget: 300). how."),
             "{out}"
         );
-    }
-
-    /// Over every `max` up to 24 and every threshold up to one past it, the
-    /// answer is the threshold capped at `max`: it fits, and one more fits
-    /// only past `max`. When nothing fits there is no answer.
-    #[test]
-    fn largest_fitting_finds_the_largest_n_that_fits() {
-        for max in 0..=24 {
-            for threshold in 0..=max + 1 {
-                assert_eq!(
-                    largest_fitting(max, |n| n <= threshold),
-                    Some(threshold.min(max)),
-                    "max {max}, threshold {threshold}"
-                );
-            }
-            assert_eq!(largest_fitting(max, |_| false), None, "max {max}");
-        }
     }
 
     /// A response that fits is returned whole. With one entry more, the cut

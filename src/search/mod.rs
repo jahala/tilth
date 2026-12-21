@@ -20,7 +20,6 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::budget;
 use crate::format;
 use crate::read;
 use crate::types::SearchResult;
@@ -395,7 +394,7 @@ fn several_symbols(
         .collect::<Result<Vec<_>, _>>()?;
     let mut reader = enrich::Reader::new(slots, cache, bloom);
     let parts = found.iter().map(|result| reader.several(result)).collect();
-    let room = budget::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
+    let room = crate::fit::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
     let parts = fit::parts(parts, room, budget, |part| printed(part).len());
     Ok(parts
         .iter()
@@ -428,7 +427,7 @@ fn single(
         out
     };
     let part = enrich::enrich(found, query, cache, bloom);
-    let room = budget::bytes(query.budget);
+    let room = crate::fit::bytes(query.budget);
     fit::parts(vec![part], room, query.budget, |part| {
         with_footer(part).len()
     })
@@ -839,7 +838,7 @@ mod tests {
         };
 
         let unbudgeted = run(None);
-        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(crate::fit::fits(&unbudgeted, DEFAULT_BUDGET));
         assert!(unbudgeted.contains("... truncated: "));
         assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
@@ -874,7 +873,7 @@ mod tests {
         };
 
         let unbudgeted = run(None);
-        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(crate::fit::fits(&unbudgeted, DEFAULT_BUDGET));
         assert!(unbudgeted.contains("... truncated: "));
         assert!(NAMES
             .iter()
