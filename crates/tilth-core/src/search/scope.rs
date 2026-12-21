@@ -240,7 +240,7 @@ fn segments(name: &str) -> Vec<&str> {
 /// when the two agree on every segment they both have, counted from the
 /// end, so `Accounts.get_user` and `crate::m::A::run` name `A`'s `run`.
 /// A bare query takes any owner. A qualified query needs an owner to
-/// compare. A qualifier from [`SELF_QUALIFIERS`] stands for whatever type
+/// compare. A qualifier from `SELF_QUALIFIERS` stands for whatever type
 /// holds the name, so it matches any owner, and never a definition with
 /// none.
 #[must_use]
@@ -344,7 +344,7 @@ fn token_receiver(tokens: &str) -> &str {
 }
 
 /// The owner a call's own syntax names for the definition it calls: its
-/// `qualifier` (see [`call_qualifier`]), or, when that is `self`, `Self`,
+/// `qualifier` (see `call_qualifier`), or, when that is `self`, `Self`,
 /// `this` or `cls`, the last segment of the owner of its `caller`.
 #[must_use]
 pub fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option<&'a str> {

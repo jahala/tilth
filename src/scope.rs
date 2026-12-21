@@ -2,7 +2,7 @@
 //!
 //! - The CLI ([`cli`]) resolves `--scope` against its working directory. A
 //!   scope that does not exist is refused.
-//! - The MCP tools ([`mcp`]) take no working directory: a relative scope needs
+//! - The MCP tools (`mcp`) take no working directory: a relative scope needs
 //!   an absolute `root`, and no scope means `root`, else the server's root. A
 //!   scope that does not exist falls back to `root` with a [`Fallback`] note,
 //!   and is refused only when there is no `root` to fall back to.
