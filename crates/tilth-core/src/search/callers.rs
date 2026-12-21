@@ -35,9 +35,9 @@ pub struct CallerMatch {
     pub head: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
-    /// The call sits in test code that only the source says is test code: a
-    /// Rust `#[test]` function, a `#[cfg(test)]` module, or a file under a
-    /// crate's `tests/` directory. `is_test_file` sees only path conventions.
+    /// The call sits in test code inside a file that need not be a test
+    /// file: a Rust `#[test]` function or `#[cfg(test)]` module. Whether the
+    /// file is a test file is `is_test_file`'s answer.
     pub in_test: bool,
     /// File content, already read during `find_callers_batch` — avoids re-reading during expand.
     /// Shared across all call sites in the same file via reference counting.
@@ -265,7 +265,7 @@ where
             };
 
             let (mut file_callers, owners) =
-                find_callers_treesitter_batch(path, walk.scope, &live, owner_names, &parsed);
+                find_callers_treesitter_batch(path, &live, owner_names, &parsed);
 
             if !file_callers.is_empty() || !owners.is_empty() {
                 // Stable, so two calls on one line keep the query's order.
@@ -362,7 +362,6 @@ type FileSites = (Vec<(String, CallerMatch)>, Vec<(String, String)>);
 
 fn find_callers_treesitter_batch(
     path: &Path,
-    scope: &Path,
     targets: &HashSet<String>,
     owner_names: &HashSet<String>,
     parsed: &Parsed,
@@ -389,7 +388,7 @@ fn find_callers_treesitter_batch(
     let shared_content: Arc<String> = Arc::new(content.to_string());
 
     let callee_filter = crate::lang::spec::spec(lang).callee_filter;
-    // Test code the path alone does not reveal (see `test_site`).
+    // Test code in a file that is not a test file (see `test_site`).
     let test_site = crate::lang::spec::spec(lang).test_site;
 
     let Some(query) =
@@ -459,8 +458,7 @@ fn find_callers_treesitter_batch(
                     qualifier: super::scope::call_qualifier(cap.node, content),
                     head: super::scope::call_head(cap.node, content),
                     caller_range,
-                    in_test: test_site
-                        .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
+                    in_test: test_site.is_some_and(|in_test| in_test(&cap.node, content_bytes)),
                     content: Arc::clone(&shared_content),
                 },
             ));

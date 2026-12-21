@@ -265,7 +265,7 @@ fn walk_scope(
                     tilth_core::lang::detect_file_type(path),
                     tilth_core::types::FileType::Code(_)
                 ),
-                facets: super::facets::count_file(path, &file_matches),
+                facets: super::facets::count_file(path, walk.scope, &file_matches),
             };
             display_order(&mut file_matches, wanted.name, walk.scope, context, now);
             file_matches.truncate(keep);
@@ -1681,6 +1681,34 @@ Body to end.
             assert_eq!(again.total_found, first.total_found);
             assert_eq!(shown(&again), shown(&first), "same matches every run");
         }
+    }
+
+    /// Search files a usage under `## Tests` by the rule grok and ranking
+    /// use: `greet.test.ts` is a test though its lines hold no test marker,
+    /// and a `tests` directory above the scope makes nothing a test.
+    #[test]
+    fn search_files_usages_by_the_test_file_rule() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scope = dir.path().join("tests").join("proj");
+        std::fs::create_dir_all(scope.join("src")).expect("mkdir");
+        for (name, body) in [
+            ("greet.ts", "export function greet() {}\n"),
+            ("app.ts", "greet();\ngreet();\ngreet();\n"),
+            ("greet.test.ts", "greet();\ngreet();\n"),
+        ] {
+            std::fs::write(scope.join("src").join(name), body).expect("write");
+        }
+        let found = search(
+            "greet",
+            Walk::new(&scope, WalkConfig::default()),
+            None,
+            false,
+        )
+        .expect("search");
+        assert_eq!(
+            found.facet_totals[crate::types::FacetKind::Tests as usize],
+            2
+        );
     }
 
     /// The collection bound must be invisible in the result: at the
