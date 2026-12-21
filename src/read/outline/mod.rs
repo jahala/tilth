@@ -106,7 +106,10 @@ impl Outline {
     pub fn of(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> Self {
         let text = match View::of(file_type) {
             View::Code(lang) => {
-                let tests = tilth_core::types::is_test_file(path)
+                // A read names a file, not a scope: a test directory counts
+                // inside the file's package, and outside one only its name.
+                let package = tilth_core::lang::package_root(path).unwrap_or(path);
+                let tests = tilth_core::types::is_test_file(path, package)
                     .then(|| test_file::outline(content, lang, max_lines))
                     .flatten();
                 match tests {

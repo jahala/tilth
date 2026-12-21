@@ -13,11 +13,11 @@ enum Kind {
     Usage,
 }
 
-fn kind(m: &Hit) -> Kind {
+fn kind(m: &Hit, scope: &Path) -> Kind {
     match m.kind {
         HitKind::Impl { .. } => Kind::Implementation,
         HitKind::Definition { .. } | HitKind::Heading { .. } => Kind::Definition,
-        HitKind::Usage if is_test_match(m) => Kind::Test,
+        HitKind::Usage if is_test_match(m, scope) => Kind::Test,
         HitKind::Usage => Kind::Usage,
     }
 }
@@ -32,11 +32,15 @@ fn primary_package(primary_def: Option<&Hit>) -> Option<PathBuf> {
 }
 
 /// `hits` by facet, in `FacetKind::ALL` order, each in the order given.
-pub fn facet(hits: &[Hit]) -> [(FacetKind, Vec<&Hit>); FacetKind::ALL.len()] {
+/// `scope` is the directory the search walked.
+pub fn facet<'a>(
+    hits: &'a [Hit],
+    scope: &Path,
+) -> [(FacetKind, Vec<&'a Hit>); FacetKind::ALL.len()] {
     let primary_pkg = primary_package(hits.iter().find(|m| m.is_definition()));
     let mut facets = FacetKind::ALL.map(|facet| (facet, Vec::new()));
     for m in hits {
-        let facet = match kind(m) {
+        let facet = match kind(m, scope) {
             Kind::Definition => FacetKind::Definitions,
             Kind::Implementation => FacetKind::Implementations,
             Kind::Test => FacetKind::Tests,
@@ -58,8 +62,9 @@ pub struct FileFacets {
     usages: usize,
 }
 
-/// Count one file's matches by facet. Every match in `matches` is in `path`.
-pub fn count_file(path: &Path, matches: &[Hit]) -> FileFacets {
+/// Count one file's matches by facet. Every match in `matches` is in `path`,
+/// found under `scope`.
+pub fn count_file(path: &Path, scope: &Path, matches: &[Hit]) -> FileFacets {
     let mut counts = FileFacets {
         path: path.to_path_buf(),
         implementations: 0,
@@ -68,7 +73,7 @@ pub fn count_file(path: &Path, matches: &[Hit]) -> FileFacets {
         usages: 0,
     };
     for m in matches {
-        match kind(m) {
+        match kind(m, scope) {
             Kind::Implementation => counts.implementations += 1,
             Kind::Definition => counts.definitions += 1,
             Kind::Test => counts.tests += 1,
@@ -107,17 +112,12 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
     totals
 }
 
-/// Check if a match is in a test file or contains test markers.
-fn is_test_match(m: &Hit) -> bool {
-    // Path-based detection
-    let holds = |marker: &[u8]| {
-        memchr::memmem::find(m.path.as_os_str().as_encoded_bytes(), marker).is_some()
-    };
-    if holds(b"_test.") || holds(b"_spec.") || in_test_dir(&m.path) {
+/// Whether a match is test code: its file is a test file below `scope`, or
+/// its line holds a test marker, as an in-source test's lines do.
+fn is_test_match(m: &Hit, scope: &Path) -> bool {
+    if tilth_core::types::is_test_file(&m.path, scope) {
         return true;
     }
-
-    // Content-based detection
     let text = &m.text;
     text.contains("#[test]")
         || text.contains("#[cfg(test)]")
@@ -128,15 +128,6 @@ fn is_test_match(m: &Hit) -> bool {
         || text.contains("describe(\"")
         || text.contains("describe('")
         || text.contains("func Test")
-}
-
-/// Whether a directory above `path` is named `test`, `tests` or `spec`. It
-/// reads components, so it holds for either separator.
-fn in_test_dir(path: &Path) -> bool {
-    path.parent().is_some_and(|dir| {
-        dir.components()
-            .any(|c| matches!(c.as_os_str().to_str(), Some("test" | "tests" | "spec")))
-    })
 }
 
 /// Check if path is in the same package as the primary definition.
@@ -170,20 +161,21 @@ mod tests {
         )
     }
 
-    /// A file under a `test`, `tests` or `spec` directory is a test with
-    /// either separator. The check looked for `/tests/` in the path's text,
-    /// which a Windows path never holds (#428).
+    /// A file under a `test`, `tests` or `spec` directory below the scope is
+    /// a test with either separator. The check looked for `/tests/` in the
+    /// path's text, which a Windows path never holds (#428).
     #[test]
     fn a_file_under_a_test_directory_is_a_test_on_every_platform() {
+        let scope = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo"]);
         for dir in ["test", "tests", "spec"] {
-            let path = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", dir, "a.rs"]);
-            assert!(is_test_match(&usage_in(&path)), "{path:?}");
+            let path = scope.join(dir).join("a.rs");
+            assert!(is_test_match(&usage_in(&path), &scope), "{path:?}");
         }
         for path in [
-            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "latest", "a.rs"]),
-            PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "src", "tests.rs"]),
+            scope.join("latest").join("a.rs"),
+            scope.join("src").join("tests.rs"),
         ] {
-            assert!(!is_test_match(&usage_in(&path)), "{path:?}");
+            assert!(!is_test_match(&usage_in(&path), &scope), "{path:?}");
         }
     }
 }

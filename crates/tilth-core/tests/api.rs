@@ -405,14 +405,15 @@ fn imports_resolve_to_the_units_a_reader_opens() {
 }
 
 #[test]
-fn test_file_classification_is_by_path() {
-    assert!(is_test_file(Path::new("src/greet.test.ts")));
-    assert!(is_test_file(Path::new("src/__tests__/greet.ts")));
+fn test_file_classification_is_by_path_below_the_scope() {
+    let scope = Path::new("tests").join("app");
+    assert!(is_test_file(&scope.join("greet.test.ts"), &scope));
     // Built with the platform's separator, so Windows checks `\` too.
     assert!(is_test_file(
-        &Path::new("src").join("__tests__").join("greet.ts")
+        &scope.join("src").join("__tests__").join("greet.ts"),
+        &scope
     ));
-    assert!(!is_test_file(Path::new("src/greet.ts")));
+    assert!(!is_test_file(&scope.join("src").join("greet.ts"), &scope));
 }
 
 #[test]

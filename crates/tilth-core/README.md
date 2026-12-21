@@ -19,7 +19,7 @@ are shared with the `tilth` binary and carry no stability promise.
 | `Parsed::new(String, Lang) -> Option<Parsed>` | A text and its syntax tree; `None` for a language with no grammar. `text()` and `lang()` give them back. |
 | `outline_entries(&Parsed) -> Vec<OutlineEntry>` | Definitions with kind, name, line range, signature and children. |
 | `OutlineEntry`, `OutlineKind` | The shape of an outline. A JS/TS export clause gives one `Export` entry per specifier, named as exported, with `local_name` set where it renames. |
-| `is_test_file(&Path) -> bool` | Test files by path: `.test.`, `.spec.`, `__tests__/`, Go `*_test.go` and Python `test_*.py`. |
+| `is_test_file(&Path, &Path) -> bool` | Whether a file is a test file by its path, as each language's test tooling finds tests: by name (Go `*_test.go`, Python `test_*.py`, JavaScript and TypeScript `*.test.*`, Ruby `*_spec.rb`, Elixir `*_test.exs`, Bash `*.bats`, and more) or by a test directory such as `tests/`, `src/test/` or `__tests__/` below the scope the file was found under. |
 | `test_entries(&str, Lang) -> Vec<TestEntry>` | `describe`/`it`/`test` structure as data, with lines and depth. |
 | `TestEntry`, `TestKind` | One suite or case. |
 | `extract_imports(&str, Lang) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named, and a JavaScript or TypeScript `require("m")` call gives one. |
