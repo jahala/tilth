@@ -5,7 +5,7 @@ use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
 
-use crate::diff::{self, Ask, From};
+use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
 use super::{anchor_path, require_root};
@@ -92,11 +92,11 @@ pub(in crate::mcp) fn tool_diff(
     )?;
     if let Ask::Changes { from, .. } = &mut ask {
         match from {
-            From::Files(fa, fb) => {
+            Source::Files(fa, fb) => {
                 *fa = anchor_path(fa, root, "a")?;
                 *fb = anchor_path(fb, root, "b")?;
             }
-            From::Patch(p) => *p = anchor_path(p, root, "patch")?,
+            Source::Patch(p) => *p = anchor_path(p, root, "patch")?,
             _ => {}
         }
     }
@@ -283,7 +283,7 @@ mod tests {
             base: dir.path().to_path_buf(),
             budget: None,
             ask: Ask::Changes {
-                from: From::Files(a, b.clone()),
+                from: Source::Files(a, b.clone()),
                 scope: None,
                 search: None,
                 blast: None,

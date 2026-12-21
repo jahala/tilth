@@ -188,7 +188,7 @@ src/
 │       └── fallback.rs  Last-resort head/tail
 │
 └── diff/            Structural diff
-    ├── mod.rs           Request, Ask, From; diff() pipeline orchestrator
+    ├── mod.rs           Request, Ask, Source; diff() pipeline orchestrator
     ├── parse.rs         Parse unified diff text → FileDiff structs
     ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
     │                    (changed symbols with confidence scores);
@@ -1232,7 +1232,7 @@ doors call `diff::diff` with it. The pipeline:
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
    become an `Ask`) — a patch wins over a log, a log over a file pair, a
    file pair over `source`. A log keeps no search, blast or expand: both
-   doors ignore them (#585). `From` names the changes: `Uncommitted`
+   doors ignore them (#585). `Source` names the changes: `Uncommitted`
    (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
@@ -1306,7 +1306,7 @@ doors call `diff::diff` with it. The pipeline:
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
     own.
-13. **Conflict detection** — only on `From::Uncommitted`,
+13. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` scans each affected tracked file for git
     merge-conflict markers and `format::format_conflicts` appends the
     findings to the output.
