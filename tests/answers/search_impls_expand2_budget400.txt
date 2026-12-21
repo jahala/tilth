@@ -1,0 +1,50 @@
+# Search: "Router" in TREE — 9 matches (7 definitions, 2 usages)
+
+## File overview: core/router.rs (5 lines)
+[1-]   imports: crate::core::context::Context
+[3-5]        interface Router
+  [4]          fn route
+             fn route(&self, ctx: &Context);
+
+## Definitions (1)
+
+### core/router.rs:3-5 [definition]
+
+```core/router.rs:3-5
+   3 | pub trait Router {
+   4 |     fn route(&self, ctx: &Context);
+   5 | }
+```
+
+## Implementations (6)
+
+### pkg_00/use_000.rs:18-22 [impl]
+... expansion omitted to fit budget (~406 tokens)
+
+### pkg_02/use_040.rs:18-22 [impl]
+-> [18]   impl Router for Handler40 {
+
+### pkg_04/use_080.rs:18-22 [impl]
+-> [18]   impl Router for Handler80 {
+
+### pkg_06/use_120.rs:18-22 [impl]
+-> [18]   impl Router for Handler120 {
+
+### pkg_08/use_160.rs:18-22 [impl]
+-> [18]   impl Router for Handler160 {
+
+### pkg_10/use_200.rs:18-22 [impl]
+-> [18]   impl Router for Handler200 {
+
+## Usages — other (2)
+
+### core/engine.rs:5 [usage in struct Engine]
+  [1-]   imports: crate::core::context::Context, crate::core::router::Router
+-> [4-6]        struct Engine
+  [8-131]      mod impl Engine
+    [10-130]     fn run
+
+### core/engine.rs:2 [usage]
+-> [2]   use crate::core::router::Router;
+
+(~341 tokens)

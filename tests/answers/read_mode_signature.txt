@@ -1,0 +1,7 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [signature]
+
+1:173|use crate::core::context::Context;
+2:465|use crate::core::router::Router;
+4:9c0|pub struct Engine {
+8:7fe|impl Engine {
+10:c55|    pub fn run(&self, ctx: &Context) {

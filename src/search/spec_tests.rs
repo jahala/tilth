@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::shown;
 
 use crate::budget::{fits, DEFAULT_BUDGET};
 use crate::config::Config;
@@ -23,24 +24,33 @@ pub(crate) struct Tree {
     pub(crate) scope: PathBuf,
 }
 
+/// How long the scope prints on every machine: a header holds it, so an
+/// answer at a budget fits the same hits whatever the temp folder is.
+const SCOPE_LEN: usize = 160;
+
+/// The scope's own name, which a listing prints.
+const PROJECT: &str = "and_a_project_directory_with_another_long_name";
+
 impl Tree {
     pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let scope = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("a_workspace_directory_with_a_rather_long_name")
-            .join("and_a_project_directory_with_another_long_name");
+        let base = dir.path().canonicalize().unwrap();
+        // The workspace's name takes up what the temp folder leaves.
+        let width = SCOPE_LEN - shown::path(&base).to_string().len() - PROJECT.len() - 2;
+        let scope = base
+            .join(format!("{:_<width$}", "a_workspace_directory"))
+            .join(PROJECT);
         let tree = Self { _dir: dir, scope };
         tree.write_files();
         tree
     }
 
-    /// `core/` defines `Context`, `Engine` with a 120-line `run`, and
-    /// `trait Router`. 240 files in 12 packages use `Context` six times;
-    /// every 40th implements `Router` and every 80th defines a 30-line
-    /// `Handle`. 40 tests, and a guide with a 60-line `## Context`.
+    /// `core/` defines `Context`, `Engine` with a documented 120-line
+    /// `run`, and `trait Router`. 240 files in 12 packages use `Context` six
+    /// times; every 40th implements `Router` and every 80th defines a
+    /// 30-line `Handle`. 40 tests, and a guide with a 60-line `## Context`.
+    /// A C `typedef struct` names one body twice, and a Python function
+    /// ends in lines a fence leaves out.
     fn write_files(&self) {
         self.write("lib.rs", "pub mod core;\n");
         self.write(
@@ -59,7 +69,7 @@ impl Tree {
             &format!(
                 "use crate::core::context::Context;\nuse crate::core::router::Router;\n\n\
                  pub struct Engine {{\n    pub router: Box<dyn Router>,\n}}\n\n\
-                 impl Engine {{\n    pub fn run(&self, ctx: &Context) {{\n        self.router.route(ctx);\n{steps}    }}\n}}\n"
+                 impl Engine {{\n    /// Routes the context, then takes each step.\n    pub fn run(&self, ctx: &Context) {{\n        self.router.route(ctx);\n{steps}    }}\n}}\n"
             ),
         );
         for i in 0..240 {
@@ -99,6 +109,15 @@ impl Tree {
             "docs/guide.md",
             &format!("# Guide\n\n## Context\n\n{section}\n## Other\n\nText.\n"),
         );
+        self.write(
+            "native/point.c",
+            "typedef struct Point {\n    int x;\n    int y;\n} Point;\n",
+        );
+        self.write(
+            "tools/ledger.py",
+            "def settle(ledger):\n    total = sum(ledger)\n    print(\"total\", total)\n    \
+             print(\"entries\", len(ledger))\n    print(\"first\", ledger[0])\n    print(\"last\", ledger[-1])\n",
+        );
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -131,7 +150,7 @@ pub(crate) struct Query {
 }
 
 impl Query {
-    const fn new(text: &'static str, kind: Kind) -> Self {
+    pub(crate) const fn new(text: &'static str, kind: Kind) -> Self {
         Self {
             text,
             kind,

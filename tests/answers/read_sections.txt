@@ -1,0 +1,12 @@
+# TREE/core/engine.rs (2 sections of 131 lines, ~43 tokens) [section]
+
+─── lines 1-3 ───
+1  use crate::core::context::Context;
+2  use crate::core::router::Router;
+3  
+
+
+─── lines 8-10 ───
+ 8  impl Engine {
+ 9      /// Routes the context, then takes each step.
+10      pub fn run(&self, ctx: &Context) {

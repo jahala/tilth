@@ -1,0 +1,37 @@
+# Search: "Context::new()" in TREE — 10 of 520 matches
+
+## Usages — other (10)
+
+### pkg_00/use_000.rs:4 [usage in function use_0_0]
+-> [4]       let local = Context::new();
+
+### pkg_00/use_000.rs:13 [usage in function use_0_2]
+-> [13]       Context::new()
+
+### pkg_00/use_001.rs:4 [usage in function use_1_0]
+-> [4]       let local = Context::new();
+
+### pkg_00/use_001.rs:13 [usage in function use_1_2]
+-> [13]       Context::new()
+
+### pkg_00/use_002.rs:4 [usage in function use_2_0]
+-> [4]       let local = Context::new();
+
+### pkg_00/use_002.rs:13 [usage in function use_2_2]
+-> [13]       Context::new()
+
+### pkg_00/use_003.rs:4 [usage in function use_3_0]
+-> [4]       let local = Context::new();
+
+### pkg_00/use_003.rs:13 [usage in function use_3_2]
+-> [13]       Context::new()
+
+### pkg_00/use_004.rs:4 [usage in function use_4_0]
+-> [4]       let local = Context::new();
+
+### pkg_00/use_004.rs:13 [usage in function use_4_2]
+-> [13]       Context::new()
+
+... and 510 more matches. Narrow with scope.
+
+(~293 tokens)
