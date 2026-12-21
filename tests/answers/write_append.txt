@@ -1,0 +1,3 @@
+## TREE/notes.txt
+append: 6 bytes (echoing last 1 of 3 lines)
+3:3c3|three

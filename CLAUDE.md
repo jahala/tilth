@@ -132,7 +132,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 46 answers on the search tests' generated tree, one file per answer, and `src/mcp/pinned_tests.rs` compares them on every test run: an output change fails it with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 83 answers, one file per answer: 46 searches, reads and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, and 12 writes. `src/mcp/pinned_tests.rs` and its modules `diff` and `write` compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`.
 

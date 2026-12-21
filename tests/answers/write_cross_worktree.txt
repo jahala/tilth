@@ -1,0 +1,5 @@
+## TREE/vendor/new.txt
+created: 2 bytes, 1 line
+1:087|x
+
+⚠️  cross-worktree write: resolved path is TREE/vendor/new.txt (git root: TREE/vendor), server root's git root: TREE. Pass `root` or use an absolute path to make the target explicit.

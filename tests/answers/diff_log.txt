@@ -1,0 +1,13 @@
+# Log: two — 2 commits, 13 files, 26 functions touched
+
+## f8c6294 — "change the shapes" (AGE, @tilth)
+  src/runs.rs:  [~] impl A, [~] A::run, [~] impl B, [~] B::run
+  src/shapes.rs:  [~:sig] area, [~] perimeter, [+] diagonal
+
+## 6d1b20e — "add the shapes" (AGE, @tilth)
+  fixtures/latin1.rs:  [+] one
+  fixtures/pair_a.rs:  [+] one
+  fixtures/pair_b.rs:  [+] one, [+] two
+  src/draw.rs:  [+] tile
+  src/runs.rs:  [+] A, [+] B, [+] impl A, [+] A::run, [+] impl B, [+] B::run
+  src/shapes.rs:  [+] unit_0, [+] unit_1, [+] unit_2, [+] unit_3, [+] unit_4, [+] unit_5, [+] area, [+] perimeter

@@ -1,0 +1,9 @@
+# Diff: uncommitted — 1 file, 1 modified, 0 added (~59 tokens)
+
+## src/shapes.rs (2 symbols)
+  [~]      perimeter                                L12  (body, 3→11 lines)
+  [-]      diagonal                                 L16  (deleted, 3 lines)
+
+# Conflicts: 1 in src/shapes.rs
+
+... truncated (21 tokens omitted, budget: 85)
