@@ -47,4 +47,10 @@
 
 # Callers of "route" in TREE — 1 call site
 
-... truncated (1352 tokens omitted, budget: 1500)
+## core/engine.rs:11 [caller: Engine.run]
+-> self.router.route(ctx);
+
+... truncated: 1 expansion left out (budget: 1500). Raise budget, or narrow with scope.
+
+
+(~379 tokens)

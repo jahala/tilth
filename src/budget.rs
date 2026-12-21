@@ -16,6 +16,11 @@ pub(crate) fn fits(text: &str, budget: u64) -> bool {
     estimate_tokens(text.len() as u64) <= budget
 }
 
+/// The most bytes [`fits`] allows in `budget` tokens.
+pub(crate) fn bytes(budget: u64) -> usize {
+    usize::try_from(budget.saturating_mul(4)).unwrap_or(usize::MAX)
+}
+
 /// The last line of a response a budget cut: what was left out, and how to
 /// get it.
 pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
@@ -167,7 +172,7 @@ pub fn apply(output: &str, budget: u64) -> String {
     let body = &output[head_end..];
     // The note is longest when the whole body goes, so its length then bounds
     // the note of any cut.
-    let room = (budget * 4) as usize; // the bytes `fits` allows
+    let room = bytes(budget);
     let max_bytes = room.saturating_sub(head_end + omitted(head_end).len());
     let truncated = &body[..body.floor_char_boundary(max_bytes)];
 

@@ -218,6 +218,7 @@ fn part<'a>(
         marker: word_matcher(target, called_name(target))?,
         sites,
         impact: impact(&found.caller_names, &found.kept, walk, bloom),
+        left_out: None,
     })
 }
 

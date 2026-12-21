@@ -616,13 +616,11 @@ fn p1_every_answer_fits_its_budget_or_holds_no_hit() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A2 (counts over hits the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn p2_every_count_equals_the_hits_under_it() {
     each_run("P2", |run| p2_counts(&run.answer));
 }
 
 #[test]
-#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
     let runs = sweep();
     let faults: Vec<_> = runs
@@ -637,7 +635,7 @@ fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
+#[ignore = "fails on main: #553 A1 (a name is dropped below the budget its sections' headers need together); fixed by pull request 12 of #553"]
 fn p4_every_name_of_a_several_name_query_has_its_header() {
     let several: Vec<_> = sweep()
         .iter()
@@ -656,7 +654,6 @@ fn p5_every_shown_above_names_a_fence_printed_earlier() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
 fn a_three_name_search_at_1500_keeps_every_name() {
     let query = Query::new("Router,Context,Engine", Kind::Symbol);
     let answer = cli(query, &Tree::new().scope, EXPAND, Some(1500));
@@ -665,7 +662,6 @@ fn a_three_name_search_at_1500_keeps_every_name() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A2 (the header counts matches the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn a_tight_budget_header_counts_only_the_hits_shown() {
     let query = Query::new("Context", Kind::Symbol);
     let answer = cli(query, &Tree::new().scope, EXPAND, Some(150));
@@ -674,7 +670,6 @@ fn a_tight_budget_header_counts_only_the_hits_shown() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn handle_at_850_shows_every_hit_it_showed_at_800() {
     let tree = Tree::new();
     let query = Query {

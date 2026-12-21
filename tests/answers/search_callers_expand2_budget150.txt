@@ -1,4 +1,4 @@
-# Callers of "new" in TREE — 10 of 520 call sites
+# Callers of "new" in TREE — 1 of 520 call sites
 
 ## pkg_00/use_000.rs:4 [caller: use_0_0]
 -> let local = Context::new();
@@ -10,4 +10,7 @@
      6 | }
 ```
 
-... truncated (188 tokens omitted, budget: 150)
+... truncated: 9 call sites and 1 expansion left out (budget: 150). Raise budget, or narrow with scope.
+
+
+(~132 tokens)
