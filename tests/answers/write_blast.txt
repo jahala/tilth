@@ -1,0 +1,8 @@
+## TREE/src/geometry.rs
+1:696|pub fn area(w: u64, h: u64) -> u64 {
+2:210|    w * h
+3:8a8|}
+
+── blast radius ──
+area: 1 caller
+  src/plot.rs:4  plot

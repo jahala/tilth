@@ -1,0 +1,5 @@
+# Diff: src/shapes.rs — [~:sig] area (L8-10)
+  area (signature changed)
+  ... and 6 more
+
+... truncated: 6 lines left out (budget: 60). Read L8-10 of src/shapes.rs with tilth_read, or pass a larger budget.

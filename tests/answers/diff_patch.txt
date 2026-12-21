@@ -1,0 +1,3 @@
+# Diff: patch: REPO/fixtures/change.patch — 1 file, 0 modified, 0 added (~N tokens)
+
+## src/draw.rs (0 symbols)

@@ -30,18 +30,15 @@ cargo +nightly fuzz run edit fuzz/seeds/edit/*
 
 ### outline/
 
-- **`oom-rust-imports-9kb`** — 9 KB Rust-shaped input (real source from
-  `globset/src/serde_impl.rs` in the ripgrep tree). When iterated through
-  all 18 supported `Lang` variants, one of them allocates >2 GB in
-  tree-sitter's `ts_parser_parse`. Suspected language: C grammar
-  confused by Rust syntax (heavy `::` and braces). **Not yet fixed.**
-  Tracked as a follow-up task. The OOM is reproducible by:
+Each passes: every parse is bounded by the work it does
+(`tilth_core::parsed::tree`), and a parse past the bound gives no tree.
 
-  ```bash
-  cargo +nightly fuzz run outline fuzz/seeds/outline/oom-rust-imports-9kb
-  ```
+- **`oom-rust-imports-9kb`**: 9 KB of Rust (`globset/src/serde_impl.rs` in
+  the ripgrep tree). Parsed as Kotlin, it took 154 seconds and 4.5 GB
+  before the bound.
+- **`runaway-kotlin`**: the CI finding from #584. 57 bytes on which the
+  Kotlin grammar took 37 seconds and 3.9 GB before the bound.
 
-  Mitigation options under consideration:
-  1. `tree_sitter::Parser::set_timeout_micros` — bound parser work
-  2. Reject inputs larger than N when target lang inference is uncertain
-  3. Skip languages whose extension doesn't match the input shape
+```bash
+cargo +nightly fuzz run outline fuzz/seeds/outline/*
+```

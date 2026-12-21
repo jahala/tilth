@@ -16,7 +16,7 @@ are shared with the `tilth` binary and carry no stability promise.
 | `detect_file_type(&Path) -> FileType` | The file's kind by extension or name; `FileType::Code(Lang)` for code. |
 | `detect_file_type_with_content(&Path, &str) -> FileType` | The same, settled by content where the path is ambiguous: a `.h` header that holds C++ syntax is C++. Use it before parsing. |
 | `Lang`, `FileType` | The languages tilth parses and the file kinds it outlines. |
-| `Parsed::new(String, Lang) -> Option<Parsed>` | A text and its syntax tree; `None` for a language with no grammar. `text()` and `lang()` give them back. |
+| `Parsed::new(String, Lang) -> Option<Parsed>` | A text and its syntax tree; `None` for a language with no grammar, or a parse that passes its bound of work (broken input on which a grammar's error recovery runs away). `text()` and `lang()` give them back. |
 | `outline_entries(&Parsed) -> Vec<OutlineEntry>` | Definitions with kind, name, line range, signature and children. |
 | `OutlineEntry`, `OutlineKind` | The shape of an outline. A JS/TS export clause gives one `Export` entry per specifier, named as exported, with `local_name` set where it renames. |
 | `is_test_file(&Path, &Path) -> bool` | Whether a file is a test file by its path, as each language's test tooling finds tests: by name (Go `*_test.go`, Python `test_*.py`, JavaScript and TypeScript `*.test.*`, Ruby `*_spec.rb`, Elixir `*_test.exs`, Bash `*.bats`, and more) or by a test directory such as `tests/`, `src/test/` or `__tests__/` below the scope the file was found under. |

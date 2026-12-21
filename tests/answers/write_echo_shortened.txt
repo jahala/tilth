@@ -1,0 +1,10 @@
+## TREE/big.txt
+created: 99000 bytes, 1500 lines
+
+---
+
+## TREE/small.txt
+created: 3 bytes, 1 line
+1:69a|hi
+
+... truncated: the echo of 1 file left out (budget: 24000). Read a file with tilth_read for its anchors.
