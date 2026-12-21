@@ -3,7 +3,10 @@
 
 use streaming_iterator::StreamingIterator;
 
+use crate::lang::outline::outline_language;
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::treesitter::compiled_query;
+use crate::parsed::Parsed;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -22,7 +25,7 @@ const CALLEE_QUERY: &str = concat!(
 );
 
 const SIBLING_QUERY: &str =
-    "(selector_expression operand: (identifier) @recv field: (field_identifier) @ref)\n";
+    "(selector_expression operand: (identifier) @obj field: (field_identifier) @ref)\n";
 
 /// Root (first `/`-segment) of each Go stdlib package. A Go import is stdlib
 /// when its first path segment is one of these — covering both single-segment
@@ -117,35 +120,20 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     definitions: DEFAULT_DEFS,
 };
 
-/// For Go methods, extract the receiver parameter name from the first method
-/// in the file. Go receiver is the first parameter in `func (r *Type) Name()`.
-pub(crate) fn extract_go_receiver_name(
-    content: &str,
-    ts_lang: &tree_sitter::Language,
-) -> Option<String> {
+/// The receiver name of the first method in the file: the `r` of
+/// `func (r *Type) Name()`.
+pub(crate) fn extract_go_receiver_name(parsed: &Parsed) -> Option<String> {
     const GO_RECV_QUERY: &str = "(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @recv)))";
 
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(ts_lang).ok()?;
-    let tree = parser.parse(content, None)?;
-
-    let bytes = content.as_bytes();
-
-    let query = crate::lang::treesitter::compiled_query(ts_lang, GO_RECV_QUERY)?;
+    let grammar = outline_language(parsed.lang())?;
+    let query = compiled_query(&grammar, GO_RECV_QUERY)?;
     let recv_idx = query.capture_index_for_name("recv")?;
+    let bytes = parsed.text().as_bytes();
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, tree.root_node(), bytes);
-
-    if let Some(m) = matches.next() {
-        for cap in m.captures() {
-            if cap.index == recv_idx {
-                return cap.node.utf8_text(bytes).ok().map(String::from);
-            }
-        }
-    }
-
-    None
+    let mut matches = cursor.matches(query, parsed.root(), bytes);
+    let m = matches.next()?;
+    let recv = m.captures().iter().find(|cap| cap.index == recv_idx)?;
+    recv.node.utf8_text(bytes).ok().map(String::from)
 }
 
 /// Package-level Go declarations of every kind the outline, symbol search and

@@ -86,6 +86,9 @@ crates/tilth-core/src/
 │   ├── deps.rs          analyze_deps → DepsResult
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
+│   ├── siblings.rs      resolve_siblings: the parent's members a
+│   │                    definition reaches through self, this or its
+│   │                    Go receiver
 │   └── scope.rs         `enclosing_definition_at` — walks up the AST
 │                        from a match to find the enclosing function /
 │                        type, used by both `callers` annotation and
@@ -159,8 +162,6 @@ src/
 │   ├── truncate.rs      Diverse-line selection inside long expanded bodies
 │   ├── window.rs        A long line as a window around its first hit
 │   ├── strip.rs         Cognitive-load stripping in expanded source
-│   ├── siblings.rs      Tree-sitter sibling extraction (with cached
-│   │                    Query objects)
 │   ├── callers.rs       Caller search (`tilth_search kind:callers`)
 │   │                    up to its answer: ranking, each expanded
 │   │                    caller's source, the 2nd hop
@@ -481,10 +482,10 @@ checked when the shape suggests a file").
 The search subsystem is the largest area of code. Symbol search,
 content search, ranking, faceting and every formatter live in the
 binary's `src/search/`. The cross-file queries that return data live in
-`tilth-core`'s `search/`: the walker, call sites, callees, enclosing
-scopes and dependency analysis. The walker preamble (size gating +
-mtime + bloom filter) is factored into `bloom_walk.rs` so all
-relational paths share it; AST-scope walking is in `scope.rs`; the
+`tilth-core`'s `search/`: the walker, call sites, callees, sibling
+members, enclosing scopes and dependency analysis. The walker preamble
+(size gating + mtime + bloom filter) is factored into `bloom_walk.rs` so
+all relational paths share it; AST-scope walking is in `scope.rs`; the
 call-expression queries live in `callee_query.rs`.
 
 Every tree-sitter `Query` tilth matches with (call sites, callees,
@@ -773,9 +774,10 @@ machinery:
   a bodiless declaration (`OutlineEntry::bodiless`: an interface or
   trait method, an abstract method, an overload), which it takes only
   when no body is found.
-- **Siblings** (`siblings.rs`) — extract the surrounding outline
-  context (the entries immediately before and after the matched
-  definition).
+- **Siblings** (`siblings.rs`, `tilth-core`) — `resolve_siblings`
+  lists the members of the expanded definition's parent that it uses
+  through `self`, `this` or its Go receiver, methods first. Drives the
+  `-- siblings --` footer.
 - **Deps** (`deps.rs`, both crates) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one

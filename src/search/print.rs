@@ -15,10 +15,10 @@ use super::answer::{
     Part, Preview, Site,
 };
 use super::callers::{called_name, matched_by_name_note};
-use super::siblings::ResolvedSibling;
 use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
 use crate::format::{self, noun, rel};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
+use tilth_core::search::siblings::ResolvedSibling;
 
 /// A facet's heading, and the nouns of the line that counts what it leaves
 /// out.

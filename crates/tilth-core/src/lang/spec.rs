@@ -14,6 +14,7 @@ use crate::lang::treesitter::{
     definition_weight as default_definition_weight,
     extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
 };
+use crate::parsed::Parsed;
 use crate::types::Lang;
 
 /// Signature of [`LangSpec::test_site`]: the captured node, the file's bytes,
@@ -37,7 +38,9 @@ pub struct LangSpec {
     pub grammar: Option<LanguageFn>,
     /// Tree-sitter query for callee extraction (`callee_query_str`).
     pub callee_query: Option<&'static str>,
-    /// Tree-sitter query for self/this sibling references (`sibling_query_str`).
+    /// Tree-sitter query for self/this sibling references (`search::siblings`):
+    /// `@ref` on the member, and `@obj` on the object where the pattern does
+    /// not fix it.
     pub sibling_query: Option<&'static str>,
     /// How to recognise a stdlib import for this language (`is_stdlib`).
     pub stdlib: StdlibRule,
@@ -57,8 +60,8 @@ pub struct LangSpec {
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
-    /// Go-only: extract the method receiver name from file content.
-    pub extract_receiver: Option<fn(&str, &tree_sitter::Language) -> Option<String>>,
+    /// Go-only: the method receiver name of a parsed file.
+    pub extract_receiver: Option<fn(&Parsed) -> Option<String>>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
     /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
