@@ -27,7 +27,7 @@ crates/tilth-core/src/
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
-  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
+  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code; clippy.toml forbids tree_sitter::Parser::new elsewhere.
@@ -128,6 +128,7 @@ cargo install --path .       # install to ~/.cargo/bin/tilth
 cargo publish --dry-run -p tilth-core  # the library packages on its own
 python3 scripts/check/output_parity.py --base OLD --new NEW --repos <fixture repos>  # byte-for-byte output parity of two tilth builds
 python3 scripts/check/release_smoke.py BINARY VERSION  # what the release runs on each binary: --version, MCP initialize, one search
+python3 scripts/check/size.py --base REF  # production and test lines per package, and the change since REF: the size a pull request quotes (--self-test checks the counter, in CI)
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 

@@ -679,7 +679,10 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 
 `facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
-other usages. "Local" means same package root as the primary
+other usages. A usage is a test when its file is a test file below the
+search's scope (`tilth_core::types::is_test_file`, the rule ranking, grok
+and blast use too) or its line holds a test marker (`#[test]`,
+`def test_`, `it("`). "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
 It partitions the matches the search kept, so the display cap is the
 search's match cap (10, or 100 with `full`), not a limit per facet.
@@ -817,7 +820,7 @@ machinery:
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
   package's directory, not its files (`Reference::resolve_units`,
-  `resolve_units_with_content`): `uses_local` holds one `LocalDep` per
+  `resolve_units`): `uses_local` holds one `LocalDep` per
   package, with the names callee resolution finds in any of its files.
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file

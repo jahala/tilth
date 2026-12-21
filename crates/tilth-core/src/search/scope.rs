@@ -417,31 +417,25 @@ fn definition_at<'t>(
     }
 }
 
-/// The owner of the definition named `name` around `line` of `content`, as
+/// The owner of the definition named `name` around `line` of `parsed`, as
 /// a caller label names it (see [`definition_owner`]): `Engine` for a
 /// method in `impl Engine`. `None` when no type or module holds it, or no
 /// definition of that name is there.
 #[must_use]
-pub fn definition_owner_at(content: &str, lang: Lang, line: u32, name: &str) -> Option<String> {
-    let parsed = Parsed::new(content.to_owned(), lang)?;
-    let lines: Vec<&str> = content.lines().collect();
+pub fn definition_owner_at(parsed: &Parsed, line: u32, name: &str) -> Option<String> {
+    let lang = parsed.lang();
+    let lines: Vec<&str> = parsed.text().lines().collect();
     let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     definition_owner(def, &lines, lang)
 }
 
 /// The [`Holder`] of the definition named `name` around `line` of
-/// `content`, the text of `path`: its owner, or else its module. `None`
+/// `parsed`, the text of `path`: its owner, or else its module. `None`
 /// when no definition of that name is there.
 #[must_use]
-pub fn definition_holder_at(
-    content: &str,
-    lang: Lang,
-    path: &Path,
-    line: u32,
-    name: &str,
-) -> Option<Holder> {
-    let parsed = Parsed::new(content.to_owned(), lang)?;
-    let lines: Vec<&str> = content.lines().collect();
+pub fn definition_holder_at(parsed: &Parsed, path: &Path, line: u32, name: &str) -> Option<Holder> {
+    let lang = parsed.lang();
+    let lines: Vec<&str> = parsed.text().lines().collect();
     let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     Some(definition_owner(def, &lines, lang).map_or_else(
         || Holder::Module(module_names(path, parsed.root(), &lines)),
@@ -669,6 +663,7 @@ fn elixir_kind_label(node: tree_sitter::Node, lines: &[&str]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parsed::parse;
     use std::fs;
     use std::path::PathBuf;
 
@@ -1056,7 +1051,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                definition_owner_at(source, lang, line, name).as_deref(),
+                definition_owner_at(&parse(source, lang), line, name).as_deref(),
                 owner,
                 "{name} at {line}"
             );
@@ -1141,7 +1136,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                definition_holder_at(source, lang, Path::new(path), line, name),
+                definition_holder_at(&parse(source, lang), Path::new(path), line, name),
                 holder,
                 "{name} in {path}"
             );

@@ -16,6 +16,7 @@ use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
 use tilth_core::lang::outline::outline_entries;
+use tilth_core::lang::treesitter::decorated_definition_line;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::search::callers::{find_callers_batch, CallerMatch};
 use tilth_core::search::scope;
@@ -71,13 +72,14 @@ fn parse_target_spec(s: &str) -> TargetSpec {
     TargetSpec::Symbol(s.to_string())
 }
 
-/// Resolve a target spec and return the loaded source plus its detected
-/// language. Single file read; single outline parse downstream.
+/// Resolve a target spec and return the target's source with its parse,
+/// `None` for a language with no grammar: one read and one parse of the
+/// file for the whole grok.
 fn resolve_with_source(
     spec: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     match parse_target_spec(spec) {
         TargetSpec::Symbol(name) => resolve_by_name(&name, walk, config),
         TargetSpec::PathLine { path, line } => {
@@ -99,7 +101,7 @@ fn resolve_by_name(
     name: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
@@ -133,21 +135,22 @@ fn resolve_by_path_line(
     path: &Path,
     line: u32,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     let (content, lang) = read_code_file(path, size_cap)?;
-    let entries = Parsed::new(content.clone(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
+    let parsed = Parsed::new(content.clone(), lang);
+    let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
     // A decorator or attribute line belongs to the definition it decorates,
     // though that definition's outline entry may start below it.
-    let line = tilth_core::lang::treesitter::decorated_definition_line(&content, lang, line)
+    let line = parsed
+        .as_ref()
+        .and_then(|parsed| decorated_definition_line(parsed, line))
         .unwrap_or(line);
     let entry = find_entry_at_line(&entries, line).ok_or_else(|| TilthError::NotFound {
         path: path.to_path_buf(),
         suggestion: Some(format!("no definition encloses line {line}")),
     })?;
     let target = target_from_entry(entry, path.to_path_buf(), 0);
-    Ok((target, content, lang))
+    Ok((target, content, parsed))
 }
 
 /// Read `path` and detect its language. Errors if the file isn't a code file —
@@ -208,7 +211,7 @@ fn enrich_from_outline(
     query: &str,
     other_def_count: usize,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     // On the symbol route the user asked for `query`, not the path the search
     // resolved it to — a refusal must name their query, not our detour.
     let (content, lang) = read_code_file(&path, size_cap).map_err(|e| match e {
@@ -218,14 +221,14 @@ fn enrich_from_outline(
         },
         other => other,
     })?;
-    let entries = Parsed::new(content.clone(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
+    let parsed = Parsed::new(content.clone(), lang);
+    let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
     // A definition's range opens with the decorators beside it, but its
     // outline entry starts on its own first line, below them.
-    let start_line =
-        tilth_core::lang::treesitter::decorated_definition_line(&content, lang, start_line)
-            .unwrap_or(start_line);
+    let start_line = parsed
+        .as_ref()
+        .and_then(|parsed| decorated_definition_line(parsed, start_line))
+        .unwrap_or(start_line);
     // A one-line class and its first method start on the same line; the
     // name tells them apart.
     let entry = find_named_at(&entries, start_line, &name)
@@ -243,7 +246,7 @@ fn enrich_from_outline(
             other_def_count,
         },
     };
-    Ok((target, content, lang))
+    Ok((target, content, parsed))
 }
 
 fn target_from_entry(
@@ -441,11 +444,12 @@ pub struct GrokResult {
 
 /// Top-level entry: resolve the spec, then gather the structural neighborhood.
 ///
-/// Performs a single read of the target file (via `resolve_with_source`), reuses
-/// that content for both outline + callee extraction. The callers walk and the
-/// callees walk happen against the live filesystem — they each carry their own
-/// TOCTOU window, but stitching them into one bundle is bounded by the call
-/// duration and acceptable for an interactive code-intelligence tool.
+/// Performs a single read and parse of the target file (via
+/// `resolve_with_source`), reused for both outline + callee extraction. The
+/// callers walk and the callees walk happen against the live filesystem —
+/// they each carry their own TOCTOU window, but stitching them into one
+/// bundle is bounded by the call duration and acceptable for an interactive
+/// code-intelligence tool.
 ///
 /// `walk` bounds both: a symbol target resolves among the files it visits,
 /// and its callers and tests are found there. A `path:line` target is
@@ -458,15 +462,16 @@ pub fn grok(
     caps: GrokCaps,
     config: &Config,
 ) -> Result<GrokResult, TilthError> {
-    let (target, content, lang) = resolve_with_source(target_spec, walk, config)?;
-    let entries = Parsed::new(content.clone(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
+    let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
+    let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     // --- Callees -----------------------------------------------------------
-    let callee_names =
-        extract_callee_names(&content, lang, Some((target.start_line, target.end_line)));
-    let resolved = resolve_callees(&callee_names, &target.path, &content, bloom);
+    let callee_names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        extract_callee_names(parsed, Some((target.start_line, target.end_line)))
+    });
+    let resolved = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        resolve_callees(&callee_names, &target.path, parsed, bloom)
+    });
 
     let resolved_names: HashSet<&str> = resolved.iter().map(|c| c.name.as_str()).collect();
     let externals: Vec<String> = callee_names
@@ -474,7 +479,9 @@ pub fn grok(
         .filter(|n| !resolved_names.contains(n.as_str()))
         .cloned()
         .collect();
-    let callees_maybe_in = oversized_imports_holding(&target.path, &content, &externals);
+    let callees_maybe_in = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        oversized_imports_holding(&target.path, parsed, &externals)
+    });
 
     // The target's path may differ from canonical form (symlinks, `../` segments).
     // The walker hands us canonical absolute paths in match/callee results; we
@@ -510,13 +517,9 @@ pub fn grok(
     // Callers and tests are found by the target's bare name. Its definition's
     // holder, its owner or else its module, tells which of them may call
     // another definition of the name, however the target was spelled.
-    let holder = scope::definition_holder_at(
-        &content,
-        lang,
-        &target.path,
-        target.start_line,
-        &target.name,
-    );
+    let holder = parsed.as_ref().and_then(|parsed| {
+        scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
+    });
     let matched_by_name = |m: &CallerMatch| {
         holder
             .as_ref()
@@ -543,7 +546,7 @@ pub fn grok(
             if is_recursive_call_site(&m, &canonical_target, &target) {
                 continue;
             }
-            if !is_test_file(&m.path) && !m.in_test {
+            if !is_test_file(&m.path, walk.scope) && !m.in_test {
                 file.callers_matched_by_name |= matched_by_name(&m);
                 if file.callers.len() < caps.max_callers {
                     file.callers.push((file.total_callers, m));
@@ -668,15 +671,16 @@ pub fn grok(
     })
 }
 
-/// The code files `path` imports that are over the size limit and hold
-/// one of `names` as a word, each read once. Callee resolution skips such
-/// files, so a callee they define resolves nowhere and shows as extern.
-fn oversized_imports_holding(path: &Path, content: &str, names: &[String]) -> Vec<PathBuf> {
+/// The code files `parsed`, the text of `path`, imports that are over the
+/// size limit and hold one of `names` as a word, each read once. Callee
+/// resolution skips such files, so a callee they define resolves nowhere
+/// and shows as extern.
+fn oversized_imports_holding(path: &Path, parsed: &Parsed, names: &[String]) -> Vec<PathBuf> {
     if names.is_empty() {
         return Vec::new();
     }
     let words: Vec<&str> = names.iter().map(String::as_str).collect();
-    tilth_core::imports::resolve_related_files_with_content(path, content)
+    tilth_core::resolve_related_files(path, parsed)
         .into_iter()
         .filter(|p| tilth_core::search::callers::oversized_code_holding(p, &words))
         .collect()
@@ -1178,6 +1182,22 @@ mod tests {
             &Config::default(),
         )
         .map(|r| r.target)
+    }
+
+    /// Each resolve path hands the grok the `Parsed` it made, so one grok
+    /// parses its target's file once, and the caller walk, which parses
+    /// every file that names the target, once more (#487).
+    #[test]
+    fn a_grok_parses_its_target_file_once_beside_the_caller_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = "// a grok parses this once\npub fn helper() -> u32 { 1 }\npub fn start() -> u32 {\n    helper()\n}\n";
+        write_fixture(tmp.path(), "engine.rs", engine);
+        write_fixture(tmp.path(), "main.rs", "fn main() {\n    start();\n}\n");
+        for spec in ["start", "engine.rs:4"] {
+            let before = tilth_core::parsed::parses::of(engine);
+            assert_eq!(grok_target(tmp.path(), spec).unwrap().name, "start");
+            assert_eq!(tilth_core::parsed::parses::of(engine) - before, 2, "{spec}");
+        }
     }
 
     /// A qualified target resolves to the definition its owner holds, with
@@ -1712,7 +1732,7 @@ mod tests {
         let body = "fn alpha() {\n    let x = 1;\n}\n\nfn beta() {\n    let y = 2;\n}\n";
         let path = write_fixture(tmp.path(), "src/a.rs", body);
 
-        let (target, content, lang) =
+        let (target, content, parsed) =
             resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
         assert_eq!(target.kind, OutlineKind::Function);
@@ -1722,7 +1742,11 @@ mod tests {
             content.contains("fn alpha"),
             "content should be the file body"
         );
-        assert_eq!(lang, Lang::Rust);
+        let parsed = parsed.unwrap();
+        assert_eq!(
+            (parsed.text(), parsed.lang()),
+            (content.as_str(), Lang::Rust)
+        );
     }
 
     #[test]
@@ -1790,10 +1814,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("latin1.rs");
         fs::write(&path, b"fn alpha() {} // caf\xff\n").unwrap();
-        let (target, _content, lang) =
+        let (target, _, parsed) =
             resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
-        assert_eq!(lang, Lang::Rust);
+        assert_eq!(parsed.unwrap().lang(), Lang::Rust);
     }
 
     #[test]
@@ -3093,6 +3117,17 @@ impl OutlineCache {
             ("main.py", "def target():\n    pass\n"),
             ("test_support/worker.py", "def caller():\n    target()\n"),
             ("test_main.py", "def test_target():\n    target()\n"),
+        ]);
+    }
+
+    /// A file under a `tests` directory is a test, whatever its name, as
+    /// it is to search, which lists it under `## Tests`.
+    #[test]
+    fn grok_files_a_caller_under_a_tests_directory_as_a_test() {
+        assert_test_callers([
+            ("pkg/core.py", "def target():\n    pass\n"),
+            ("pkg/app.py", "def run():\n    target()\n"),
+            ("tests/helpers.py", "def helper():\n    target()\n"),
         ]);
     }
 

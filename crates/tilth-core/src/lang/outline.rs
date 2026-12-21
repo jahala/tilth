@@ -1444,6 +1444,7 @@ mod markdown_helper_tests {
 #[cfg(test)]
 mod bash_outline_tests {
     use super::{entries_of, extract_import_source};
+    use crate::parsed::parse;
     use crate::search::callees::extract_callee_names;
     use crate::types::{Lang, OutlineKind};
 
@@ -1530,8 +1531,7 @@ main() {
             .find(|e| e.name == "main")
             .expect("main must be in the outline");
         let names = extract_callee_names(
-            BASH_FIXTURE,
-            Lang::Bash,
+            &parse(BASH_FIXTURE, Lang::Bash),
             Some((main.start_line, main.end_line)),
         );
 

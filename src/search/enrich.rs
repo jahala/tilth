@@ -12,7 +12,7 @@ use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::search::callees::{self, ResolvedCalleeNode};
 use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
 use tilth_core::search::walk::Walk;
-use tilth_core::types::{FileType, Lang};
+use tilth_core::types::FileType;
 use tilth_core::Parsed;
 
 use crate::read;
@@ -51,13 +51,15 @@ pub(super) fn enrich<'a>(
     let mut reader = Reader::new(query.expand, cache, bloom);
     let overview = overview(&found.query, &found.matches, query.walk, cache);
     let layout = if found.matches.len() > 5 {
-        Layout::Faceted(facets::facet(&found.matches).map(|(kind, hits)| Facet {
-            kind,
-            entries: match kind {
-                FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
-                _ => reader.entries(&hits),
-            },
-        }))
+        Layout::Faceted(
+            facets::facet(&found.matches, query.walk.scope).map(|(kind, hits)| Facet {
+                kind,
+                entries: match kind {
+                    FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
+                    _ => reader.entries(&hits),
+                },
+            }),
+        )
     } else {
         Layout::Linear(reader.entries(&found.matches.iter().collect::<Vec<_>>()))
     };
@@ -226,10 +228,10 @@ impl<'r> Reader<'r> {
         let file_type = detect_file_type_with_content(&hit.path, &content);
         let fence = fence(hit, &content, file_type);
         let (calls, siblings) = match (hit.range(), file_type) {
-            (Some(range), FileType::Code(lang)) => (
-                self.calls(hit, &content, lang),
-                siblings(hit, &content, lang, range),
-            ),
+            (Some(range), FileType::Code(lang)) => Parsed::new(content, lang)
+                .map_or_else(Default::default, |parsed| {
+                    (self.calls(hit, &parsed), siblings(hit, &parsed, range))
+                }),
             _ => Default::default(),
         };
         if let Some((start, _)) = hit.range() {
@@ -246,12 +248,12 @@ impl<'r> Reader<'r> {
 
     /// The functions the definition `hit` calls, other files' first, each
     /// with the ones it calls in turn.
-    fn calls(&self, hit: &Hit, content: &str, lang: Lang) -> Capped<ResolvedCalleeNode> {
-        let names = callees::extract_callee_names(content, lang, hit.range());
+    fn calls(&self, hit: &Hit, parsed: &Parsed) -> Capped<ResolvedCalleeNode> {
+        let names = callees::extract_callee_names(parsed, hit.range());
         if names.is_empty() {
             return Capped::default();
         }
-        let first_hop = callees::resolve_callees(&names, &hit.path, content, self.bloom);
+        let first_hop = callees::resolve_callees(&names, &hit.path, parsed, self.bloom);
         let mut shown: Vec<_> = first_hop
             .iter()
             .filter(|c| hit.name() != Some(c.name.as_str()))
@@ -264,18 +266,21 @@ impl<'r> Reader<'r> {
         }
         // The second hop only under the callees shown, so a hidden one
         // spends none of the budget.
-        let rows = callees::resolve_second_hops(shown, &first_hop, self.bloom, CHILDREN_SHOWN);
+        let rows = callees::resolve_second_hops(
+            shown,
+            &first_hop,
+            (&hit.path, parsed),
+            self.bloom,
+            CHILDREN_SHOWN,
+        );
         Capped { rows, found }
     }
 }
 
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
-fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Capped<ResolvedSibling> {
-    let Some(parsed) = Parsed::new(content.to_owned(), lang) else {
-        return Capped::default();
-    };
-    let mut rows: Vec<_> = resolve_siblings(&parsed, hit.line, range)
+fn siblings(hit: &Hit, parsed: &Parsed, range: (u32, u32)) -> Capped<ResolvedSibling> {
+    let mut rows: Vec<_> = resolve_siblings(parsed, hit.line, range)
         .into_iter()
         .filter(|s| hit.name() != Some(s.name.as_str()))
         .collect();

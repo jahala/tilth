@@ -14,6 +14,7 @@ use crate::error::TilthError;
 use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{compiled_query, is_bodiless_declaration};
 use crate::lang::{detect_file_type, detect_file_type_with_content};
+use crate::parsed::Parsed;
 use crate::search::walk::Walk;
 use crate::types::FileType;
 
@@ -34,9 +35,9 @@ pub struct CallerMatch {
     pub head: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
-    /// The call sits in test code that only the source says is test code: a
-    /// Rust `#[test]` function, a `#[cfg(test)]` module, or a file under a
-    /// crate's `tests/` directory. `is_test_file` sees only path conventions.
+    /// The call sits in test code inside a file that need not be a test
+    /// file: a Rust `#[test]` function or `#[cfg(test)]` module. Whether the
+    /// file is a test file is `is_test_file`'s answer.
     pub in_test: bool,
     /// File content, already read during `find_callers_batch` — avoids re-reading during expand.
     /// Shared across all call sites in the same file via reference counting.
@@ -259,19 +260,12 @@ where
                 return ignore::WalkState::Continue;
             };
 
-            let Some(ts_lang) = outline_language(lang) else {
+            let Some(parsed) = Parsed::new(content, lang) else {
                 return ignore::WalkState::Continue;
             };
 
-            let (mut file_callers, owners) = find_callers_treesitter_batch(
-                path,
-                walk.scope,
-                &live,
-                owner_names,
-                &ts_lang,
-                &content,
-                lang,
-            );
+            let (mut file_callers, owners) =
+                find_callers_treesitter_batch(path, &live, owner_names, &parsed);
 
             if !file_callers.is_empty() || !owners.is_empty() {
                 // Stable, so two calls on one line keep the query's order.
@@ -313,13 +307,13 @@ where
 /// The (name, owner) pair of each owned definition with a body of one of
 /// `names` in a parsed file.
 fn owners_in_tree(
-    tree: &tree_sitter::Tree,
+    root: tree_sitter::Node,
     lines: &[&str],
     names: &HashSet<String>,
     lang: crate::types::Lang,
 ) -> Vec<(String, String)> {
     let mut owners = Vec::new();
-    let mut cursor = tree.walk();
+    let mut cursor = root.walk();
     loop {
         let node = cursor.node();
         if let Some(name) = super::scope::definition_name(node, lines, lang) {
@@ -368,23 +362,11 @@ type FileSites = (Vec<(String, CallerMatch)>, Vec<(String, String)>);
 
 fn find_callers_treesitter_batch(
     path: &Path,
-    scope: &Path,
     targets: &HashSet<String>,
     owner_names: &HashSet<String>,
-    ts_lang: &tree_sitter::Language,
-    content: &str,
-    lang: crate::types::Lang,
+    parsed: &Parsed,
 ) -> FileSites {
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(ts_lang).is_err() {
-        return (Vec::new(), Vec::new());
-    }
-
-    let Some(tree) = parser.parse(content, None) else {
-        return (Vec::new(), Vec::new());
-    };
-
+    let (content, lang) = (parsed.text(), parsed.lang());
     let content_bytes = content.as_bytes();
     let lines: Vec<&str> = content.lines().collect();
 
@@ -392,7 +374,7 @@ fn find_callers_treesitter_batch(
         .iter()
         .any(|n| memchr::memmem::find(content_bytes, n.as_bytes()).is_some())
     {
-        owners_in_tree(&tree, &lines, owner_names, lang)
+        owners_in_tree(parsed.root(), &lines, owner_names, lang)
     } else {
         Vec::new()
     };
@@ -406,10 +388,12 @@ fn find_callers_treesitter_batch(
     let shared_content: Arc<String> = Arc::new(content.to_string());
 
     let callee_filter = crate::lang::spec::spec(lang).callee_filter;
-    // Test code the path alone does not reveal (see `test_site`).
+    // Test code in a file that is not a test file (see `test_site`).
     let test_site = crate::lang::spec::spec(lang).test_site;
 
-    let Some(query) = compiled_query(ts_lang, query_str) else {
+    let Some(query) =
+        outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))
+    else {
         return (Vec::new(), owners);
     };
     let Some(callee_idx) = query.capture_index_for_name("callee") else {
@@ -417,7 +401,7 @@ fn find_callers_treesitter_batch(
     };
 
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
+    let mut matches = cursor.matches(query, parsed.root(), content_bytes);
     let mut callers = Vec::new();
 
     while let Some(m) = matches.next() {
@@ -474,8 +458,7 @@ fn find_callers_treesitter_batch(
                     qualifier: super::scope::call_qualifier(cap.node, content),
                     head: super::scope::call_head(cap.node, content),
                     caller_range,
-                    in_test: test_site
-                        .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
+                    in_test: test_site.is_some_and(|in_test| in_test(&cap.node, content_bytes)),
                     content: Arc::clone(&shared_content),
                 },
             ));

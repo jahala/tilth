@@ -1,12 +1,14 @@
 use tilth_core::types::Lang;
-use tilth_core::{test_entries, TestKind};
+use tilth_core::{test_entries, Parsed, TestKind};
 
 /// Extract test structure (describe/it/test) via tree-sitter queries.
 /// Returns a structured test outline with suite nesting, or None if
 /// no test structure was found. At most `max_lines` entries are rendered.
 #[must_use]
 pub fn outline(content: &str, lang: Lang, max_lines: usize) -> Option<String> {
-    let entries = test_entries(content, lang);
+    let entries = Parsed::new(content.to_owned(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, test_entries);
     if entries.is_empty() || max_lines == 0 {
         return None;
     }

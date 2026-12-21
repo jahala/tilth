@@ -37,30 +37,16 @@ pub struct ResolvedCalleeNode {
 /// falls within lines `start..=end` (1-indexed) are returned.
 /// Returns a deduplicated, sorted list of callee names.
 #[must_use]
-pub fn extract_callee_names(
-    content: &str,
-    lang: Lang,
-    def_range: Option<(u32, u32)>,
-) -> Vec<String> {
-    let Some(ts_lang) = outline_language(lang) else {
+pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> Vec<String> {
+    let lang = parsed.lang();
+    let (Some(ts_lang), Some(query_str)) = (
+        outline_language(lang),
+        super::callee_query::callee_query_str(lang),
+    ) else {
         return Vec::new();
     };
 
-    let Some(query_str) = super::callee_query::callee_query_str(lang) else {
-        return Vec::new();
-    };
-
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&ts_lang).is_err() {
-        return Vec::new();
-    }
-
-    let Some(tree) = parser.parse(content, None) else {
-        return Vec::new();
-    };
-
-    let content_bytes = content.as_bytes();
+    let content_bytes = parsed.text().as_bytes();
 
     let callee_filter = crate::lang::spec::spec(lang).callee_filter;
 
@@ -72,7 +58,7 @@ pub fn extract_callee_names(
     };
 
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
+    let mut matches = cursor.matches(query, parsed.root(), content_bytes);
     let mut names: BTreeSet<String> = BTreeSet::new();
 
     while let Some(m) = matches.next() {
@@ -221,38 +207,31 @@ impl<'a> Resolution<'a> {
     }
 }
 
-/// Resolve callee names to their definition locations.
+/// Resolve callee names, called in `source`, the text of `source_path`, to
+/// their definition locations.
 ///
 /// Strategy: check the source file's own outline first (cheapest), then scan
 /// imported files resolved from the source's import statements.
 pub fn resolve_callees(
     callee_names: &[String],
     source_path: &Path,
-    source_content: &str,
+    source: &Parsed,
     bloom: &crate::index::bloom::BloomFilterCache,
 ) -> Vec<ResolvedCallee> {
     if callee_names.is_empty() {
         return Vec::new();
     }
 
-    let file_type = crate::lang::detect_file_type_with_content(source_path, source_content);
-    let crate::types::FileType::Code(lang) = file_type else {
-        return Vec::new();
-    };
-
     let mut resolution = Resolution::new(callee_names);
 
     // 1. Check source file's own outline entries
-    let entries = Parsed::new(source_content.to_owned(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
-    resolution.take(&entries, source_path);
+    resolution.take(&outline_entries(source), source_path);
 
     // 2. Check imported files
     let imported = if resolution.is_done() {
         Vec::new()
     } else {
-        crate::imports::resolve_related_files_with_content(source_path, source_content)
+        crate::imports::resolve_related_files(source_path, source)
     };
 
     for import_path in imported {
@@ -283,7 +262,7 @@ pub fn resolve_callees(
     }
 
     // 3. For Go: scan same-directory files (same package, no explicit imports)
-    if lang == Lang::Go && !resolution.is_done() {
+    if source.lang() == Lang::Go && !resolution.is_done() {
         resolve_same_package(&mut resolution, source_path);
     }
 
@@ -346,8 +325,9 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
 /// The 2nd hop under each of `parents`: the callees its body calls.
 ///
 /// `parents` are the callees the caller shows, in the order it shows them,
-/// and `first_hop` is every callee the definition calls. `budget` caps the
-/// 2nd-hop callees kept across all parents, in that order. Each parent still
+/// and `first_hop` is every callee the definition in `source`, the text of
+/// `source_path`, calls; a parent in that file is read from `source`.
+/// `budget` caps the 2nd-hop callees kept across all parents, in that order. Each parent still
 /// resolves all of its own, so its node counts what the budget cut. A 2nd-hop
 /// callee is left out when it is in `first_hop` or kept under an earlier
 /// parent, which also stops cycles.
@@ -355,6 +335,7 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
 pub fn resolve_second_hops(
     parents: Vec<ResolvedCallee>,
     first_hop: &[ResolvedCallee],
+    (source_path, source): (&Path, &Parsed),
     bloom: &crate::index::bloom::BloomFilterCache,
     budget: usize,
 ) -> Vec<ResolvedCalleeNode> {
@@ -366,7 +347,13 @@ pub fn resolve_second_hops(
     let mut nodes = Vec::with_capacity(parents.len());
 
     for parent in parents {
-        let mut children = resolve_second_hop(&parent, bloom, &visited);
+        let mut children = if parent.file == source_path {
+            resolve_second_hop(&parent, source, bloom, &visited)
+        } else {
+            parse_file(&parent.file).map_or_else(Vec::new, |parsed| {
+                resolve_second_hop(&parent, &parsed, bloom, &visited)
+            })
+        };
         let children_found = children.len();
         children.truncate(budget_remaining);
         budget_remaining -= children.len();
@@ -381,29 +368,34 @@ pub fn resolve_second_hops(
     nodes
 }
 
-/// Resolve 2nd-hop callees for a single parent callee, leaving out the
-/// parent itself and every callee already `visited`.
+/// The code file at `path`, parsed. `None` when it cannot be read or is
+/// not code with a grammar.
+fn parse_file(path: &Path) -> Option<Parsed> {
+    let content = crate::source::read_source(path).ok().flatten()?;
+    let crate::types::FileType::Code(lang) =
+        crate::lang::detect_file_type_with_content(path, &content)
+    else {
+        return None;
+    };
+    Parsed::new(content, lang)
+}
+
+/// Resolve 2nd-hop callees for a single parent callee, defined in `parsed`,
+/// leaving out the parent itself and every callee already `visited`.
 fn resolve_second_hop(
     parent: &ResolvedCallee,
+    parsed: &Parsed,
     bloom: &crate::index::bloom::BloomFilterCache,
     visited: &HashSet<(PathBuf, u32)>,
 ) -> Vec<ResolvedCallee> {
-    let Ok(Some(content)) = crate::source::read_source(&parent.file) else {
-        return Vec::new();
-    };
-    let file_type = crate::lang::detect_file_type_with_content(&parent.file, &content);
-    let crate::types::FileType::Code(lang) = file_type else {
-        return Vec::new();
-    };
-
     let def_range = Some((parent.start_line, parent.end_line));
-    let nested_names = extract_callee_names(&content, lang, def_range);
+    let nested_names = extract_callee_names(parsed, def_range);
 
     if nested_names.is_empty() {
         return Vec::new();
     }
 
-    let mut resolved = resolve_callees(&nested_names, &parent.file, &content, bloom);
+    let mut resolved = resolve_callees(&nested_names, &parent.file, parsed, bloom);
 
     // Filter: skip self-recursive calls and already-visited callees
     resolved.retain(|c| {
@@ -425,6 +417,7 @@ fn resolve_second_hop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parsed::parse;
 
     /// A call runs a body: a name an interface declares and a class defines
     /// resolves to the class's method, though the interface comes first. A
@@ -445,10 +438,11 @@ function run(s: Store, l: Log) {
   l.write();
 }
 ";
-        let names = extract_callee_names(ts, Lang::TypeScript, Some((10, 13)));
+        let ts = parse(ts, Lang::TypeScript);
+        let names = extract_callee_names(&ts, Some((10, 13)));
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let resolved: Vec<(String, u32)> =
-            resolve_callees(&names, Path::new("store.ts"), ts, &bloom)
+            resolve_callees(&names, Path::new("store.ts"), &ts, &bloom)
                 .into_iter()
                 .map(|c| (c.name, c.start_line))
                 .collect();
@@ -466,7 +460,7 @@ function run(s: Store, l: Log) {
     x.forEach { it.toString() }
 }
 "#;
-        let names = extract_callee_names(kotlin, crate::types::Lang::Kotlin, None);
+        let names = extract_callee_names(&parse(kotlin, crate::types::Lang::Kotlin), None);
 
         assert!(
             names.contains(&"println".to_string()),
@@ -502,7 +496,7 @@ function run(s: Store, l: Log) {
     gamma(v);
 }
 "#;
-        let names = extract_callee_names(rust, Lang::Rust, None);
+        let names = extract_callee_names(&parse(rust, Lang::Rust), None);
 
         assert!(
             names.contains(&"alpha".to_string()),
@@ -554,7 +548,7 @@ function run(s: Store, l: Log) {
                 &["fzz", "gzz"],
             ),
         ] {
-            assert_eq!(extract_callee_names(source, lang, None), want, "{lang:?}");
+            assert_eq!(extract_callee_names(&parse(source, lang), None), want, "{lang:?}");
         }
     }
 
@@ -570,11 +564,11 @@ function run(s: Store, l: Log) {
                       \x20 def build(x), do: x\n\
                       end\n";
         assert_eq!(
-            extract_callee_names(elixir, Lang::Elixir, Some((2, 4))),
+            extract_callee_names(&parse(elixir, Lang::Elixir), Some((2, 4))),
             ["build", "is_map", "run"]
         );
         assert_eq!(
-            extract_callee_names(elixir, Lang::Elixir, Some((5, 5))),
+            extract_callee_names(&parse(elixir, Lang::Elixir), Some((5, 5))),
             Vec::<String>::new()
         );
     }
@@ -590,7 +584,7 @@ function run(s: Store, l: Log) {
 #[error("{}: {reason}", path.display())]
 struct Failure;
 "#;
-        let names = extract_callee_names(rust, Lang::Rust, None);
+        let names = extract_callee_names(&parse(rust, Lang::Rust), None);
 
         assert!(
             names.contains(&"display".to_string()),
@@ -609,7 +603,7 @@ function run($svc): void {
 }
 ";
 
-        let names = extract_callee_names(php, Lang::Php, None);
+        let names = extract_callee_names(&parse(php, Lang::Php), None);
 
         assert!(names.contains(&"local_helper".to_string()));
         assert!(names.contains(&"staticCall".to_string()));
@@ -628,7 +622,7 @@ function run($svc): void {
   end
 end
 "#;
-        let names = extract_callee_names(elixir, Lang::Elixir, None);
+        let names = extract_callee_names(&parse(elixir, Lang::Elixir), None);
 
         assert!(
             names.contains(&"query".to_string()),
@@ -669,7 +663,7 @@ end
   end
 end
 "#;
-        let names = extract_callee_names(elixir, Lang::Elixir, None);
+        let names = extract_callee_names(&parse(elixir, Lang::Elixir), None);
 
         // Pipe targets are regular call nodes — the callee query should find them
         assert!(
@@ -717,7 +711,7 @@ end
 end
 ";
         assert_eq!(
-            extract_callee_names(ruby, Lang::Ruby, None),
+            extract_callee_names(&parse(ruby, Lang::Ruby), None),
             [
                 "cell",
                 "each",
@@ -756,7 +750,7 @@ end
 }
 ";
         assert_eq!(
-            extract_callee_names(scala, Lang::Scala, Some((5, 9))),
+            extract_callee_names(&parse(scala, Lang::Scala), Some((5, 9))),
             ["List", "map", "subtotal", "tax"]
         );
     }
