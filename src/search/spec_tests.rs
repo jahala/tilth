@@ -477,16 +477,21 @@ fn span(at: &str) -> Option<(&str, u32, u32)> {
     Some((path, start.parse().ok()?, end.parse().ok()?))
 }
 
-/// P1: the answer fits its budget, or it holds no hit.
+/// P1: the answer fits its budget, or it is its floor: each part's header
+/// and the line that says what was left out, and no hit, body or section.
 fn p1_fits(answer: &str, budget: Option<u64>) -> Vec<String> {
     let budget = budget.unwrap_or(DEFAULT_BUDGET);
-    let hits = read(answer).hits();
-    if fits(answer, budget) || hits == 0 {
+    let read = read(answer);
+    let floor = read.parts.iter().all(|part| {
+        part.entries.is_empty() && part.bodies + part.sections == 0 && part.left_out.is_some()
+    });
+    if fits(answer, budget) || floor {
         return Vec::new();
     }
     vec![format!(
-        "{} tokens with {hits} hits",
-        estimate_tokens(answer.len() as u64)
+        "{} tokens with {} hits",
+        estimate_tokens(answer.len() as u64),
+        read.hits()
     )]
 }
 
@@ -567,12 +572,8 @@ fn p5_points_up(answer: &str) -> Vec<String> {
 
 /// P6: each part's `... truncated:` line counts the hits, bodies and
 /// sections the whole answer's part shows and this one does not, and a part
-/// without one shows all the whole one does. An answer the door cut by
-/// position, below the floor, is not read.
+/// without one shows all the whole one does.
 fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
-    if answer.contains("... truncated (") {
-        return Vec::new();
-    }
     let whole = read(whole).parts;
     let mut found = Vec::new();
     for part in read(answer).parts {
@@ -710,7 +711,6 @@ fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped below the budget its sections' headers need together); fixed by pull request 12 of #553"]
 fn p4_every_name_of_a_several_name_query_has_its_header() {
     let several: Vec<_> = sweep()
         .iter()
@@ -739,6 +739,32 @@ fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
     };
     assert!(QUERIES.iter().all(|q| !whole(*q).contains("... truncated")));
     each_run("P6", |run| p6_left_out(&run.answer, whole(run.query)));
+}
+
+/// Below its floor, a CLI answer is each name's header and the fit's line
+/// under it: the door cuts nothing after the fit.
+#[test]
+fn below_its_floor_a_cli_answer_is_each_header_and_the_fit_s_line() {
+    let query = Query::new("Router,Context,Engine", Kind::Symbol);
+    let answer = cli(query, &Tree::new().scope, EXPAND, Some(50));
+    assert_floor(query, &answer);
+}
+
+/// `answer` is the floor of `query`'s answer: a header for each name, each
+/// with the fit's left-out line and nothing else, the last line one of them.
+pub(crate) fn assert_floor(query: Query, answer: &str) {
+    let parts = read(answer).parts;
+    assert!(p4_names(query, answer).is_empty(), "{answer}");
+    assert!(
+        parts
+            .iter()
+            .all(|part| part.entries.is_empty() && part.left_out.is_some()),
+        "{answer}"
+    );
+    assert!(
+        left_out(answer.lines().last().unwrap_or_default()).is_some(),
+        "{answer}"
+    );
 }
 
 #[test]

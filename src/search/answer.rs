@@ -9,7 +9,6 @@ use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCalleeNode;
 use tilth_core::search::callers::Caller;
 
-use super::ShownBody;
 use crate::types::{FacetKind, Hit, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
 
@@ -116,18 +115,6 @@ impl Part<'_> {
         let hits = entries().map(Entry::hits).sum();
         let bodies = entries().filter(|entry| entry.has_body()).count();
         [hits, bodies, usize::from(self.overview.is_some())]
-    }
-
-    /// The definitions whose body the part shows.
-    pub(super) fn bodies(&self) -> impl Iterator<Item = ShownBody> + '_ {
-        self.layout.entries().filter_map(|entry| match entry {
-            Entry::One {
-                hit,
-                body: Some(Body::Source { .. }),
-                ..
-            } => hit.range().map(|(start, _)| (hit.path.clone(), start)),
-            _ => None,
-        })
     }
 }
 
