@@ -80,9 +80,9 @@ impl Weigh for ParsedEntry {
 /// Both share the same key + invalidation; nothing else is shared.
 ///
 /// The MCP server keeps one cache for its whole life. Reads fill it with the
-/// files they outline, and search with every file whose matches it shows, so
-/// a long session over a large tree would otherwise hold a tree for every
-/// file it ever showed. The entries stay within a memory budget instead.
+/// outlines of files that are not code, and search with every file whose
+/// matches it shows, so a long session over a large tree would otherwise
+/// hold a tree for every file it ever showed. The entries stay within a memory budget instead.
 /// When an entry takes them over it, the cache drops them all, that one
 /// too, and starts again: a dropped file is outlined or parsed again on its
 /// next use, as on its first.

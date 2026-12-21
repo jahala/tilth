@@ -9,6 +9,9 @@ use std::path::Path;
 
 use tilth_core::types::{FileType, Lang};
 
+use code::Detail;
+
+use crate::budget::largest_fitting;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
 
@@ -22,26 +25,10 @@ fn max_lines(capped: bool) -> usize {
     }
 }
 
-/// Generate a smart view based on file type.
+/// Generate a smart view based on file type: [`Outline::of`] at full
+/// detail.
 pub fn generate(path: &Path, file_type: FileType, content: &str, capped: bool) -> String {
-    let max_lines = max_lines(capped);
-
-    // Test files get special treatment regardless of language
-    if tilth_core::types::is_test_file(path) {
-        if let FileType::Code(lang) = file_type {
-            if let Some(outline) = test_file::outline(content, lang, max_lines) {
-                return with_omission_note(outline, max_lines);
-            }
-        }
-    }
-
-    let outline = match View::of(file_type) {
-        View::Code(lang) => code::outline(content, lang, max_lines),
-        View::Markdown => markdown::outline(content, max_lines),
-        View::Structured => structured::outline(path, content, max_lines),
-        View::Ends(view) => view.outline_of_text(content),
-    };
-    with_omission_note(outline, max_lines)
+    String::from(Outline::of(path, file_type, content, capped).text())
 }
 
 /// What [`generate`] makes a file type's outline from: the whole text, or
@@ -105,89 +92,147 @@ impl EndsView {
     }
 }
 
-/// The outline of a code file with names alone, no signatures or docs,
-/// for a budget the full outline does not fit. `None` for any other file,
-/// and for a test file, whose outline is its test structure.
-pub fn names_only(path: &Path, file_type: FileType, content: &str, capped: bool) -> Option<String> {
-    let FileType::Code(lang) = file_type else {
-        return None;
-    };
-    if tilth_core::types::is_test_file(path) {
-        return None;
-    }
-    let max_lines = max_lines(capped);
-    let outline = code::outline_with(content, lang, max_lines, code::Detail::Names);
-    Some(with_omission_note(outline, max_lines))
+/// A file's outline, for a read to show.
+pub enum Outline {
+    /// A code file's entries, which show at any [`Detail`].
+    Code(code::Entries),
+    /// Any other outline.
+    Text(String),
 }
 
-/// `outline` cut to fit in `room` tokens, with a closing line that says
-/// what was left out. First the signatures and docs go, by switching to
-/// `names` (the same outline with names alone) when there is one, so every
-/// symbol stays listed; then whole entries from the end, counted. Cut at
-/// the budget mid-entry, the outline hid its trailing symbols and said
-/// only how many tokens it left out.
-pub fn fit(outline: &str, names: Option<String>, room: u64) -> String {
-    if crate::types::estimate_tokens(outline.len() as u64) <= room {
-        return outline.to_string();
+impl Outline {
+    /// The outline of `content`, the file at `path`. A capped outline lists
+    /// at most [`OUTLINE_CAP`] entries.
+    pub fn of(path: &Path, file_type: FileType, content: &str, capped: bool) -> Self {
+        let max_lines = max_lines(capped);
+        let text = match View::of(file_type) {
+            View::Code(lang) => {
+                let tests = tilth_core::types::is_test_file(path)
+                    .then(|| test_file::outline(content, lang, max_lines))
+                    .flatten();
+                match tests {
+                    Some(tests) => tests,
+                    None => match code::Entries::parse(content, lang, max_lines) {
+                        Some(entries) => return Self::Code(entries),
+                        None => EndsView::Other.outline_of_text(content),
+                    },
+                }
+            }
+            View::Markdown => markdown::outline(content, max_lines),
+            View::Structured => structured::outline(path, content, max_lines),
+            View::Ends(view) => view.outline_of_text(content),
+        };
+        Self::Text(with_omission_note(text, max_lines))
     }
-    let compacted = names.is_some();
-    let lines_text = names.unwrap_or_else(|| outline.to_string());
-    let is_entry = |line: &str| line.trim_start().starts_with('[');
-    let lines: Vec<&str> = lines_text.lines().collect();
-    let total_entries = lines.iter().filter(|l| is_entry(l)).count();
-    // What the first `kept` lines leave out, as entries when an entry goes
-    // and as lines when only other lines (a view without `[n]` entries, a
-    // closing note) do. Nothing left out and nothing compacted: no note.
-    let note = |kept: usize, entries: usize| {
-        let mut parts = Vec::new();
-        if compacted {
-            parts.push("signatures and docs left out".to_string());
+
+    /// The outline at full detail.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Code(entries) => &entries.full,
+            Self::Text(text) => text,
         }
-        if entries < total_entries {
-            let unit = noun(total_entries, "entry", "entries");
-            parts.push(format!("{entries} of {total_entries} {unit} shown"));
-        } else if kept < lines.len() {
-            let unit = noun(lines.len(), "line", "lines");
-            parts.push(format!("{kept} of {} {unit} shown", lines.len()));
-        }
-        if parts.is_empty() {
-            return String::new();
-        }
-        format!(
-            "\n\n> outline cut to fit the budget: {}. Read a range with section, \
-             or search a name.",
-            parts.join("; ")
-        )
-    };
-    // Bytes and entries of the first k lines, so each cut is measured
-    // without joining: the note's count changes with the cut.
-    let mut bytes = vec![0usize];
-    let mut entries = vec![0usize];
-    for line in &lines {
-        let joined = usize::from(bytes.len() != 1);
-        bytes.push(bytes[bytes.len() - 1] + line.len() + joined);
-        entries.push(entries[entries.len() - 1] + usize::from(is_entry(line)));
     }
-    let keep = (0..=lines.len())
-        .rev()
-        .find(|&k| {
-            crate::types::estimate_tokens((bytes[k] + note(k, entries[k]).len()) as u64) <= room
-        })
-        .unwrap_or(0);
-    format!("{}{}", lines[..keep].join("\n"), note(keep, entries[keep]))
 }
 
-/// Append a note when the outline likely hit `max_lines` and more symbols
-/// exist below. Without this note, agents read the outline as exhaustive
-/// and miss symbols below the cap.
-///
-/// Note: `max_lines` is an entry cap inside `format_entries` (one
-/// `out.push(...)` per entry, joined with `\n`). For the code-outline path
-/// `outline.lines().count() == entry_count` exactly. For other backends
-/// (markdown, structured, tabular) the same identity holds because each
-/// pushes single-line entries. So the heuristic compares like-for-like.
-/// We avoid claiming a specific count in the user-facing message — we
-/// only state that more symbols exist, which is the actionable signal.
+/// The most an outline may cost, in percent of its file's bytes. A dial: on
+/// the fixture repositories, 15 keeps most signatures and every name.
+const SHARE_PERCENT: u64 = 15;
+
+/// `outline`, of a file of `byte_len` bytes, as a read shows it in `room`
+/// tokens. A code outline keeps the most [`Detail`] that fits in
+/// [`SHARE_PERCENT`] of the file and in `room`, down to names, which `room`
+/// cuts by whole entries from the end. Any other outline is cut by whole
+/// lines. A closing line says what was left out and how to read lines.
+pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
+    let fits = |text: &str| room.is_none_or(|room| crate::budget::fits(text, room));
+    let entries = match outline {
+        Outline::Code(entries) => entries,
+        Outline::Text(text) if fits(text) => return text.clone(),
+        Outline::Text(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            let total = lines.len();
+            let unit = noun(total, "line", "lines");
+            let closing = |kept| closing_line(&[format!("{kept} of {total} {unit} shown")], &[]);
+            return fitted(total, |kept| lines[..kept].join("\n"), closing, fits);
+        }
+    };
+    let total = entries.rows.len();
+    let closing = |detail, kept| {
+        let mut left_out = match detail {
+            Detail::Full => vec![],
+            Detail::Signatures => vec!["docs left out".to_string()],
+            Detail::Names => vec!["signatures and docs left out".to_string()],
+        };
+        let unit = noun(total, "entry", "entries");
+        let of = if entries.capped { "the first " } else { "" };
+        if kept < total {
+            left_out.push(format!("{kept} of {of}{total} {unit} shown"));
+        } else if entries.capped {
+            left_out.push(format!("{of}{total} {unit} shown"));
+        }
+        // A cut outline names one range: a second would cost it an entry.
+        let ranges: Vec<(u32, u32)> = entries
+            .examples
+            .iter()
+            .filter(|&&(row, _)| row < kept)
+            .take(if kept < total { 1 } else { 2 })
+            .map(|&(_, range)| range)
+            .collect();
+        closing_line(&left_out, &ranges)
+    };
+    let share = byte_len.saturating_mul(SHARE_PERCENT) / 100;
+    let whole = |detail, body: &str| {
+        let view = format!("{body}{}", closing(detail, total));
+        (body.len() as u64 <= share && fits(&view)).then_some(view)
+    };
+    if let Some(view) = whole(Detail::Full, &entries.full)
+        .or_else(|| whole(Detail::Signatures, &entries.render(Detail::Signatures)))
+    {
+        return view;
+    }
+    let names: Vec<String> = entries.lines(Detail::Names).collect();
+    let body = |kept| names[..kept].join("\n");
+    fitted(total, body, |kept| closing(Detail::Names, kept), fits)
+}
+
+/// The first `kept` of `total` items, as `body` renders them, then the
+/// `closing` line for them: all of them when that fits, else the most that do.
+fn fitted(
+    total: usize,
+    body: impl Fn(usize) -> String,
+    closing: impl Fn(usize) -> String,
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let shown = |kept| body(kept) + &closing(kept);
+    let whole = shown(total);
+    if fits(&whole) {
+        return whole;
+    }
+    shown(largest_fitting(total, |kept| fits(&shown(kept))).unwrap_or(0))
+}
+
+/// The line that closes an outline: what it `left_out`, then how to read
+/// lines, naming `ranges`. Empty when both are empty.
+fn closing_line(left_out: &[String], ranges: &[(u32, u32)]) -> String {
+    let read = match ranges {
+        [] if left_out.is_empty() => return String::new(),
+        [] => "Read lines with section, or search a name.".to_string(),
+        [(start, end)] => format!("Read lines with section: \"{start}-{end}\"."),
+        [(start, end), (next, last), ..] => format!(
+            "Read lines with section: \"{start}-{end}\", or several with sections: \
+             [\"{start}-{end}\", \"{next}-{last}\"]."
+        ),
+    };
+    if left_out.is_empty() {
+        return format!("\n\n> {read}");
+    }
+    format!("\n\n> Outline shortened: {}. {read}", left_out.join("; "))
+}
+
+/// `outline` with a note when it reached `max_lines`, so that it likely
+/// left entries out. Every outline this is for shows one entry a line, so
+/// its line count is its entry count; a code outline says it in its
+/// closing line instead.
 fn with_omission_note(outline: String, max_lines: usize) -> String {
     if max_lines == usize::MAX {
         return outline;
@@ -204,20 +249,20 @@ fn with_omission_note(outline: String, max_lines: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_omission_note;
+    use super::{code, shown, with_omission_note, Outline};
     use std::fmt::Write as _;
 
     /// A head-and-tail view, a log or a key list has no `[n]` entries, so
-    /// the fit note said "outline cut to fit the budget: ." with nothing
-    /// after it. It counts lines for such a view.
+    /// the closing line said what was left out with nothing after it. It
+    /// counts lines for such a view.
     #[test]
-    fn fit_note_counts_lines_when_the_view_has_no_entries() {
+    fn a_cut_view_without_entries_counts_its_lines() {
         let view = (0..400).fold(String::new(), |mut s, i| {
             let _ = writeln!(s, "log line {i} with some text in it");
             s
         });
-        let cut = super::fit(&view, None, 200);
-        assert!(!cut.contains("budget: ."), "{cut}");
+        let cut = shown(&Outline::Text(view), 0, Some(200));
+        assert!(!cut.contains("shortened: ."), "{cut}");
         let shown = cut.lines().filter(|l| l.starts_with("log line")).count();
         assert!(
             cut.contains(&format!("{shown} of 400 lines shown")),
@@ -228,19 +273,31 @@ mod tests {
 
     /// When the cut dropped only lines that are not entries, such as the
     /// closing "outline truncated" note of a capped outline, every entry
-    /// stayed and the note still said "outline cut to fit the budget: ."
-    /// with nothing after it.
+    /// stayed and the closing line said what was left out with nothing
+    /// after it.
     #[test]
-    fn fit_note_names_cut_lines_when_every_entry_stays() {
+    fn a_cut_that_keeps_every_entry_counts_the_lines_it_cut() {
         let mut view = (0..20).fold(String::new(), |mut s, i| {
             let _ = writeln!(s, "[{i}] fn f{i}()");
             s
         });
         view.push_str(&"> a closing note that is not an entry. ".repeat(20));
-        let cut = super::fit(&view, None, 120);
-        assert!(!cut.contains("budget: ."), "{cut}");
+        let cut = shown(&Outline::Text(view.clone()), 0, Some(120));
+        assert!(!cut.contains("shortened: ."), "{cut}");
         assert!(cut.contains("[19] fn f19()"), "{cut}");
         assert!(cut.contains("20 of 21 lines shown"), "{cut}");
+    }
+
+    /// The closing call named the first ranges of the outline, so for a
+    /// class that spans the file it named the whole file. It names entries
+    /// without members.
+    #[test]
+    fn the_closing_call_names_entries_without_members() {
+        let src = "import os\n\nclass App:\n    def __init__(self):\n        pass\n\n    def route(self):\n        pass\n\n\ndef main():\n    pass\n";
+        let entries =
+            code::Entries::parse(src, tilth_core::types::Lang::Python, usize::MAX).unwrap();
+        let ranges: Vec<(u32, u32)> = entries.examples.iter().map(|&(_, range)| range).collect();
+        assert_eq!(ranges, [(4, 5), (7, 8)]);
     }
 
     #[test]
@@ -273,41 +330,43 @@ mod tests {
         assert_eq!(result, outline);
     }
 
-    /// Integration test: drive the full `generate()` pipeline with a
-    /// real Rust source containing more than `OUTLINE_CAP` top-level
-    /// functions. Verifies the cap actually fires and that
-    /// `with_omission_note` is wired into the pipeline correctly —
-    /// not just exercised in isolation.
-    #[test]
-    fn integration_note_on_capped_code_file() {
-        let src = (0..150).fold(String::new(), |mut s, i| {
+    /// A Rust file of `n` one-line functions.
+    fn functions(n: usize) -> String {
+        (0..n).fold(String::new(), |mut s, i| {
             let _ = writeln!(s, "pub fn func_{i}() {{}}");
             s
-        });
-        let path = std::path::Path::new("fake.rs");
-        let file_type = tilth_core::types::FileType::Code(tilth_core::types::Lang::Rust);
-        let result = super::generate(path, file_type, &src, true);
-        assert!(
-            result.contains("outline truncated"),
-            "expected truncation note for 150 funcs over OUTLINE_CAP=100, got:\n{result}"
-        );
+        })
     }
 
-    /// Integration test: a small file (5 functions) must NOT produce
-    /// the truncation note even when `capped=true` is passed, because
-    /// the actual entry count is well below the cap.
+    /// An outline is capped when its rows stop at the cap with entries left
+    /// over, and only then.
     #[test]
-    fn integration_no_note_on_small_code_file() {
-        let src = (0..5).fold(String::new(), |mut s, i| {
-            let _ = writeln!(s, "pub fn func_{i}() {{}}");
-            s
-        });
-        let path = std::path::Path::new("fake.rs");
+    fn an_outline_is_capped_only_when_entries_are_left_over() {
+        let capped = |n| {
+            code::Entries::parse(&functions(n), tilth_core::types::Lang::Rust, 100)
+                .unwrap()
+                .capped
+        };
+        assert!(capped(150));
+        assert!(!capped(100));
+        assert!(!capped(5));
+    }
+
+    /// A capped code outline says so in its one closing line.
+    #[test]
+    fn a_capped_code_outline_says_so_in_its_closing_line() {
         let file_type = tilth_core::types::FileType::Code(tilth_core::types::Lang::Rust);
-        let result = super::generate(path, file_type, &src, true);
-        assert!(
-            !result.contains("outline truncated"),
-            "spurious truncation note for 5 funcs (under OUTLINE_CAP=100):\n{result}"
+        let src = functions(150);
+        let outline = Outline::of(std::path::Path::new("fake.rs"), file_type, &src, true);
+        let view = shown(&outline, src.len() as u64, None);
+        let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
+        assert_eq!(
+            closing,
+            [
+                "> Outline shortened: signatures and docs left out; the first 100 entries shown. \
+              Read lines with section, or search a name."
+            ],
+            "{view}"
         );
     }
 }

@@ -918,12 +918,18 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    (with `format::hashlines` if `edit_mode`, plain `number_lines`
    otherwise). Without `--full`, a full view over the caller's budget
    goes on to the outline instead.
-9. **Otherwise** → `outline::generate` per `FileType`, cached in
-   `OutlineCache::get_or_compute`. OGATE returns the full view instead
-   when the outline saves too little. An outline over the budget is cut
-   by `outline::fit`: a code outline drops its signatures and docs
-   first (`outline::names_only`), so every symbol stays listed, then
-   whole entries from the end, and a closing line says which.
+9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
+   `FileType`: a code file's parsed entries (`code::Entries`), parsed on
+   each read, or text for anything else, cached in
+   `OutlineCache::get_or_compute`. A test file with test structure is
+   outlined by it. OGATE returns the full view instead when the outline
+   at full detail saves too little. `outline::shown` then shows a code
+   outline with docs and signatures while they fit 15% of the file
+   (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
+   budget by whole entries from the end. Any other outline is cut by
+   whole lines. A closing line says what was left out, or that a capped
+   outline stops at the cap, and how to read lines with `section`,
+   naming the first entries without members when there are any.
 
 Every read opens the file through `tilth_core::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which
@@ -1055,10 +1061,10 @@ Entries are computed lazily via `get_or_compute` and `get_or_parse`.
 Both use the entry-API to avoid TOCTOU races. A changed `mtime`
 replaces the file's entry in place.
 
-Reads fill the cache with the files they outline, and `tilth_search`
-with every file whose matches it shows (the enclosing scope and the
-outline context of each match). Callers, grok, deps and diff do not
-use it. A parsed tree takes about 30 times its source in memory, so a
+Reads fill the cache with the outlines of files that are not code, and
+`tilth_search` with every file whose matches it shows (the enclosing
+scope and the outline context of each match). Callers, grok, deps and
+diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each outline's length and
 each tree's node count. When an entry takes the cache over it, the
