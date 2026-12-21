@@ -1,0 +1,9 @@
+# Counted by hand. One line per fixture file: its test lines and its
+# non-code lines (blank or comment only). Every other line is production code.
+src/lib.rs test=3-7,16-20,22-31,36-37,42-43,48-49 noncode=1-2,10-11,15-16,21,25-26,32,35,38,41,44,51
+src/declared.rs test=1-7 noncode=1-2,4
+src/declared/helper.rs test=1-3
+src/elsewhere/named.rs test=1-2 noncode=1
+src/inner.rs test=1-4 noncode=2-3
+src/strings.rs test=27-33 noncode=1-2,4,10,12,16,20,24-26,34
+tests/it.rs test=1-6 noncode=1-2
