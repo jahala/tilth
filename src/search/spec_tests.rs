@@ -575,7 +575,7 @@ fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped) and the CLI's one-target callers; fixed by pull request 12 of docs/plans/step1 (see #553)"]
+#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
 fn p4_every_name_of_a_several_name_query_has_its_header() {
     let several: Vec<_> = sweep()
         .iter()

@@ -247,6 +247,49 @@ pub struct Options<'a> {
     pub budget: Option<u64>,
 }
 
+/// One to five distinct names, trimmed, in the order given.
+pub(crate) struct Names<'a>(Vec<&'a str>);
+
+impl<'a> Names<'a> {
+    const MAX: usize = 5;
+
+    /// The one comma rule for both doors and both kinds: a repeated name
+    /// counts once, and an empty one not at all.
+    pub(crate) fn parse(query: &'a str) -> Result<Self, TilthError> {
+        let mut names = Vec::new();
+        for name in Self::split(query) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let reason = match names.len() {
+            1..=Self::MAX => return Ok(Self(names)),
+            0 => "names no symbol".to_owned(),
+            n => format!("a search takes at most {} names, got {n}", Self::MAX),
+        };
+        Err(TilthError::InvalidQuery {
+            query: query.to_owned(),
+            reason,
+        })
+    }
+
+    /// The names `query` lists, repeats included.
+    pub(crate) fn split(query: &str) -> impl Iterator<Item = &str> {
+        query
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+}
+
+impl<'a> std::ops::Deref for Names<'a> {
+    type Target = [&'a str];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 pub fn search_symbol_expanded(
     query: &str,
     walk: Walk<'_>,
@@ -259,7 +302,7 @@ pub fn search_symbol_expanded(
 }
 
 pub fn search_multi_symbol_expanded(
-    queries: &[&str],
+    queries: &Names<'_>,
     walk: Walk<'_>,
     cache: &OutlineCache,
     bloom: &tilth_core::index::bloom::BloomFilterCache,
@@ -282,7 +325,7 @@ pub fn search_multi_symbol_expanded(
     let mut shown = ShownBodies::default();
     let mut combined = String::new();
 
-    for query in queries {
+    for query in queries.iter() {
         let result = symbol::search(query, walk, context, full)?;
         let mut out = result_header(&result);
         let mut segments: Vec<alloc::Block> = Vec::new();
@@ -1701,6 +1744,23 @@ mod tests {
         symbol::word_matcher(name, name).unwrap()
     }
 
+    #[test]
+    fn names_are_trimmed_kept_in_order_and_counted_once() {
+        let names = Names::parse(" b, a ,,b,A::run ").unwrap();
+        assert_eq!(*names, ["b", "a", "A::run"]);
+        assert_eq!(*Names::parse("a,a,a,a,a,a").unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn names_refuse_none_and_more_than_five() {
+        for query in [",", " , ", "a,b,c,d,e,f"] {
+            assert!(
+                matches!(Names::parse(query), Err(TilthError::InvalidQuery { .. })),
+                "{query:?}"
+            );
+        }
+    }
+
     // ── end-to-end through search functions ──
 
     #[test]
@@ -2789,7 +2849,7 @@ mod tests {
         );
 
         let multi = search_multi_symbol_expanded(
-            &["alpha_target"],
+            &Names::parse("alpha_target").unwrap(),
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             &bloom,
@@ -3146,7 +3206,7 @@ mod tests {
         )
         .unwrap();
         let multi = callers::search_callers_multi_expanded(
-            &["big_callee", "small_caller"],
+            &Names::parse("big_callee,small_caller").unwrap(),
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             0,
@@ -3274,7 +3334,7 @@ mod tests {
         // A multi-target walk looks for each target's bare name, once.
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let out = callers::search_callers_multi_expanded(
-            &["A.run", "start", "B::run"],
+            &Names::parse("A.run,start,B::run").unwrap(),
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
             0,
@@ -3338,7 +3398,7 @@ mod tests {
         }
 
         let multi = search_multi_symbol_expanded(
-            &["Engine::run", "Cache.get"],
+            &Names::parse("Engine::run,Cache.get").unwrap(),
             walk,
             &cache,
             &bloom,

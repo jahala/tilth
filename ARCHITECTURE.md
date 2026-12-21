@@ -396,14 +396,17 @@ straight to `search_symbol_expanded`. The comment explains why: the
 expanded variant already carries the inline source so the
 definitions-vs-content distinction doesn't earn its keep.
 
-Multi-symbol search (`search_multi_symbol_expanded`) sits at the top of
-`run_inner`, before the `QueryType` dispatch. It activates when the
-query contains a comma, every comma-separated piece is a symbol name
-(per `classify::is_symbol_name`: an identifier or a `::` path of
-them), and the count is 2 to 5. Six or more
-identifiers are an explicit `InvalidQuery` error. Below 2 is "just look
-up the one symbol." This explicit gate prevents collisions with regex
-(`/foo,bar/`) and brace globs (`*.{rs,ts}`).
+A comma list of names follows one rule, `search::Names::parse`, in both
+doors and for both symbol and callers searches: the pieces are trimmed,
+empty and repeated ones are dropped, and the rest stay in the order
+given. One name is searched alone, two to five get a section each, and
+six or more are an `InvalidQuery` error. MCP's `kind` says a query is a
+list. The CLI must tell a list from text, so multi-symbol search sits at
+the top of `run_inner`, before the `QueryType` dispatch, and takes a
+query only when it has two or more pieces and each is a symbol name (per
+`classify::is_symbol_name`: an identifier or a `::` path of them). This
+gate prevents collisions with regex (`/foo,bar/`) and brace globs
+(`*.{rs,ts}`). `--callers` always reads its query as a list.
 
 Token budgeting (`budget::apply`) is a final filter applied to whatever
 string came out of the dispatch. It walks the output and snips off
