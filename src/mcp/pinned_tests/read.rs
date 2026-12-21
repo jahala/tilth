@@ -2,6 +2,7 @@
 //! a terminal and to a pipe, on the spec tree; and the read of a test file.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde_json::json;
 use tilth_core::cache::OutlineCache;
@@ -130,4 +131,146 @@ fn read_answers_match_their_files() {
             .chain(CLI.map(str::to_owned).into_iter().zip(cli))
             .chain([(TEST_FILE.to_owned(), test_file())]),
     );
+}
+
+/// A tree with a file of every kind a read shows: code small and large,
+/// Markdown, a log, structured data, an empty file, a binary, a generated
+/// file and a directory.
+fn every_kind(root: &Path) {
+    let mut big = String::from("import { helper } from \"./helper\";\n");
+    for i in 0..1_500 {
+        writeln!(
+            big,
+            "/** Adds {i}. */\nexport function add{i}(a, b) {{ return a + b + {i}; }}"
+        )
+        .unwrap();
+    }
+    let mut log = String::new();
+    for i in 0..3_000 {
+        writeln!(log, "2026-12-21T12:00:00 INFO request {i} served").unwrap();
+    }
+    let mut keys = String::new();
+    for i in 0..2_000 {
+        writeln!(keys, "key{i}: value {i}").unwrap();
+    }
+    let small = "// A comment.\nfn one() {\n    dbg!(1);\n}\n\nfn two() {}\n";
+    write_files(
+        root,
+        &[
+            ("big.js", big.as_bytes()),
+            ("helper.js", b"export function helper() {}\n"),
+            ("small.rs", small.as_bytes()),
+            (
+                "guide.md",
+                b"# Guide\n\n## Install\n\nRun it.\n\n## Use\n\nCall it.\n",
+            ),
+            ("app.log", log.as_bytes()),
+            ("config.yaml", keys.as_bytes()),
+            ("empty.txt", b""),
+            ("blob.bin", b"ab\0cd"),
+            ("Cargo.lock", b"# generated\n[[package]]\nname = \"x\"\n"),
+            ("sub/inner.rs", b"fn inner() {}\n"),
+        ],
+    );
+}
+
+/// Every kind of read answer prints the same text, at each budget, after
+/// the tree it was read from is deleted: the printer reads nothing.
+#[test]
+fn a_read_answer_prints_the_same_after_its_tree_is_gone() {
+    use crate::read::{self, Related, Request, Show, View};
+    use std::path::PathBuf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical::path(dir.path()).unwrap();
+    every_kind(&root);
+    let one = |path: &str, show: Show, budget: Option<u64>, related: Related| Request::One {
+        path: root.join(path),
+        show,
+        budget,
+        anchors: false,
+        related,
+    };
+    let view = |v: View| Show::View(v);
+    let full = View::Full { cap: 50_000 };
+    let mut requests = Vec::new();
+    for budget in [None, Some(60), Some(300), Some(3_000)] {
+        for path in [
+            "big.js",
+            "small.rs",
+            "guide.md",
+            "app.log",
+            "config.yaml",
+            "empty.txt",
+        ] {
+            for v in [View::Auto, full, View::Signature, View::Stripped] {
+                requests.push(one(path, view(v), budget, Related::Fitted));
+            }
+        }
+        requests.push(one(
+            "big.js",
+            view(View::Auto),
+            budget,
+            Related::Appended(root.clone()),
+        ));
+        requests.push(one(
+            "guide.md",
+            Show::Section("## Install".into()),
+            budget,
+            Related::Off,
+        ));
+        requests.push(one(
+            "big.js",
+            Show::Sections(vec!["1-40".into(), "90-95".into()]),
+            budget,
+            Related::Off,
+        ));
+        let paths: Vec<PathBuf> = [
+            "big.js",
+            "small.rs",
+            "blob.bin",
+            "Cargo.lock",
+            "sub",
+            "missing.rs",
+        ]
+        .map(|path| root.join(path))
+        .to_vec();
+        for v in [View::Auto, View::Stripped] {
+            requests.push(Request::Batch {
+                paths: paths.clone(),
+                view: v,
+                budget,
+                anchors: true,
+                deadline: None,
+            });
+        }
+    }
+    let cache = OutlineCache::new();
+    let answers: Vec<read::Answer> = requests
+        .iter()
+        .map(|request| read::answer(request, &cache).unwrap())
+        .collect();
+    let before: Vec<String> = answers.iter().map(read::print).collect();
+    for shown in [
+        "[outline]",
+        "[keys]",
+        "[signature]",
+        "[stripped]",
+        "[section]",
+        "[empty]",
+        "[generated — skipped]",
+        "(binary, ",
+        "> Related: ",
+        "─── lines 90-95 ───",
+        "missing.rs — error: ",
+        "inner.rs",
+    ] {
+        assert!(
+            before.iter().any(|text| text.contains(shown)),
+            "no answer holds {shown:?}"
+        );
+    }
+    dir.close().unwrap();
+    assert!(!root.exists());
+    assert_eq!(answers.iter().map(read::print).collect::<Vec<_>>(), before);
 }

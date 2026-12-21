@@ -71,11 +71,12 @@ src/
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related) and read(): file reading with smart view (full vs outline based on token count), line ranges, and a batch's fair share of the budget.
-    views.rs           The signature and stripped views of a code file.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, related units), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
+    print.rs           Writes an Answer to its budget: the view of each file, the outline fit, the ranges' shared budget, a batch's fair share, and the final cut. Reads nothing; a test in it fails if it names a read.
+    views.rs           The signature and stripped views of a code file, read into their answers.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit.
+      mod.rs           FileOutline (a code file's cached Outline, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       structured.rs    JSON/YAML/TOML structured outlines.

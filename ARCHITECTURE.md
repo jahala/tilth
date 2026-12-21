@@ -180,9 +180,14 @@ src/
 │   └── blast.rs         Symbol-level blast radius
 │
 ├── read/            Read engine
-│   ├── mod.rs           read_file decision tree, multi-section reader
-│   │                    (`read_ranges`), heading resolver, suggestion
+│   ├── mod.rs           Request (One, Batch; Show, View, Related);
+│   │                    answer() reads each file once into a FileAnswer;
+│   │                    read() is answer() then print(); the decision
+│   │                    tree, line ranges, heading resolver, suggestion
 │   │                    fallback
+│   ├── print.rs         Writes an Answer to its budget; reads nothing
+│   │                    (a test in it holds that)
+│   ├── views.rs         The signature and stripped views, as answers
 │   ├── ends.rs          A text's first and last lines and line count,
 │   │                    from memory or a stream
 │   └── outline/
@@ -401,7 +406,7 @@ the codebase.
         │             │           │                  │
       Read          Glob       Search(Find)          │
         │             │           │                  │
-    read_file    list::list       └──────┬───────────┘
+   read::read    list::list       └──────┬───────────┘
         │             │                  ↓
         │             │          search::answer(&Query)
         │             │                  │
@@ -959,9 +964,34 @@ from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
 
 ## Read subsystem (`src/read/`)
 
-`read::read_file(path, section, full_cap, cache, edit_mode, budget)` is
-the gateway. `full_cap` is `Some(cap)` for a full read (`full`, or a
-piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
+Both doors build one `read::Request`. `Request::One` reads one file and
+shows it as its `Show` says: a `View` (`Auto`, `Full { cap }`,
+`Signature`, `Stripped`), one `Section`, or several `Sections`.
+`Request::Batch` reads up to 20 files in one `View`. The type cannot
+hold a section beside a reshaping view, or a batch beside a section;
+the MCP door refuses those calls as it parses them, and the CLI builds
+only `One` with `Auto`, `Full` (`--full`, or a piped read) or `Section`.
+`read::read` is `answer`, then `print`. `answer` reads each file once
+into a `FileAnswer`: its header facts, its `Body` (the text where the
+whole file may show, the outline, the line ranges, or why there is
+nothing to show) and the local imports the related hint names. `print`
+writes it and reads nothing: `read/print.rs` has a test that fails if
+it names a read, and a test in `src/mcp/pinned_tests/read.rs` prints
+every kind of answer again after deleting the tree it was read from.
+
+The cuts, and where each happens: the outline fit (`outline::shown`)
+and OGATE's choice between the whole file and its outline happen in
+`print::body`; the ranges' shared budget in `print::ranges_within`; a
+batch's fair share (`print::fair_share`) in `print::batch`, which prints
+each file of the batch again at its share from the answer it holds; and
+one `budget::apply` at the end of every read but `sections`, in
+`print::one` and `print::batch`.
+
+A small file holds its outline only when the room it is answered for
+needs one: the budget, less a fitted hint, or for a batch the least
+share a file can get (an even split), so a small file that fits is never
+parsed. The decision tree `answer_file` follows, in order (`full_cap` is
+`Some(cap)` for a full read and bounds it at `cap` bytes):
 
 1. `metadata` and open errors → typed `TilthError::NotFound` /
    `PermissionDenied` / `IoError` (`TilthError::from_io`, one mapping
@@ -972,7 +1002,7 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    `ViewMode::Empty`. A pipe, socket or device has no fixed contents and
    is not opened. The path's metadata decides this before any open, so
    an empty file shows as empty whatever its section or permissions.
-4. **`section: Some(...)` or `sections: [...]`** → `read_ranges`.
+4. **`Show::Section` or `Show::Sections`** → `answer_ranges`.
    Each range is a line range (`"45-89"`), one line number (`"45"`,
    read as `"45-45"`) or a heading address
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
@@ -1010,15 +1040,15 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    it whole.
 7. **Full mode + oversized.** This guards `--full` on huge files. Caps
    at `Config::full_size_cap` (`TILTH_FULL_SIZE_CAP`, 2 MB by default),
-   which reaches `read_file` as its `full_cap` argument; above
+   which reaches `answer_file` as its `full_cap` argument; above
    the cap, returns the outline with a banner explaining how to
    override. From this step on the file is read whole, up to the length
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
-   (with `format::hashlines` if `edit_mode`, plain `number_lines`
-   otherwise). Without `--full`, a full view over the caller's budget
+   (with `format::hashlines` when the request asks for anchors, the
+   text as it is otherwise). Without `--full`, a full view over the caller's budget
    goes on to the outline instead.
-9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
+9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
    `FileType`: a code file's rows (`code::Rows`) over the `Outline`
    cached by `OutlineCache::outline`, so a repeated read parses nothing,
    or text for anything else, cached in

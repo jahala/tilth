@@ -6,6 +6,7 @@ pub mod tabular;
 pub mod test_file;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use tilth_core::types::FileType;
 use tilth_core::Parsed;
@@ -26,15 +27,19 @@ pub(crate) fn max_lines(capped: bool) -> usize {
     }
 }
 
-/// Generate a smart view based on file type: [`Outline::of`] at full
+/// Generate a smart view based on file type: [`FileOutline::of`] at full
 /// detail, a code file's from a parse of `content`.
 pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
     let code = match file_type {
         FileType::Code(lang) => Parsed::new(content.to_owned(), lang)
-            .map(|parsed| tilth_core::Outline::of(&parsed, path)),
+            .map(|parsed| Arc::new(tilth_core::Outline::of(&parsed, path))),
         _ => None,
     };
-    String::from(Outline::of(path, file_type, content, max_lines, code.as_ref()).text())
+    String::from(
+        FileOutline::of(path, file_type, content, max_lines, code)
+            .view()
+            .text(),
+    )
 }
 
 /// What [`generate`] makes a file type's outline from: the whole text, or
@@ -98,15 +103,18 @@ impl EndsView {
     }
 }
 
-/// A file's outline, for a read to show.
-pub enum Outline<'a> {
-    /// A code file's rows, which show at any [`Detail`].
-    Code(code::Rows<'a>),
+/// A file's outline as a read holds it, to show at any budget.
+pub enum FileOutline {
+    /// What a code file declares, shown as rows, at most `max_lines` of them.
+    Code {
+        outline: Arc<tilth_core::Outline>,
+        max_lines: usize,
+    },
     /// Any other outline.
     Text(String),
 }
 
-impl<'a> Outline<'a> {
+impl FileOutline {
     /// The outline of `content`, the file at `path`, listing at most
     /// `max_lines` entries. A code file's comes from `code`, what it
     /// declares; without that (no grammar, or no parse) it shows as a file
@@ -116,14 +124,14 @@ impl<'a> Outline<'a> {
         file_type: FileType,
         content: &str,
         max_lines: usize,
-        code: Option<&'a tilth_core::Outline>,
+        code: Option<Arc<tilth_core::Outline>>,
     ) -> Self {
         let text = match View::of(file_type) {
             View::Code => match code {
-                Some(code) if code.tests.is_empty() => {
-                    return Self::Code(code::Rows::new(code, max_lines));
+                Some(outline) if outline.tests.is_empty() => {
+                    return Self::Code { outline, max_lines };
                 }
-                Some(code) => test_file::outline(&code.tests, max_lines),
+                Some(outline) => test_file::outline(&outline.tests, max_lines),
                 None => EndsView::Other.outline_of_text(content),
             },
             View::Markdown => markdown::outline(content, max_lines),
@@ -133,6 +141,26 @@ impl<'a> Outline<'a> {
         Self::Text(with_omission_note(text, max_lines))
     }
 
+    /// The outline as [`shown`] takes it.
+    pub fn view(&self) -> Outline<'_> {
+        match self {
+            Self::Code { outline, max_lines } => {
+                Outline::Code(code::Rows::new(outline, *max_lines))
+            }
+            Self::Text(text) => Outline::Text(text),
+        }
+    }
+}
+
+/// A file's outline, for a read to show.
+pub enum Outline<'a> {
+    /// A code file's rows, which show at any [`Detail`].
+    Code(code::Rows<'a>),
+    /// Any other outline.
+    Text(&'a str),
+}
+
+impl Outline<'_> {
     /// The outline at full detail.
     pub fn text(&self) -> &str {
         match self {
@@ -155,7 +183,7 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
     let fits = |text: &str| room.is_none_or(|room| crate::budget::fits(text, room));
     let rows = match outline {
         Outline::Code(rows) => rows,
-        Outline::Text(text) if fits(text) => return text.clone(),
+        Outline::Text(text) if fits(text) => return (*text).to_owned(),
         Outline::Text(text) => {
             let lines: Vec<&str> = text.lines().collect();
             let total = lines.len();
@@ -277,7 +305,7 @@ mod tests {
             let _ = writeln!(s, "log line {i} with some text in it");
             s
         });
-        let cut = shown(&Outline::Text(view), 0, Some(200));
+        let cut = shown(&Outline::Text(&view), 0, Some(200));
         assert!(!cut.contains("shortened: ."), "{cut}");
         let shown = cut.lines().filter(|l| l.starts_with("log line")).count();
         assert!(
@@ -298,7 +326,7 @@ mod tests {
             s
         });
         view.push_str(&"> a closing note that is not an entry. ".repeat(20));
-        let cut = shown(&Outline::Text(view.clone()), 0, Some(120));
+        let cut = shown(&Outline::Text(&view), 0, Some(120));
         assert!(!cut.contains("shortened: ."), "{cut}");
         assert!(cut.contains("[19] fn f19()"), "{cut}");
         assert!(cut.contains("20 of 21 lines shown"), "{cut}");
@@ -371,14 +399,14 @@ mod tests {
         let file_type = tilth_core::types::FileType::Code(Lang::Rust);
         let src = functions(150);
         let declared = declared("fake.rs", &src, Lang::Rust);
-        let outline = Outline::of(
+        let outline = super::FileOutline::of(
             Path::new("fake.rs"),
             file_type,
             &src,
             super::OUTLINE_CAP,
-            Some(&declared),
+            Some(std::sync::Arc::new(declared)),
         );
-        let view = shown(&outline, src.len() as u64, None);
+        let view = shown(&outline.view(), src.len() as u64, None);
         let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
         assert_eq!(
             closing,

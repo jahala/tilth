@@ -1,17 +1,20 @@
 pub(crate) mod ends;
 pub mod outline;
+mod print;
 mod views;
 
-use std::fmt::Write;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use ends::EndsCollector;
+use outline::FileOutline;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::lang::detection;
@@ -24,9 +27,6 @@ use tilth_core::types::FileType;
 use tilth_core::Unit;
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
-/// How many of a file's local imports the "Related:" hint under an outlined
-/// read names, in import order.
-const RELATED_HINT_LIMIT: usize = 8;
 /// Minimum compression ratio required to prefer the outline over full content.
 /// If `outline_tokens >= full_tokens * OUTLINE_MIN_COMPRESSION / 100`, the
 /// outline saves too few tokens to be worth the information loss, so the full
@@ -79,6 +79,14 @@ pub(crate) enum View {
     Stripped,
 }
 
+impl View {
+    /// Whether the view is fitted to the budget. Signature and stripped
+    /// show whole, and only the final cut shortens them.
+    const fn is_fitted(self) -> bool {
+        matches!(self, Self::Auto | Self::Full { .. })
+    }
+}
+
 /// Whether and how the "Related:" hint goes under an outlined read. The
 /// doors differ here (#585, section 4), until one rule is settled.
 pub(crate) enum Related {
@@ -89,162 +97,589 @@ pub(crate) enum Related {
     Appended(PathBuf),
 }
 
-/// The text that answers `request`, cut to its budget.
+/// What a read found in one file, before it is printed.
+pub(crate) struct FileAnswer {
+    head: Head,
+    body: Body,
+    /// The local imports the "Related:" hint names, in import order.
+    related: Vec<Unit>,
+}
+
+/// What a header says of the file.
+struct Head {
+    path: PathBuf,
+    /// The file's length, or for line ranges the bytes they hold.
+    bytes: u64,
+    lines: u32,
+}
+
+/// What a read holds of one file, so it can print without reading it again.
+enum Body {
+    /// A directory: a line per entry.
+    Listing(Vec<String>),
+    /// An empty file, or a pipe, socket or device.
+    Empty,
+    Binary {
+        mime: &'static str,
+    },
+    /// A generated or minified file, shown by its header in this mode.
+    Bare(ViewMode),
+    /// The line ranges asked for, in the order given.
+    Ranges(Vec<Block>),
+    /// A full read within its cap: the whole file at any budget.
+    Whole(Whole),
+    /// A full read over its cap: the outline, under a banner.
+    OverCap {
+        cap: u64,
+        outline: FileOutline,
+    },
+    /// A file small enough to show whole where it fits, and its outline
+    /// when the room the answer was asked for needs it.
+    Small {
+        whole: Whole,
+        outline: Option<Outlined>,
+    },
+    /// A file large enough to outline. `whole` is held where the file was
+    /// read whole, for when the outline saves too little.
+    Large {
+        outline: Outlined,
+        whole: Option<Whole>,
+    },
+    /// A code file's text and what it declares, for the signature view.
+    Signature {
+        text: String,
+        outline: Option<Arc<tilth_core::Outline>>,
+    },
+    /// A code file's text without its byte-order mark, and the lines the
+    /// stripped view leaves out.
+    Stripped {
+        text: String,
+        skip: HashSet<u32>,
+    },
+}
+
+/// A file's text as the full view prints it.
+struct Whole {
+    text: String,
+    /// Prefix each line with its hash anchor.
+    anchors: bool,
+}
+
+/// An outline and the header mode it shows under: keys for structured
+/// data.
+struct Outlined {
+    outline: FileOutline,
+    mode: ViewMode,
+}
+
+/// What a batch read found, file by file, in the order asked.
+pub(crate) struct Batch {
+    files: Vec<Result<FileAnswer, (PathBuf, TilthError)>>,
+    /// How many files were asked for.
+    asked: usize,
+    /// Whether the deadline stopped the batch before its last file.
+    stopped: bool,
+}
+
+/// What a read found, before it is printed, with how its request asks it
+/// shown.
+pub(crate) enum Answer<'r> {
+    One {
+        file: FileAnswer,
+        show: &'r Show,
+        budget: Option<u64>,
+        related: &'r Related,
+    },
+    Batch {
+        batch: Batch,
+        view: View,
+        budget: Option<u64>,
+    },
+}
+
+/// The text that answers `request`, cut to its budget: [`answer`], then
+/// [`print`].
 pub(crate) fn read(request: &Request, cache: &OutlineCache) -> Result<String, TilthError> {
-    match request {
+    answer(request, cache).map(|answer| print(&answer))
+}
+
+/// Answer `request`. Every read of the disk happens here, each file once;
+/// none happens in [`print`].
+pub(crate) fn answer<'r>(
+    request: &'r Request,
+    cache: &OutlineCache,
+) -> Result<Answer<'r>, TilthError> {
+    Ok(match request {
         Request::One {
             path,
             show,
             budget,
             anchors,
             related,
-        } => one(path, show, *budget, *anchors, related, cache),
+        } => Answer::One {
+            file: answer_one(path, show, *budget, *anchors, related, cache)?,
+            show,
+            budget: *budget,
+            related,
+        },
         &Request::Batch {
             ref paths,
             view,
             budget,
             anchors,
             deadline,
-        } => Ok(batch(paths, view, budget, anchors, deadline, cache)),
+        } => Answer::Batch {
+            batch: answer_batch(paths, view, budget, anchors, deadline, cache),
+            view,
+            budget,
+        },
+    })
+}
+
+/// The text of `answer`, cut to its budget.
+pub(crate) fn print(answer: &Answer) -> String {
+    match answer {
+        Answer::One {
+            file,
+            show,
+            budget,
+            related,
+        } => print::one(file, show, *budget, related),
+        Answer::Batch {
+            batch,
+            view,
+            budget,
+        } => print::batch(batch, *view, *budget),
     }
 }
 
-/// `text` cut to `budget`, when there is one.
-fn cut(text: String, budget: Option<u64>) -> String {
-    match budget {
-        Some(budget) => crate::budget::apply(&text, budget),
-        None => text,
-    }
-}
-
-fn one(
+/// Read one file once, into what `show` needs to print within `budget`.
+fn answer_one(
     path: &Path,
     show: &Show,
     budget: Option<u64>,
     anchors: bool,
     related: &Related,
     cache: &OutlineCache,
-) -> Result<String, TilthError> {
+) -> Result<FileAnswer, TilthError> {
     let view = match show {
         Show::View(view) => *view,
-        Show::Section(range) => {
-            return Ok(cut(
-                read_file(path, Some(range), None, cache, anchors, None)?,
-                budget,
-            ));
-        }
+        Show::Section(range) => return answer_section(path, range, anchors),
         Show::Sections(ranges) => {
             let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
-            return read_ranges_with_budget(path, &ranges, anchors, budget.unwrap_or(u64::MAX));
+            return answer_ranges(path, &ranges, anchors);
         }
     };
-    let output = match related {
-        Related::Off => view_of(path, view, anchors, budget, cache)?,
-        // Built first, so the read is fitted to the room the hint leaves
-        // and the final cut never removes the note that says what a fit
-        // left out.
+    let units = match related {
+        Related::Off => Vec::new(),
+        Related::Fitted | Related::Appended(_) => related_units(path, cache),
+    };
+    // The room the view prints in: the budget, less the hint's share where
+    // the hint is fitted within it.
+    let room = budget.filter(|_| view.is_fitted()).map(|b| match related {
         Related::Fitted => {
-            let hint = related_hint(path, cache, |unit| format::shown_unit(unit, unit.path()));
-            let room = budget.map(|b| b.saturating_sub(estimate_tokens(hint.len() as u64)));
-            view_of(path, view, anchors, room, cache)? + &hint
+            let hint = print::related_hint(&units, related);
+            b.saturating_sub(estimate_tokens(hint.len() as u64))
         }
-        Related::Appended(scope) => {
-            view_of(path, view, anchors, budget, cache)?
-                + &related_hint(path, cache, |unit| format::rel_unit(unit, scope))
-        }
-    };
-    Ok(cut(output, budget))
+        Related::Off | Related::Appended(_) => b,
+    });
+    let mut answer = answer_view(path, view, anchors, room, cache)?;
+    answer.related = units;
+    Ok(answer)
 }
 
-/// `path` as `view` shows it within `budget`.
-fn view_of(
-    path: &Path,
-    view: View,
-    anchors: bool,
-    budget: Option<u64>,
-    cache: &OutlineCache,
-) -> Result<String, TilthError> {
-    match view {
-        View::Auto => read_file(path, None, None, cache, anchors, budget),
-        View::Full { cap } => read_file(path, None, Some(cap), cache, anchors, budget),
-        View::Signature => views::read_signature_file(path, cache),
-        View::Stripped => views::read_stripped_file(path, cache),
-    }
-}
-
-/// Every file of a batch, each first at its own size. Only when the batch is
-/// over the budget do the biggest files shrink, each to a fair share
-/// ([`fair_share`]), so small files stay whole.
-fn batch(
+/// Read each file of a batch once, until `deadline`.
+fn answer_batch(
     paths: &[PathBuf],
     view: View,
     budget: Option<u64>,
     anchors: bool,
     deadline: Option<Instant>,
     cache: &OutlineCache,
-) -> String {
-    let mut results = Vec::with_capacity(paths.len());
-    // The files whose view a budget can shrink, by index in `results`.
-    let mut fitted: Vec<(usize, &Path)> = Vec::new();
-    for (i, path) in paths.iter().enumerate() {
+) -> Batch {
+    // A file of a batch prints in its fair share at the least, which is
+    // never under an even split of the budget.
+    let room = budget
+        .filter(|_| view.is_fitted())
+        .map(|b| (b / paths.len().max(1) as u64).saturating_sub(1));
+    let mut files = Vec::with_capacity(paths.len());
+    let mut stopped = false;
+    for path in paths {
+        // The deadline is checked between files, so a single massive file can
+        // still exceed it. The per-request timeout (handle_tool_call) catches
+        // that case.
         if deadline.is_some_and(|end| Instant::now() > end) {
-            results.push(format!(
-                "# batch read stopped — deadline exceeded after {i}/{} {}. \
-                 Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
-                paths.len(),
-                format::noun(paths.len(), "file", "files")
-            ));
+            stopped = true;
             break;
         }
-        let read = view_of(path, view, anchors, budget, cache);
-        if read.is_ok() && matches!(view, View::Auto | View::Full { .. }) {
-            fitted.push((results.len(), path));
-        }
-        results.push(match read {
-            Ok(output) => output,
-            Err(e) => format!("# {} — error: {}", shown::path(path), e),
-        });
+        files.push(answer_view(path, view, anchors, room, cache).map_err(|e| (path.clone(), e)));
     }
-    if let Some(budget) = budget {
-        // Each file's cost in the joined batch, its separator included.
-        let sizes: Vec<u64> = results
-            .iter()
-            .map(|r| estimate_tokens(r.len() as u64 + 2))
-            .collect();
-        if let Some(share) = fair_share(&sizes, budget) {
-            for (i, path) in fitted {
-                if sizes[i] > share {
-                    // One token of the share is the separator's.
-                    let room = Some(share.saturating_sub(1));
-                    if let Ok(output) = view_of(path, view, anchors, room, cache) {
-                        results[i] = output;
-                    }
+    Batch {
+        files,
+        asked: paths.len(),
+        stopped,
+    }
+}
+
+/// Read `path` once, into what `view` needs to print in any room from
+/// `room` up; `None` prints it whole.
+fn answer_view(
+    path: &Path,
+    view: View,
+    anchors: bool,
+    room: Option<u64>,
+    cache: &OutlineCache,
+) -> Result<FileAnswer, TilthError> {
+    match view {
+        View::Auto => answer_file(path, None, anchors, room, cache),
+        View::Full { cap } => answer_file(path, Some(cap), anchors, room, cache),
+        View::Signature => views::signature(path, cache),
+        View::Stripped => views::stripped(path, cache),
+    }
+}
+
+fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
+    FileAnswer {
+        head: Head {
+            path: path.to_path_buf(),
+            bytes,
+            lines,
+        },
+        body,
+        related: Vec::new(),
+    }
+}
+
+/// The answer of an empty file, and of a pipe, socket or device.
+fn empty(path: &Path) -> FileAnswer {
+    answered(path, 0, 0, Body::Empty)
+}
+
+/// The answer of a directory, an empty file, or a pipe, socket or device,
+/// none of which has lines to show; `None` for a file that has.
+fn without_lines(path: &Path) -> Result<Option<FileAnswer>, TilthError> {
+    let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
+    if meta.is_dir() {
+        let entries = list_directory(path)?;
+        return Ok(Some(answered(path, 0, 0, Body::Listing(entries))));
+    }
+    // An empty file prints its header only, before its section or its
+    // permissions are looked at. So does a pipe, socket or device, which
+    // has no fixed contents.
+    if !meta.is_file() || meta.len() == 0 {
+        return Ok(Some(empty(path)));
+    }
+    Ok(None)
+}
+
+/// One line range or heading of `path`: a directory lists, and an empty
+/// file shows as empty, before the range is looked at.
+fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<FileAnswer, TilthError> {
+    without_lines(path)?.map_or_else(|| answer_ranges(path, &[range], anchors), Ok)
+}
+
+/// The line ranges or headings `ranges` of `path`.
+fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnswer, TilthError> {
+    Ok(match collect_blocks(path, ranges, anchors)? {
+        Some((blocks, bytes, lines)) => {
+            let lines = u32::try_from(lines).unwrap_or(u32::MAX);
+            answered(path, bytes, lines, Body::Ranges(blocks))
+        }
+        None => empty(path),
+    })
+}
+
+/// The whole text of `path` by the rule of [`into_text`], and the file's
+/// length, for a view that reshapes the whole file. `None` for a file with
+/// no text to reshape: a binary file, or a pipe, socket or device, which
+/// [`default_view`] shows. It opens and fails the way [`answer_file`] does.
+///
+/// [`into_text`]: tilth_core::source::into_text
+fn read_text(path: &Path) -> Result<Option<(String, u64)>, TilthError> {
+    let Some(mut file) = open_file(path)? else {
+        return Ok(None);
+    };
+    let bytes = file.read_all().map_err(|e| path_error(path, e))?;
+    Ok(tilth_core::source::into_text(bytes).map(|text| (text, file.len())))
+}
+
+/// The default view of `path`, for the signature and stripped views of a
+/// file they do not reshape: one that is not code, or has no text. It
+/// prints whole, so it is answered for no room.
+fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+    answer_file(path, None, false, None, cache)
+}
+
+/// OGATE: whether `outline` is meaningfully smaller than the `tokens` of the
+/// full file. If not, the full file is the better view: the same token cost
+/// with less information is strictly worse and forces a second read.
+fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
+    estimate_tokens(outline.len() as u64) < tokens * OUTLINE_MIN_COMPRESSION / 100
+}
+
+/// Read `path` once into what its view needs, by the decision tree of a
+/// whole-file read.
+///
+/// `full_cap` asks for the whole file when it is at most that many bytes
+/// ([`Config::full_size_cap`](crate::config::Config::full_size_cap)); a
+/// file over the cap gets its outline under a banner instead. `None` lets
+/// the smart view choose.
+///
+/// `room` is the fewest tokens the answer is printed in. A small file holds
+/// its outline only when its full view does not fit there; with no room it
+/// always shows whole.
+#[expect(
+    clippy::too_many_lines,
+    reason = "reading goes through one Source in #308"
+)]
+fn answer_file(
+    path: &Path,
+    full_cap: Option<u64>,
+    anchors: bool,
+    room: Option<u64>,
+    cache: &OutlineCache,
+) -> Result<FileAnswer, TilthError> {
+    let full = full_cap.is_some();
+    if let Some(answer) = without_lines(path)? {
+        return Ok(answer);
+    }
+
+    // From here on, everything describes the file this handle reads: its
+    // size, its emptiness and the mtime its outline is cached under, even if
+    // a rename replaced the path after the metadata call above.
+    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
+        return Ok(empty(path));
+    };
+    let byte_len = file.len();
+    let mtime = file
+        .metadata()
+        .modified()
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+
+    // The binary, generated and minified checks look only at the head. A
+    // file they settle costs that small read plus a streamed line count, so
+    // a multi-gigabyte binary or bundle is never held in memory.
+    let mut reader = file.reader().map_err(|e| path_error(path, e))?;
+    let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
+    if detection::is_binary(&head) {
+        let mime = mime_from_ext(path);
+        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+    }
+
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    // Minified: the filename convention or, for big files, the newline
+    // density of the head.
+    let header_only =
+        if detection::is_generated_by_name(name) || detection::is_generated_by_content(&head) {
+            Some(ViewMode::Generated)
+        } else if detection::is_minified_by_name(name)
+            || (byte_len >= detection::MINIFIED_CHECK_THRESHOLD
+                && detection::is_minified_by_content(&head))
+        {
+            Some(ViewMode::Minified)
+        } else {
+            None
+        };
+    if let Some(mode) = header_only {
+        let mut counter = LineCounter::default();
+        stream(&head, &mut reader, |chunk| {
+            counter.feed(chunk);
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| path_error(path, e))?;
+        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)));
+    }
+
+    // A log, CSV or unknown-type file that gets its outline shows only its
+    // first and last lines and its line count. It streams into them, so
+    // however large it is, only the lines shown are held.
+    let outlined = full_cap.map_or_else(
+        || estimate_tokens(byte_len) > TOKEN_THRESHOLD,
+        |cap| byte_len > cap,
+    );
+    let ends_view = match outline::View::of(detect_file_type(path)) {
+        outline::View::Ends(view) if outlined => Some(view),
+        _ => None,
+    };
+    // The whole file, when a streamed pass has found it holds no more lines
+    // than its view shows: that pass then holds all of it already.
+    let mut whole = None;
+    if let Some(view) = ends_view {
+        // The views see the text without its byte-order mark.
+        let (mark, unmarked) = head.split_at(head.len() - strip_bom_bytes(&head).len());
+        let mut collector = EndsCollector::new(view.shape());
+        stream(unmarked, &mut reader, |chunk| {
+            collector.feed(chunk);
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| path_error(path, e))?;
+        match collector.finish().into_whole() {
+            Ok(mut text) => {
+                text.splice(..0, mark.iter().copied());
+                whole = Some(text);
+            }
+            Err(ends) => {
+                // The mark holds no line break, and this file has more lines
+                // than the view shows, so the count without it is the file's.
+                let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
+                let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
+                let outline = view.generate(&ends, capped);
+                if let Some(cap) = full_cap {
+                    let outline = FileOutline::Text(outline);
+                    let body = Body::OverCap { cap, outline };
+                    return Ok(answered(path, byte_len, line_count, body));
                 }
+                if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
+                    let outline = Outlined {
+                        outline: FileOutline::Text(outline),
+                        mode: ViewMode::Outline,
+                    };
+                    let body = Body::Large {
+                        outline,
+                        whole: None,
+                    };
+                    return Ok(answered(path, byte_len, line_count, body));
+                }
+                // OGATE prefers the full view, which needs the lines these
+                // ends left out: the file is read whole below, and outlined
+                // again from its text.
             }
         }
     }
-    cut(results.join("\n\n"), budget)
+
+    let bytes = match whole {
+        Some(bytes) => bytes,
+        None => file.read_all().map_err(|e| path_error(path, e))?,
+    };
+    let byte_len = bytes.len() as u64;
+    let tokens = estimate_tokens(byte_len);
+    // The head was not binary, so the bytes are text, unless the file was
+    // rewritten since the head was read.
+    let Some(content) = tilth_core::source::into_text(bytes) else {
+        let mime = mime_from_ext(path);
+        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+    };
+    // Decoding leaves every line break where it was.
+    let line_count = count_lines(content.as_bytes());
+    let mut answer = answered(path, byte_len, line_count, Body::Empty);
+
+    let over_cap = full_cap.filter(|&cap| byte_len > cap);
+    let small = tokens <= TOKEN_THRESHOLD;
+    let whole = Whole {
+        text: content,
+        anchors,
+    };
+    // Full mode or small file → the full content (skip smart view), unless
+    // a small file's full view overflows the room: cut there, it showed the
+    // first functions and hid the rest.
+    if over_cap.is_none() && full {
+        answer.body = Body::Whole(whole);
+        return Ok(answer);
+    }
+    let fits = |room| crate::budget::fits(&print::full_view(&answer.head, &whole), room);
+    if over_cap.is_none() && small && room.is_none_or(fits) {
+        answer.body = Body::Small {
+            whole,
+            outline: None,
+        };
+        return Ok(answer);
+    }
+
+    // Large file → smart view by file type
+    let file_type = detect_file_type_with_content(path, &whole.text);
+
+    // A full read over its cap, and a file over the size limit search and the
+    // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
+    let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
+
+    // The outline parses the file without its byte-order mark, as search
+    // does; the full view prints the bytes as they are, because its hash
+    // anchors must match what `tilth_write` reads from disk.
+    let text = strip_bom(&whole.text);
+    let code = match file_type {
+        FileType::Code(lang) => cache.outline(path, text, lang),
+        _ => None,
+    };
+    let outline = outline_of(cache, path, mtime, file_type, text, capped, code);
+
+    // Guard: a full read of a very large file. Its outline + warning instead
+    // of dumping megabytes that would blow up the MCP client's timeout/memory.
+    if let Some(cap) = over_cap {
+        answer.body = Body::OverCap { cap, outline };
+        return Ok(answer);
+    }
+    let outline = Outlined {
+        outline,
+        mode: match file_type {
+            FileType::StructuredData => ViewMode::Keys,
+            _ => ViewMode::Outline,
+        },
+    };
+    answer.body = if small {
+        Body::Small {
+            whole,
+            outline: Some(outline),
+        }
+    } else {
+        Body::Large {
+            outline,
+            whole: Some(whole),
+        }
+    };
+    Ok(answer)
 }
 
-/// The most each file of a batch may take so the batch fits in `budget`,
-/// when its files' `sizes` add up to more: files under the share keep their
-/// size, and what they leave is split evenly between the bigger ones.
-/// `None` when the batch fits as it is.
-fn fair_share(sizes: &[u64], budget: u64) -> Option<u64> {
-    if sizes.iter().sum::<u64>() <= budget {
-        return None;
+/// One file as a read shows it before the final cut: `section`, else the
+/// whole file within `budget`, through [`answer_file`] and the printer.
+#[cfg(test)]
+pub(crate) fn read_file(
+    path: &Path,
+    section: Option<&str>,
+    full_cap: Option<u64>,
+    cache: &OutlineCache,
+    anchors: bool,
+    budget: Option<u64>,
+) -> Result<String, TilthError> {
+    let answer = match section {
+        Some(range) => answer_section(path, range, anchors)?,
+        None => answer_file(path, full_cap, anchors, budget, cache)?,
+    };
+    Ok(print::body(&answer, budget))
+}
+
+/// The outline of `text`, the file at `path`: a code file's from `code`,
+/// what `text` declares, and any other's from `cache`.
+fn outline_of(
+    cache: &OutlineCache,
+    path: &Path,
+    mtime: std::time::SystemTime,
+    file_type: FileType,
+    text: &str,
+    capped: bool,
+    code: Option<Arc<tilth_core::Outline>>,
+) -> FileOutline {
+    let max_lines = outline::max_lines(capped);
+    if let FileType::Code(_) = file_type {
+        return FileOutline::of(path, file_type, text, max_lines, code);
     }
-    let mut sorted = sizes.to_vec();
-    sorted.sort_unstable();
-    let mut left = budget;
-    for (k, &size) in sorted.iter().enumerate() {
-        let share = left / (sorted.len() - k) as u64;
-        if size > share {
-            return Some(share);
-        }
-        left -= size;
+    let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
+        outline::generate(path, file_type, text, max_lines)
+    });
+    FileOutline::Text(outline.to_string())
+}
+
+/// The local imports of `path` that the "Related:" hint names, when it is
+/// large enough to be outlined.
+fn related_units(path: &Path, cache: &OutlineCache) -> Vec<Unit> {
+    if !would_outline(path) {
+        return Vec::new();
     }
-    None
+    tilth_core::imports::resolve_related_units(path, cache)
+}
+
+/// Would this file produce an outline (rather than full content) in default read mode?
+fn would_outline(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && estimate_tokens(m.len()) > TOKEN_THRESHOLD)
 }
 
 /// Lines in `buf`, counted the way `wc -l` does, plus a final line that has
@@ -321,341 +756,6 @@ pub(crate) fn path_error(path: &Path, source: io::Error) -> TilthError {
 /// device, which has no fixed contents and shows as empty.
 fn open_file(path: &Path) -> Result<Option<OpenFile>, TilthError> {
     OpenFile::open(path).map_err(|e| path_error(path, e))
-}
-
-/// The view of an empty file, and of a pipe, socket or device: the header
-/// alone.
-pub(crate) fn empty_view(path: &Path) -> String {
-    format::file_header(path, 0, 0, ViewMode::Empty)
-}
-
-/// The whole text of `path` by the rule of [`into_text`], and the file's
-/// length, for a view that reshapes the whole file. `None` for a file with
-/// no text to reshape: a binary file, or a pipe, socket or device, which
-/// [`default_view`] shows. It opens and fails the way `read_file` does.
-///
-/// [`into_text`]: tilth_core::source::into_text
-fn read_text(path: &Path) -> Result<Option<(String, u64)>, TilthError> {
-    let Some(mut file) = open_file(path)? else {
-        return Ok(None);
-    };
-    let bytes = file.read_all().map_err(|e| path_error(path, e))?;
-    Ok(tilth_core::source::into_text(bytes).map(|text| (text, file.len())))
-}
-
-/// The default view of `path`, for the signature and stripped views of a
-/// file they do not reshape: one that is not code, or has no text.
-fn default_view(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-    read_file(path, None, None, cache, false, None)
-}
-
-/// The view of a file read in full, by `full` or a piped CLI read, that is
-/// over `cap`: its outline, under a banner that says how to lift the cap.
-/// The banner names no parameter, since a piped read passes none.
-fn full_skipped_view(
-    path: &Path,
-    byte_len: u64,
-    line_count: u32,
-    cap: u64,
-    outline: &str,
-) -> String {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "by design: display only; file sizes fit the f64 mantissa"
-    )]
-    let cap_mb = cap as f64 / 1_000_000.0;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "by design: display only; file sizes fit the f64 mantissa"
-    )]
-    let file_mb = byte_len as f64 / 1_000_000.0;
-    let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-    format!(
-        "{header}\n\n> **full read skipped**: file is {file_mb:.1}MB (cap: {cap_mb:.1}MB). \
-         Use `section` to read specific ranges, or set TILTH_FULL_SIZE_CAP={byte_len} to override.\n\n{outline}"
-    )
-}
-
-/// OGATE: whether `outline` is meaningfully smaller than the `tokens` of the
-/// full file. If not, the full file is the better view: the same token cost
-/// with less information is strictly worse and forces a second read.
-fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
-    estimate_tokens(outline.len() as u64) < tokens * OUTLINE_MIN_COMPRESSION / 100
-}
-
-/// `outline`, of a file of `byte_len` bytes, under `header`, as
-/// [`outline::shown`] shows it within `budget`.
-fn outline_view(
-    header: &str,
-    outline: &outline::Outline,
-    byte_len: u64,
-    budget: Option<u64>,
-) -> String {
-    let room = budget.map(|b| b.saturating_sub(estimate_tokens(header.len() as u64 + 2)));
-    format!("{header}\n\n{}", outline::shown(outline, byte_len, room))
-}
-
-/// Main entry point for read mode. Routes through the decision tree.
-///
-/// `full_cap` asks for the whole file when it is at most that many bytes
-/// ([`Config::full_size_cap`](crate::config::Config::full_size_cap)); a
-/// file over the cap gets its outline under a banner instead. `None` lets
-/// the smart view choose.
-///
-/// `budget` is the caller's token budget for the whole response. A file
-/// whose full view does not fit it gets its outline instead, and an
-/// outline that does not fit is cut to fit, saying what it left out. With
-/// `full` or a `section`, the content is what was asked for, and the
-/// caller's budget cut applies to it as before.
-#[expect(
-    clippy::too_many_lines,
-    reason = "reading goes through one Source in #308"
-)]
-pub fn read_file(
-    path: &Path,
-    section: Option<&str>,
-    full_cap: Option<u64>,
-    cache: &OutlineCache,
-    edit_mode: bool,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let full = full_cap.is_some();
-    let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
-
-    // Directory → list contents
-    if meta.is_dir() {
-        return list_directory(path);
-    }
-
-    // An empty file prints its header only, before its section or its
-    // permissions are looked at. So does a pipe, socket or device, which
-    // has no fixed contents.
-    if !meta.is_file() || meta.len() == 0 {
-        return Ok(empty_view(path));
-    }
-
-    // Section param → return those lines verbatim, any size
-    if let Some(range) = section {
-        return read_ranges(path, &[range], edit_mode);
-    }
-
-    // From here on, everything describes the file this handle reads: its
-    // size, its emptiness and the mtime its outline is cached under, even if
-    // a rename replaced the path after the metadata call above.
-    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
-        return Ok(empty_view(path));
-    };
-    let byte_len = file.len();
-    let mtime = file
-        .metadata()
-        .modified()
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-
-    // The binary, generated and minified checks look only at the head. A
-    // file they settle costs that small read plus a streamed line count, so
-    // a multi-gigabyte binary or bundle is never held in memory.
-    let mut reader = file.reader().map_err(|e| path_error(path, e))?;
-    let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
-    if detection::is_binary(&head) {
-        let mime = mime_from_ext(path);
-        return Ok(format::binary_header(path, byte_len, mime));
-    }
-
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    // Minified: the filename convention or, for big files, the newline
-    // density of the head.
-    let header_only =
-        if detection::is_generated_by_name(name) || detection::is_generated_by_content(&head) {
-            Some(ViewMode::Generated)
-        } else if detection::is_minified_by_name(name)
-            || (byte_len >= detection::MINIFIED_CHECK_THRESHOLD
-                && detection::is_minified_by_content(&head))
-        {
-            Some(ViewMode::Minified)
-        } else {
-            None
-        };
-    if let Some(mode) = header_only {
-        let mut counter = LineCounter::default();
-        stream(&head, &mut reader, |chunk| {
-            counter.feed(chunk);
-            ControlFlow::Continue(())
-        })
-        .map_err(|e| path_error(path, e))?;
-        return Ok(format::file_header(path, byte_len, counter.lines(), mode));
-    }
-
-    // A log, CSV or unknown-type file that gets its outline shows only its
-    // first and last lines and its line count. It streams into them, so
-    // however large it is, only the lines shown are held.
-    let outlined = full_cap.map_or_else(
-        || estimate_tokens(byte_len) > TOKEN_THRESHOLD,
-        |cap| byte_len > cap,
-    );
-    let ends_view = match outline::View::of(detect_file_type(path)) {
-        outline::View::Ends(view) if outlined => Some(view),
-        _ => None,
-    };
-    // The whole file, when a streamed pass has found it holds no more lines
-    // than its view shows: that pass then holds all of it already.
-    let mut whole = None;
-    if let Some(view) = ends_view {
-        // The views see the text without its byte-order mark.
-        let (mark, unmarked) = head.split_at(head.len() - strip_bom_bytes(&head).len());
-        let mut collector = EndsCollector::new(view.shape());
-        stream(unmarked, &mut reader, |chunk| {
-            collector.feed(chunk);
-            ControlFlow::Continue(())
-        })
-        .map_err(|e| path_error(path, e))?;
-        match collector.finish().into_whole() {
-            Ok(mut text) => {
-                text.splice(..0, mark.iter().copied());
-                whole = Some(text);
-            }
-            Err(ends) => {
-                // The mark holds no line break, and this file has more lines
-                // than the view shows, so the count without it is the file's.
-                let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
-                let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
-                let outline = view.generate(&ends, capped);
-                if let Some(cap) = full_cap {
-                    return Ok(full_skipped_view(path, byte_len, line_count, cap, &outline));
-                }
-                if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
-                    let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-                    let outline = outline::Outline::Text(outline);
-                    return Ok(outline_view(&header, &outline, byte_len, budget));
-                }
-                // OGATE prefers the full view, which needs the lines these
-                // ends left out: the file is read whole below, and outlined
-                // again from its text.
-            }
-        }
-    }
-
-    let bytes = match whole {
-        Some(bytes) => bytes,
-        None => file.read_all().map_err(|e| path_error(path, e))?,
-    };
-    let byte_len = bytes.len() as u64;
-    let tokens = estimate_tokens(byte_len);
-    // The head was not binary, so the bytes are text, unless the file was
-    // rewritten since the head was read.
-    let Some(content) = tilth_core::source::into_text(bytes) else {
-        return Ok(format::binary_header(path, byte_len, mime_from_ext(path)));
-    };
-    // Decoding leaves every line break where it was.
-    let line_count = count_lines(content.as_bytes());
-
-    let over_cap = full_cap.filter(|&cap| byte_len > cap);
-
-    // Canonical full-content view — shared by the small-file gate and OGATE below.
-    let full_view = || {
-        let header = format::file_header(path, byte_len, line_count, ViewMode::Full);
-        if edit_mode {
-            let numbered = format::hashlines(&content, 1);
-            format!("{header}\n\n{numbered}")
-        } else {
-            format!("{header}\n\n{content}")
-        }
-    };
-
-    // Full mode or small file → return full content (skip smart view),
-    // unless the full view overflows the budget: cut there, it showed the
-    // first functions and hid the rest.
-    let fits = |view: &str| budget.is_none_or(|b| estimate_tokens(view.len() as u64) <= b);
-    if over_cap.is_none() && (full || tokens <= TOKEN_THRESHOLD) {
-        let view = full_view();
-        if full || fits(&view) {
-            return Ok(view);
-        }
-    }
-
-    // Large file → smart view by file type
-    let file_type = detect_file_type_with_content(path, &content);
-
-    // A full read over its cap, and a file over the size limit search and the
-    // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
-    let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
-
-    // The outline parses the file without its byte-order mark, as search
-    // does; the full view above prints the bytes as they are, because its
-    // hash anchors must match what `tilth_write` reads from disk.
-    let text = strip_bom(&content);
-    let code = match file_type {
-        FileType::Code(lang) => cache.outline(path, text, lang),
-        _ => None,
-    };
-    let outline = outline_of(cache, path, mtime, file_type, text, capped, code.as_deref());
-
-    // Guard: a full read of a very large file. Return outline + warning instead of
-    // dumping megabytes that would blow up the MCP client's timeout/memory.
-    if let Some(cap) = over_cap {
-        let shown = outline::shown(&outline, byte_len, None);
-        return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
-    }
-
-    // OGATE, only when the full view fits the budget, though: cut to fit, it
-    // would show the first lines and hide everything after them, where the
-    // outline below names them all.
-    if !outline_saves_enough(outline.text(), tokens) {
-        let view = full_view();
-        if fits(&view) {
-            return Ok(view);
-        }
-    }
-
-    let mode = match file_type {
-        FileType::StructuredData => ViewMode::Keys,
-        _ => ViewMode::Outline,
-    };
-    let header = format::file_header(path, byte_len, line_count, mode);
-    Ok(outline_view(&header, &outline, byte_len, budget))
-}
-
-/// The outline of `text`, the file at `path`: a code file's from `code`,
-/// what `text` declares, and any other's from `cache`.
-fn outline_of<'a>(
-    cache: &OutlineCache,
-    path: &Path,
-    mtime: std::time::SystemTime,
-    file_type: FileType,
-    text: &str,
-    capped: bool,
-    code: Option<&'a tilth_core::Outline>,
-) -> outline::Outline<'a> {
-    let max_lines = outline::max_lines(capped);
-    if let FileType::Code(_) = file_type {
-        return outline::Outline::of(path, file_type, text, max_lines, code);
-    }
-    let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
-        outline::generate(path, file_type, text, max_lines)
-    });
-    outline::Outline::Text(outline.to_string())
-}
-
-/// The "Related:" hint under a read of `path` when it is large enough to be
-/// outlined: its local imports, each as `shown` names it, in import order,
-/// the first [`RELATED_HINT_LIMIT`], then how many more there are. Empty
-/// when there are none.
-fn related_hint(path: &Path, cache: &OutlineCache, shown: impl Fn(&Unit) -> String) -> String {
-    if !would_outline(path) {
-        return String::new();
-    }
-    let related = tilth_core::imports::resolve_related_units(path, cache);
-    if related.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\n\n> Related: {}",
-        format::capped_list(related.iter().map(shown), RELATED_HINT_LIMIT)
-    )
-}
-
-/// Would this file produce an outline (rather than full content) in default read mode?
-fn would_outline(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && estimate_tokens(m.len()) > TOKEN_THRESHOLD)
 }
 
 /// Resolve a heading address to a line range in a markdown file.
@@ -866,95 +966,6 @@ struct Block {
     text: String,
 }
 
-/// Read one or more line ranges from a file. Each range is "start-end"
-/// (e.g. "45-89") or a heading anchor (e.g. "## Architecture") for
-/// markdown files. Reads the file once and emits a single `[section]`
-/// header followed by the formatted blocks; when more than one range is
-/// requested, each block is preceded by a `─── lines X-Y ───` delimiter.
-///
-/// Ranges are emitted in the order supplied — overlapping or out-of-order
-/// ranges are honored verbatim, not coalesced or sorted. Any invalid
-/// range fails the whole call.
-pub fn read_ranges(path: &Path, ranges: &[&str], edit_mode: bool) -> Result<String, TilthError> {
-    let Some((blocks, total_bytes, file_lines)) = collect_blocks(path, ranges, edit_mode)? else {
-        return Ok(empty_view(path));
-    };
-    let header = section_header(path, &blocks, total_bytes, file_lines);
-
-    if blocks.len() == 1 {
-        let b = &blocks[0];
-        return Ok(format!("{header}\n\n{}", b.text));
-    }
-
-    let mut out = String::with_capacity(header.len() + total_bytes as usize + blocks.len() * 32);
-    out.push_str(&header);
-    for b in &blocks {
-        let _ = write!(out, "\n\n─── lines {}-{} ───\n", b.start, b.end);
-        out.push_str(&b.text);
-    }
-    Ok(out)
-}
-
-/// Like [`read_ranges`], but with a strict shared token budget across all
-/// sections.
-///
-/// Blocks are emitted in user order. Once the remaining budget cannot hold a
-/// later block, that block is replaced with an omission marker while the marker
-/// itself still fits. If the first block alone exceeds the budget, the standard
-/// truncator cuts that first block and all later blocks are omitted.
-pub fn read_ranges_with_budget(
-    path: &Path,
-    ranges: &[&str],
-    edit_mode: bool,
-    budget: u64,
-) -> Result<String, TilthError> {
-    let Some((blocks, total_bytes, file_lines)) = collect_blocks(path, ranges, edit_mode)? else {
-        return Ok(empty_view(path));
-    };
-    let header = section_header(path, &blocks, total_bytes, file_lines);
-
-    if blocks.len() == 1 {
-        let single = format!("{header}\n\n{}", blocks[0].text);
-        return Ok(crate::budget::apply(&single, budget));
-    }
-
-    let mut out = String::with_capacity(header.len() + total_bytes as usize + blocks.len() * 32);
-    out.push_str(&header);
-    let mut remaining = budget.saturating_sub(estimate_tokens(header.len() as u64));
-
-    for (i, b) in blocks.iter().enumerate() {
-        let chunk = format!("\n\n─── lines {}-{} ───\n{}", b.start, b.end, b.text);
-        let tokens = estimate_tokens(chunk.len() as u64);
-        if tokens <= remaining {
-            out.push_str(&chunk);
-            remaining -= tokens;
-            continue;
-        }
-        if i == 0 {
-            let single = format!("{header}{chunk}");
-            return Ok(crate::budget::apply(&single, budget));
-        }
-        let marker = format!(
-            "\n\n─── lines {}-{} ───\n... section omitted (budget exhausted) ...",
-            b.start, b.end
-        );
-        let marker_tokens = estimate_tokens(marker.len() as u64);
-        if marker_tokens > remaining {
-            break;
-        }
-        out.push_str(&marker);
-        remaining -= marker_tokens;
-    }
-    Ok(out)
-}
-
-/// The header of a section read of `blocks`, which hold `total_bytes`, from
-/// a file of `file_lines` lines.
-fn section_header(path: &Path, blocks: &[Block], total_bytes: u64, file_lines: usize) -> String {
-    let ranges: Vec<(usize, usize)> = blocks.iter().map(|b| (b.start, b.end)).collect();
-    format::section_header(path, total_bytes, &ranges, file_lines)
-}
-
 /// The formatted blocks of a section read, with the bytes they hold and
 /// the file's line count, or `None` for an empty file and for a pipe,
 /// socket or device, which has no fixed contents: both show as empty,
@@ -1160,8 +1171,8 @@ fn parse_range(s: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// List directory contents — treat as glob on dir/*.
-fn list_directory(path: &Path) -> Result<String, TilthError> {
+/// A directory's entries, sorted by name, each as its line shows it.
+fn list_directory(path: &Path) -> Result<Vec<String>, TilthError> {
     let mut entries: Vec<String> = Vec::new();
     let read_dir = fs::read_dir(path).map_err(|e| TilthError::IoError {
         path: path.to_path_buf(),
@@ -1186,14 +1197,7 @@ fn list_directory(path: &Path) -> Result<String, TilthError> {
         };
         entries.push(format!("  {}{suffix}", shown::path(&name)));
     }
-
-    let header = format!(
-        "# {} ({} {})",
-        shown::path(path),
-        items.len(),
-        format::noun(items.len(), "item", "items")
-    );
-    Ok(format!("{header}\n\n{}", entries.join("\n")))
+    Ok(entries)
 }
 
 /// Public entry point for did-you-mean on path-like fallthrough queries.
@@ -1265,6 +1269,24 @@ pub(crate) fn mime_from_ext(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use print::empty_view;
+    use std::fmt::Write as _;
+
+    /// The line ranges `ranges` of `path`, as a `section` read shows them.
+    fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, TilthError> {
+        answer_ranges(path, ranges, anchors).map(|answer| print::body(&answer, None))
+    }
+
+    /// The line ranges `ranges` of `path`, as a `sections` read shows them
+    /// within `budget`.
+    fn read_ranges_with_budget(
+        path: &Path,
+        ranges: &[&str],
+        anchors: bool,
+        budget: u64,
+    ) -> Result<String, TilthError> {
+        answer_ranges(path, ranges, anchors).map(|answer| print::sections(&answer, Some(budget)))
+    }
 
     /// The full-read cap a run gets by default.
     fn full_cap() -> u64 {
@@ -1273,6 +1295,7 @@ mod tests {
 
     #[test]
     fn fair_share_caps_only_the_files_over_it() {
+        use print::fair_share;
         assert_eq!(fair_share(&[5_000, 100, 100], 24_000), None);
         assert_eq!(fair_share(&[30_000, 100], 24_000), Some(23_900));
         assert_eq!(fair_share(&[20_000, 100, 20_000], 24_000), Some(11_950));
@@ -2274,7 +2297,12 @@ mod tests {
             let lines = count_lines(content.as_bytes());
             let len = content.len() as u64;
             let expected = if full {
-                full_skipped_view(&path, len, lines, full_cap(), &outline)
+                let head = Head {
+                    path: path.clone(),
+                    bytes: len,
+                    lines,
+                };
+                print::full_skipped_view(&head, full_cap(), &outline)
             } else {
                 let header = format::file_header(&path, len, lines, ViewMode::Outline);
                 format!("{header}\n\n{outline}")
@@ -2326,9 +2354,13 @@ mod tests {
             let text = strip_bom(&content);
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, usize::MAX);
-            let header = format::file_header(&path, len, lines, ViewMode::Outline);
-            let outline = outline::Outline::Text(outline);
-            let expected = outline_view(&header, &outline, len, Some(budget));
+            let head = Head {
+                path: path.clone(),
+                bytes: len,
+                lines,
+            };
+            let outline = outline::Outline::Text(&outline);
+            let expected = print::outline_view(&head, ViewMode::Outline, &outline, Some(budget));
             assert_eq!(out, expected, "{name}, budget");
         }
     }

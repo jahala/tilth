@@ -1,102 +1,75 @@
 //! The two views that reshape a whole code file: its signatures, and its
-//! text without plain comments and debug logs.
+//! text without plain comments and debug logs. Each reads the file once
+//! into its answer; `print` writes it.
 
-use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::format::noun;
-use crate::types::ViewMode;
+use super::{answered, default_view, read_text, Body, FileAnswer};
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::lang::detect_file_type;
-use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
+use tilth_core::source::strip_bom;
+use tilth_core::types::FileType;
 
-pub(super) fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+/// A code file's text and what it declares, for its signature view.
+pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
     // The path says whether a file is code; its content only settles which
     // language a `.h` is. Any other file gets its default view, streamed.
     let FileType::Code(lang) = detect_file_type(path) else {
-        return super::default_view(path, cache);
+        return default_view(path, cache);
     };
     // A binary file, and a pipe, socket or device, show as a read shows them.
-    let Some((content, byte_len)) = super::read_text(path)? else {
-        return super::default_view(path, cache);
+    let Some((text, byte_len)) = read_text(path)? else {
+        return default_view(path, cache);
     };
-    let lang = tilth_core::lang::refine_lang(lang, path, &content);
-    let line_count = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-
-    // Build the signature header only on the code path — the non-code fallback
-    // above returns the normal read and never uses it.
-    let header = crate::format::file_header(path, byte_len, line_count, ViewMode::Signature);
+    let lang = tilth_core::lang::refine_lang(lang, path, &text);
+    let line_count = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
     // Parse without the byte-order mark, so a line-1 import is still one,
     // but print the file's own lines: their hash anchors must match what
     // `tilth_write` reads from disk. Removing the mark keeps line numbers.
-    let outline = cache.outline(path, tilth_core::source::strip_bom(&content), lang);
-    let entries = outline.as_ref().map_or(&[][..], |outline| &outline.entries);
-    let lines: Vec<&str> = content.lines().collect();
-    let mut body = String::new();
-    render_signature_entries(entries, &lines, &mut body);
-    if body.is_empty() {
-        body = crate::format::hashlines(&content, 1);
-    }
-    Ok(format!("{header}\n\n{}", body.trim_end()))
+    let outline = cache.outline(path, strip_bom(&text), lang);
+    Ok(answered(
+        path,
+        byte_len,
+        line_count,
+        Body::Signature { text, outline },
+    ))
 }
 
-fn render_signature_entries(entries: &[OutlineEntry], lines: &[&str], out: &mut String) {
-    let mut previous_start = None;
-    for entry in entries {
-        // The specifiers of one export clause are entries on the same line;
-        // the line prints once.
-        if previous_start == Some(entry.start_line) && entry.kind == OutlineKind::Export {
-            continue;
-        }
-        previous_start = Some(entry.start_line);
-        let idx = entry.start_line.saturating_sub(1) as usize;
-        if let Some(line) = lines.get(idx) {
-            let hash = crate::format::line_hash(line.as_bytes());
-            let _ = writeln!(out, "{}:{hash:03x}|{line}", entry.start_line);
-        }
-        render_signature_entries(&entry.children, lines, out);
-    }
-}
-
-pub(super) fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+/// A code file's text and the lines its stripped view leaves out.
+pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
     // Any file that is not code gets its default view, streamed.
     if !matches!(detect_file_type(path), FileType::Code(_)) {
-        return super::default_view(path, cache);
+        return default_view(path, cache);
     }
     // A binary file, and a pipe, socket or device, show as a read shows them.
-    let Some((raw, byte_len)) = super::read_text(path)? else {
-        return super::default_view(path, cache);
+    let Some((mut text, byte_len)) = read_text(path)? else {
+        return default_view(path, cache);
     };
     // A non-editable view, so it reads like search does: without the mark.
-    let content = tilth_core::source::strip_bom(&raw);
-    let total_lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-
-    let skip_lines = crate::search::strip::strip_noise(content, path, Some((1, total_lines)));
-    let width = total_lines.max(1).to_string().len();
-    let mut body = String::with_capacity(content.len());
-    let mut kept: u32 = 0;
-    for (i, line) in content.lines().enumerate() {
-        let line_num = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        if skip_lines.contains(&line_num) {
-            continue;
-        }
-        let _ = writeln!(body, "{line_num:>width$}  {line}");
-        kept += 1;
-    }
-
-    let stripped = total_lines.saturating_sub(kept);
-    let header = crate::format::file_header(path, byte_len, total_lines, ViewMode::Stripped);
-    let note = format!(
-        "// stripped {stripped} of {total_lines} {} (plain comments, debug logs, blank collapse) — non-editable view",
-        noun(total_lines, "line", "lines")
-    );
-    Ok(format!("{header}\n{note}\n\n{}", body.trim_end()))
+    text.drain(..text.len() - strip_bom(&text).len());
+    let total_lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+    let skip = crate::search::strip::strip_noise(&text, path, Some((1, total_lines)));
+    Ok(answered(
+        path,
+        byte_len,
+        total_lines,
+        Body::Stripped { text, skip },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view as a read prints it: whole, since these views are not fitted.
+    fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+        signature(path, cache).map(|answer| super::super::print::body(&answer, None))
+    }
+
+    fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+        stripped(path, cache).map(|answer| super::super::print::body(&answer, None))
+    }
 
     /// A pipe, socket or device shows as empty in the signature and stripped
     /// views too. Both used to open the path with a blocking read, which
@@ -120,7 +93,7 @@ mod tests {
             })
             .expect("a view blocked on the pipe");
             for view in views {
-                assert_eq!(view, crate::read::empty_view(path));
+                assert_eq!(view, super::super::print::empty_view(path));
             }
         }
     }
