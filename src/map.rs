@@ -12,7 +12,7 @@ use tilth_core::types::{FileType, OutlineKind};
 use tilth_core::Outline;
 
 /// Generate a structural codebase map.
-/// Code files show the names their outline lists ([`names`]).
+/// Code files show the names their outline lists (`names`).
 /// Other files show name + token estimate.
 #[must_use]
 pub fn generate(
