@@ -8,11 +8,11 @@ use std::path::Path;
 
 use crate::cache::OutlineCache;
 use crate::lang::elixir::{extract_elixir_definition_name, is_elixir_definition};
-use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{
     binds_in_function, extract_definition_name, node_text_simple, NodeTextMode, DEFINITION_KINDS,
     TYPE_KINDS,
 };
+use crate::parsed::Parsed;
 use crate::types::Lang;
 
 /// Resolved enclosing-definition context for a (file, line). Used by the
@@ -387,14 +387,14 @@ impl Holder {
 /// definition has that name. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
 fn definition_at<'t>(
-    tree: &'t tree_sitter::Tree,
+    root: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
     line: u32,
     name: &str,
 ) -> Option<tree_sitter::Node<'t>> {
     let row = line.checked_sub(1)? as usize;
-    let mut cursor = tree.walk();
+    let mut cursor = root.walk();
     loop {
         let node = cursor.node();
         if node.start_position().row == row {
@@ -417,22 +417,15 @@ fn definition_at<'t>(
     }
 }
 
-/// `content` parsed with `lang`'s grammar. `None` for a language without one.
-pub(crate) fn parse(content: &str, lang: Lang) -> Option<tree_sitter::Tree> {
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&outline_language(lang)?).ok()?;
-    parser.parse(content, None)
-}
-
 /// The owner of the definition named `name` around `line` of `content`, as
 /// a caller label names it (see [`definition_owner`]): `Engine` for a
 /// method in `impl Engine`. `None` when no type or module holds it, or no
 /// definition of that name is there.
 #[must_use]
 pub fn definition_owner_at(content: &str, lang: Lang, line: u32, name: &str) -> Option<String> {
-    let tree = parse(content, lang)?;
+    let parsed = Parsed::new(content.to_owned(), lang)?;
     let lines: Vec<&str> = content.lines().collect();
-    let def = definition_at(&tree, &lines, lang, line, name)?;
+    let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     definition_owner(def, &lines, lang)
 }
 
@@ -447,11 +440,11 @@ pub fn definition_holder_at(
     line: u32,
     name: &str,
 ) -> Option<Holder> {
-    let tree = parse(content, lang)?;
+    let parsed = Parsed::new(content.to_owned(), lang)?;
     let lines: Vec<&str> = content.lines().collect();
-    let def = definition_at(&tree, &lines, lang, line, name)?;
+    let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     Some(definition_owner(def, &lines, lang).map_or_else(
-        || Holder::Module(module_names(path, tree.root_node(), &lines)),
+        || Holder::Module(module_names(path, parsed.root(), &lines)),
         Holder::Owner,
     ))
 }
@@ -583,22 +576,19 @@ pub fn enclosing_definition_at(
     if line == 0 {
         return None;
     }
-    let parsed = cache.get_or_parse(path)?;
-    let lines: Vec<&str> = parsed.content.lines().collect();
+    let parsed = cache.parsed(path)?;
+    let lines: Vec<&str> = parsed.text().lines().collect();
     let row = (line - 1) as usize;
     if row >= lines.len() {
         return None;
     }
 
     let point = tree_sitter::Point { row, column: 0 };
-    let target = parsed
-        .tree
-        .root_node()
-        .descendant_for_point_range(point, point)?;
+    let target = parsed.root().descendant_for_point_range(point, point)?;
 
-    let (def_node, name, _range) = walk_to_enclosing_definition(target, &lines, parsed.lang)?;
+    let (def_node, name, _range) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
     Some(EnclosingScope {
-        kind: kind_label(def_node, &lines, parsed.lang),
+        kind: kind_label(def_node, &lines, parsed.lang()),
         name,
     })
 }

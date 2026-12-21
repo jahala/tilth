@@ -9,9 +9,11 @@ use std::sync::Arc;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
+use tilth_core::lang::outline::outline_entries;
 use tilth_core::search::callees::{self, ResolvedCalleeNode};
 use tilth_core::search::walk::Walk;
 use tilth_core::types::{FileType, Lang};
+use tilth_core::Parsed;
 
 use crate::read;
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
@@ -274,7 +276,9 @@ impl<'r> Reader<'r> {
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
 fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Capped<ResolvedSibling> {
-    let entries = tilth_core::lang::outline::get_outline_entries(content, lang);
+    let entries = Parsed::new(content.to_owned(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
     let Some(parent) = siblings::find_parent_entry(&entries, hit.line) else {
         return Capped::default();
     };

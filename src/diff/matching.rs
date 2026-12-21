@@ -25,6 +25,7 @@ pub(crate) fn build_diff_symbols(content: &str, lang: Lang) -> Vec<DiffSymbol> {
     let Some(language) = outline_language(lang) else {
         return Vec::new();
     };
+    #[expect(clippy::disallowed_methods, reason = "parses its own until #312")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&language).is_err() {
         return Vec::new();
@@ -690,6 +691,7 @@ fn compute_structural_hash(source: &str, symbol_name: &str, lang: Lang) -> u64 {
         return hash_string(source);
     };
 
+    #[expect(clippy::disallowed_methods, reason = "parses its own until #312")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&ts_lang).is_err() {
         return hash_string(source);
