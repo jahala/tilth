@@ -18,6 +18,36 @@ enum Step {
     Section,
 }
 
+/// What a part holds that a fit can leave out.
+struct Shape {
+    /// How many hits each entry holds.
+    hits: Vec<usize>,
+    /// Whether each entry has a body.
+    bodies: Vec<bool>,
+    section: bool,
+}
+
+impl Shape {
+    /// What the part leaves out of `budget` when it keeps only `steps`.
+    fn left_out(&self, steps: &[Step], budget: u64) -> Option<LeftOut> {
+        let dropped = |step| !steps.contains(&step);
+        let entries = 0..self.hits.len();
+        let left = LeftOut {
+            hits: entries
+                .clone()
+                .filter(|&i| dropped(Step::Head(i)))
+                .map(|i| self.hits[i])
+                .sum(),
+            bodies: entries
+                .filter(|&i| self.bodies[i] && dropped(Step::Body(i)))
+                .count(),
+            sections: usize::from(self.section && dropped(Step::Section)),
+            budget,
+        };
+        (left.hits + left.bodies + left.sections > 0).then_some(left)
+    }
+}
+
 /// The steps of a part, from the bytes each entry's head adds (`heads`),
 /// whether each entry has a body (`bodies`), and the bytes the first body
 /// adds. The first entry comes first, then its body and the other entries
@@ -53,94 +83,77 @@ fn order(heads: &[usize], bodies: &[bool], first_body: usize, section: bool) -> 
 
 /// `whole` when its printed length, by `len`, is within `room` bytes;
 /// otherwise `keep` of the steps before the first prefix of its order that
-/// is not. A prefix within a room is within a larger one, and the order
-/// does not depend on the room, so a larger room keeps as many steps or
-/// more.
+/// is not, with what that leaves out of `budget`. A prefix within a room is
+/// within a larger one, and the order does not depend on the room, so a
+/// larger room keeps as many steps or more. The header and notes are kept
+/// however little fits.
 fn cut<A>(
     whole: A,
-    bodies: &[bool],
-    section: bool,
+    shape: &Shape,
     room: usize,
-    keep: impl Fn(&A, &[Step]) -> A,
+    budget: u64,
+    keep: impl Fn(&A, &[Step], Option<LeftOut>) -> A,
     len: impl Fn(&A) -> usize,
 ) -> A {
     if len(&whole) <= room {
         return whole;
     }
-    let printed = |steps: &[Step]| len(&keep(&whole, steps));
+    let kept = |steps: &[Step]| keep(&whole, steps, shape.left_out(steps, budget));
+    let printed = |steps: &[Step]| len(&kept(steps));
     let floor = printed(&[]);
-    let heads: Vec<usize> = (0..bodies.len())
+    let heads: Vec<usize> = (0..shape.hits.len())
         .map(|i| printed(&[Step::Head(i)]).saturating_sub(floor))
         .collect();
-    let first_body = if bodies.first() == Some(&true) {
+    let first_body = if shape.bodies.first() == Some(&true) {
         let first = printed(&[Step::Head(0)]);
         printed(&[Step::Head(0), Step::Body(0)]).saturating_sub(first)
     } else {
         0
     };
-    let steps = order(&heads, bodies, first_body, section);
-    let kept = (1..=steps.len())
+    let steps = order(&heads, &shape.bodies, first_body, shape.section);
+    let n = (1..=steps.len())
         .find(|&n| printed(&steps[..n]) > room)
         .map_or(steps.len(), |n| n - 1);
-    keep(&whole, &steps[..kept])
+    kept(&steps[..n])
 }
 
 /// `part` whole when `len` prints it within `room` bytes; otherwise cut
-/// as [`cut`] cuts, saying what that leaves out of `budget` tokens. Its
-/// header and notes are kept however little fits.
+/// as [`cut`] cuts.
 pub(super) fn part<'a>(
     part: Part<'a>,
     room: usize,
     budget: u64,
     len: impl Fn(&Part<'a>) -> usize,
 ) -> Part<'a> {
-    let bodies: Vec<bool> = part
-        .layout
-        .entries()
-        .iter()
-        .map(|entry| matches!(entry, Entry::One { body: Some(_), .. }))
-        .collect();
-    let section = part.overview.is_some();
-    cut(part, &bodies, section, room, |p, s| keep(p, s, budget), len)
+    let entries = part.layout.entries();
+    let shape = Shape {
+        hits: entries.iter().map(|entry| entry.hits()).collect(),
+        bodies: entries
+            .iter()
+            .map(|entry| matches!(entry, Entry::One { body: Some(_), .. }))
+            .collect(),
+        section: part.overview.is_some(),
+    };
+    cut(part, &shape, room, budget, keep, len)
 }
 
 /// `part` with the entries whose head `steps` holds, each with its body
-/// only when `steps` holds it, its overview only when `steps` holds the
-/// section, and the count of what that leaves out of `budget`.
-fn keep<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
-    let mut left = LeftOut {
-        hits: 0,
-        bodies: 0,
-        sections: 0,
-        budget,
-    };
+/// only when `steps` holds it, and its overview only when `steps` holds
+/// the section.
+fn keep<'a>(part: &Part<'a>, steps: &[Step], left_out: Option<LeftOut>) -> Part<'a> {
     let mut index = 0;
     let mut entries = |entries: &[Entry<'a>]| -> Vec<Entry<'a>> {
         let mut kept = Vec::new();
         for entry in entries {
             let (head, body) = (Step::Head(index), Step::Body(index));
             index += 1;
-            let keep_body = steps.contains(&body);
-            let has_body = matches!(entry, Entry::One { body: Some(_), .. });
-            left.bodies += usize::from(has_body && !keep_body);
-            if !steps.contains(&head) {
-                left.hits += entry.hits();
-                continue;
+            if steps.contains(&head) {
+                let mut entry = entry.clone();
+                if let Entry::One { body: source, .. } = &mut entry {
+                    source.take_if(|_| !steps.contains(&body));
+                }
+                kept.push(entry);
             }
-            kept.push(match entry {
-                Entry::One {
-                    hit,
-                    scope,
-                    preview,
-                    body,
-                } => Entry::One {
-                    hit,
-                    scope: scope.clone(),
-                    preview: preview.clone(),
-                    body: body.clone().filter(|_| keep_body),
-                },
-                other => other.clone(),
-            });
         }
         kept
     };
@@ -151,22 +164,15 @@ fn keep<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
             entries: entries(&facet.entries),
         })),
     };
-    let overview = part
-        .overview
-        .clone()
-        .filter(|_| steps.contains(&Step::Section));
-    left.sections = usize::from(part.overview.is_some() && overview.is_none());
     Part {
         facts: part.facts,
-        overview,
+        overview: part
+            .overview
+            .clone()
+            .filter(|_| steps.contains(&Step::Section)),
         layout,
-        left_out: counted(left),
+        left_out,
     }
-}
-
-/// `left` when it counts anything.
-fn counted(left: LeftOut) -> Option<LeftOut> {
-    (left.hits + left.bodies + left.sections > 0).then_some(left)
 }
 
 /// `answer` whole when it fits `budget`; otherwise each target's part cut
@@ -189,21 +195,19 @@ pub(super) fn callers(mut answer: Callers<'_>, budget: u64) -> Callers<'_> {
     let fitted = parts
         .into_iter()
         .map(|part| {
-            let (bodies, section) = match &part {
-                CallerPart::Sites { sites, impact, .. } => (
-                    sites.iter().map(|site| site.fence.is_some()).collect(),
-                    impact.is_some(),
-                ),
-                CallerPart::NoSites { .. } => (Vec::new(), false),
+            let shape = match &part {
+                CallerPart::Sites { sites, impact, .. } => Shape {
+                    hits: vec![1; sites.len()],
+                    bodies: sites.iter().map(|site| site.fence.is_some()).collect(),
+                    section: impact.is_some(),
+                },
+                CallerPart::NoSites { .. } => Shape {
+                    hits: Vec::new(),
+                    bodies: Vec::new(),
+                    section: false,
+                },
             };
-            cut(
-                part,
-                &bodies,
-                section,
-                share,
-                |p, s| keep_sites(p, s, budget),
-                len,
-            )
+            cut(part, &shape, share, budget, keep_sites, len)
         })
         .collect();
     answer.parts = fitted;
@@ -211,9 +215,13 @@ pub(super) fn callers(mut answer: Callers<'_>, budget: u64) -> Callers<'_> {
 }
 
 /// A caller part with the sites `steps` holds, each with its caller's
-/// source only when `steps` holds it, its second hop only when `steps`
-/// holds the section, and the count of what that leaves out of `budget`.
-fn keep_sites<'a>(part: &CallerPart<'a>, steps: &[Step], budget: u64) -> CallerPart<'a> {
+/// source only when `steps` holds it, and its second hop only when `steps`
+/// holds the section.
+fn keep_sites<'a>(
+    part: &CallerPart<'a>,
+    steps: &[Step],
+    left_out: Option<LeftOut>,
+) -> CallerPart<'a> {
     let CallerPart::Sites {
         target,
         total,
@@ -226,34 +234,24 @@ fn keep_sites<'a>(part: &CallerPart<'a>, steps: &[Step], budget: u64) -> CallerP
     else {
         return part.clone();
     };
-    let mut left = LeftOut {
-        hits: 0,
-        bodies: 0,
-        sections: 0,
-        budget,
-    };
-    let mut kept = Vec::new();
-    for (i, site) in sites.iter().enumerate() {
-        let keep_body = steps.contains(&Step::Body(i));
-        left.bodies += usize::from(site.fence.is_some() && !keep_body);
-        if !steps.contains(&Step::Head(i)) {
-            left.hits += 1;
-            continue;
-        }
-        let mut site = site.clone();
-        site.fence = site.fence.filter(|_| keep_body);
-        kept.push(site);
-    }
-    let kept_impact = impact.clone().filter(|_| steps.contains(&Step::Section));
-    left.sections = usize::from(impact.is_some() && kept_impact.is_none());
+    let sites = sites
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| steps.contains(&Step::Head(i)))
+        .map(|(i, site)| {
+            let mut site = site.clone();
+            site.fence = site.fence.filter(|_| steps.contains(&Step::Body(i)));
+            site
+        })
+        .collect();
     CallerPart::Sites {
         target,
         total: *total,
         by_name: *by_name,
         marker: marker.clone(),
-        sites: kept,
-        impact: kept_impact,
-        left_out: counted(left),
+        sites,
+        impact: impact.clone().filter(|_| steps.contains(&Step::Section)),
+        left_out,
     }
 }
 
