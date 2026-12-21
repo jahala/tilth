@@ -190,7 +190,8 @@ src/
 │       └── fallback.rs  Last-resort head/tail
 │
 └── diff/            Structural diff
-    ├── mod.rs           Request, Ask, Source; diff() pipeline orchestrator
+    ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
+    │                    diff() is answer() then format::print()
     ├── parse.rs         Parse unified diff text → FileDiff structs
     ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
     │                    (changed symbols with confidence scores);
@@ -254,7 +255,7 @@ alongside the free-form path:
 - `tilth install <host>` — delegates to `install::run`.
 - `tilth diff [<source>]` — bypasses `lib.rs` entirely: it builds a
   `diff::Request` through `diff::Ask::new`, as `tilth_diff` does, and
-  calls `diff::diff`.
+  calls `diff::diff` (answer, then print).
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
 - `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
@@ -1256,7 +1257,15 @@ single tool each.
 `diff::Request`: the base, the budget and an `Ask`, which is either
 `Changes` (a source, scope, search, blast and expand) or `Log` (a range,
 a scope, and `now`, the clock the door read for the commits' ages). Both
-doors call `diff::diff` with it. The pipeline:
+doors call `diff::diff` with it, which is `diff::answer` and then
+`format::print`. `answer` does every read (git, the working tree, the
+callers walk) and returns an `Answer`: `Nothing` (why there is nothing to
+show), `Overview`, `File`, `Function` (found, not found or ambiguous),
+or `Log`. Warnings are `Warning` values, and merge conflicts sit in each
+file's `FileOverlay.conflicts`. `print` takes the answer and a budget and
+reads nothing: no file, no git, no clock. A test prints each mode's answer
+again after deleting the repository it came from, and another fails if
+`format.rs` names a read. The pipeline:
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
    become an `Ask`) — a patch wins over a log, a log over a file pair, a
@@ -1320,33 +1329,37 @@ doors call `diff::diff` with it. The pipeline:
    no changes says so; anything else is an error. A patch or a file pair
    has no repository top, so an absolute scope there is refused.
 9. **`overlay::signature_warnings`** flags a signature changed in several
-   files.
+   files (`Warning::SignatureInMany`); untracked files past the cap are
+   `Warning::UntrackedLeftOut`.
 10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
     matching a substring, if `--search` was passed.
 11. **Blast radius** (`compute_blast`) — for each signature-changed
-    symbol, count its callers, gated on `--blast`.
-12. **Format** — `format::format_overview` (no scope, or a directory),
-    `format::format_file_detail` (one file) or
-    `format::format_function_detail` (`file:fn`, where `fn` may be
-    qualified as `Type::fn`). Marker line prefixes are
+    symbol, count its callers, gated on `--blast` (`Warning::Blast`, and
+    `Warning::BlastSkipped` for files too large to search).
+12. **Conflict detection** — only on `Source::Uncommitted`,
+    `overlay::detect_conflicts` scans each tracked file the answer keeps
+    for git merge-conflict markers, into its `FileOverlay.conflicts`.
+13. **Print** (`format::print`) — `format_overview` (no scope, or a
+    directory), `format_file_detail` (one file) or `format_function_detail`
+    (`file:fn`, where `fn` may be qualified as `Type::fn`, looked up while
+    answering). Marker line prefixes are
     `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds `budget::Sections` and fits
     them to the budget, so a cut keeps every file's (or symbol's, or
     commit's) heading and the first lines of each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
-    own.
-13. **Conflict detection** — only on `Source::Uncommitted`,
-    `overlay::detect_conflicts` scans each affected tracked file for git
-    merge-conflict markers and `format::format_conflicts` appends the
-    findings to the output.
+    own, chosen while answering. `format_conflicts` then appends each file's conflict blocks after
+    the fit; when there are any, the whole text is cut once more by
+    position to the budget (`budget::apply` in `format::with_conflicts`).
 
 Matching walks hash maps, so `match_symbols` sorts its result by file
 position; the same diff prints the same bytes every run.
 
-`diff_log` is a separate pipeline for `Ask::Log` (`--log
+`log` is a separate pipeline for `Ask::Log` (`--log
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
-change list per commit, each commit's age counted to the request's `now`.
+change list per commit into `Answer::Log`, whose `now` (seconds since
+the epoch, from the request's clock) each commit's age counts to.
 
 ### Edit (`src/edit.rs`, `src/mcp/tools/write.rs`, `src/mcp/write.rs`)
 

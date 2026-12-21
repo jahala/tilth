@@ -10,7 +10,7 @@ use tilth_core::{shown, Parsed};
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
     ChangeType, Conflict, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk,
-    MatchConfidence, Side, Sides, SymbolChange,
+    MatchConfidence, Side, Sides, SymbolChange, Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -154,7 +154,7 @@ pub(crate) fn cross_file_matching(overlays: &mut [FileOverlay]) {
 /// Sorted, so the warnings come out in the same order every run.
 pub(crate) fn signature_warnings<'a>(
     overlays: impl IntoIterator<Item = &'a FileOverlay>,
-) -> Vec<String> {
+) -> Vec<Warning> {
     let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for overlay in overlays {
         for change in &overlay.symbol_changes {
@@ -167,9 +167,7 @@ pub(crate) fn signature_warnings<'a>(
     counts
         .into_iter()
         .filter(|(_, count)| *count > 1)
-        .map(|(name, count)| {
-            format!("warning: `{name}` signature changed in {count} locations — check callers")
-        })
+        .map(|(name, count)| Warning::SignatureInMany { name, count })
         .collect()
 }
 

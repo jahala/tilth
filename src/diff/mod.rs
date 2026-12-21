@@ -7,7 +7,7 @@ mod untracked;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tilth_core::canonical;
 
 use rayon::prelude::*;
@@ -203,6 +203,8 @@ pub struct FileOverlay {
     /// Added and removed lines in the file's patch.
     pub added: usize,
     pub removed: usize,
+    /// The merge conflicts in the working-tree file, read for an uncommitted
+    /// diff.
     pub conflicts: Vec<Conflict>,
     /// A lockfile or other generated file, summarized by its line counts.
     pub is_generated: bool,
@@ -229,6 +231,75 @@ pub struct CommitSummary {
     pub message: String,
     pub author: String,
     pub overlays: Vec<FileOverlay>,
+}
+
+/// What a diff answers, before it is printed.
+#[derive(Debug)]
+pub(crate) enum Answer {
+    Nothing(Nothing),
+    Overview {
+        label: String,
+        files: Vec<FileOverlay>,
+        warnings: Vec<Warning>,
+        /// The changed symbols whose lines show below the overview, as
+        /// indexes of a file and of its symbol.
+        expanded: Vec<(usize, usize)>,
+    },
+    File {
+        file: FileOverlay,
+        warnings: Vec<Warning>,
+    },
+    Function {
+        file: FileOverlay,
+        function: Function,
+    },
+    Log {
+        range: String,
+        commits: Vec<CommitSummary>,
+        /// Seconds since the Unix epoch that each commit's age counts to.
+        now: i64,
+    },
+}
+
+/// Why a diff has nothing to show.
+#[derive(Debug)]
+pub(crate) enum Nothing {
+    Changes,
+    /// No change under the scope, as the caller wrote it.
+    InScope(String),
+    /// No change holds the search term.
+    Matching(String),
+    Commits,
+}
+
+/// The symbol a `file:function` scope names, as an index into the file's
+/// symbol changes.
+#[derive(Debug)]
+pub(crate) enum Function {
+    Found(usize),
+    NotFound(String),
+    Ambiguous { name: String, matches: Vec<usize> },
+}
+
+#[derive(Debug)]
+pub(crate) enum Warning {
+    /// One qualified name's signature changed in `count` files.
+    SignatureInMany { name: String, count: u32 },
+    /// The callers of a symbol whose signature changed; `at_least` when the
+    /// count stopped at its bound.
+    Blast {
+        name: String,
+        callers: usize,
+        at_least: bool,
+    },
+    /// Files under `under` too large to search for callers of `names`.
+    BlastSkipped {
+        files: Vec<PathBuf>,
+        names: Vec<String>,
+        under: PathBuf,
+    },
+    /// Untracked files past [`untracked::CAP`], neither read nor shown.
+    UntrackedLeftOut(usize),
 }
 
 impl<'a> Ask<'a> {
@@ -531,7 +602,13 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
     })
 }
 
-/// Answer `request`: parse → overlay → format, or a log of commits.
+/// Answer `request` and print the answer.
+pub fn diff(request: &Request) -> Result<String, String> {
+    answer(request).map(|answer| format::print(&answer, request.budget))
+}
+
+/// Answer `request`: parse → overlay → answer, or a log of commits. Every
+/// read of git, the disk and the clock happens here, none in the printer.
 ///
 /// `base` picks the repository every git command and working-tree read
 /// runs in, a file pair or patch diff runs git there too, and a relative
@@ -544,9 +621,8 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
 /// `expand` adds the patch lines of the first `expand` changed symbols below
 /// an overview. A file scope already shows every symbol's lines, so it does
 /// not take it.
-pub fn diff(request: &Request) -> Result<String, String> {
-    let Request { base, budget, ask } = request;
-    let budget = *budget;
+pub(crate) fn answer(request: &Request) -> Result<Answer, String> {
+    let Request { base, ask, .. } = request;
     let (from, scope, search, blast, expand) = match ask {
         Ask::Changes {
             from,
@@ -555,9 +631,7 @@ pub fn diff(request: &Request) -> Result<String, String> {
             blast,
             expand,
         } => (from, scope.as_deref(), search.as_deref(), *blast, *expand),
-        Ask::Log { range, scope, now } => {
-            return diff_log(range, base, scope.as_deref(), *now, budget);
-        }
+        Ask::Log { range, scope, now } => return log(range, base, scope.as_deref(), *now),
     };
     // Git prints paths from the top of the repository, so every git command
     // and working-tree read runs there, even from a subdirectory.
@@ -576,7 +650,7 @@ pub fn diff(request: &Request) -> Result<String, String> {
         untracked_left_out,
     } = changes(from, repo, scope.as_ref())?;
     if files.is_empty() && scope.is_none() {
-        return Ok("No changes.".to_string());
+        return Ok(Answer::Nothing(Nothing::Changes));
     }
 
     // Scope selects one file for a detail view, or the files under a
@@ -601,67 +675,53 @@ pub fn diff(request: &Request) -> Result<String, String> {
                     .filter_map(|(i, f)| keep.contains(&i).then_some(f))
                     .collect();
             }
-            Selection::Nothing => return Ok(format!("No changes in {}.", spec.raw)),
+            Selection::Nothing => return Ok(Answer::Nothing(Nothing::InScope(spec.raw.clone()))),
         }
     }
     // Signature warnings count every selected file, before the search
     // filter narrows them.
     let mut warnings = overlay::signature_warnings(&files);
     if untracked_left_out > 0 && !detail {
-        warnings.push(format!(
-            "{untracked_left_out} more untracked {} not shown; narrow with scope",
-            crate::format::noun(untracked_left_out, "file", "files")
-        ));
+        warnings.push(Warning::UntrackedLeftOut(untracked_left_out));
     }
 
     if let Some(term) = search {
         files.retain_mut(|o| keep_search_matches(o, term));
         if files.is_empty() {
-            return Ok(format!("No changes matching '{term}'."));
+            return Ok(Answer::Nothing(Nothing::Matching(term.to_owned())));
         }
     }
-    let overlays = files;
 
     if let Some(walk) = blast {
         // Callers are counted under the caller's root, which may sit below
         // the repository top that git commands run in, or under the
         // scope's repository when the scope lies outside the root's.
-        let mut blast_warnings = compute_blast(&overlays, &callers_root, walk);
-        warnings.append(&mut blast_warnings);
+        warnings.extend(compute_blast(&files, &callers_root, walk));
     }
 
-    let label = source_label(from);
-    let mut output = if detail {
-        detail_fn.map_or_else(
-            || format::format_file_detail(&overlays[0], &warnings, budget),
-            |f| format::format_function_detail(&overlays[0], f, budget),
-        )
-    } else {
-        format::format_overview(&overlays, &warnings, &label, expand, budget)
-    };
-
-    // Conflict detection for uncommitted diffs. Git writes conflict markers
-    // only into files it tracks.
+    // Git writes conflict markers only into files it tracks.
     if *from == Source::Uncommitted {
-        let mut all_conflicts = Vec::new();
-        for overlay in overlays.iter().filter(|o| !o.untracked) {
-            let conflicts = overlay::detect_conflicts(&overlay.path, repo);
-            if !conflicts.is_empty() {
-                all_conflicts.push((&overlay.path, conflicts));
-            }
-        }
-        if !all_conflicts.is_empty() {
-            for (path, conflicts) in &all_conflicts {
-                output.push('\n');
-                output.push_str(&format::format_conflicts(conflicts, path));
-            }
-            if let Some(b) = budget {
-                output = crate::budget::apply(&output, b);
-            }
+        for file in files.iter_mut().filter(|f| !f.untracked) {
+            file.conflicts = overlay::detect_conflicts(&file.path, repo);
         }
     }
 
-    Ok(output)
+    if !detail {
+        return Ok(Answer::Overview {
+            label: source_label(from),
+            expanded: expanded(&files, expand),
+            files,
+            warnings,
+        });
+    }
+    let file = files.swap_remove(0);
+    Ok(match detail_fn {
+        Some(name) => Answer::Function {
+            function: function(&file, name),
+            file,
+        },
+        None => Answer::File { file, warnings },
+    })
 }
 
 /// The directory blast counts callers under, and the repository top a git
@@ -927,7 +987,7 @@ fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
 
 /// Find callers of signature-changed symbols under `scope` and return
 /// warnings. `scope` is the caller's root, or the cwd without one.
-fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Vec<String> {
+fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Vec<Warning> {
     let sig_changed: HashSet<String> = overlays
         .iter()
         .flat_map(|o| o.symbol_changes.iter())
@@ -966,8 +1026,11 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
         return Vec::new();
     };
     // A file skipped for size may hold callers the counts miss.
-    let held = crate::search::names_phrase(sig_changed.iter().map(String::as_str));
-    let skipped = crate::search::skipped_files_note(&walked.skipped_large, &held, scope);
+    let skipped = (!walked.skipped_large.is_empty()).then(|| Warning::BlastSkipped {
+        files: walked.skipped_large,
+        names: sig_changed.into_iter().collect(),
+        under: scope.to_path_buf(),
+    });
     // Sorted by name so the lines come out in the same order every run.
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for file in walked.per_file {
@@ -977,30 +1040,68 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     }
     counts
         .into_iter()
-        .map(|(name, count)| {
-            let at_least = if walked.retired.contains(&name) {
-                "at least "
-            } else {
-                ""
-            };
-            format!(
-                "blast: `{name}` signature changed — {at_least}{count} {} may need updating",
-                crate::format::noun(count, "caller", "callers")
-            )
+        .map(|(name, callers)| Warning::Blast {
+            at_least: walked.retired.contains(&name),
+            name,
+            callers,
         })
-        .chain(skipped.map(|sentence| format!("blast: {sentence}")))
+        .chain(skipped)
         .collect()
 }
 
-/// Log mode pipeline: run per-commit diffs and format as commit summaries,
-/// each commit's age counted to `now`.
-fn diff_log(
-    range: &str,
-    base: &Path,
-    scope: Option<&str>,
-    now: SystemTime,
-    budget: Option<u64>,
-) -> Result<String, String> {
+/// The first `n` changed symbols, in overview order, that have patch lines
+/// of their own. A symbol whose changed lines all sit in smaller changed
+/// symbols, such as an `impl` around changed methods, is passed over.
+fn expanded(files: &[FileOverlay], n: usize) -> Vec<(usize, usize)> {
+    files
+        .iter()
+        .enumerate()
+        .flat_map(|(f, o)| {
+            o.symbol_changes
+                .iter()
+                .enumerate()
+                .map(move |(s, c)| ((f, s), c))
+        })
+        .filter(|(_, c)| !matches!(c.change, ChangeType::Unchanged) && !c.lines.is_empty())
+        .take(n)
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The symbol of `file` that `name` names: a qualified name (`Type::method`,
+/// or `Type.method`) or a bare one. A bare name that several changed symbols
+/// share is ambiguous. An unchanged symbol of the name is found only when no
+/// changed one has it.
+fn function(file: &FileOverlay, name: &str) -> Function {
+    let wanted = name.replace('.', "::");
+    let all = || file.symbol_changes.iter().enumerate();
+    let mut candidates: Vec<usize> = all()
+        .filter(|(_, c)| c.qualified_name() == wanted)
+        .map(|(i, _)| i)
+        .collect();
+    if candidates.is_empty() {
+        candidates = all()
+            .filter(|(_, c)| c.name == name)
+            .map(|(i, _)| i)
+            .collect();
+    }
+    let changed = |i: &usize| !matches!(file.symbol_changes[*i].change, ChangeType::Unchanged);
+    if candidates.iter().any(changed) {
+        candidates.retain(changed);
+    }
+    match candidates.len() {
+        0 => Function::NotFound(name.to_owned()),
+        1 => Function::Found(candidates[0]),
+        _ => Function::Ambiguous {
+            name: name.to_owned(),
+            matches: candidates,
+        },
+    }
+}
+
+/// Log mode pipeline: run per-commit diffs into commit summaries, each
+/// commit's age counted to `now`.
+fn log(range: &str, base: &Path, scope: Option<&str>, now: SystemTime) -> Result<Answer, String> {
     let (_, top) = checkout(base, scope)?;
     let repo = top.as_path();
     let scope = scope.map(|s| ScopeSpec::new(s, base, Some(repo)));
@@ -1085,10 +1186,15 @@ fn diff_log(
     }
 
     if summaries.is_empty() {
-        return Ok("No commits found.".to_string());
+        return Ok(Answer::Nothing(Nothing::Commits));
     }
 
-    Ok(format::format_log(&summaries, range, now, budget))
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    Ok(Answer::Log {
+        range: range.to_owned(),
+        commits: summaries,
+        now,
+    })
 }
 
 // ---------------------------------------------------------------------------
