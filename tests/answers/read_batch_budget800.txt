@@ -1,0 +1,36 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [outline]
+
+[1-]   imports: crate::core::context::Context, crate::core::router::Router
+[4-6]        struct Engine
+[8-131]      mod impl Engine
+  [10-130]     fn run
+             pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+
+> Read lines with section: "4-6", or several with sections: ["4-6", "10-130"].
+
+# TREE/docs/guide.md (68 lines, ~592 tokens) [outline]
+
+[1-68] # Guide
+[3-65]   ## Context
+[66-68]   ## Other
+
+# TREE/core/context.rs (9 lines, ~29 tokens) [full]
+
+pub struct Context {
+    pub id: u32,
+}
+
+impl Context {
+    pub fn new() -> Self {
+        Self { id: 0 }
+    }
+}
+
+
+# TREE/core/router.rs (5 lines, ~24 tokens) [full]
+
+use crate::core::context::Context;
+
+pub trait Router {
+    fn route(&self, ctx: &Context);
+}

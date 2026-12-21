@@ -1,0 +1,27 @@
+# grok: compute [calc/core.py:1]
+
+## signature
+def compute(x)
+
+## body
+def compute(x):
+    y = x * 2
+    return y + 1
+
+## callers (8)
+  calc/wrap.py
+    [5]   in wrapper()
+  jobs/job_0.py
+    [5]   in job_0()
+  jobs/job_1.py
+    [5]   in job_1()
+  jobs/job_2.py
+    [5]   in job_2()
+  jobs/job_3.py
+    [5]   in job_3()
+  jobs/job_4.py
+    [5]   in job_4()
+  jobs/job_5.py
+    [5]   in job_5()
+  jobs/job_6.py
+    [5]   in job_6()
