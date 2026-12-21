@@ -310,27 +310,44 @@ pub(crate) mod tests {
         assert_eq!(locks, Some(std::ffi::OsStr::new("0")));
     }
 
+    /// `git <args>` in `dir`, built so that nothing outside the repository
+    /// steers it: no global or system config, so no signing or hooks, and a
+    /// fixed identity and first branch. Fixtures run git themselves, outside
+    /// the runner, so the runner is not testing itself.
+    fn command(dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "user.name=tilth",
+                "-c",
+                "user.email=tilth@example.invalid",
+            ])
+            .args(args);
+        cmd
+    }
+
     /// What git itself prints on stderr for `args` in `dir`, so a test
     /// compares with git's words in whatever language git speaks here.
     fn git_stderr(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("run git");
+        let out = command(dir, args).output().expect("run git");
         assert!(!out.status.success(), "git {args:?} must fail");
         String::from_utf8_lossy(&out.stderr).trim().to_string()
     }
 
-    /// What `git <args>` prints in `dir`, trimmed. Fixtures are built with
-    /// git itself, outside the runner, so the runner is not testing itself.
+    /// What `git <args>` prints in `dir`, trimmed. Panics with git's stderr
+    /// when it fails.
     pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git {args:?}");
+        let out = command(dir, args).output().expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 

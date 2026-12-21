@@ -1215,22 +1215,13 @@ mod tests {
         assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 
-    fn write_temp(name: &str, content: &str) -> std::path::PathBuf {
-        use std::io::Write;
-        let path = std::env::temp_dir().join(name);
-        let mut f = std::fs::File::create(&path).unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        path
-    }
-
     #[test]
     fn read_ranges_single_matches_legacy_section() {
         // One range produces no `─── lines X-Y ───` delimiter — output is
         // identical in shape to the pre-multi-section read.
-        let path = write_temp(
-            "tilth_test_ranges_single.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\n").unwrap();
         let out = read_ranges(&path, &["2-3"], false).unwrap();
         assert!(out.contains("[section]"), "expected section header: {out}");
         assert!(
@@ -1239,15 +1230,13 @@ mod tests {
         );
         assert!(out.contains("2  beta"), "expected line 2: {out}");
         assert!(out.contains("3  gamma"), "expected line 3: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_disjoint_two_blocks() {
-        let path = write_temp(
-            "tilth_test_ranges_disjoint.txt",
-            "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n").unwrap();
         let out = read_ranges(&path, &["1-2", "6-7"], false).unwrap();
         assert!(out.contains("─── lines 1-2 ───"), "first delimiter: {out}");
         assert!(out.contains("─── lines 6-7 ───"), "second delimiter: {out}");
@@ -1257,13 +1246,14 @@ mod tests {
         );
         // The header counts the sections, of the file's lines.
         assert!(out.contains("(2 sections of 8 lines,"), "header: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_preserves_user_order() {
         // Out-of-order ranges are NOT sorted — emit verbatim.
-        let path = write_temp("tilth_test_ranges_order.txt", "a\nb\nc\nd\ne\nf\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\nb\nc\nd\ne\nf\n").unwrap();
         let out = read_ranges(&path, &["5-6", "1-2"], false).unwrap();
         let later = out.find("─── lines 5-6 ───").unwrap();
         let earlier = out.find("─── lines 1-2 ───").unwrap();
@@ -1271,13 +1261,14 @@ mod tests {
             later < earlier,
             "5-6 must appear before 1-2 (user order): {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_overlap_is_emitted_verbatim() {
         // Overlap is honored — duplicated content, no coalescing.
-        let path = write_temp("tilth_test_ranges_overlap.txt", "x1\nx2\nx3\nx4\nx5\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "x1\nx2\nx3\nx4\nx5\n").unwrap();
         let out = read_ranges(&path, &["1-3", "2-4"], false).unwrap();
         assert!(out.contains("─── lines 1-3 ───"), "first block: {out}");
         assert!(out.contains("─── lines 2-4 ───"), "second block: {out}");
@@ -1287,15 +1278,17 @@ mod tests {
             occurrences, 2,
             "expected x2 to appear twice (overlap): {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_mixed_line_and_heading() {
-        let path = write_temp(
-            "tilth_test_ranges_mixed.md",
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(
+            &path,
             "# Top\nintro line\n## Foo\nfoo body\n## Bar\nbar body\n",
-        );
+        )
+        .unwrap();
         let out = read_ranges(&path, &["1-2", "## Bar"], false).unwrap();
         assert!(
             out.contains("─── lines 1-2 ───"),
@@ -1310,29 +1303,30 @@ mod tests {
             out.contains("intro line") && out.contains("bar body"),
             "content: {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_invalid_second_range_fails_whole_call() {
-        let path = write_temp("tilth_test_ranges_invalid.txt", "one\ntwo\nthree\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         let err = read_ranges(&path, &["1-2", "not-a-range"], false).unwrap_err();
         assert!(
             matches!(err, TilthError::InvalidSection { .. }),
             "expected InvalidSection, got: {err:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_empty_input_errors() {
-        let path = write_temp("tilth_test_ranges_empty.txt", "a\nb\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\nb\n").unwrap();
         let err = read_ranges(&path, &[], false).unwrap_err();
         assert!(
             matches!(err, TilthError::InvalidSection { .. }),
             "expected InvalidSection for empty input, got: {err:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A section of one number, `"3"`, was refused, and the error called it
@@ -1368,10 +1362,9 @@ mod tests {
     fn read_ranges_edit_mode_emits_hashlines_per_block() {
         // Edit-mode output must be hashlined inside every block, not just the first.
         // Hashline format is `<line>:<3hex>|<content>`.
-        let path = write_temp(
-            "tilth_test_ranges_edit_mode.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
         let out = read_ranges(&path, &["1-2", "5-6"], true).unwrap();
         // Both delimiters present
         assert!(out.contains("─── lines 1-2 ───"), "first delimiter: {out}");
@@ -1386,19 +1379,16 @@ mod tests {
             .any(|l| l.starts_with("6:") && l.contains("|zeta"));
         assert!(line_one_match, "expected hashline for line 1: {out}");
         assert!(line_six_match, "expected hashline for line 6: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn budgeted_passes_through_when_budget_ample() {
-        let path = write_temp(
-            "tilth_test_budgeted_passthrough.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
         let plain = read_ranges(&path, &["1-2", "5-6"], false).unwrap();
         let budgeted = read_ranges_with_budget(&path, &["1-2", "5-6"], false, 100_000).unwrap();
         assert_eq!(plain, budgeted);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1409,7 +1399,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_omit.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 240u64;
         let out =
             read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
@@ -1428,7 +1420,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1438,7 +1429,9 @@ mod tests {
             let _ = writeln!(s, "line-{i}-padding-padding-padding");
             s
         });
-        let path = write_temp("tilth_test_budgeted_first_too_large.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 100u64;
         let out = read_ranges_with_budget(&path, &["1-150"], false, budget).unwrap();
         assert!(
@@ -1450,7 +1443,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1461,7 +1453,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_order.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 240u64;
         let out =
             read_ranges_with_budget(&path, &["20-22", "1-3", "10-12"], false, budget).unwrap();
@@ -1481,7 +1475,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1492,7 +1485,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_strict_cap.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 80u64;
         let out =
             read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
@@ -1501,7 +1496,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     // OGATE: "never-worse outline gate" — if the outline barely compresses
@@ -1517,7 +1511,9 @@ mod tests {
         for i in 0..2000 {
             writeln!(src, "pub fn flat_{i}() {{}}").unwrap();
         }
-        let path = write_temp("tilth_ogate_flat_budget.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let budget = 3_000;
@@ -1540,8 +1536,6 @@ mod tests {
             estimate_tokens(result.len() as u64) <= budget,
             "output must fit the budget"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1565,7 +1559,9 @@ mod tests {
             estimate_tokens(src.len() as u64) > TOKEN_THRESHOLD,
             "fixture must exceed TOKEN_THRESHOLD so OGATE, not the small-file gate, returns full"
         );
-        let path = write_temp("tilth_ogate_flat.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let result = read_file(&path, None, None, &cache, false, None).unwrap();
@@ -1583,8 +1579,6 @@ mod tests {
             result.contains("flat_1999() {}"),
             "expected verbatim full content (last fn body present)"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// Contrasting test: a large file with big function bodies compresses well
@@ -1609,7 +1603,9 @@ mod tests {
             writeln!(src, "}}").unwrap();
         }
         // Total ≈ 40 * 202 lines * ~50 bytes = ~400 KB → well over TOKEN_THRESHOLD
-        let path = write_temp("tilth_ogate_heavy.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let result = read_file(&path, None, None, &cache, false, None).unwrap();
@@ -1626,8 +1622,6 @@ mod tests {
             !result.contains("_x_0: u64"),
             "outline must not contain body variables; got full content instead"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A newline ends a line; it does not start one. `gin/errors.go` has 175

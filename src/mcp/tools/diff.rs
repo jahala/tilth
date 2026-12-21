@@ -111,31 +111,16 @@ pub(in crate::mcp) fn tool_diff(
 )]
 mod tests {
     use super::*;
+    use crate::git::tests::{git, repo};
     use std::fmt::Write as _;
     use std::path::Path;
-
-    /// Run a git command in the given test repo.
-    fn git(dir: &Path, args: &[&str]) {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@test.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@test.com")
-            .output()
-            .expect("failed to run git");
-    }
 
     /// A git repo whose working tree carries one uncommitted change: an added
     /// function named `marker`. The marker makes diff output attributable to
     /// exactly one repo in tests that involve two checkouts.
     fn repo_with_uncommitted_fn(marker: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let dir = repo();
         let p = dir.path();
-        git(p, &["init"]);
-        git(p, &["config", "user.email", "test@test.com"]);
-        git(p, &["config", "user.name", "Test"]);
         std::fs::write(p.join("f.rs"), "fn base() {}\n").unwrap();
         git(p, &["add", "-A"]);
         git(p, &["commit", "-m", "initial"]);
