@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -184,6 +185,8 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     };
 
     let lines: Vec<&str> = content.lines().collect();
+    // The outline, made at the first conflict, finds each one's function.
+    let entries = OnceCell::new();
     let mut conflicts = Vec::new();
     let mut i = 0;
 
@@ -209,16 +212,14 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
                 let ours = lines[start + 1..sep].join("\n");
                 let theirs = lines[sep + 1..e].join("\n");
 
-                // Find enclosing function via outline.
-                let ft = detect_file_type_with_content(path, &content);
-                let enclosing_fn = if let FileType::Code(lang) = ft {
-                    let entries = Parsed::new(content.clone(), lang)
-                        .as_ref()
-                        .map_or_else(Vec::new, outline_entries);
-                    find_enclosing_function(&entries, (start + 1) as u32)
-                } else {
-                    None
-                };
+                let entries =
+                    entries.get_or_init(|| match detect_file_type_with_content(path, &content) {
+                        FileType::Code(lang) => Parsed::new(content.clone(), lang)
+                            .as_ref()
+                            .map_or_else(Vec::new, outline_entries),
+                        _ => Vec::new(),
+                    });
+                let enclosing_fn = find_enclosing_function(entries, (start + 1) as u32);
 
                 conflicts.push(Conflict {
                     line: (start + 1) as u32,
@@ -417,6 +418,21 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 mod tests {
     use super::*;
     use crate::diff::{resolve_sides, DiffSource};
+
+    /// A file with several conflicts is parsed once for all of them.
+    #[test]
+    fn the_conflicts_of_a_file_share_one_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "fn one() {\n<<<<<<< ours\n    1;\n=======\n    2;\n>>>>>>> theirs\n}\n\
+                       fn two() {\n<<<<<<< ours\n    3;\n=======\n    4;\n>>>>>>> theirs\n}\n";
+        std::fs::write(dir.path().join("a.rs"), content).unwrap();
+        let lines: Vec<u32> = detect_conflicts(Path::new("a.rs"), dir.path())
+            .iter()
+            .map(|c| c.line)
+            .collect();
+        assert_eq!(lines, [2, 9]);
+        assert_eq!(tilth_core::parsed::parses::of(content), 1);
+    }
 
     #[test]
     fn working_tree_side_reads_the_file_on_disk() {
