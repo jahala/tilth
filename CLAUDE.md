@@ -57,7 +57,7 @@ src/
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   diff/
-    mod.rs             Structural diff types, source resolution, orchestrator pipeline (diff()).
+    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), orchestrator pipeline (diff()).
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
     matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.

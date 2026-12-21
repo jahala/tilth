@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use tilth_core::canonical;
 
 use clap::{CommandFactory, Parser};
@@ -276,33 +276,34 @@ fn main() {
                 expand,
                 budget,
             } => {
-                let diff_source = match tilth::diff::resolve_source(
+                let ask = match tilth::diff::Ask::new(
                     Some(&source),
                     a.as_deref(),
                     b.as_deref(),
                     patch.as_deref(),
                     log.as_deref(),
+                    scope.as_deref(),
+                    search.as_deref(),
+                    blast.then_some(config.walk),
+                    expand,
+                    SystemTime::now(),
                 ) {
-                    Ok(s) => s,
+                    Ok(ask) => ask,
                     Err(e) => {
                         diag::emit(format_args!("diff error: {e}"));
                         process::exit(1);
                     }
                 };
-                let budget_opt = if budget == 0 { None } else { Some(budget) };
-                let cwd = launch_dir.unwrap_or_else(|e| {
+                let base = launch_dir.unwrap_or_else(|e| {
                     diag::emit(format_args!("diff error: {e}"));
                     process::exit(1);
                 });
-                match tilth::diff::diff(
-                    &diff_source,
-                    &cwd,
-                    scope.as_deref(),
-                    search.as_deref(),
-                    blast.then_some(config.walk),
-                    expand,
-                    budget_opt,
-                ) {
+                let request = tilth::diff::Request {
+                    base,
+                    budget: (budget != 0).then_some(budget),
+                    ask,
+                };
+                match tilth::diff::diff(&request) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
                         diag::emit(format_args!("diff error: {e}"));

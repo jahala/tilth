@@ -2,12 +2,15 @@
 //! builds with fixed dates, so each commit has the same hash everywhere.
 
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tilth_core::{canonical, shown};
 
-use super::{assert_pinned, tool_answer};
+use super::{assert_pinned, pinned_text};
+use crate::config::Config;
 use crate::git::tests::{git, git_stderr, repo};
+use crate::mcp::tool_diff;
 
 /// Every pinned diff: what it reaches, and the call's arguments. Four show
 /// a fault #585 names, so the pull request that fixes it changes them.
@@ -249,24 +252,6 @@ fn build(root: &Path) {
     write(root, &untracked);
 }
 
-/// The log prints each commit's age, read from the clock, so the age is
-/// masked until #585 moves that read to the door and the pins fix `now`.
-fn mask_ages(text: &str) -> String {
-    text.split_inclusive('\n')
-        .map(|line| {
-            let age = line
-                .find(" ago, @")
-                .and_then(|ago| Some((line[..ago].rfind(" (")?, ago)));
-            match age {
-                Some((open, ago)) if line.starts_with("## ") => {
-                    format!("{} (AGE{}", &line[..open], &line[ago + " ago".len()..])
-                }
-                _ => line.to_owned(),
-            }
-        })
-        .collect()
-}
-
 /// An answer that names the repository's path counts that path in its
 /// header's token figure, which then differs by machine: masked as `N`.
 fn mask_size(text: &str) -> String {
@@ -282,15 +267,18 @@ fn diff_answers_match_their_files() {
     let root = canonical::path(dir.path()).unwrap();
     build(&root);
     let shown_root = shown::path(&root).to_string();
+    // The log's ages count to a fixed clock: 100 days after the commits'
+    // date, 2026-01-01, day 20,454 of the Unix epoch (`crate::git::tests`).
+    let now = UNIX_EPOCH + Duration::from_hours(24 * (20_454 + 100));
     assert_pinned(pins().into_iter().map(|(what, mut args)| {
         args["root"] = json!(root);
-        let text = tool_answer("tilth_diff", &args, &root, false);
+        let text = pinned_text(tool_diff(&args, Config::default().walk, Some(&root), now));
         let masked = text.replace(&shown_root, "REPO");
         let masked = if text.contains(&shown_root) {
             mask_size(&masked)
         } else {
             masked
         };
-        (format!("diff_{what}"), mask_ages(&masked))
+        (format!("diff_{what}"), masked)
     }));
 }
