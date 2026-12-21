@@ -916,6 +916,46 @@ mod tests {
         assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
     }
 
+    /// With no `--budget`, each name of a CLI search has the default budget
+    /// to itself, as it had before one fit covered every name: four names
+    /// that pass it together, each within it, print whole. A budget that
+    /// was given covers them together.
+    #[test]
+    fn a_cli_search_of_several_names_gives_each_the_default_budget() {
+        const NAMES: [&str; 4] = ["alpha_probe", "beta_probe", "gamma_probe", "delta_probe"];
+        let tmp = tempfile::tempdir().unwrap();
+        for name in NAMES {
+            let mut code = format!("pub fn {name}() {{}}\n");
+            for i in 0..60 {
+                let _ = write!(code, "\nfn {name}_user_{i}() {{\n    {name}();\n");
+                for j in 0..30 {
+                    let _ = writeln!(code, "    let {name}_user_{i}_line_{j}_of_a_long_caller_body = {j} + {i} * 1_000;");
+                }
+                code.push_str("}\n");
+            }
+            std::fs::write(tmp.path().join(format!("{name}.rs")), code).unwrap();
+        }
+        let run = |budget| {
+            let flags = crate::Flags {
+                full: true,
+                expand: Some(50),
+                budget,
+                ..crate::Flags::default()
+            };
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            crate::run(&NAMES.join(","), walk, flags, &OutlineCache::new()).unwrap()
+        };
+
+        let whole = run(None);
+        assert!(
+            !crate::budget::fits(&whole, DEFAULT_BUDGET),
+            "{} bytes",
+            whole.len()
+        );
+        assert!(!whole.contains("... truncated"));
+        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+    }
+
     /// Content/regex results carry no per-facet totals, so on the faceted
     /// path (>5 matches) neither the facet headings nor their per-facet
     /// hidden tails can disclose the display cap. 15 hits must render as
