@@ -95,7 +95,7 @@ src/
     answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
-    fit.rs             Cuts a search answer to its budget: the longest prefix of one fixed order of heads, bodies and sections, so more budget never shows less.
+    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
     blast.rs           Blast radius — find callers of definitions touched by edits.
   edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.
   edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.

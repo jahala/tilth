@@ -16,11 +16,11 @@ pub mod truncate;
 mod window;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::budget;
 use crate::format;
 use crate::read;
 use crate::types::SearchResult;
@@ -367,10 +367,9 @@ impl<'a> std::ops::Deref for Names<'a> {
     }
 }
 
-/// Several names, each in a section of its own under its own header. An
-/// answer over the budget fits each name on its own to an equal share of
-/// it. The names share the `expand` slots, at least one each, and a body
-/// shown in one section points the later ones up at it.
+/// Several names, each in a section of its own under its own header, fitted
+/// together to the budget. The names share the `expand` slots, at least one
+/// each, and a body shown in one section points the later ones up at it.
 fn several_symbols(
     names: &Names<'_>,
     query: &Query<'_>,
@@ -395,31 +394,14 @@ fn several_symbols(
         .map(|name| symbol::search(name, walk, context, full))
         .collect::<Result<Vec<_>, _>>()?;
     let mut reader = enrich::Reader::new(slots, cache, bloom);
-    let whole = found
+    let parts = found.iter().map(|result| reader.several(result)).collect();
+    let room = budget::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
+    let parts = fit::parts(parts, room, budget, |part| printed(part).len());
+    Ok(parts
         .iter()
-        .map(|result| printed(&reader.several(result)))
+        .map(printed)
         .collect::<Vec<_>>()
-        .join(SEPARATOR);
-    let separators = SEPARATOR.len() * (names.len() - 1);
-    let Some(share) = fit::share(&whole, separators, names.len(), budget) else {
-        return Ok(whole);
-    };
-    let mut reader = enrich::Reader::new(slots, cache, bloom);
-    // The bodies earlier sections' fits kept. A later section may say "shown
-    // above" only of one of these.
-    let mut fitted = HashSet::new();
-    let parts: Vec<String> = found
-        .iter()
-        .map(|result| {
-            reader.keep_only(&fitted);
-            let part = fit::part(reader.several(result), share, budget, |part| {
-                printed(part).len()
-            });
-            fitted.extend(part.bodies());
-            printed(&part)
-        })
-        .collect();
-    Ok(parts.join(SEPARATOR))
+        .join(SEPARATOR))
 }
 
 /// What sets the sections of a several-name answer apart.
@@ -446,12 +428,13 @@ fn single(
         out
     };
     let part = enrich::enrich(found, query, cache, bloom);
-    let whole = with_footer(&part);
-    fit::share(&whole, 0, 1, query.budget).map_or(whole, |room| {
-        with_footer(&fit::part(part, room, query.budget, |part| {
-            with_footer(part).len()
-        }))
+    let room = budget::bytes(query.budget);
+    fit::parts(vec![part], room, query.budget, |part| {
+        with_footer(part).len()
     })
+    .iter()
+    .map(with_footer)
+    .collect()
 }
 
 /// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").

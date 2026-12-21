@@ -230,11 +230,10 @@ pub fn run(
                 expand,
                 budget,
             };
-            search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
+            return search::answer(&query, cache, &tilth_core::BloomFilterCache::new());
         }
     };
-    // The only cut for a read. A search was fitted to the budget
-    // already, so for it the cut is a no-op unless its headers alone overrun.
+    // Only a read reaches here: a search and a glob fit their own budget.
     Ok(match flags.budget {
         Some(b) => budget::apply(&output, b),
         None => output,
