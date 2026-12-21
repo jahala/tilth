@@ -991,8 +991,11 @@ whole file may show, the outline, the line ranges, or why there is
 nothing to show) and the room it was answered for; a lone read's answer
 adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
-it names a read, and a test in `src/mcp/pinned_tests/read.rs` prints
-every kind of answer again after deleting the tree it was read from.
+it names a read, another that fails if it takes from the read module
+anything but the answer's types, the outline module and OGATE's rule,
+and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
+answer again after deleting the tree it was read from. A line range
+holds its lines; the printer numbers them or adds their hash anchors.
 
 The cuts, and where each happens: the outline fit (`outline::shown`)
 and OGATE's choice between the whole file and its outline happen in
