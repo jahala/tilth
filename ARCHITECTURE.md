@@ -50,8 +50,9 @@ crates/tilth-core/src/
 │                    AlreadyExists, InvalidQuery, InvalidSection,
 │                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
-│                    line cap) + parses (Parsed) and code outlines
-│                    (Outline) keyed by path, each checked by mtime
+│                    line cap) + parses (Parsed) keyed by path, both
+│                    checked by mtime, + code outlines (Outline) keyed
+│                    by path, checked by the text they were made from
 ├── canonical.rs     canonical::path, the one way a path is resolved: on
 │                    Windows it spells `\\?\C:\…` as `C:\…` wherever
 │                    that names the same file, so git can open it and
@@ -1125,29 +1126,31 @@ neither holds anything about who called or what a call showed.
 
 ### `OutlineCache` (`tilth-core` `cache.rs`)
 
-Three `DashMap` tables, each value carrying the file's `mtime`:
+Three `DashMap` tables:
 
-- `texts`: rendered outline strings (`Arc<str>`), keyed by path and
+- `texts`: rendered outline strings (`Arc<str>`) with the file's `mtime`, keyed by path and
   the most lines the outline lists. `text_outline` hands the key's cap
   to the function that renders the outline, so an outline is found only
   under the cap that shaped it.
-- `trees`: parses, keyed by path (`Arc<Parsed>`: the file's text, its
+- `trees`: parses with the file's `mtime`, keyed by path (`Arc<Parsed>`: the file's text, its
   `Lang` and its `tree_sitter::Tree`, which only `Parsed::new` makes, so
   a tree is always of the text beside it).
 - `outlines`: what a code file declares, keyed by path
   (`Arc<Outline>`: its language, entries, imports, and test entries
   for a test file), uncapped: each view applies its own cap and detail.
-  It is made from the file's tree in `trees`, or, for a file over the
-  parse ceiling, from a parse of its own.
+  The caller hands in the text it holds and its language; the entry
+  keeps the length and a 64-bit hash (`RandomState`, keyed per cache)
+  of the text it was made from, and is used only for an equal text, so
+  a read's outline is always of the text it prints, whatever the file
+  holds by then. On any other text, `outline` parses that text.
 
 Entries are computed lazily via `text_outline`, `parsed` and `outline`.
-All three use the entry-API to avoid TOCTOU races. `outline` takes the
-tree before it holds its own entry: storing an entry may drop every
-entry, which locks each shard of every table. A changed `mtime`
-replaces the file's entry in place.
+All three use the entry-API to avoid TOCTOU races, and none calls back
+into the cache while it holds an entry. A changed `mtime`, or for a
+code outline a changed text, replaces the file's entry in place.
 
-Reads fill the cache with the outlines of code, Markdown and data files,
-and with the trees of code files within the parse ceiling. The
+Reads fill the cache with the outlines of code, Markdown and data
+files; only search fills the tree table. The
 first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with every
@@ -1157,7 +1160,8 @@ of each match), and the CLI's map with the outline of each code file at
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each text outline's length,
-each code outline's strings and each tree's node count. When an entry takes the cache over it, the
+each code outline's source length (its heap measured 0.9 times that) and
+each tree's node count. When an entry takes the cache over it, the
 cache drops every entry and starts again, the way `BloomFilterCache`
 does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.
