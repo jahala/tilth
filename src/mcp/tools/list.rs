@@ -1,17 +1,15 @@
-//! `tilth_list` — directory tree with per-directory token-cost rollups.
-//!
-//! Resolves each glob against a walk of `scope`, collects `(path, byte_len)`
-//! pairs, and renders them as a single tree rooted at scope.
+//! `tilth_list`'s door: reads a call's arguments into a [`list::Request`]
+//! for the tree of the files that match.
 
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::{refusal, Args};
-use super::{apply_budget, walk_for_call};
-use crate::scope;
+use super::walk_for_call;
+use crate::budget::DEFAULT_BUDGET;
+use crate::{list, scope};
 
 /// What a `tilth_list` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -56,7 +54,7 @@ pub(in crate::mcp) fn tool_list(
         ));
     }
 
-    let matchers: Vec<_> = request
+    let patterns: Vec<_> = request
         .patterns
         .iter()
         .map(|p| {
@@ -70,55 +68,19 @@ pub(in crate::mcp) fn tool_list(
         })
         .collect::<Result<_, _>>()?;
 
-    // Walk the scope (shared junk-dir policy), bounding the walk itself
-    // by `depth` (ignore's max_depth: root=0, direct children=1 — matches
-    // rel.components().count() for a top-level file, so depth:1 keeps it),
-    // and collect every file matching any pattern into one token-rolled-up
-    // tree. A file scope walks that file alone, under its directory.
-    let mut builder = tilth_core::search::walk::walk_builder(scope.walk(None, walk)?)
-        .map_err(|e| e.to_string())?;
-    let scope = scope.dir();
-    if let Some(d) = request.depth {
-        builder.max_depth(Some(d));
-    }
-    let walker = builder.build();
-    let mut entries: Vec<(PathBuf, u64)> = Vec::new();
-    let mut extensions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for entry in walker.filter_map(Result::ok) {
-        let Some(ft) = entry.file_type() else {
-            continue;
-        };
-        if !ft.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        let rel = path.strip_prefix(scope).unwrap_or(path);
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            extensions.insert(ext.to_string());
-        }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let matched = matchers.iter().any(|m| m.is_match(name) || m.is_match(rel));
-        if matched {
-            let bytes = entry.metadata().map_or(0, |m| m.len());
-            entries.push((path.to_path_buf(), bytes));
-        }
-    }
-
-    let tree = crate::mcp::tree::render_tree(scope, &entries);
+    // `depth` bounds the walk itself: the scope is level 0, so `depth: 1`
+    // keeps its own files. A file scope walks that file alone.
+    let listed = list::list(list::Request {
+        ask: list::Ask::Tree {
+            patterns,
+            depth: request.depth,
+            budget: request.budget.unwrap_or(DEFAULT_BUDGET),
+        },
+        walk: scope.walk(None, walk)?,
+    })
+    .map_err(|e| e.to_string())?;
     let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
-    result.push_str(&apply_budget(&tree, request.budget));
-    if entries.is_empty() {
-        if extensions.is_empty() {
-            result.push_str("\nno matches\n");
-        } else {
-            const SHOWN: usize = 10;
-            let _ = write!(
-                result,
-                "\nno matches; found extensions: {}\n",
-                crate::format::capped_list(extensions.iter(), SHOWN)
-            );
-        }
-    }
+    result.push_str(&listed);
     Ok(result)
 }
 

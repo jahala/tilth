@@ -21,7 +21,6 @@ mod pinned_tests;
 #[cfg(test)]
 mod session_tests;
 mod tools;
-pub(crate) mod tree;
 pub(crate) mod write;
 
 use tools::{

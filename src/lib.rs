@@ -10,6 +10,7 @@ pub(crate) mod edit_parse_check;
 pub(crate) mod format;
 pub(crate) mod git;
 pub mod install;
+pub(crate) mod list;
 pub mod map;
 pub mod mcp;
 pub mod overview;
@@ -189,7 +190,22 @@ pub fn run(
             }
             out
         }
-        Classified::Glob(pattern) => search::search_glob(pattern, walk)?,
+        Classified::Glob(query) => {
+            let pattern = globset::Glob::new(query)
+                .map_err(|e| TilthError::InvalidQuery {
+                    query: query.to_string(),
+                    reason: e.to_string(),
+                })?
+                .compile_matcher();
+            // The query is the pattern, so the walk's own glob is not applied.
+            return list::list(list::Request {
+                ask: list::Ask::Files {
+                    pattern,
+                    budget: flags.budget,
+                },
+                walk: Walk { glob: None, ..walk },
+            });
+        }
         Classified::Search(find) => {
             let expand = flags.expand.unwrap_or(match &find {
                 Find::Callers(_) => LIST_EXPAND,
@@ -216,7 +232,7 @@ pub fn run(
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
         }
     };
-    // The only cut for a read or a glob. A search was fitted to the budget
+    // The only cut for a read. A search was fitted to the budget
     // already, so for it the cut is a no-op unless its headers alone overrun.
     Ok(match flags.budget {
         Some(b) => budget::apply(&output, b),
