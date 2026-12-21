@@ -116,7 +116,7 @@ crates/tilth-core/src/
 
 src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
-│                    list or search), run_grok
+│                    list or search)
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
@@ -142,7 +142,8 @@ src/
 │                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── budget.rs        Token cap (fit or truncate output to a token budget)
+├── fit.rs           What every fit shares: fits, the left-out line, prefix
+├── budget.rs        DEFAULT_BUDGET, and the older cuts: apply, Sections
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -176,7 +177,6 @@ src/
 │   ├── callers.rs       Caller search (`tilth_search kind:callers`)
 │   │                    up to its answer: ranking, each expanded
 │   │                    caller's source, the 2nd hop
-│   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
 │   └── blast.rs         Symbol-level blast radius
 │
 ├── read/            Read engine
@@ -205,6 +205,13 @@ src/
 │   │                    then print::print()
 │   └── print.rs         Writes an Answer to its budget; reads nothing
 │                        (a test in it holds that)
+│
+├── grok/            One-call symbol bundle (`tilth_grok`)
+│   ├── mod.rs           Request; answer() resolves the target and does
+│   │                    every read into an Answer; grok() is answer()
+│   │                    then print::print()
+│   └── print.rs         Writes an Answer, fitted to its budget when it
+│                        has one; reads nothing (a test in it holds that)
 │
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
@@ -275,8 +282,9 @@ alongside the free-form path:
   calls `diff::diff` (answer, then print).
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
-- `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
-  `tilth_grok` returns.
+- `tilth grok <target>` — builds a `grok::Request` with no budget, as
+  `tilth_grok` does with 24,000 tokens and its scope note, and calls
+  `grok::grok` (answer, then print).
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
 active flags as `lib::Flags` (or `map::generate` for `--map`). `--deps`
@@ -481,7 +489,7 @@ a pointer whose body is not kept. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
 what the cut answer holds, and a cut part ends in one line that counts
-what was left out of it (`budget::left_out`).
+what was left out of it (`fit::left_out`).
 
 ## Classification (`src/classify.rs`)
 

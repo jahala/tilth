@@ -1,7 +1,10 @@
 //! Grok: one answer for a symbol in place of the search, expand, callers and
-//! read calls an agent would make. `grok` resolves the target and gathers its
-//! callees, callers, siblings and tests into a `GrokResult`; `format_grok`
-//! prints it.
+//! read calls an agent would make. Both doors build a [`Request`];
+//! `answer` resolves the target and gathers its callees, callers, siblings
+//! and tests into an `Answer`, doing every read; `print` writes it and
+//! reads nothing.
+
+pub(crate) mod print;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -9,9 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tilth_core::canonical;
 
-use crate::budget::{Section, Sections};
 use crate::config::Config;
-use crate::format::{noun, rel};
+use crate::format::noun;
+use crate::scope::{Fallback, Scope};
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
@@ -20,13 +23,69 @@ use tilth_core::lang::treesitter::decorated_definition_line;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::search::callers::{find_callers_batch, Caller, CallerMatch};
 use tilth_core::search::scope;
-use tilth_core::search::walk::Walk;
+use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
 use tilth_core::{shown, Parsed};
 
+/// One question to [`grok`], as both doors ask it.
+#[derive(Debug)]
+pub struct Request {
+    /// A bare name (`parse_unified_diff`), a qualified one (`Type::method`)
+    /// or a `path:line` (`src/diff/parse.rs:7`), the path relative to the
+    /// scope's directory.
+    pub target: String,
+    /// Where the target is resolved and its callers and tests are found.
+    pub scope: Scope,
+    /// Set when an MCP call's `scope` did not exist and `scope` is its
+    /// `root` instead; the answer opens with it.
+    pub fallback: Option<Fallback>,
+    /// Widen every section's caps.
+    pub full: bool,
+    /// Tokens the whole response may take; `None` prints it whole.
+    pub budget: Option<u64>,
+}
+
+/// Answer `request` and print the answer.
+pub fn grok(
+    request: &Request,
+    bloom: &BloomFilterCache,
+    walk: WalkConfig,
+    config: &Config,
+) -> Result<String, TilthError> {
+    answer(request, bloom, walk, config).map(|answer| {
+        print::print(
+            &answer,
+            request.scope.dir(),
+            request.fallback.as_ref(),
+            request.budget,
+        )
+    })
+}
+
+/// Answer `request`. Every read happens here, none in the printer.
+pub(crate) fn answer(
+    request: &Request,
+    bloom: &BloomFilterCache,
+    walk: WalkConfig,
+    config: &Config,
+) -> Result<Answer, TilthError> {
+    let caps = if request.full {
+        GrokCaps::full()
+    } else {
+        GrokCaps::default()
+    };
+    gather(
+        &request.target,
+        request.scope.walk_all(walk),
+        bloom,
+        caps,
+        config,
+    )
+}
+
 /// What grok resolved the user's target string to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedTarget {
+pub(crate) struct ResolvedTarget {
     pub name: String,
     pub path: PathBuf,
     pub start_line: u32,
@@ -344,7 +403,7 @@ fn read_delegate_content(
     clippy::struct_field_names,
     reason = "by design: each field is a cap, and max_ names that"
 )]
-pub struct GrokCaps {
+struct GrokCaps {
     pub max_callees: usize,
     pub max_callers: usize,
     pub max_siblings: usize,
@@ -369,7 +428,7 @@ impl Default for GrokCaps {
 impl GrokCaps {
     /// `--full` caps — wider, but still bounded.
     #[must_use]
-    pub fn full() -> Self {
+    fn full() -> Self {
         Self {
             max_callees: 30,
             max_callers: 50,
@@ -383,7 +442,7 @@ impl GrokCaps {
 /// A sibling definition (peer method on the same parent, or peer top-level def
 /// in the same file). Signature only — never the body.
 #[derive(Debug, Clone)]
-pub struct SiblingEntry {
+pub(crate) struct SiblingEntry {
     pub name: String,
     pub kind: OutlineKind,
     pub start_line: u32,
@@ -394,7 +453,7 @@ pub struct SiblingEntry {
 /// A reference to the target from a test file. `test_name` comes from the
 /// enclosing function the call appears in (already populated by the callers walk).
 #[derive(Debug, Clone)]
-pub struct TestMatch {
+pub(crate) struct TestMatch {
     pub path: PathBuf,
     pub line: u32,
     pub test_name: Caller,
@@ -403,7 +462,7 @@ pub struct TestMatch {
 /// The assembled grok bundle. `total_*` fields are pre-truncation counts so the
 /// formatter can render "shown N of M" headings.
 #[derive(Debug)]
-pub struct GrokResult {
+pub(crate) struct Answer {
     pub target: ResolvedTarget,
     /// The target's own source body, sliced from the file. Empty when the
     /// body span is degenerate (`start_line > end_line`) or when the target
@@ -442,7 +501,7 @@ pub struct GrokResult {
     pub skipped_large: Vec<PathBuf>,
 }
 
-/// Top-level entry: resolve the spec, then gather the structural neighborhood.
+/// Resolve the spec, then gather the structural neighborhood within `caps`.
 ///
 /// Performs a single read and parse of the target file (via
 /// `resolve_with_source`), reused for both outline + callee extraction. The
@@ -455,13 +514,13 @@ pub struct GrokResult {
 /// and its callers and tests are found there. A `path:line` target is
 /// relative to `walk.scope`.
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
-pub fn grok(
+fn gather(
     target_spec: &str,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     caps: GrokCaps,
     config: &Config,
-) -> Result<GrokResult, TilthError> {
+) -> Result<Answer, TilthError> {
     let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
@@ -650,7 +709,7 @@ pub fn grok(
         None
     };
 
-    Ok(GrokResult {
+    Ok(Answer {
         target,
         body,
         callees_internal,
@@ -726,287 +785,6 @@ fn slice_body(content: &str, start_line: u32, end_line: u32, max_lines: usize) -
     }
     out.pop(); // strip trailing newline
     out
-}
-
-// ---------------------------------------------------------------------------
-// A3: formatting
-// ---------------------------------------------------------------------------
-
-/// Render a `GrokResult` as compact markdown — the agent-facing output.
-///
-/// Sections are skipped when empty. Pre-truncation totals are surfaced in the
-/// section heading when capping happened (e.g. `## callers (5 of 23)`).
-#[must_use]
-pub fn format_grok(result: &GrokResult, scope: &Path) -> String {
-    grok_sections(result, scope).render()
-}
-
-/// `lead`, as a warning about the call, then [`format_grok`], fitted
-/// together to `budget` tokens. The caps bound each section's
-/// lines but not their length, so a body of long lines can run far over a
-/// host's limit. Over `budget`, every section keeps its heading and the
-/// same number of its first lines, as many as fit, and the last line names
-/// the definition's lines to read for the rest.
-#[must_use]
-pub(crate) fn format_grok_within(
-    result: &GrokResult,
-    scope: &Path,
-    lead: &str,
-    budget: u64,
-) -> String {
-    let target = &result.target;
-    let how = format!(
-        "Read L{}-{} of {} with tilth_read for the whole definition.",
-        target.start_line,
-        target.end_line,
-        rel(&target.path, scope)
-    );
-    let mut doc = grok_sections(result, scope);
-    doc.head.insert_str(0, lead);
-    doc.fit(budget, &how)
-}
-
-/// The lines of a body, each without its newline. A body line holds no
-/// hit, so one longer than the line width shows its start.
-fn body_entries(body: &str) -> Vec<String> {
-    body.split_inclusive('\n')
-        .map(|line| {
-            crate::search::window::line(line.strip_suffix('\n').unwrap_or(line), None).to_string()
-        })
-        .collect()
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
-    let target_rel = rel(&result.target.path, scope);
-    let mut doc = Sections {
-        head: format!(
-            "# grok: {} [{}:{}]\n",
-            result.target.name, target_rel, result.target.start_line
-        ),
-        sections: Vec::new(),
-    };
-    let mut push = |heading: String, entries: Vec<String>| {
-        let mut section = Section::new(heading, "");
-        section.entries = entries;
-        doc.sections.push(section);
-    };
-
-    if result.target.other_def_count > 0 {
-        let (suffix, verb) = if result.target.other_def_count == 1 {
-            ("", "matches")
-        } else {
-            ("s", "match")
-        };
-        push(
-            format!(
-                "\n> ambiguous: {} other definition{} {} this name — re-run with --scope to narrow\n",
-                result.target.other_def_count, suffix, verb,
-            ),
-            Vec::new(),
-        );
-    }
-
-    // Signature
-    if let Some(sig) = &result.target.signature {
-        push("\n## signature\n".to_string(), vec![sig.clone()]);
-    }
-
-    // Doc (1 line by default — caller can pass full doc if desired)
-    if let Some(doc) = &result.target.doc {
-        let first = doc.lines().next().unwrap_or("").trim();
-        if !first.is_empty() {
-            let first = crate::search::window::line(first, None).to_string();
-            push("\n## doc\n".to_string(), vec![first]);
-        }
-    }
-
-    // Body — the target's own source. Skipped when empty (degenerate range)
-    // or when caps suppressed it.
-    if !result.body.is_empty() {
-        push("\n## body\n".to_string(), body_entries(&result.body));
-    }
-
-    // Delegate body — rendered immediately after the wrapper's own body
-    // when the thin-wrapper predicate fired during assembly.
-    if let Some((callee, callee_body)) = &result.delegate_body {
-        let callee_rel = rel(&callee.file, scope);
-        push(
-            format!(
-                "\n## delegate body — {}:{}\n",
-                callee_rel, callee.start_line
-            ),
-            body_entries(callee_body),
-        );
-    }
-
-    // Callees
-    if !result.callees_internal.is_empty() || !result.callees_external.is_empty() {
-        let internal_count = result.total_callees_internal;
-        let external_count = result.total_callees_external;
-        let mut entries = Vec::new();
-        // Group internal callees by file so the agent sees the cross-file
-        // dependency structure at a glance. BTreeMap keeps file order stable.
-        let mut by_file: std::collections::BTreeMap<&Path, Vec<&ResolvedCallee>> =
-            std::collections::BTreeMap::new();
-        for c in &result.callees_internal {
-            by_file.entry(c.file.as_path()).or_default().push(c);
-        }
-        for (file, mut callees) in by_file {
-            callees.sort_by_key(|c| c.start_line);
-            entries.push(format!("  {}", rel(file, scope)));
-            for c in callees {
-                let sig = c.signature.as_deref().unwrap_or("");
-                entries.push(format!(
-                    "    {:<20} [{}-{}]   {}",
-                    c.name, c.start_line, c.end_line, sig
-                ));
-            }
-        }
-        for ext in &result.callees_external {
-            entries.push(format!("{ext:<20} extern"));
-        }
-        let shown = result.callees_internal.len() + result.callees_external.len();
-        let total = internal_count + external_count;
-        if shown < total {
-            entries.push(format!("... and {} more", total - shown));
-        }
-        for file in &result.callees_maybe_in {
-            entries.push(format!(
-                "callees may be defined in {} (over {}, not parsed)",
-                rel(file, scope),
-                tilth_core::source::max_file_size_label()
-            ));
-        }
-        push(
-            format!("\n## callees ({internal_count} internal, {external_count} extern)\n"),
-            entries,
-        );
-    }
-
-    // Callers
-    if !result.callers.is_empty() {
-        let mut entries = Vec::new();
-        // Group callers by file — collapses the common case of multiple
-        // call sites in the same file under one header.
-        let mut by_file: std::collections::BTreeMap<&Path, Vec<&CallerMatch>> =
-            std::collections::BTreeMap::new();
-        for m in &result.callers {
-            by_file.entry(m.path.as_path()).or_default().push(m);
-        }
-        for (file, mut callers) in by_file {
-            callers.sort_by_key(|m| m.line);
-            entries.push(format!("  {}", rel(file, scope)));
-            for m in callers {
-                entries.push(format!("    [{}]   in {}()", m.line, m.caller));
-            }
-        }
-        if result.callers.len() < result.total_callers {
-            entries.push(format!(
-                "... and {} more",
-                result.total_callers - result.callers.len()
-            ));
-        }
-        // The note is part of the heading, so a budget that cuts callers
-        // still says how the ones it shows were matched.
-        let mut heading = format!(
-            "\n## callers ({})\n",
-            count_label(result.callers.len(), result.total_callers)
-        );
-        if result.callers_matched_by_name {
-            let _ = writeln!(
-                heading,
-                "{}",
-                crate::search::callers::matched_by_name_note(&result.target.name)
-            );
-        }
-        push(heading, entries);
-    }
-
-    // Siblings
-    if !result.siblings.is_empty() {
-        let mut entries: Vec<String> = result
-            .siblings
-            .iter()
-            .map(|s| {
-                let label = s.signature.as_deref().unwrap_or_else(|| kind_label(s.kind));
-                format!(
-                    "{:<24} [{}-{}]   {}",
-                    s.name, s.start_line, s.end_line, label
-                )
-            })
-            .collect();
-        if result.siblings.len() < result.total_siblings {
-            entries.push(format!(
-                "... and {} more",
-                result.total_siblings - result.siblings.len()
-            ));
-        }
-        push(format!("\n## siblings ({target_rel})\n"), entries);
-    }
-
-    // Tests
-    if !result.tests.is_empty() {
-        let mut entries: Vec<String> = result
-            .tests
-            .iter()
-            .map(|t| {
-                let r = rel(&t.path, scope);
-                format!("{:<35} {}:{}", t.test_name, r, t.line)
-            })
-            .collect();
-        if result.tests.len() < result.total_tests {
-            entries.push(format!(
-                "... and {} more",
-                result.total_tests - result.tests.len()
-            ));
-        }
-        let mut heading = format!(
-            "\n## tests ({})\n",
-            count_label(result.tests.len(), result.total_tests)
-        );
-        if result.tests_matched_by_name {
-            let _ = writeln!(
-                heading,
-                "{}",
-                crate::search::callers::matched_by_name_note(&result.target.name)
-            );
-        }
-        push(heading, entries);
-    }
-
-    // The walk looked for the target's bare name, whatever qualified it.
-    let held = crate::search::names_phrase([result.target.name.as_str()]);
-    if let Some(sentence) = crate::search::skipped_files_note(&result.skipped_large, &held, scope) {
-        push(format!("\n\n> {sentence}\n"), Vec::new());
-    }
-
-    doc
-}
-
-fn count_label(shown: usize, total: usize) -> String {
-    if shown == total {
-        total.to_string()
-    } else {
-        format!("{shown} of {total}")
-    }
-}
-
-fn kind_label(kind: OutlineKind) -> &'static str {
-    match kind {
-        OutlineKind::Function => "fn",
-        OutlineKind::Struct => "struct",
-        OutlineKind::Class => "class",
-        OutlineKind::Enum => "enum",
-        OutlineKind::TypeAlias => "type",
-        OutlineKind::Interface => "trait",
-        OutlineKind::Constant => "const",
-        OutlineKind::Variable | OutlineKind::ImmutableVariable => "var",
-        _ => "",
-    }
 }
 
 /// Is `callee` the target's own definition? (Recursive call resolved back to
@@ -1173,7 +951,7 @@ mod tests {
 
     fn grok_target(dir: &Path, spec: &str) -> Result<ResolvedTarget, TilthError> {
         let bloom = BloomFilterCache::default();
-        grok(
+        gather(
             spec,
             Walk::new(dir, WalkConfig::default()),
             &bloom,
@@ -1306,7 +1084,7 @@ mod tests {
         );
         for (spec, line) in [("persist!", 7), ("größe", 5)] {
             let bloom = BloomFilterCache::default();
-            let result = grok(
+            let result = gather(
                 spec,
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -1385,7 +1163,7 @@ mod tests {
              export function start(w: Walker) { return w.walk(3); }\n",
         );
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "Walker.walk",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -1427,9 +1205,9 @@ mod tests {
         );
     }
 
-    fn grok_fx_c(dir: &Path, spec: &str) -> GrokResult {
+    fn grok_fx_c(dir: &Path, spec: &str) -> Answer {
         let bloom = BloomFilterCache::default();
-        grok(
+        gather(
             spec,
             Walk::new(dir, WalkConfig::default()),
             &bloom,
@@ -1467,36 +1245,24 @@ mod tests {
         }
     }
 
-    /// A body line longer than the line width shows its start and its
-    /// length; a short one shows whole.
-    #[test]
-    fn a_long_body_line_shows_its_start() {
-        let long = format!("let s = \"{}\";", "x".repeat(1000));
-        let entries = body_entries(&format!("fn f() {{\n{long}\n}}"));
-        assert_eq!(entries[0], "fn f() {");
-        assert_eq!(
-            entries[1],
-            format!(
-                "{}… [1011 chars]",
-                &long[..crate::search::window::LINE_WIDTH]
-            )
-        );
-        assert_eq!(entries[2], "}");
-    }
-
     /// The callers heading carries the note when the callers were matched by
     /// name, and only then.
     #[test]
-    fn format_grok_notes_callers_matched_by_name() {
+    fn print_notes_callers_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = format_grok(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
+        let out = print::print(
+            &grok_fx_c(tmp.path(), "Engine::run"),
+            tmp.path(),
+            None,
+            None,
+        );
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
             "{out}"
         );
-        let out = format_grok(&grok_fx_c(tmp.path(), "step"), tmp.path());
+        let out = print::print(&grok_fx_c(tmp.path(), "step"), tmp.path(), None, None);
         assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
         assert!(!out.contains("matched by the name"), "{out}");
     }
@@ -1538,13 +1304,18 @@ mod tests {
     /// The tests heading carries the note when the tests were matched by
     /// name, and only then.
     #[test]
-    fn format_grok_notes_tests_matched_by_name() {
+    fn print_notes_tests_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         engine_and_other_tests(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = format_grok(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
+        let out = print::print(
+            &grok_fx_c(tmp.path(), "Engine::run"),
+            tmp.path(),
+            None,
+            None,
+        );
         assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
-        let out = format_grok(&grok_fx_c(tmp.path(), "step"), tmp.path());
+        let out = print::print(&grok_fx_c(tmp.path(), "step"), tmp.path(), None, None);
         assert!(out.contains("## tests (1)\ns "), "{out}");
         assert!(!out.contains("matched by the name"), "{out}");
     }
@@ -1607,7 +1378,7 @@ mod tests {
         }
         write_fixture(tmp.path(), "src/cases_test.rs", &tests);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -1617,7 +1388,7 @@ mod tests {
         .unwrap();
         assert_eq!((result.callers.len(), result.total_callers), (5, 75));
         assert_eq!((result.tests.len(), result.total_tests), (8, 65));
-        let text = format_grok(&result, tmp.path());
+        let text = print::print(&result, tmp.path(), None, None);
         assert!(text.contains("## callers (5 of 75)"), "{text}");
         assert!(text.contains("## tests (8 of 65)"), "{text}");
     }
@@ -2005,7 +1776,7 @@ fn test_calls_target() {
         write_fixture(tmp.path(), "src/lib.test.rs", tests);
 
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2089,7 +1860,7 @@ pub fn caller_fn() {
         write_fixture(tmp.path(), "src/caller.rs", caller);
 
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2123,7 +1894,7 @@ pub fn caller_fn() {
         }
         let bloom = BloomFilterCache::default();
         let run = || {
-            grok(
+            gather(
                 "target_fn",
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -2134,7 +1905,7 @@ pub fn caller_fn() {
         };
         let first = run();
         assert_eq!(first.total_callers, 120);
-        let shown = |r: &GrokResult| -> Vec<String> {
+        let shown = |r: &Answer| -> Vec<String> {
             r.callers.iter().map(|c| c.caller.to_string()).collect()
         };
         assert_eq!(shown(&first), ["a0", "a1", "a2", "a3", "a4"]);
@@ -2176,7 +1947,7 @@ fn integration_calls_target() {
         write_fixture(tmp.path(), "tests/target.rs", integration);
 
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2204,7 +1975,7 @@ fn integration_calls_target() {
     }
 
     #[test]
-    fn format_grok_renders_full_sections() {
+    fn print_renders_full_sections() {
         let tmp = tempfile::tempdir().unwrap();
         let lib = "\
 pub fn helper() -> u32 { 1 }
@@ -2218,7 +1989,7 @@ pub fn target() {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2226,7 +1997,7 @@ pub fn target() {
             &Config::default(),
         )
         .unwrap();
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
 
         assert!(
             rendered.starts_with("# grok: target [src/lib.rs:"),
@@ -2240,83 +2011,6 @@ pub fn target() {
         // No callers / tests in this fixture — sections must be omitted.
         assert!(!rendered.contains("## callers"), "actual: {rendered}");
         assert!(!rendered.contains("## tests"), "actual: {rendered}");
-    }
-
-    #[test]
-    fn format_grok_marks_ambiguous_target() {
-        let target = ResolvedTarget {
-            name: "foo".into(),
-            path: PathBuf::from("src/a.rs"),
-            start_line: 5,
-            end_line: 8,
-            kind: OutlineKind::Function,
-            signature: Some("fn foo()".into()),
-            doc: None,
-            other_def_count: 3,
-        };
-        let result = GrokResult {
-            target,
-            body: String::new(),
-            callees_internal: Vec::new(),
-            callees_external: Vec::new(),
-            callees_maybe_in: Vec::new(),
-            callers: Vec::new(),
-            siblings: Vec::new(),
-            tests: Vec::new(),
-            total_callees_internal: 0,
-            total_callees_external: 0,
-            total_callers: 0,
-            callers_matched_by_name: false,
-            total_siblings: 0,
-            total_tests: 0,
-            tests_matched_by_name: false,
-            delegate_body: None,
-            skipped_large: Vec::new(),
-        };
-        let out = format_grok(&result, Path::new("."));
-        assert!(out.contains("ambiguous: 3 other definitions match"));
-    }
-
-    #[test]
-    fn format_grok_shows_truncation_tail() {
-        let target = ResolvedTarget {
-            name: "f".into(),
-            path: PathBuf::from("src/a.rs"),
-            start_line: 1,
-            end_line: 2,
-            kind: OutlineKind::Function,
-            signature: None,
-            doc: None,
-            other_def_count: 0,
-        };
-        // Manually construct a result where callers count > total displayed.
-        let result = GrokResult {
-            target,
-            body: String::new(),
-            callees_internal: Vec::new(),
-            callees_external: Vec::new(),
-            callees_maybe_in: Vec::new(),
-            callers: Vec::new(),
-            siblings: vec![SiblingEntry {
-                name: "peer".into(),
-                kind: OutlineKind::Function,
-                start_line: 5,
-                end_line: 8,
-                signature: None,
-            }],
-            tests: Vec::new(),
-            total_callees_internal: 0,
-            total_callees_external: 0,
-            total_callers: 0,
-            callers_matched_by_name: false,
-            total_siblings: 17,
-            total_tests: 0,
-            tests_matched_by_name: false,
-            delegate_body: None,
-            skipped_large: Vec::new(),
-        };
-        let out = format_grok(&result, Path::new("."));
-        assert!(out.contains("... and 16 more"));
     }
 
     // -- slice_body --------------------------------------------------------
@@ -2378,7 +2072,7 @@ pub fn target_fn() -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2391,7 +2085,7 @@ pub fn target_fn() -> u32 {
             "body should contain target source, got {:?}",
             result.body
         );
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
         assert!(
             rendered.contains("## body"),
             "format must surface body section"
@@ -2426,7 +2120,7 @@ fn h() {}
             max_tests: 8,
             max_body_lines: 60,
         };
-        let result = grok(
+        let result = gather(
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2464,7 +2158,7 @@ fn h() {}
         write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("big"));
         let bloom = BloomFilterCache::default();
         let grok_big = || {
-            grok(
+            gather(
                 "big",
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -2493,7 +2187,7 @@ fn h() {}
         let barrier = std::sync::Barrier::new(2);
         let grok_shared = || {
             barrier.wait();
-            grok(
+            gather(
                 "shared",
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -2519,7 +2213,7 @@ fn h() {}
         write_fixture(tmp.path(), "src/lib.rs", "pub fn tiny() { 1 }\n");
         let bloom = BloomFilterCache::default();
         let grok_tiny = || {
-            grok(
+            gather(
                 "tiny",
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -2541,7 +2235,7 @@ fn h() {}
         write_fixture(tmp.path(), "src/lib.rs", &long_body_fixture("edited"));
         let bloom = BloomFilterCache::default();
         let grok_edited = || {
-            grok(
+            gather(
                 "edited",
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -2599,7 +2293,7 @@ fn h() {}
                 crate::search::answer(&query, &cache, &bloom).unwrap()
             };
             let grok_it = || {
-                grok(
+                gather(
                     query,
                     Walk::new(tmp.path(), WalkConfig::default()),
                     &bloom,
@@ -2639,7 +2333,7 @@ pub fn caller_b() { target(); }
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2647,7 +2341,7 @@ pub fn caller_b() { target(); }
             &Config::default(),
         )
         .unwrap();
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
 
         // File header appears once, then per-site lines are indented.
         let callers_block = rendered
@@ -2684,7 +2378,7 @@ pub fn target_fn() {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2692,7 +2386,7 @@ pub fn target_fn() {
             &Config::default(),
         )
         .unwrap();
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
 
         let callees_block = rendered
             .split("## callees")
@@ -2764,7 +2458,7 @@ pub fn wrapper(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "wrapper",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2794,8 +2488,8 @@ pub fn wrapper(x: u32) -> u32 {
             result.body
         );
 
-        // format_grok must emit a `## delegate body` section between body and callees.
-        let rendered = format_grok(&result, tmp.path());
+        // The printer must emit a `## delegate body` section between body and callees.
+        let rendered = print::print(&result, tmp.path(), None, None);
         assert!(
             rendered.contains("## delegate body"),
             "formatted output must contain delegate body heading, got: {rendered}"
@@ -2827,7 +2521,7 @@ pub fn wrapper(x: u32) -> u32 {
         lib.push_str("    let _ = helper();\n}\n");
         write_fixture(tmp.path(), "src/lib.rs", &lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "big_fn",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2841,7 +2535,7 @@ pub fn wrapper(x: u32) -> u32 {
             result.delegate_body.is_none(),
             "large-body function must not produce delegate_body"
         );
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
         assert!(
             !rendered.contains("## delegate body"),
             "large-body function must not render delegate body section"
@@ -2861,7 +2555,7 @@ pub fn multi(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "multi",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2874,7 +2568,7 @@ pub fn multi(x: u32) -> u32 {
             result.delegate_body.is_none(),
             "multi-callee function must not produce delegate_body"
         );
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
         assert!(
             !rendered.contains("## delegate body"),
             "multi-callee function must not render delegate body section"
@@ -2904,7 +2598,7 @@ pub fn outer(x: u32) -> u32 {
 ";
         write_fixture(tmp.path(), "src/lib.rs", lib);
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "outer",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -2957,7 +2651,7 @@ pub fn outer(x: u32) -> u32 {
         write_fixture(tmp.path(), "src/lib.rs", &lib);
         let bloom = BloomFilterCache::default();
 
-        let result = grok(
+        let result = gather(
             "biggish",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -3026,7 +2720,7 @@ impl OutlineCache {
             "config.rs",
             "pub struct Config {\n    pub name: String,\n    pub max_depth: usize,\n}\n",
         );
-        let result = grok(
+        let result = gather(
             "max_depth",
             Walk::new(tmp.path(), WalkConfig::default()),
             &BloomFilterCache::default(),
@@ -3054,7 +2748,7 @@ impl OutlineCache {
             ("Server", OutlineKind::Struct, 9),
             ("StatusActive", OutlineKind::Constant, 4),
         ] {
-            let result = grok(
+            let result = gather(
                 name,
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &bloom,
@@ -3084,7 +2778,7 @@ impl OutlineCache {
             write_fixture(tmp.path(), path, source);
         }
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -3162,7 +2856,7 @@ impl OutlineCache {
              export function target() {\n  log(1);\n  return bigHelper(small(1)) + outside(2);\n}\n",
         );
         let bloom = BloomFilterCache::default();
-        let result = grok(
+        let result = gather(
             "target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &bloom,
@@ -3170,7 +2864,7 @@ impl OutlineCache {
             &Config::default(),
         )
         .unwrap();
-        let rendered = format_grok(&result, tmp.path());
+        let rendered = print::print(&result, tmp.path(), None, None);
         assert!(
             rendered.contains("## callees (1 internal, 3 extern)"),
             "{rendered}"

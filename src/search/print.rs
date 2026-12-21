@@ -15,7 +15,6 @@ use super::answer::{
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
-use crate::budget;
 use crate::format::{self, noun, rel};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
@@ -115,12 +114,12 @@ fn and_more(out: &mut String, shown: usize, total: usize, (one, many): (&str, &s
 /// expansions and 1 section left out (budget: 1500). Raise budget, or
 /// narrow with scope.`, its hits named by `hit`.
 fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
-    let what = budget::counted([
+    let what = crate::fit::counted([
         (left.hits, hit),
         (left.bodies, ("expansion", "expansions")),
         (left.sections, ("section", "sections")),
     ]);
-    budget::left_out(&what, left.budget, "Raise budget, or narrow with scope.")
+    crate::fit::left_out(&what, left.budget, "Raise budget, or narrow with scope.")
 }
 
 /// The overview of the file the query names: its path, size and outline.

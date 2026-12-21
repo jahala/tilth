@@ -13,7 +13,7 @@ use tilth_core::Parsed;
 
 use code::Detail;
 
-use crate::budget::largest_fitting;
+use crate::fit::prefix;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
 
@@ -180,7 +180,7 @@ const SHARE_PERCENT: u64 = 15;
 /// cuts by whole entries from the end. Any other outline is cut by whole
 /// lines. A closing line says what was left out and how to read lines.
 pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
-    let fits = |text: &str| room.is_none_or(|room| crate::budget::fits(text, room));
+    let fits = |text: &str| room.is_none_or(|room| crate::fit::fits(text, room));
     let rows = match outline {
         Outline::Code(rows) => rows,
         Outline::Text(text) if fits(text) => return (*text).to_owned(),
@@ -244,7 +244,7 @@ fn fitted(
     if fits(&whole) {
         return whole;
     }
-    shown(largest_fitting(total, |kept| fits(&shown(kept))).unwrap_or(0))
+    shown(prefix(total, |kept| fits(&shown(kept))).unwrap_or(0))
 }
 
 /// The line that closes an outline: what it `left_out`, then how to read

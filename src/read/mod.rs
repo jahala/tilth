@@ -576,7 +576,7 @@ fn answer_file(
         answer.body = Body::Whole(whole);
         return Ok(answer);
     }
-    let fits = |room| crate::budget::fits(&print::full_view(&answer.head, &whole), room);
+    let fits = |room| crate::fit::fits(&print::full_view(&answer.head, &whole), room);
     if over_cap.is_none() && small && room.is_none_or(fits) {
         answer.body = Body::Small {
             whole,

@@ -56,7 +56,8 @@ pub(super) fn resolve_read_path(
 /// holding the line that says what was left out.
 #[cfg(test)]
 fn assert_fitted(capped: &str, full: &str) {
-    use crate::budget::{fits, DEFAULT_BUDGET};
+    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::fits;
     assert!(!fits(full, DEFAULT_BUDGET), "the case must exceed the cap");
     assert!(
         fits(capped, DEFAULT_BUDGET),

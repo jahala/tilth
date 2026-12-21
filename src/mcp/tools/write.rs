@@ -661,7 +661,7 @@ fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
     };
     let mut brief = vec![false; pieces.len()];
     let full = render(&brief);
-    if crate::budget::fits(&full, budget) {
+    if crate::fit::fits(&full, budget) {
         return full;
     }
     let mut largest: Vec<usize> = (0..pieces.len())
@@ -672,7 +672,7 @@ fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
     for (shortened, i) in largest.into_iter().enumerate() {
         brief[i] = true;
         let files = shortened + 1;
-        let note = crate::budget::left_out(
+        let note = crate::fit::left_out(
             &format!("the echo of {files} {}", noun(files, "file", "files")),
             budget,
             "Read a file with tilth_read for its anchors.",
@@ -682,7 +682,7 @@ fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
         // ends in a newline.
         let gap = if shown.ends_with('\n') { "\n" } else { "\n\n" };
         out = format!("{shown}{gap}{note}");
-        if crate::budget::fits(&out, budget) {
+        if crate::fit::fits(&out, budget) {
             break;
         }
     }
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&small).unwrap(), "tiny\n");
 
         assert!(
-            crate::budget::fits(&out, crate::budget::DEFAULT_BUDGET),
+            crate::fit::fits(&out, crate::budget::DEFAULT_BUDGET),
             "~{} tokens",
             crate::types::estimate_tokens(out.len() as u64)
         );

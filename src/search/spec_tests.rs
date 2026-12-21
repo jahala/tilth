@@ -12,8 +12,9 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::shown;
 
-use crate::budget::{fits, DEFAULT_BUDGET};
+use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
+use crate::fit::fits;
 use crate::types::estimate_tokens;
 
 /// The checkout every test here searches: about 285 small files under two
