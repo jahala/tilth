@@ -29,7 +29,7 @@ crates/tilth-core/src/
   imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  cache.rs             OutlineCache — DashMap of path → (mtime, outline) and parsed trees. Shared across tools.
+  cache.rs             OutlineCache — text outlines by (path, line cap) and parsed trees by path, each checked by mtime. Shared across tools.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
   error.rs             TilthError, with exit codes.

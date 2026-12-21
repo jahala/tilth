@@ -274,7 +274,6 @@ fn log_answers_do_not_depend_on_earlier_calls() {
 }
 
 #[test]
-#[ignore = "fails on main: #554 A6 (a Markdown outline cached at one cap answers a read at another); fixed by pull request 1 of docs/plans/step3 (see #554)"]
 fn markdown_answers_do_not_depend_on_earlier_calls() {
     assert_order_free(&File {
         name: "guide.md",
@@ -284,7 +283,6 @@ fn markdown_answers_do_not_depend_on_earlier_calls() {
 }
 
 #[test]
-#[ignore = "fails on main: #554 A6 (a JSON outline cached at one cap answers a read at another); fixed by pull request 1 of docs/plans/step3 (see #554)"]
 fn structured_data_answers_do_not_depend_on_earlier_calls() {
     assert_order_free(&File {
         name: "config.json",

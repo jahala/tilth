@@ -1088,8 +1088,8 @@ fn basename_file_outline(
         .and_then(|m| m.modified())
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
 
-    let outline = cache.get_or_compute(&matched_path, mtime, || {
-        crate::read::outline::generate(&matched_path, file_type, &content, false)
+    let outline = cache.text_outline(&matched_path, mtime, usize::MAX, |max_lines| {
+        crate::read::outline::generate(&matched_path, file_type, &content, max_lines)
     });
 
     if outline.trim().is_empty() {
@@ -1467,7 +1467,7 @@ fn get_outline_str(path: &std::path::Path, cache: &OutlineCache) -> Option<std::
     }
     // The cache is shared with read and map, so the language comes from the
     // content as theirs does: a `.h` holding C++ is C++.
-    Some(cache.get_or_compute(path, mtime, || {
+    Some(cache.text_outline(path, mtime, usize::MAX, |max_lines| {
         // An unreadable file gets an empty outline, so its matches show no
         // outline context; the matches themselves are reported either way.
         let content = tilth_core::source::read_source(path)
@@ -1475,7 +1475,7 @@ fn get_outline_str(path: &std::path::Path, cache: &OutlineCache) -> Option<std::
             .flatten()
             .unwrap_or_default();
         let file_type = tilth_core::lang::detect_file_type_with_content(path, &content);
-        read::outline::generate(path, file_type, &content, false)
+        read::outline::generate(path, file_type, &content, max_lines)
     }))
 }
 
@@ -3201,7 +3201,7 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         let file_type = tilth_core::lang::detect_file_type_with_content(&path, &content);
         assert_eq!(file_type, FileType::Code(tilth_core::types::Lang::Cpp));
-        let expected = read::outline::generate(&path, file_type, &content, false);
+        let expected = read::outline::generate(&path, file_type, &content, usize::MAX);
         let cache = OutlineCache::new();
         assert_eq!(
             get_outline_str(&path, &cache).as_deref(),

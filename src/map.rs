@@ -60,16 +60,17 @@ pub fn generate(
                     .and_then(|m| m.modified().ok())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
 
-                let outline_str = cache.get_or_compute(path, mtime, || {
-                    // Best-effort: an unreadable file contributes no outline symbols rather than
-                    // aborting the map. Errors are intentionally swallowed here.
-                    let content = tilth_core::source::read_source(path)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let file_type = detect_file_type_with_content(path, &content);
-                    outline::generate(path, file_type, &content, true)
-                });
+                let outline_str =
+                    cache.text_outline(path, mtime, outline::OUTLINE_CAP, |max_lines| {
+                        // Best-effort: an unreadable file contributes no outline symbols rather than
+                        // aborting the map. Errors are intentionally swallowed here.
+                        let content = tilth_core::source::read_source(path)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        let file_type = detect_file_type_with_content(path, &content);
+                        outline::generate(path, file_type, &content, max_lines)
+                    });
 
                 Some(extract_symbol_names(&outline_str))
             }
