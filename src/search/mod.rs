@@ -26,56 +26,18 @@ use std::time::SystemTime;
 
 use crate::format;
 use crate::read;
-use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
-use grep_regex::RegexMatcher;
+use crate::types::{estimate_tokens, Hit, SearchResult};
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
 use tilth_core::shown;
-use tilth_core::types::FileType;
 
 use crate::format::rel;
-
-/// How many callees the `-- calls --` footer under an expanded definition
-/// lists before it counts the rest.
-const CALLS_SHOWN: usize = 8;
-/// How many second-hop `->` callees the `-- calls --` footer lists across
-/// all its callees before each one counts the rest.
-const CHILDREN_SHOWN: usize = 15;
-/// How many sibling members the `-- siblings --` footer lists before it
-/// counts the rest.
-const SIBLINGS_SHOWN: usize = 6;
 
 /// A definition whose body a response shows: its file and the first line of
 /// its range.
 type ShownBody = (PathBuf, u32);
-
-/// The definition bodies one response has shown so far. A later match of the
-/// same definition, in the same response, points up at the body instead of
-/// repeating it.
-///
-/// Nothing here outlives the response. The server cannot know what a reader
-/// still holds from an earlier call: one process answers every client of a
-/// host, and a reader's context can drop what it was sent (#434).
-#[derive(Default)]
-struct ShownBodies {
-    /// Shown in the section being rendered, which its budget has yet to fit.
-    staged: HashSet<ShownBody>,
-    /// Shown in an earlier section, in a body that section's fit kept.
-    fitted: HashSet<ShownBody>,
-}
-
-impl ShownBodies {
-    fn holds(&self, body: &ShownBody) -> bool {
-        self.staged.contains(body) || self.fitted.contains(body)
-    }
-}
-
-/// Cap for inlined markdown section bodies in the default preview slot.
-/// Long sections get a tail "… (N more lines — pass --expand to see the full
-/// section)" so the user knows to expand for the rest.
-const MARKDOWN_PREVIEW_MAX_LINES: usize = 40;
 
 /// Parse `/pattern/` regex syntax. Returns (pattern, `is_regex`). Only the CLI's
 /// cascade takes it: there an unknown path such as `/week/` is searched as a regex.
@@ -438,31 +400,26 @@ fn several_symbols(
         budget,
         ..
     } = *query;
-    let mut expand_remaining = if expand == 0 {
+    let slots = if expand == 0 {
         0
     } else {
         expand.max(names.len())
     };
-    let mut expanded_files = HashSet::new();
-    let mut shown = ShownBodies::default();
+    let mut reader = enrich::Reader::new(slots, cache, bloom);
+    // The bodies earlier sections' fits kept. A later section may say "shown
+    // above" only of one of these: the final cut keeps a prefix, so a body
+    // above a line that survives it survives too.
+    let mut fitted = HashSet::new();
     let mut combined = String::new();
 
     for name in names.iter() {
         let result = symbol::search(name, walk, context, full)?;
+        reader.shown.clone_from(&fitted);
+        let hits: Vec<&Hit> = result.matches.iter().collect();
+        let entries = reader.entries(&hits);
         let mut out = result_header(&result);
         let mut segments: Vec<alloc::Block> = Vec::new();
-        format_matches(
-            &result.matches,
-            &result.hits,
-            &result.scope,
-            cache,
-            &mut shown,
-            bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            &mut out,
-            &mut segments,
-        );
+        print::entries(&mut out, &entries, &result, &mut segments);
         if result.total_found > result.matches.len() {
             let omitted = result.total_found - result.matches.len();
             let matches = format::noun(omitted, "match", "matches");
@@ -476,13 +433,7 @@ fn several_symbols(
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
         }
-        // A later section may say "shown above" only of a body this
-        // section's fit kept. The final cut keeps a prefix, so a body above
-        // a line that survives it survives too.
-        shown.staged.clear();
-        shown
-            .fitted
-            .extend(segments.into_iter().filter_map(|block| block.shown));
+        fitted.extend(segments.into_iter().filter_map(|block| block.shown));
         combined.push_str(&out);
     }
 
@@ -520,432 +471,6 @@ fn write_hidden_tail(out: &mut String, shown: usize, total: usize, (one, many): 
     }
 }
 
-/// Format match entries with optional expansion.
-/// Groups consecutive usage matches in the same enclosing function to reduce token noise.
-/// Shared expand state enables cross-query dedup in multi-symbol search.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn format_matches(
-    matches: &[Hit],
-    hits: &RegexMatcher,
-    scope: &Path,
-    cache: &OutlineCache,
-    shown: &mut ShownBodies,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    expand_remaining: &mut usize,
-    expanded_files: &mut HashSet<PathBuf>,
-    out: &mut String,
-    segments: &mut Vec<alloc::Block>,
-) {
-    // Multi-file: one expand per unique file. Single-file: sequential per-match.
-    // expanded_files may contain entries from prior queries (cross-query dedup).
-    let multi_file = matches
-        .first()
-        .is_some_and(|first| matches.iter().any(|m| m.path != first.path));
-
-    // Group consecutive non-definition matches by (path, enclosing_outline_idx).
-    // Definitions are never grouped — they need individual expand with callees/siblings.
-    let groups = group_matches(matches, cache);
-
-    for group in &groups {
-        if group.len() == 1 {
-            // Single match — format as before
-            let start = out.len();
-            let (body_start, shown_body) = format_single_match(
-                group[0],
-                hits,
-                scope,
-                cache,
-                shown,
-                bloom,
-                expand_remaining,
-                expanded_files,
-                multi_file,
-                out,
-            );
-            segments.push(alloc::Block {
-                value: i64::from(group[0].weight()),
-                start,
-                body_start,
-                end: out.len(),
-                shown: shown_body,
-            });
-        } else {
-            // Multiple usages collapsed into one entry
-            let start = out.len();
-            format_grouped_usages(group, scope, cache, out);
-            // A group holds only usages, which weigh nothing.
-            segments.push(alloc::Block {
-                value: 0,
-                start,
-                body_start: out.len(),
-                end: out.len(),
-                shown: None,
-            });
-        }
-    }
-}
-
-/// Group consecutive usages by (path, enclosing outline entry). Each
-/// definition is a group of its own, and one already seen at the same line,
-/// range and name is dropped: two grammar nodes can name one definition, as
-/// a C `typedef struct` does.
-fn group_matches<'a>(matches: &'a [Hit], cache: &OutlineCache) -> Vec<Vec<&'a Hit>> {
-    let mut groups: Vec<Vec<&Hit>> = Vec::new();
-    let mut seen_defs = HashSet::new();
-
-    for m in matches {
-        if m.is_definition() {
-            if seen_defs.insert((m.path.as_path(), m.line, m.range(), m.name())) {
-                groups.push(vec![m]);
-            }
-            continue;
-        }
-
-        // A usage joins the previous group when that is a usage in the same
-        // file and outline entry.
-        if let Some(last_group) = groups.last_mut() {
-            let prev = last_group[0];
-            if !prev.is_definition() && prev.path == m.path && m.file_lines >= 50 {
-                let prev_idx = find_enclosing_outline_idx(&prev.path, prev.line, cache);
-                let curr_idx = find_enclosing_outline_idx(&m.path, m.line, cache);
-                if prev_idx.is_some() && prev_idx == curr_idx {
-                    last_group.push(m);
-                    continue;
-                }
-            }
-        }
-        groups.push(vec![m]);
-    }
-    groups
-}
-
-/// Format a group of usages collapsed into a single entry.
-fn format_grouped_usages(group: &[&Hit], scope: &Path, cache: &OutlineCache, out: &mut String) {
-    let first = group[0];
-    let path_str = rel(&first.path, scope);
-
-    // Build comma-separated line list, collapsing consecutive runs (e.g. 55,56,57 → 55-57)
-    let lines: Vec<u32> = group.iter().map(|m| m.line).collect();
-    let line_str = format_line_list(&lines);
-
-    let scope_label = enclosing_scope_label(&first.path, first.line, cache);
-
-    let _ = write!(out, "\n\n### {path_str}:{line_str} [{} usages", group.len());
-    if let Some(ref label) = scope_label {
-        let _ = write!(out, " in {label}");
-    }
-    out.push(']');
-
-    // Show outline context once for the group
-    if let Some(context) = outline_context_for_match(&first.path, first.line, cache) {
-        out.push_str(&context);
-    }
-}
-
-/// Format a comma-separated line list, collapsing consecutive runs.
-/// e.g. [50, 55, 56, 57, 58, 63, 67] → "50,55-58,63,67"
-fn format_line_list(lines: &[u32]) -> String {
-    if lines.is_empty() {
-        return String::new();
-    }
-    let mut parts: Vec<String> = Vec::new();
-    let mut run_start = lines[0];
-    let mut run_end = lines[0];
-    for &line in &lines[1..] {
-        if line == run_end + 1 {
-            run_end = line;
-        } else {
-            if run_end > run_start + 1 {
-                parts.push(format!("{run_start}-{run_end}"));
-            } else if run_end > run_start {
-                parts.push(format!("{run_start},{run_end}"));
-            } else {
-                parts.push(format!("{run_start}"));
-            }
-            run_start = line;
-            run_end = line;
-        }
-    }
-    if run_end > run_start + 1 {
-        parts.push(format!("{run_start}-{run_end}"));
-    } else if run_end > run_start {
-        parts.push(format!("{run_start},{run_end}"));
-    } else {
-        parts.push(format!("{run_start}"));
-    }
-    parts.join(",")
-}
-
-/// Format a single match entry (unchanged from original behavior).
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn format_single_match(
-    m: &Hit,
-    hits: &RegexMatcher,
-    scope: &Path,
-    cache: &OutlineCache,
-    shown: &mut ShownBodies,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    expand_remaining: &mut usize,
-    expanded_files: &mut HashSet<PathBuf>,
-    multi_file: bool,
-    out: &mut String,
-) -> (usize, Option<ShownBody>) {
-    let range = m.range();
-    let path = rel(&m.path, scope);
-    let _ = match (&m.kind, range) {
-        (HitKind::Usage, _) => {
-            // A usage names the function or section around it, if one is
-            // found. Definitions and impls already are the named scope.
-            let scope_suffix = enclosing_scope_label(&m.path, m.line, cache)
-                .map(|s| format!(" in {s}"))
-                .unwrap_or_default();
-            write!(out, "\n\n### {path}:{} [usage{scope_suffix}]", m.line)
-        }
-        (HitKind::Impl { .. }, Some((start, end))) => {
-            write!(out, "\n\n### {path}:{start}-{end} [impl]")
-        }
-        (_, Some((start, end))) => write!(out, "\n\n### {path}:{start}-{end} [definition]"),
-        (_, None) => write!(out, "\n\n### {path}:{} [definition]", m.line),
-    };
-
-    // A heading's text alone is just the query, so the default preview slot
-    // would carry no information. Inline the section body directly. Bypasses
-    // the --expand budget — this is a fixed-cost preview, not the on-demand
-    // expand — and short-circuits the rest of the function (no callees /
-    // siblings etc. apply to a markdown section). On any read failure or
-    // empty body, fall through to the existing outline / single-line preview
-    // branches.
-    if let HitKind::Heading {
-        section: (heading_line_1, section_end_1),
-        ..
-    } = m.kind
-    {
-        if let Ok(Some(content)) = tilth_core::source::read_source(&m.path) {
-            let lines: Vec<&str> = content.lines().collect();
-            // The section is 1-indexed and inclusive, and the body starts at
-            // the line *after* the heading. In 0-indexed half-open form:
-            // `[heading_line_1 .. section_end_1)`.
-            let body_start = heading_line_1 as usize;
-            let body_end = (section_end_1 as usize).min(lines.len());
-            if body_start < body_end {
-                let total_body_lines = body_end - body_start;
-                let take_n = total_body_lines.min(MARKDOWN_PREVIEW_MAX_LINES);
-                out.push('\n');
-                for line in &lines[body_start..body_start + take_n] {
-                    let _ = writeln!(out, "{}", window::line(line, Some(hits)));
-                }
-                if total_body_lines > take_n {
-                    let truncated = total_body_lines - take_n;
-                    let _ = write!(
-                        out,
-                        "… ({truncated} more {} — pass --expand to see the full section)",
-                        format::noun(truncated, "line", "lines")
-                    );
-                }
-                return (out.len(), None);
-            }
-        }
-    }
-
-    // A definition whose body this response already shows points up at it
-    // instead of repeating it. Only an expansion can repeat a body, so
-    // nothing is looked up when none is left.
-    let body = range
-        .filter(|_| *expand_remaining > 0)
-        .map(|(start, _)| (m.path.clone(), start));
-    let deduped = body.as_ref().is_some_and(|body| shown.holds(body));
-    // expand_match always prints a range containing m.line (a definition's
-    // range holds its name line; the ±10 fallback for a hit with no range /
-    // usages trivially contains it), so the raw "-> [line] text" preview would
-    // reprint m.text byte-for-byte inside the fence below. Only the
-    // structural outline_context (neighboring entries' signatures, not the
-    // matched line's own source) survives alongside an expansion.
-    let read_whole = within_parse_limit(&m.path);
-    let fence_will_follow = *expand_remaining > 0
-        && read_whole
-        && !deduped
-        && !(multi_file && expanded_files.contains(&m.path));
-
-    // Skip outline for small files — the expanded code speaks for itself
-    if m.file_lines < 50 {
-        if !fence_will_follow {
-            let _ = write!(
-                out,
-                "\n-> [{}]   {}",
-                m.line,
-                window::line(&m.text, Some(hits))
-            );
-        }
-    } else if let Some(context) = outline_context_for_match(&m.path, m.line, cache) {
-        out.push_str(&context);
-    } else if !fence_will_follow {
-        let _ = write!(
-            out,
-            "\n-> [{}]   {}",
-            m.line,
-            window::line(&m.text, Some(hits))
-        );
-    }
-
-    // Everything from here on is the expansion, which a tight budget can
-    // drop while keeping the lines above.
-    let body_start = out.len();
-    let mut shown_body = None;
-
-    if *expand_remaining > 0 {
-        if deduped {
-            if let Some((start, end)) = range {
-                let _ = write!(
-                    out,
-                    "\n\n[shown above] {}:{}-{} {}",
-                    path,
-                    start,
-                    end,
-                    window::line(&m.text, Some(hits))
-                );
-            }
-        } else {
-            let skip = multi_file && expanded_files.contains(&m.path);
-            if read_whole && !skip {
-                if let Ok(Some(content)) = tilth_core::source::read_source(&m.path) {
-                    let file_type =
-                        tilth_core::lang::detect_file_type_with_content(&m.path, &content);
-                    out.push('\n');
-                    print::fence(out, &enrich::fence(m, &content, file_type), &path, hits);
-
-                    if let Some(def_range) = range {
-                        if let Some(body) = body {
-                            shown.staged.insert(body.clone());
-                            shown_body = Some(body);
-                        }
-                        if let tilth_core::types::FileType::Code(lang) = file_type {
-                            let callee_names = tilth_core::search::callees::extract_callee_names(
-                                &content, lang, range,
-                            );
-                            if !callee_names.is_empty() {
-                                let first_hop = tilth_core::search::callees::resolve_callees(
-                                    &callee_names,
-                                    &m.path,
-                                    &content,
-                                    bloom,
-                                );
-                                let mut shown: Vec<_> = first_hop
-                                    .iter()
-                                    .filter(|c| m.name() != Some(c.name.as_str()))
-                                    .cloned()
-                                    .collect();
-                                let total = shown.len();
-                                if total > CALLS_SHOWN {
-                                    shown.sort_by_key(|c| i32::from(c.file == m.path));
-                                    shown.truncate(CALLS_SHOWN);
-                                }
-                                // The second hop only under the callees shown,
-                                // so a hidden one spends none of the budget.
-                                let nodes = tilth_core::search::callees::resolve_second_hops(
-                                    shown,
-                                    &first_hop,
-                                    bloom,
-                                    CHILDREN_SHOWN,
-                                );
-
-                                if !nodes.is_empty() {
-                                    out.push_str("\n\n-- calls --");
-                                    for n in &nodes {
-                                        let c = &n.callee;
-                                        let _ = write!(
-                                            out,
-                                            "\n  {}  {}:{}-{}",
-                                            c.name,
-                                            rel(&c.file, scope),
-                                            c.start_line,
-                                            c.end_line
-                                        );
-                                        if let Some(ref sig) = c.signature {
-                                            let _ = write!(out, "  {sig}");
-                                        }
-                                        for child in &n.children {
-                                            let _ = write!(
-                                                out,
-                                                "\n    -> {}  {}:{}-{}",
-                                                child.name,
-                                                rel(&child.file, scope),
-                                                child.start_line,
-                                                child.end_line
-                                            );
-                                            if let Some(ref sig) = child.signature {
-                                                let _ = write!(out, "  {sig}");
-                                            }
-                                        }
-                                        if let Some(more) =
-                                            format::and_more(n.children_found, n.children.len())
-                                        {
-                                            let _ = write!(out, "\n    ... {more}");
-                                        }
-                                    }
-                                    if let Some(more) = format::and_more(total, CALLS_SHOWN) {
-                                        let _ = write!(out, "\n  ... {more}");
-                                    }
-                                }
-                            }
-
-                            let entries =
-                                tilth_core::lang::outline::get_outline_entries(&content, lang);
-                            if let Some(parent) = siblings::find_parent_entry(&entries, m.line) {
-                                let refs =
-                                    siblings::extract_sibling_references(&content, lang, def_range);
-                                if !refs.is_empty() {
-                                    let filtered: Vec<String> = if let Some(name) = m.name() {
-                                        refs.into_iter().filter(|r| r != name).collect()
-                                    } else {
-                                        refs
-                                    };
-
-                                    let resolved =
-                                        siblings::resolve_siblings(&filtered, &parent.children);
-                                    if !resolved.is_empty() {
-                                        out.push_str("\n\n-- siblings --");
-                                        for s in resolved.iter().take(SIBLINGS_SHOWN) {
-                                            let _ = write!(
-                                                out,
-                                                "\n  {}  {}:{}-{}  {}",
-                                                s.name,
-                                                rel(&m.path, scope),
-                                                s.start_line,
-                                                s.end_line,
-                                                s.signature,
-                                            );
-                                        }
-                                        if let Some(more) =
-                                            format::and_more(resolved.len(), SIBLINGS_SHOWN)
-                                        {
-                                            let _ = write!(out, "\n  ... {more}");
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    *expand_remaining -= 1;
-                    expanded_files.insert(m.path.clone());
-                }
-            }
-        }
-    }
-    (body_start, shown_body)
-}
-
-/// Format a symbol/content search result.
-/// When an outline cache is available, wraps each match in the file's outline context.
-/// When `expand > 0`, the top N matches inline actual code (def body or ±10 lines).
-/// When there are >5 matches, groups them into facets for easier navigation.
 /// Prefer source languages over their compiled equivalents.
 /// Higher value = more likely to be the original source.
 fn source_priority(path: &Path) -> u8 {
@@ -1071,7 +596,7 @@ fn basename_file_outline(
     // Find the best candidate among existing matches whose basename matches the query
     let matched_path = find_basename_candidate(matches, &query_lower)
         .or_else(|| find_basename_fallback(walk, &query_lower))
-        .filter(|path| within_parse_limit(path))?;
+        .filter(|path| enrich::within_parse_limit(path))?;
 
     // Read file and generate outline
     let content = tilth_core::source::read_source(&matched_path)
@@ -1116,9 +641,7 @@ fn format_search_result(
         ..
     } = *query;
     let mut out = result_header(result);
-    let mut shown = ShownBodies::default();
-    let mut expand_remaining = expand;
-    let mut expanded_files = HashSet::new();
+    let mut reader = enrich::Reader::new(expand, cache, bloom);
     let mut segments: Vec<alloc::Block> = Vec::new();
 
     // File-level retrieval: when a file basename matches the query exactly,
@@ -1144,16 +667,10 @@ fn format_search_result(
                 "\n\n## Definitions ({})",
                 count_label(faceted.definitions.len(), totals.definitions)
             );
-            format_matches(
-                &faceted.definitions,
-                &result.hits,
-                &result.scope,
-                cache,
-                &mut shown,
-                bloom,
-                &mut expand_remaining,
-                &mut expanded_files,
+            print::entries(
                 &mut out,
+                &reader.entries(&faceted.definitions.iter().collect::<Vec<_>>()),
+                result,
                 &mut segments,
             );
             write_hidden_tail(
@@ -1170,16 +687,10 @@ fn format_search_result(
                 "\n\n## Implementations ({})",
                 count_label(faceted.implementations.len(), totals.implementations)
             );
-            format_matches(
-                &faceted.implementations,
-                &result.hits,
-                &result.scope,
-                cache,
-                &mut shown,
-                bloom,
-                &mut expand_remaining,
-                &mut expanded_files,
+            print::entries(
                 &mut out,
+                &reader.entries(&faceted.implementations.iter().collect::<Vec<_>>()),
+                result,
                 &mut segments,
             );
             write_hidden_tail(
@@ -1220,16 +731,10 @@ fn format_search_result(
                 "\n\n## Usages — same package ({})",
                 count_label(faceted.usages_local.len(), totals.usages_local)
             );
-            format_matches(
-                &faceted.usages_local,
-                &result.hits,
-                &result.scope,
-                cache,
-                &mut shown,
-                bloom,
-                &mut expand_remaining,
-                &mut expanded_files,
+            print::entries(
                 &mut out,
+                &reader.entries(&faceted.usages_local.iter().collect::<Vec<_>>()),
+                result,
                 &mut segments,
             );
             write_hidden_tail(
@@ -1246,16 +751,10 @@ fn format_search_result(
                 "\n\n## Usages — other ({})",
                 count_label(faceted.usages_cross.len(), totals.usages_cross)
             );
-            format_matches(
-                &faceted.usages_cross,
-                &result.hits,
-                &result.scope,
-                cache,
-                &mut shown,
-                bloom,
-                &mut expand_remaining,
-                &mut expanded_files,
+            print::entries(
                 &mut out,
+                &reader.entries(&faceted.usages_cross.iter().collect::<Vec<_>>()),
+                result,
                 &mut segments,
             );
             write_hidden_tail(
@@ -1285,16 +784,10 @@ fn format_search_result(
         }
     } else {
         // Linear display for ≤5 matches
-        format_matches(
-            &result.matches,
-            &result.hits,
-            &result.scope,
-            cache,
-            &mut shown,
-            bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
+        print::entries(
             &mut out,
+            &reader.entries(&result.matches.iter().collect::<Vec<_>>()),
+            result,
             &mut segments,
         );
 
@@ -1322,188 +815,6 @@ fn format_search_result(
     let _ = write!(out, "\n\n({token_str} tokens)");
 
     Ok(out)
-}
-
-/// Whether the file at `path` is within the parse limit, so the renderer
-/// may read and parse it whole: to expand a match, label the markdown
-/// section around it, or outline the file. Text search also finds matches
-/// in bigger files, and those show only their matched line.
-fn within_parse_limit(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
-}
-
-/// Get cached outline string for a file. Returns None for non-code or huge files.
-fn get_outline_str(path: &std::path::Path, cache: &OutlineCache) -> Option<std::sync::Arc<str>> {
-    if !matches!(tilth_core::lang::detect_file_type(path), FileType::Code(_)) {
-        return None;
-    }
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    if meta.len() > tilth_core::source::MAX_FILE_SIZE {
-        return None;
-    }
-    // The cache is shared with read and map, so the language comes from the
-    // content as theirs does: a `.h` holding C++ is C++.
-    Some(cache.get_or_compute(path, mtime, || {
-        // An unreadable file gets an empty outline, so its matches show no
-        // outline context; the matches themselves are reported either way.
-        let content = tilth_core::source::read_source(path)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let file_type = tilth_core::lang::detect_file_type_with_content(path, &content);
-        read::outline::generate(path, file_type, &content, false)
-    }))
-}
-
-/// Find the outline entry index that encloses the given line.
-fn find_enclosing_outline_idx(
-    path: &std::path::Path,
-    match_line: u32,
-    cache: &OutlineCache,
-) -> Option<usize> {
-    let outline_str = get_outline_str(path, cache)?;
-    let outline_lines: Vec<&str> = outline_str.lines().collect();
-    outline_lines.iter().position(|line| {
-        extract_line_range(line).is_some_and(|(s, e)| match_line >= s && match_line <= e)
-    })
-}
-
-/// Build outline context around a match — ±2 entries around the enclosing one.
-fn outline_context_for_match(
-    path: &std::path::Path,
-    match_line: u32,
-    cache: &OutlineCache,
-) -> Option<String> {
-    let outline_str = get_outline_str(path, cache)?;
-    let outline_lines: Vec<&str> = outline_str.lines().collect();
-    if outline_lines.is_empty() {
-        return None;
-    }
-
-    let match_idx = outline_lines.iter().position(|line| {
-        extract_line_range(line).is_some_and(|(s, e)| match_line >= s && match_line <= e)
-    })?;
-
-    let start = match_idx.saturating_sub(2);
-    let end = (match_idx + 3).min(outline_lines.len());
-
-    let mut context = String::new();
-    for (i, line) in outline_lines.iter().enumerate().take(end).skip(start) {
-        if i == match_idx {
-            let _ = write!(context, "\n-> {line}");
-        } else {
-            let _ = write!(context, "\n  {line}");
-        }
-    }
-    Some(context)
-}
-
-/// Annotate a usage match with its enclosing scope: `"function foo"` /
-/// `"class Bar"` for code (via tree-sitter), `"§Heading"` for markdown
-/// (via line walk). Returns `None` for top-level matches and unsupported
-/// file types — the formatter renders those without an `in …` suffix.
-fn enclosing_scope_label(
-    path: &std::path::Path,
-    match_line: u32,
-    cache: &OutlineCache,
-) -> Option<String> {
-    match tilth_core::lang::detect_file_type(path) {
-        FileType::Code(_) => {
-            let s = tilth_core::search::scope::enclosing_definition_at(path, match_line, cache)?;
-            Some(format!("{} {}", s.kind, s.name))
-        }
-        FileType::Markdown => markdown_enclosing_scope(path, match_line),
-        _ => None,
-    }
-}
-
-/// Find the deepest ATX-heading section that encloses `match_line`. Returns
-/// the heading text prefixed with `§`. A `# foo` line inside a fenced or
-/// indented code block is NOT a heading — the tree-sitter-md block grammar
-/// owns that distinction, so we don't need our own fence pre-pass.
-fn markdown_enclosing_scope(path: &std::path::Path, match_line: u32) -> Option<String> {
-    if match_line == 0 || !within_parse_limit(path) {
-        return None;
-    }
-    let content = tilth_core::source::read_source(path).ok().flatten()?;
-    let tree = tilth_core::lang::outline::parse_markdown(&content)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let mut best: Option<(tree_sitter::Node, u32)> = None;
-    walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
-    let (heading, _) = best?;
-    let text = tilth_core::lang::outline::heading_text(heading, &lines);
-    if text.is_empty() {
-        return None;
-    }
-    let display: String = if text.chars().count() > 60 {
-        let mut s: String = text.chars().take(57).collect();
-        s.push_str("...");
-        s
-    } else {
-        text
-    };
-    Some(format!("§{display}"))
-}
-
-fn walk_md_for_enclosing<'a>(
-    node: tree_sitter::Node<'a>,
-    match_line: u32,
-    best: &mut Option<(tree_sitter::Node<'a>, u32)>,
-) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() != "section" {
-            continue;
-        }
-        let start = (child.start_position().row + 1) as u32;
-        let end_excl = child.end_position();
-        let end = if end_excl.column == 0 {
-            end_excl.row as u32
-        } else {
-            (end_excl.row + 1) as u32
-        };
-        if match_line < start || match_line > end {
-            continue;
-        }
-        // Section contains match_line. Record its heading if it has one,
-        // then recurse to find a deeper section.
-        let mut sec_cursor = child.walk();
-        if let Some(heading) = child
-            .children(&mut sec_cursor)
-            .find(|c| c.kind() == "atx_heading")
-        {
-            // Update best to the *deepest* (largest start_line) match.
-            match best {
-                Some((_, prev_start)) if *prev_start >= start => {}
-                _ => *best = Some((heading, start)),
-            }
-        }
-        walk_md_for_enclosing(child, match_line, best);
-    }
-}
-
-/// Extract (`start_line`, `end_line`) from an outline entry like "[20-115]" or "[16]".
-fn extract_line_range(line: &str) -> Option<(u32, u32)> {
-    let trimmed = line.trim();
-    if !trimmed.starts_with('[') {
-        return None;
-    }
-    let end = trimmed.find(']')?;
-    let range_str = &trimmed[1..end];
-    if let Some((a, b)) = range_str.split_once('-') {
-        let start: u32 = a.trim().parse().ok()?;
-        // Handle import ranges like "[1-]"
-        let end: u32 = if b.trim().is_empty() {
-            start
-        } else {
-            b.trim().parse().ok()?
-        };
-        Some((start, end))
-    } else {
-        let n: u32 = range_str.trim().parse().ok()?;
-        Some((n, n))
-    }
 }
 
 /// Format glob search results (file list with previews).
@@ -1557,7 +868,6 @@ fn format_glob_result(result: &glob::GlobResult, walk: Walk<'_>) -> Result<Strin
 mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
-    use std::collections::HashSet;
     use tilth_core::search::walk::WalkConfig;
 
     /// The answer to `find` over `walk`, the first `expand` hits with their
@@ -1577,11 +887,6 @@ mod tests {
     /// A symbol search for the names `query` lists.
     fn symbols(query: &str) -> Find<'_> {
         Find::Symbol(Names::parse(query).unwrap())
-    }
-
-    /// What a symbol search for `name` counts as a hit on a line.
-    fn hits(name: &str) -> RegexMatcher {
-        symbol::word_matcher(name, name).unwrap()
     }
 
     #[test]
@@ -1786,241 +1091,6 @@ mod tests {
         );
     }
 
-    // ── enclosing_scope_label / markdown tests ──
-
-    #[test]
-    fn scope_label_code_combines_kind_and_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.ts");
-        std::fs::write(&p, "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n").unwrap();
-        let cache = OutlineCache::new();
-        let label = enclosing_scope_label(&p, 3, &cache).unwrap();
-        assert_eq!(label, "function Foo.bar");
-    }
-
-    #[test]
-    fn scope_label_markdown_returns_section() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        std::fs::write(
-            &p,
-            "# Top\n\n## Cost Accounting\n\nsome text\n\nmore text\n",
-        )
-        .unwrap();
-        let cache = OutlineCache::new();
-        let label = enclosing_scope_label(&p, 7, &cache).unwrap();
-        assert_eq!(label, "§Cost Accounting");
-    }
-
-    #[test]
-    fn markdown_scope_truncates_long_headings() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        let long = "x".repeat(80);
-        std::fs::write(&p, format!("## {long}\n\nbody\n")).unwrap();
-        let label = markdown_enclosing_scope(&p, 3).unwrap();
-        // 60-char window means 57 chars + "..." (display starts after the "§").
-        assert!(label.starts_with("§"));
-        assert!(label.ends_with("..."));
-        assert_eq!(label.chars().count(), 1 + 57 + 3);
-    }
-
-    #[test]
-    fn markdown_scope_returns_none_before_first_heading() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        std::fs::write(&p, "preamble line one\npreamble line two\n").unwrap();
-        assert!(markdown_enclosing_scope(&p, 2).is_none());
-    }
-
-    /// `#`-prefixed lines inside fenced code blocks are NOT headings, so they
-    /// must not become the enclosing scope label of usages on adjacent lines.
-    /// Pre-fix this returned `§...` derived from a Python comment inside the
-    /// fence; post-fix the AST owns the distinction.
-    #[test]
-    fn markdown_scope_skips_hashes_inside_fenced_code() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        std::fs::write(
-            &p,
-            "## Outer\n\nbefore fence\n\n```python\n# fake heading\nx = 1\n```\n\nafter fence\n",
-        )
-        .unwrap();
-        // Line 7 (`x = 1`) is inside the fence; the only real heading is `## Outer`.
-        let label = markdown_enclosing_scope(&p, 7).unwrap();
-        assert_eq!(label, "§Outer");
-    }
-
-    /// `CommonMark` §4.6.1 caps ATX headings at 6 leading `#`s. 7+ hashes is
-    /// raw text, not a heading, and must not surface as the enclosing scope.
-    /// Pre-AST migration the regex matched `#######` and produced a bogus
-    /// `§# Fake Heading 7` label.
-    #[test]
-    fn markdown_scope_rejects_seven_hash_atx_heading() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        std::fs::write(
-            &p,
-            "## Real Heading\n\nbody line\n\n####### Fake Heading 7\n\ntrailing line\n",
-        )
-        .unwrap();
-        // Line 5 is the 7-hash line; line 7 is the line after.
-        // Both should resolve to the only real heading, "Real Heading".
-        assert_eq!(
-            markdown_enclosing_scope(&p, 5),
-            Some("§Real Heading".to_string())
-        );
-        assert_eq!(
-            markdown_enclosing_scope(&p, 7),
-            Some("§Real Heading".to_string())
-        );
-    }
-
-    /// `CommonMark` §4.6.1 requires whitespace after the leading `#`s. `##NoSpace`
-    /// is paragraph text, not a heading. Pre-AST migration the regex accepted
-    /// it and produced `§NoSpace`.
-    #[test]
-    fn markdown_scope_rejects_no_space_atx_heading() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.md");
-        std::fs::write(&p, "## Real Heading\n\n##NoSpace\n\ntrailing line\n").unwrap();
-        // Line 3 is the no-space candidate; both line 3 and line 5 must
-        // resolve to the only real heading.
-        assert_eq!(
-            markdown_enclosing_scope(&p, 3),
-            Some("§Real Heading".to_string())
-        );
-        assert_eq!(
-            markdown_enclosing_scope(&p, 5),
-            Some("§Real Heading".to_string())
-        );
-    }
-
-    #[test]
-    fn format_single_match_renders_usage_scope_suffix() {
-        use crate::types::{Hit, HitKind};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.ts");
-        std::fs::write(&p, "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n").unwrap();
-
-        let m = Hit::new(
-            &p,
-            3,
-            "    const x = 1;",
-            false,
-            5,
-            SystemTime::now(),
-            HitKind::Usage,
-        );
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let mut expand_remaining = 0usize;
-        let mut expanded_files: HashSet<PathBuf> = HashSet::new();
-        let mut out = String::new();
-
-        format_single_match(
-            &m,
-            &hits("x"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            false,
-            &mut out,
-        );
-
-        assert!(
-            out.contains("[usage in function Foo.bar]"),
-            "expected scope suffix in output, got: {out}"
-        );
-    }
-
-    #[test]
-    fn format_single_match_does_not_duplicate_expanded_line() {
-        use crate::types::{Hit, HitKind};
-
-        // Small file (<50 lines) with no doc comment above the definition —
-        // the outline-context preview at line 627 prints `m.text` verbatim,
-        // and expand_match's whole-file expansion (small files expand fully,
-        // see EXPAND_FULL_FILE_THRESHOLD) includes that same source line
-        // again in the fence right below it.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("small.rs");
-        let src = "pub struct Thing;\n\nimpl Thing {\n    pub fn exit_code(&self) -> i32 {\n        0\n    }\n}\n";
-        std::fs::write(&p, src).unwrap();
-
-        let m = Hit::new(
-            &p,
-            4,
-            "    pub fn exit_code(&self) -> i32 {",
-            true,
-            7,
-            SystemTime::now(),
-            HitKind::Definition {
-                name: "exit_code".to_string(),
-                range: Some((4, 6)),
-                weight: 100,
-            },
-        );
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let mut expand_remaining = 1usize;
-        let mut expanded_files: HashSet<PathBuf> = HashSet::new();
-        let mut out = String::new();
-
-        format_single_match(
-            &m,
-            &hits("exit_code"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            false,
-            &mut out,
-        );
-
-        let needle = "pub fn exit_code(&self) -> i32 {";
-        let occurrences = out.matches(needle).count();
-        assert_eq!(
-            occurrences, 1,
-            "expanded line must appear exactly once, got {occurrences} in: {out}"
-        );
-    }
-
-    #[test]
-    fn boost_query_routes_impl_target_into_truncation() {
-        use crate::types::{Hit, HitKind};
-
-        let hit = |kind| Hit::new(Path::new("x.rs"), 1, "", true, 200, SystemTime::now(), kind);
-
-        // Plain definition: the searched token is the symbol name.
-        let plain = hit(HitKind::Definition {
-            name: "handle_request".to_string(),
-            range: Some((1, 200)),
-            weight: 0,
-        });
-        assert_eq!(enrich::boost_query(&plain), Some("handle_request"));
-
-        // impl: the label ("impl Iterator for Counter") never appears in the
-        // body — the searched trait is the target. Regression guard for the
-        // dead-boost bug where the label was passed and the boost matched
-        // nothing.
-        let impl_match = hit(HitKind::Impl {
-            label: "impl Iterator for Counter".to_string(),
-            target: "Iterator".to_string(),
-            range: (1, 200),
-        });
-        assert_eq!(enrich::boost_query(&impl_match), Some("Iterator"));
-
-        // A usage names nothing: no boost.
-        assert_eq!(enrich::boost_query(&hit(HitKind::Usage)), None);
-    }
-
     #[test]
     fn write_hidden_tail_emits_only_when_truncated() {
         let mut out = String::new();
@@ -2051,332 +1121,6 @@ mod tests {
         assert_eq!(count_label(10, 14), "10/14");
         // Zero / zero — still bare (no header is emitted at zero anyway).
         assert_eq!(count_label(0, 0), "0");
-    }
-
-    #[test]
-    fn format_single_match_inlines_markdown_section_body() {
-        use crate::types::{Hit, HitKind};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("notes.md");
-        std::fs::write(
-            &p,
-            "# Top\n\n## Session 50\n\nFirst paragraph.\n\nSecond line.\n\n## Other\n\nUnrelated.\n",
-        )
-        .unwrap();
-
-        // Mimic the hit `find_defs_markdown_buf` would produce for a
-        // heading: its section covers the span.
-        let m = Hit::new(
-            &p,
-            3,
-            "## Session 50",
-            true,
-            10,
-            SystemTime::now(),
-            HitKind::Heading {
-                name: "Session 50".to_string(),
-                section: (3, 7),
-            },
-        );
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let mut expand_remaining = 0usize;
-        let mut expanded_files: HashSet<PathBuf> = HashSet::new();
-        let mut out = String::new();
-
-        format_single_match(
-            &m,
-            &hits("Session 50"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            false,
-            &mut out,
-        );
-
-        assert!(
-            out.contains("First paragraph."),
-            "section body must be inlined, got: {out:?}"
-        );
-        assert!(
-            out.contains("Second line."),
-            "section body must include later body lines, got: {out:?}"
-        );
-        assert!(
-            !out.contains("Unrelated."),
-            "must stop at section_end, got: {out:?}"
-        );
-    }
-
-    #[test]
-    fn format_single_match_caps_long_markdown_section() {
-        use crate::types::{Hit, HitKind};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("long.md");
-        // Heading on line 1, then 60 body lines.
-        let mut content = String::from("## Big Section\n");
-        for i in 0..60 {
-            let _ = writeln!(content, "body line {i}");
-        }
-        std::fs::write(&p, &content).unwrap();
-
-        let m = Hit::new(
-            &p,
-            1,
-            "## Big Section",
-            true,
-            61,
-            SystemTime::now(),
-            HitKind::Heading {
-                name: "Big Section".to_string(),
-                section: (1, 61),
-            },
-        );
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let mut expand_remaining = 0usize;
-        let mut expanded_files: HashSet<PathBuf> = HashSet::new();
-        let mut out = String::new();
-
-        format_single_match(
-            &m,
-            &hits("Big Section"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            false,
-            &mut out,
-        );
-
-        // Cap is 40 lines; expect 60 - 40 = 20 truncated.
-        assert!(
-            out.contains("body line 0"),
-            "first body line must appear, got: {out:?}"
-        );
-        assert!(
-            out.contains("body line 39"),
-            "last kept body line must appear, got: {out:?}"
-        );
-        assert!(
-            !out.contains("body line 40"),
-            "body line beyond cap must be trimmed, got: {out:?}"
-        );
-        assert!(
-            out.contains("20 more lines"),
-            "must signal truncated lines, got: {out:?}"
-        );
-        assert!(
-            out.contains("--expand"),
-            "tail must point to --expand for full section, got: {out:?}"
-        );
-    }
-
-    /// 99c4a3d's docstring is explicit: the markdown-section preview is a
-    /// fixed-cost short-circuit that bypasses the --expand budget. This pins
-    /// that intent — passing a non-zero `expand_remaining` must NOT cause
-    /// the renderer to skip the cap. Without this guard, a future refactor
-    /// could "fix" the short-circuit by routing through expand and turn
-    /// every markdown-heading match into a multi-hundred-line preview.
-    #[test]
-    fn format_single_match_markdown_cap_bypasses_expand_budget() {
-        use crate::types::{Hit, HitKind};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("long.md");
-        let mut content = String::from("## Big Section\n");
-        for i in 0..60 {
-            let _ = writeln!(content, "body line {i}");
-        }
-        std::fs::write(&p, &content).unwrap();
-
-        let m = Hit::new(
-            &p,
-            1,
-            "## Big Section",
-            true,
-            61,
-            SystemTime::now(),
-            HitKind::Heading {
-                name: "Big Section".to_string(),
-                section: (1, 61),
-            },
-        );
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        // Non-zero expand budget — should NOT change the cap behavior.
-        let mut expand_remaining = 5usize;
-        let mut expanded_files: HashSet<PathBuf> = HashSet::new();
-        let mut out = String::new();
-
-        format_single_match(
-            &m,
-            &hits("Big Section"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            false,
-            &mut out,
-        );
-
-        // Body lines beyond the cap must still be trimmed.
-        assert!(
-            !out.contains("body line 40"),
-            "cap must apply even with non-zero expand budget, got: {out:?}"
-        );
-        assert!(
-            out.contains("20 more lines"),
-            "tail must still report truncated lines, got: {out:?}"
-        );
-        // Budget must be untouched — short-circuit returns before consuming it.
-        assert_eq!(
-            expand_remaining, 5,
-            "markdown short-circuit must not consume expand budget"
-        );
-    }
-
-    /// Worst-case bound: with `MAX_MATCHES` = 10 markdown-heading defs each
-    /// hitting the 40-line preview cap, total inlined preview content is at
-    /// most 10 × 40 = 400 lines. This pins the bound by exercising the cap
-    /// and asserting the truncation shape, so a future bump of either
-    /// constant can't silently inflate worst-case output without updating
-    /// the test.
-    #[test]
-    fn markdown_preview_cap_constant_unchanged() {
-        // Pin both constants — if either changes, this assertion fails and
-        // the test author has to consider the worst-case product (currently
-        // 10 * 40 = 400 lines extra in default preview, on top of the
-        // outline context per match).
-        assert_eq!(
-            MARKDOWN_PREVIEW_MAX_LINES, 40,
-            "if you change MARKDOWN_PREVIEW_MAX_LINES, also re-evaluate the \
-             MAX_MATCHES * MARKDOWN_PREVIEW_MAX_LINES worst-case bound \
-             (currently 10 * 40 = 400 lines per search response)"
-        );
-    }
-
-    #[test]
-    fn format_grouped_usages_emits_h3_heading() {
-        use crate::types::{Hit, HitKind};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.ts");
-        std::fs::write(
-            &p,
-            "function host() {\n  doThing();\n  doThing();\n  doThing();\n}\n",
-        )
-        .unwrap();
-
-        let mk = |line: u32| {
-            Hit::new(
-                &p,
-                line,
-                "  doThing();",
-                false,
-                5,
-                SystemTime::now(),
-                HitKind::Usage,
-            )
-        };
-        let m1 = mk(2);
-        let m2 = mk(3);
-        let m3 = mk(4);
-        let group: Vec<&Hit> = vec![&m1, &m2, &m3];
-        let cache = OutlineCache::new();
-        let mut out = String::new();
-        format_grouped_usages(&group, tmp.path(), &cache, &mut out);
-
-        assert!(
-            out.starts_with("\n\n### "),
-            "grouped-usage heading must be H3, got: {out:?}"
-        );
-        assert!(
-            !out.starts_with("\n\n## "),
-            "grouped-usage heading must not be H2, got: {out:?}"
-        );
-    }
-
-    // Verify that format_matches records segment byte ranges correctly.
-    // Each push must cover non-empty, non-overlapping ranges that index into `out`.
-    #[test]
-    fn format_matches_segments_record_correct_byte_ranges() {
-        use crate::types::{Hit, HitKind};
-        use tilth_core::index::bloom::BloomFilterCache;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.rs");
-        std::fs::write(&p, "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n").unwrap();
-
-        let mk = |line: u32, weight: u16, name: &str| {
-            Hit::new(
-                &p,
-                line,
-                &format!("fn {name}()"),
-                true,
-                3,
-                SystemTime::now(),
-                HitKind::Definition {
-                    name: name.to_string(),
-                    range: Some((line, line)),
-                    weight,
-                },
-            )
-        };
-
-        let matches = vec![mk(1, 30, "alpha"), mk(2, 10, "beta"), mk(3, 50, "gamma")];
-        let cache = OutlineCache::new();
-        let bloom = BloomFilterCache::new();
-        let mut out = String::from("HEADER");
-        let mut segments: Vec<alloc::Block> = Vec::new();
-        let mut expand_remaining = 0usize;
-        let mut expanded_files = HashSet::new();
-
-        format_matches(
-            &matches,
-            &hits("alpha"),
-            tmp.path(),
-            &cache,
-            &mut ShownBodies::default(),
-            &bloom,
-            &mut expand_remaining,
-            &mut expanded_files,
-            &mut out,
-            &mut segments,
-        );
-
-        // One segment per match (all singletons — definitions are never grouped).
-        assert_eq!(segments.len(), 3, "expected one segment per match");
-
-        // Values must match the definitions' weights.
-        assert_eq!(segments[0].value, 30i64);
-        assert_eq!(segments[1].value, 10i64);
-        assert_eq!(segments[2].value, 50i64);
-
-        // Ranges must be valid, non-empty, and non-overlapping.
-        let mut cursor = "HEADER".len();
-        for (i, b) in segments.iter().enumerate() {
-            let (start, end) = (b.start, b.end);
-            assert!(start >= cursor, "segment {i} start < cursor");
-            assert!(
-                (start..=end).contains(&b.body_start),
-                "segment {i} body start outside the block"
-            );
-            assert!(end > start, "segment {i} is empty");
-            assert!(end <= out.len(), "segment {i} end out of bounds");
-            // Slice must not panic (validates char-boundary alignment).
-            let _ = &out[start..end];
-            cursor = end;
-        }
     }
 
     /// Regression for the hardcoded-`DEFAULT_BUDGET` bug: `fit_to_budget` must
@@ -2981,30 +1725,6 @@ mod tests {
         );
     }
 
-    /// The outline cache is shared by read, search and map, keyed by path
-    /// and mtime. Search's outline context read a `.h` by its path alone,
-    /// as C, so the outline cached for a C++ header depended on which tool
-    /// reached it first.
-    #[test]
-    fn search_outline_context_reads_a_cpp_header_as_cpp() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("shape.h");
-        std::fs::write(
-            &path,
-            "#pragma once\nclass Shape {\n public:\n  int area() const { return 0; }\n  int sides() { return 4; }\n};\n",
-        )
-        .unwrap();
-        let content = std::fs::read_to_string(&path).unwrap();
-        let file_type = tilth_core::lang::detect_file_type_with_content(&path, &content);
-        assert_eq!(file_type, FileType::Code(tilth_core::types::Lang::Cpp));
-        let expected = read::outline::generate(&path, file_type, &content, false);
-        let cache = OutlineCache::new();
-        assert_eq!(
-            get_outline_str(&path, &cache).as_deref(),
-            Some(expected.as_str())
-        );
-    }
-
     /// A qualified query's notes say what they know. A big file was named as
     /// holding "the query" when it held only the bare name, and dotted text
     /// such as `res.send` got "No `send` is defined in `res`" when nothing
@@ -3154,14 +1874,18 @@ mod tests {
     /// of the rest (#330).
     #[test]
     fn the_calls_footer_counts_the_callees_it_leaves_out() {
-        let out = expand_target(CALLS_SHOWN + 1, 0);
+        let out = expand_target(enrich::CALLS_SHOWN + 1, 0);
         let calls = footer_block(&out, "-- calls --");
-        assert_eq!(calls.lines().count(), 1 + CALLS_SHOWN + 1, "{calls}");
+        assert_eq!(
+            calls.lines().count(),
+            1 + enrich::CALLS_SHOWN + 1,
+            "{calls}"
+        );
         assert!(calls.ends_with("\n  ... and 1 more"), "{calls}");
 
-        let out = expand_target(CALLS_SHOWN, 0);
+        let out = expand_target(enrich::CALLS_SHOWN, 0);
         let calls = footer_block(&out, "-- calls --");
-        assert_eq!(calls.lines().count(), 1 + CALLS_SHOWN, "{calls}");
+        assert_eq!(calls.lines().count(), 1 + enrich::CALLS_SHOWN, "{calls}");
         assert!(!calls.contains("more"), "{calls}");
     }
 
@@ -3198,19 +1922,23 @@ mod tests {
     /// lost its calls without a word (#343).
     #[test]
     fn the_calls_footer_counts_the_second_hop_calls_it_leaves_out() {
-        let out = expand_hubs(&[CHILDREN_SHOWN + 1]);
+        let out = expand_hubs(&[enrich::CHILDREN_SHOWN + 1]);
         let calls = footer_block(&out, "-- calls --");
-        assert_eq!(calls.lines().count(), 2 + CHILDREN_SHOWN + 1, "{calls}");
+        assert_eq!(
+            calls.lines().count(),
+            2 + enrich::CHILDREN_SHOWN + 1,
+            "{calls}"
+        );
         assert!(calls.ends_with("\n    ... and 1 more"), "{calls}");
 
-        let out = expand_hubs(&[CHILDREN_SHOWN]);
+        let out = expand_hubs(&[enrich::CHILDREN_SHOWN]);
         let calls = footer_block(&out, "-- calls --");
-        assert_eq!(calls.lines().count(), 2 + CHILDREN_SHOWN, "{calls}");
+        assert_eq!(calls.lines().count(), 2 + enrich::CHILDREN_SHOWN, "{calls}");
         assert!(!calls.contains("more"), "{calls}");
 
         // The budget runs out at the first hub, and the second still counts
         // the calls it no longer shows.
-        let out = expand_hubs(&[CHILDREN_SHOWN, 2]);
+        let out = expand_hubs(&[enrich::CHILDREN_SHOWN, 2]);
         let calls = footer_block(&out, "-- calls --");
         assert!(
             calls.ends_with("\n  hub1  lib.rs:33-36  fn hub1()\n    ... and 2 more"),
@@ -3220,22 +1948,22 @@ mod tests {
 
     /// A callee the footer hides spent the second-hop budget, so the
     /// callees it shows had none left (#343). Here `target` calls a local
-    /// `hub` with a full budget's worth of calls and `CALLS_SHOWN` imported
+    /// `hub` with a full budget's worth of calls and `enrich::CALLS_SHOWN` imported
     /// functions, which the footer lists first and so leaves `hub` out.
     #[test]
     fn the_second_hop_budget_goes_to_the_callees_the_footer_shows() {
         let tmp = tempfile::tempdir().unwrap();
         let mut b = String::new();
-        for i in 0..CALLS_SHOWN {
+        for i in 0..enrich::CALLS_SHOWN {
             let _ = writeln!(b, "def f{i}():\n    g{i}()\n\ndef g{i}():\n    pass\n");
         }
         std::fs::write(tmp.path().join("b.py"), b).unwrap();
-        let imported: Vec<String> = (0..CALLS_SHOWN).map(|i| format!("f{i}")).collect();
+        let imported: Vec<String> = (0..enrich::CALLS_SHOWN).map(|i| format!("f{i}")).collect();
         let mut a = format!("from b import {}\n\ndef hub():\n", imported.join(", "));
-        for l in 0..CHILDREN_SHOWN {
+        for l in 0..enrich::CHILDREN_SHOWN {
             let _ = writeln!(a, "    leaf{l}()");
         }
-        for l in 0..CHILDREN_SHOWN {
+        for l in 0..enrich::CHILDREN_SHOWN {
             let _ = writeln!(a, "\ndef leaf{l}():\n    pass");
         }
         a.push_str("\ndef target():\n    hub()\n");
@@ -3250,7 +1978,7 @@ mod tests {
             DEFAULT_BUDGET,
         );
         let calls = footer_block(&out, "-- calls --");
-        for i in 0..CALLS_SHOWN {
+        for i in 0..enrich::CALLS_SHOWN {
             assert!(calls.contains(&format!("\n    -> g{i}  b.py:")), "{calls}");
         }
         assert!(calls.ends_with("\n  ... and 1 more"), "{calls}");
@@ -3260,18 +1988,22 @@ mod tests {
     /// rest (#330).
     #[test]
     fn the_siblings_footer_counts_the_siblings_it_leaves_out() {
-        let out = expand_target(0, SIBLINGS_SHOWN + 1);
+        let out = expand_target(0, enrich::SIBLINGS_SHOWN + 1);
         let siblings = footer_block(&out, "-- siblings --");
         assert_eq!(
             siblings.lines().count(),
-            1 + SIBLINGS_SHOWN + 1,
+            1 + enrich::SIBLINGS_SHOWN + 1,
             "{siblings}"
         );
         assert!(siblings.ends_with("\n  ... and 1 more"), "{siblings}");
 
-        let out = expand_target(0, SIBLINGS_SHOWN);
+        let out = expand_target(0, enrich::SIBLINGS_SHOWN);
         let siblings = footer_block(&out, "-- siblings --");
-        assert_eq!(siblings.lines().count(), 1 + SIBLINGS_SHOWN, "{siblings}");
+        assert_eq!(
+            siblings.lines().count(),
+            1 + enrich::SIBLINGS_SHOWN,
+            "{siblings}"
+        );
         assert!(!siblings.contains("more"), "{siblings}");
     }
 
