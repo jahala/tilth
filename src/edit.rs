@@ -855,12 +855,6 @@ fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Render
 mod tests {
     use super::*;
 
-    fn write_temp(name: &str, content: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("tilth_write_test_{name}"));
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-
     fn hash_at(content: &str, line: usize) -> u16 {
         let lines: Vec<&str> = content.lines().collect();
         format::line_hash(lines[line - 1].as_bytes())
@@ -869,7 +863,9 @@ mod tests {
     #[test]
     fn single_line_replacement() {
         let content = "aaa\nbbb\nccc\n";
-        let path = write_temp("single", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h = hash_at(content, 2);
 
         let edits = vec![Edit {
@@ -900,14 +896,14 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn multi_line_replacement_fewer_lines() {
         let content = "aaa\nbbb\nccc\nddd\n";
-        let path = write_temp("fewer", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
         let h3 = hash_at(content, 3);
 
@@ -933,14 +929,14 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn multi_line_replacement_more_lines() {
         let content = "aaa\nbbb\nccc\n";
-        let path = write_temp("more", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
 
         let edits = vec![Edit {
@@ -961,14 +957,14 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn line_deletion() {
         let content = "aaa\nbbb\nccc\n";
-        let path = write_temp("delete", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
 
         let edits = vec![Edit {
@@ -994,14 +990,14 @@ mod tests {
         // Verify file content
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "aaa\nccc\n");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn multiple_edits_batch() {
         let content = "aaa\nbbb\nccc\nddd\neee\n";
-        let path = write_temp("batch", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h1 = hash_at(content, 1);
         let h4 = hash_at(content, 4);
 
@@ -1035,14 +1031,14 @@ mod tests {
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "AAA\nbbb\nccc\nDDD\neee\n");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn empty_edits_no_diff() {
         let content = "aaa\nbbb\n";
-        let path = write_temp("empty", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
 
         let result = apply_edits(&path, &[]).unwrap();
         match result {
@@ -1052,14 +1048,14 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn diff_header_format() {
         let content = "aaa\nbbb\nccc\n";
-        let path = write_temp("header", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
 
         let edits = vec![Edit {
@@ -1084,14 +1080,14 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn unicode_content_in_diff() {
         let content = "hello\n日本語テスト\nworld\n";
-        let path = write_temp("unicode", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
 
         let edits = vec![Edit {
@@ -1110,8 +1106,6 @@ mod tests {
             }
             other => panic!("expected an applied edit: {other:?}"),
         }
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1120,7 +1114,9 @@ mod tests {
         // Edit 2 replaces line 5. In the new file, original line 5 is at line 4.
         // The diff `+` lines for edit 2 should show line 4, not line 5.
         let content = "aaa\nbbb\nccc\nddd\neee\nfff\n";
-        let path = write_temp("offset", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h2 = hash_at(content, 2);
         let h5 = hash_at(content, 5);
 
@@ -1169,8 +1165,6 @@ mod tests {
         // Verify final file
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "aaa\nccc\nddd\nEEE\nfff\n");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1178,7 +1172,9 @@ mod tests {
         // Edit 1 expands line 1 to 3 lines (+2 offset).
         // Edit 2 replaces line 3. In the new file, original line 3 is at line 5.
         let content = "aaa\nbbb\nccc\nddd\n";
-        let path = write_temp("insert_shift", content);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, content).unwrap();
         let h1 = hash_at(content, 1);
         let h3 = hash_at(content, 3);
 
@@ -1213,8 +1209,6 @@ mod tests {
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "A1\nA2\nA3\nbbb\nCCC\nddd\n");
-
-        let _ = std::fs::remove_file(&path);
     }
 
     // ----------------------------------------------------------------- batch
@@ -2048,6 +2042,39 @@ mod tests {
             end_line: end,
             end_hash: hash_at(text, end),
             content: content.into(),
+        }
+    }
+
+    /// An edit over several lines whose start anchor, end anchor or both
+    /// are stale is refused at the first stale line and writes nothing.
+    #[test]
+    fn a_stale_anchor_at_either_end_of_a_range_is_refused() {
+        let text = "a\nb\nc\nd\n";
+        let stale = format::line_hash(b"stale");
+        for (case, stale_start, stale_end, named) in [
+            ("start", true, false, 2),
+            ("end", false, true, 3),
+            ("both", true, true, 2),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            std::fs::write(&path, text).unwrap();
+            let mut edit = edit_lines(text, 2, 3, "X");
+            if stale_start {
+                edit.start_hash = stale;
+            }
+            if stale_end {
+                edit.end_hash = stale;
+            }
+            let EditResult::HashMismatch(msg) = apply_edits(&path, &[edit]).unwrap() else {
+                panic!("{case}: a stale anchor must mismatch");
+            };
+            assert!(
+                msg.starts_with(&format!("Hash mismatch at line {named} (")),
+                "{case}: {msg}"
+            );
+            assert_eq!(msg.matches("Hash mismatch").count(), 1, "{case}: {msg}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
         }
     }
 

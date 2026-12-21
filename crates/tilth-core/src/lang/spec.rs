@@ -1,6 +1,6 @@
-//! Per-language data table. One `LangSpec` per `Lang` variant, looked up by the
-//! single `spec(lang)` match — the only surviving full-`Lang` dispatch in the
-//! crate. Every former `match lang` site reads a field on `spec(lang)` instead.
+//! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
+//! `spec(lang)`. Import extraction and resolution (`imports.rs`) and a few
+//! outline rules still match on `Lang` themselves.
 //!
 //! Shared, language-agnostic behavior (the default definition kinds, default
 //! definition-name extraction and weight) lives once as `DEFAULT_*` items; only

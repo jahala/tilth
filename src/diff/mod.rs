@@ -1051,9 +1051,9 @@ fn diff_log(
 )]
 mod tests {
     use super::*;
+    use crate::git::tests::{git, repo};
     use std::fs;
     use std::path::Path;
-    use std::process::Command;
 
     /// Every git call that takes a caller's revision ends option parsing
     /// before it, so a revision that reaches git without passing through
@@ -1095,12 +1095,8 @@ mod tests {
 
     /// Create a test git repo with an initial commit containing a Rust file.
     fn setup_test_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let dir = repo();
         let p = dir.path();
-
-        git(p, &["init"]);
-        git(p, &["config", "user.email", "test@test.com"]);
-        git(p, &["config", "user.name", "Test"]);
 
         let src = p.join("src");
         fs::create_dir_all(&src).unwrap();
@@ -1116,20 +1112,6 @@ mod tests {
         git(p, &["commit", "-m", "initial"]);
 
         dir
-    }
-
-    /// Run a git command in the given directory.
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@test.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@test.com")
-            .output()
-            .expect("failed to run git");
-        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     /// Run `diff()` for the checkout at `dir`.
@@ -2156,9 +2138,8 @@ diff --git a/src/main.rs b/src/main.rs
 
     /// A repo whose first commit holds `files`. The repo has no other files.
     fn repo_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let dir = repo();
         let p = dir.path();
-        git(p, &["init", "-q"]);
         write_files(p, files);
         git(p, &["add", "-A"]);
         git(p, &["commit", "-q", "-m", "base"]);
@@ -2657,8 +2638,7 @@ diff --git a/src/main.rs b/src/main.rs
 
     #[test]
     fn repo_without_commits_diffs_against_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q"]);
+        let dir = repo();
         write_files(dir.path(), &[("fresh.rs", "fn fresh() {\n    1\n}\n")]);
         git(dir.path(), &["add", "fresh.rs"]);
         for source in [DiffSource::GitUncommitted, DiffSource::GitStaged] {

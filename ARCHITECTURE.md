@@ -35,7 +35,8 @@ the binary reaches into them, nothing else should. The two crates
 share one version; `release.yml` publishes `tilth-core` first.
 
 The single most useful function for orienting yourself is
-`lib.rs::run_inner` — every search query funnels through it.
+`lib.rs::run_inner`: every CLI query funnels through it. An MCP search
+enters at `mcp/tools/search.rs::tool_search` and does not pass through it.
 
 ## Layout map
 
