@@ -1,15 +1,23 @@
-# Nightly fuzzing — runs each cargo-fuzz target for 5 min, surfaces findings
-# as workflow artifacts + a comment on the latest commit. Does NOT block PR
-# merges; this is exploratory testing on top of the regular unit-test gate.
+# Fuzzing: runs each cargo-fuzz target on a pull request that touches the
+# code the target exercises, and on request. It runs on no timer. A finding
+# fails the job and is uploaded as an artifact.
 #
 # Targets and their input surfaces are documented in fuzz/fuzz_targets/*.rs.
-# Corpus is cached across runs so coverage accumulates over weeks.
+# Corpus is cached across runs so coverage accumulates.
 name: fuzz
 
 on:
-  schedule:
-    # 03:15 UTC daily — quiet hours for github runners
-    - cron: "15 3 * * *"
+  pull_request:
+    paths:
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+      # outline target
+      - "src/read/outline/**"
+      - "crates/tilth-core/src/lang/**"
+      # strip target
+      - "src/search/strip.rs"
+      # diff_parse target
+      - "src/diff/parse.rs"
   workflow_dispatch:
     inputs:
       duration_seconds:
@@ -48,7 +56,7 @@ jobs:
 
       - name: Run ${{ matrix.target }}
         run: |
-          DURATION="${{ github.event.inputs.duration_seconds || '300' }}"
+          DURATION="${{ github.event.inputs.duration_seconds || '120' }}"
           cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time="$DURATION"
 
       - name: Upload findings on failure
