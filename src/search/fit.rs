@@ -1,9 +1,14 @@
-//! Cuts a search answer to a budget. A fit orders a part's steps once and
-//! keeps the steps before the first prefix of that order that does not
-//! fit, so a larger budget keeps every step a smaller one kept. It reads
-//! nothing, and prints only to measure.
+//! Cuts a search answer to a budget. Each part of an answer orders its
+//! steps once. The fit then takes steps across the parts, each time the next
+//! step of the part that is shortest after it, and stops at the first that
+//! does not fit. Which step comes next does not depend on the budget, so a
+//! larger budget keeps every step a smaller one kept. It reads nothing, and
+//! prints only to measure.
 
-use super::answer::{CallSites, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Part};
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::answer::{Body, CallSites, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Part};
 use super::print;
 use crate::budget;
 
@@ -19,21 +24,17 @@ enum Step {
 }
 
 /// What a part holds that a fit can leave out.
+#[derive(Default)]
 struct Shape {
     /// Whether each entry, or each call site, has a body.
     bodies: Vec<bool>,
+    /// For each entry that points up at a body, the part and entry that show
+    /// it. The pointer is taken only after that body.
+    waits: Vec<Option<(usize, usize)>>,
     section: bool,
     /// Whether the first body may come before the other heads. A caller
     /// search's list of sites is its point, so every site comes first.
     lead: bool,
-}
-
-/// The bytes each of `parts` parts of an answer may print within `budget`,
-/// when the lines around them take `around`; `None` when the whole answer,
-/// `whole`, fits, and is returned whole.
-pub(super) fn share(whole: &str, around: usize, parts: usize, budget: u64) -> Option<usize> {
-    (!budget::fits(whole, budget))
-        .then(|| budget::bytes(budget).saturating_sub(around) / parts.max(1))
 }
 
 /// The steps of a part, from the bytes each entry's head adds (`heads`),
@@ -64,22 +65,9 @@ fn order(heads: &[usize], bodies: &[bool], first_body: Option<usize>, section: b
     steps
 }
 
-/// `whole` when its printed length, by `len`, is within `room` bytes;
-/// otherwise `keep` of the steps before the first prefix of its order that
-/// is not. A prefix within a room is within a larger one, and the order
-/// does not depend on the room, so a larger room keeps as many steps or
-/// more. The header and notes are kept however little fits.
-fn cut<A>(
-    whole: A,
-    shape: &Shape,
-    room: usize,
-    keep: impl Fn(&A, &[Step]) -> A,
-    len: impl Fn(&A) -> usize,
-) -> A {
-    if len(&whole) <= room {
-        return whole;
-    }
-    let printed = |steps: &[Step]| len(&keep(&whole, steps));
+/// The order of a part's steps, from the bytes `printed` prints of the part
+/// with a set of them.
+fn steps(shape: &Shape, printed: impl Fn(&[Step]) -> usize) -> Vec<Step> {
     let floor = printed(&[]);
     let heads: Vec<usize> = (0..shape.bodies.len())
         .map(|i| printed(&[Step::Head(i)]).saturating_sub(floor))
@@ -88,28 +76,126 @@ fn cut<A>(
         let first = printed(&[Step::Head(0)]);
         printed(&[Step::Head(0), Step::Body(0)]).saturating_sub(first)
     });
-    let steps = order(&heads, &shape.bodies, first_body, shape.section);
-    let n = (1..=steps.len())
-        .find(|&n| printed(&steps[..n]) > room)
-        .map_or(steps.len(), |n| n - 1);
-    keep(&whole, &steps[..n])
+    order(&heads, &shape.bodies, first_body, shape.section)
 }
 
-/// `part` whole when `len` prints it within `room` bytes; otherwise cut
-/// as [`cut`] cuts, with what that leaves out of `budget`.
-pub(super) fn part<'a>(
-    part: Part<'a>,
+/// `parts` whole when their printed lengths, by `len`, add up to `room`
+/// bytes or less. Otherwise each part keeps the steps the fit takes: each
+/// time, of every part's first step in its order not yet taken, the one that
+/// leaves its part shortest, until the first that passes the room. A pointer
+/// waits until the body it points at is taken, and the steps after it go on.
+/// Which step comes next does not depend on the room, so a larger room keeps
+/// every step a smaller one kept. A part stops only when its next step would
+/// leave it longer than the parts that took theirs, so when each part's
+/// floor fits an equal share of the room, a part keeps all that share keeps
+/// but a pointer. The headers and notes are kept however little fits.
+fn cut<A>(
+    parts: Vec<A>,
+    shapes: &[Shape],
+    room: usize,
+    keep: impl Fn(&A, &[Step]) -> A,
+    len: impl Fn(&A) -> usize,
+) -> Vec<A> {
+    if parts.iter().map(&len).sum::<usize>() <= room {
+        return parts;
+    }
+    let printed = |i: usize, steps: &[Step]| len(&keep(&parts[i], steps));
+    let orders: Vec<Vec<Step>> = (0..parts.len())
+        .map(|i| steps(&shapes[i], |s| printed(i, s)))
+        .collect();
+    // Part `i`'s next step and its length with it, given the steps `kept`.
+    let next = |i: usize, kept: &[Vec<Step>]| {
+        let ready = |step: &&Step| {
+            let waits = match **step {
+                Step::Body(entry) => shapes[i].waits.get(entry).copied().flatten(),
+                _ => None,
+            };
+            !kept[i].contains(step) && waits.is_none_or(|(p, e)| kept[p].contains(&Step::Body(e)))
+        };
+        let step = *orders[i].iter().find(ready)?;
+        Some((step, printed(i, &[&kept[i][..], &[step]].concat())))
+    };
+    let mut kept = vec![Vec::new(); parts.len()];
+    let mut used: Vec<usize> = (0..parts.len()).map(|i| printed(i, &[])).collect();
+    let mut ahead: Vec<_> = (0..parts.len()).map(|i| next(i, &kept)).collect();
+    while let Some((i, (step, longer))) = (0..parts.len())
+        .filter_map(|i| ahead[i].map(|next| (i, next)))
+        .min_by_key(|&(_, (_, longer))| longer)
+    {
+        if used.iter().sum::<usize>() - used[i] + longer > room {
+            break;
+        }
+        used[i] = longer;
+        kept[i].push(step);
+        // A body taken may free a pointer in another part.
+        for (j, ahead) in ahead.iter_mut().enumerate() {
+            if j == i || matches!(step, Step::Body(_)) {
+                *ahead = next(j, &kept);
+            }
+        }
+    }
+    parts
+        .iter()
+        .zip(&kept)
+        .map(|(part, steps)| keep(part, steps))
+        .collect()
+}
+
+/// `parts` fitted together within `room` bytes, each measured by `len`, as
+/// [`cut`] fits them; a part cut says what it left out of `budget`.
+pub(super) fn parts<'a>(
+    parts: Vec<Part<'a>>,
     room: usize,
     budget: u64,
     len: impl Fn(&Part<'a>) -> usize,
-) -> Part<'a> {
-    let shape = Shape {
-        bodies: part.layout.entries().map(Entry::has_body).collect(),
-        section: part.overview.is_some(),
-        lead: true,
-    };
-    let keep = |part: &_, steps: &_| keep_entries(part, steps, budget);
-    cut(part, &shape, room, keep, len)
+) -> Vec<Part<'a>> {
+    let mut sources = HashMap::new();
+    for (p, part) in parts.iter().enumerate() {
+        for (i, entry) in part.layout.entries().enumerate() {
+            if let Some((at, true)) = body_of(entry) {
+                sources.entry(at).or_insert((p, i));
+            }
+        }
+    }
+    let shapes: Vec<Shape> = parts
+        .iter()
+        .map(|part| Shape {
+            bodies: part.layout.entries().map(Entry::has_body).collect(),
+            waits: part
+                .layout
+                .entries()
+                .map(|entry| match body_of(entry) {
+                    Some((at, false)) => sources.get(&at).copied(),
+                    _ => None,
+                })
+                .collect(),
+            section: part.overview.is_some(),
+            lead: true,
+        })
+        .collect();
+    cut(
+        parts,
+        &shapes,
+        room,
+        |part, steps| keep_entries(part, steps, budget),
+        len,
+    )
+}
+
+/// Where the definition an entry's body shows, or points up at, starts, and
+/// whether the entry shows it.
+fn body_of<'a>(entry: &Entry<'a>) -> Option<((&'a Path, u32), bool)> {
+    match *entry {
+        Entry::One {
+            hit,
+            body: Some(ref body),
+            ..
+        } => Some((
+            (&hit.path, hit.range()?.0),
+            matches!(body, Body::Source { .. }),
+        )),
+        _ => None,
+    }
 }
 
 /// `part` with the entries whose head `steps` holds, each with its body
@@ -150,44 +236,37 @@ fn keep_entries<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
     kept
 }
 
-/// `answer` whole when it fits `budget`; otherwise each target's sites cut
-/// to an equal share of the room the rest of the answer leaves.
-pub(super) fn callers(mut answer: Callers<'_>, budget: u64) -> Callers<'_> {
-    let whole = print::callers(&answer);
+/// `answer` whole when it fits `budget`; otherwise its targets' call sites
+/// cut together as [`cut`] cuts, within the room the rest of the answer
+/// leaves.
+pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
+    let whole = print::callers(&answer).len();
     let parts = std::mem::take(&mut answer.parts);
-    let len = |sites: &CallSites<'_>| {
-        let mut out = String::new();
-        print::sites(&mut out, sites, &answer);
-        out.len()
+    let len = |part: &CallerPart<'_>| match part {
+        CallerPart::Sites(sites) => {
+            let mut out = String::new();
+            print::sites(&mut out, sites, &answer);
+            out.len()
+        }
+        CallerPart::NoSites { .. } => 0,
     };
-    let lens: Vec<usize> = parts
+    let room = budget::bytes(budget).saturating_sub(whole - parts.iter().map(len).sum::<usize>());
+    let shapes: Vec<Shape> = parts
         .iter()
-        .filter_map(|part| match part {
-            CallerPart::Sites(sites) => Some(len(sites)),
-            CallerPart::NoSites { .. } => None,
-        })
-        .collect();
-    let around = whole.len() - lens.iter().sum::<usize>();
-    let Some(share) = share(&whole, around, lens.len(), budget) else {
-        answer.parts = parts;
-        return answer;
-    };
-    let fitted = parts
-        .into_iter()
         .map(|part| match part {
-            CallerPart::Sites(sites) => {
-                let shape = Shape {
-                    bodies: sites.sites.iter().map(|s| s.fence.is_some()).collect(),
-                    section: sites.impact.is_some(),
-                    lead: false,
-                };
-                let keep = |sites: &_, steps: &_| keep_sites(sites, steps, budget);
-                CallerPart::Sites(cut(sites, &shape, share, keep, len))
-            }
-            no_sites @ CallerPart::NoSites { .. } => no_sites,
+            CallerPart::Sites(sites) => Shape {
+                bodies: sites.sites.iter().map(|s| s.fence.is_some()).collect(),
+                section: sites.impact.is_some(),
+                ..Shape::default()
+            },
+            CallerPart::NoSites { .. } => Shape::default(),
         })
         .collect();
-    answer.parts = fitted;
+    let keep = |part: &CallerPart<'a>, steps: &[Step]| match part {
+        CallerPart::Sites(sites) => CallerPart::Sites(keep_sites(sites, steps, budget)),
+        &CallerPart::NoSites { target, seen } => CallerPart::NoSites { target, seen },
+    };
+    answer.parts = cut(parts, &shapes, room, keep, len);
     answer
 }
 
@@ -230,7 +309,7 @@ mod tests {
     use tilth_core::search::walk::{Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Body, Capped, Fence, FenceLine, Preview};
+    use crate::search::answer::{Capped, Fence, FenceLine, Preview};
     use crate::search::callers;
     use crate::types::{FacetKind, Hit, HitKind, SearchResult};
 
@@ -260,9 +339,10 @@ mod tests {
     }
 
     /// A search's facts holding a hit per item of `shapes`, each a
-    /// definition on its own line, of its own file unless it points at an
-    /// earlier one; then two usages per item, for a group.
-    fn facts(shapes: &[Shape]) -> SearchResult {
+    /// definition on its own line, of its own file, numbered from `first`,
+    /// unless it points at an earlier one; then two usages per item, for a
+    /// group.
+    fn facts(shapes: &[Shape], first: usize) -> SearchResult {
         let file = |i: usize| PathBuf::from(format!("/r/pkg/file_{i:02}.rs"));
         let mut matches: Vec<Hit> = (0..shapes.len())
             .map(|i| {
@@ -273,7 +353,7 @@ mod tests {
                 };
                 let path = match shapes[i] {
                     Shape::Above(target) => file(target),
-                    _ => file(i),
+                    _ => file(first + i),
                 };
                 let line = u32::try_from(i).unwrap() + 1;
                 Hit::new(
@@ -290,7 +370,7 @@ mod tests {
         for i in 0..shapes.len() {
             let usage = |line| {
                 Hit::new(
-                    &file(i),
+                    &file(first + i),
                     line,
                     "  target();",
                     false,
@@ -356,14 +436,17 @@ mod tests {
         }
     }
 
-    /// Shapes of up to twelve entries, an `Above` only after the `Source`
-    /// it points at.
-    fn shapes(dice: &mut Dice) -> Vec<Shape> {
+    /// Shapes of up to twelve entries, numbered from `first`, an `Above`
+    /// only after the `Source` it points at, here or among an earlier
+    /// part's `earlier`.
+    fn shapes(dice: &mut Dice, first: usize, earlier: &[usize]) -> Vec<Shape> {
         let n = 1 + dice.roll(12);
         let mut shapes = Vec::new();
         for _ in 0..n {
             let sources: Vec<usize> = (0..shapes.len())
                 .filter(|&j| matches!(shapes[j], Shape::Source(_)))
+                .map(|j| first + j)
+                .chain(earlier.iter().copied())
                 .collect();
             let shape = match dice.roll(6) {
                 0 => Shape::Bare,
@@ -409,6 +492,11 @@ mod tests {
         out.len()
     }
 
+    /// `part` fitted alone to `room`.
+    fn fit(part: Part<'_>, room: usize) -> Part<'_> {
+        super::parts(vec![part], room, 1500, len).pop().unwrap()
+    }
+
     /// The line of each kept entry's first hit, and of those whose body
     /// shows.
     fn kept(part: &Part<'_>) -> (HashSet<u32>, HashSet<u32>) {
@@ -435,18 +523,17 @@ mod tests {
     /// Each of 100 generated answers, every third with an overview.
     fn answers() -> impl Iterator<Item = (Vec<Shape>, bool)> {
         let mut dice = Dice(553);
-        (0..100).map(move |answer| (shapes(&mut dice), answer % 3 == 0))
+        (0..100).map(move |answer| (shapes(&mut dice, 0, &[]), answer % 3 == 0))
     }
 
     /// Every generated answer, whole and as the fit returns it, at every
     /// room.
     fn each_fit(check: impl Fn(&Part<'_>, usize, &Part<'_>)) {
         for (shapes, overview) in answers() {
-            let facts = facts(&shapes);
+            let facts = facts(&shapes, 0);
             let whole = part(&facts, &shapes, overview);
             for room in rooms() {
-                let fitted = super::part(part(&facts, &shapes, overview), room, 1500, len);
-                check(&whole, room, &fitted);
+                check(&whole, room, &fit(part(&facts, &shapes, overview), room));
             }
         }
     }
@@ -556,11 +643,10 @@ mod tests {
     #[test]
     fn a_larger_room_keeps_every_hit_and_body_a_smaller_one_kept() {
         for (shapes, overview) in answers() {
-            let facts = facts(&shapes);
+            let facts = facts(&shapes, 0);
             let mut before = (HashSet::new(), HashSet::new());
             for room in rooms() {
-                let fitted = super::part(part(&facts, &shapes, overview), room, 1500, len);
-                let now = kept(&fitted);
+                let now = kept(&fit(part(&facts, &shapes, overview), room));
                 assert!(
                     before.0.is_subset(&now.0),
                     "{shapes:?} loses a hit at {room}"
@@ -621,6 +707,172 @@ mod tests {
             if len(whole) <= room {
                 assert!(fitted.left_out.is_none());
                 assert_eq!(len(fitted), len(whole));
+            }
+        });
+    }
+
+    /// Answers of two to five parts, every third part with an overview, a
+    /// later part's pointers aimed at an earlier part's bodies too: the
+    /// shapes of each part and its facts.
+    fn several() -> impl Iterator<Item = (Vec<Vec<Shape>>, Vec<SearchResult>)> {
+        let mut dice = Dice(589);
+        (0..60).map(move |_| {
+            let (mut parts, mut sources) = (Vec::new(), Vec::new());
+            let mut found = Vec::new();
+            for _ in 0..2 + dice.roll(4) {
+                let first = parts.iter().map(Vec::len).sum();
+                let part = shapes(&mut dice, first, &sources);
+                sources.extend(
+                    (0..part.len())
+                        .filter(|&j| matches!(part[j], Shape::Source(_)))
+                        .map(|j| first + j),
+                );
+                found.push(facts(&part, first));
+                parts.push(part);
+            }
+            (parts, found)
+        })
+    }
+
+    fn parts_of<'a>(shapes: &[Vec<Shape>], facts: &'a [SearchResult]) -> Vec<Part<'a>> {
+        (0..shapes.len())
+            .map(|i| part(&facts[i], &shapes[i], i % 3 == 2))
+            .collect()
+    }
+
+    /// Every generated answer of several parts, whole and as the fit returns
+    /// it, at every room.
+    fn each_several_fit(check: impl Fn(&[Part<'_>], usize, &[Part<'_>])) {
+        for (shapes, facts) in several() {
+            let whole = parts_of(&shapes, &facts);
+            for room in rooms() {
+                check(
+                    &whole,
+                    room,
+                    &super::parts(parts_of(&shapes, &facts), room, 1500, len),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parts_fit_together_or_hold_only_their_floors_and_each_keeps_its_header() {
+        each_several_fit(|whole, room, fitted| {
+            assert_eq!(fitted.len(), whole.len());
+            assert!(fitted
+                .iter()
+                .zip(whole)
+                .all(|(f, w)| std::ptr::eq(f.facts, w.facts)));
+            let used: usize = fitted.iter().map(len).sum();
+            let floors = fitted
+                .iter()
+                .all(|p| p.layout.entries().next().is_none() && p.overview.is_none());
+            assert!(used <= room || floors, "{used} bytes in {room}");
+        });
+    }
+
+    #[test]
+    fn a_larger_room_keeps_every_hit_and_body_of_every_part_a_smaller_one_kept() {
+        for (shapes, facts) in several() {
+            let mut before: Vec<(HashSet<u32>, HashSet<u32>)> = Vec::new();
+            for room in rooms() {
+                let now: Vec<_> = super::parts(parts_of(&shapes, &facts), room, 1500, len)
+                    .iter()
+                    .map(kept)
+                    .collect();
+                for (i, (was, is)) in before.iter().zip(&now).enumerate() {
+                    assert!(
+                        was.0.is_subset(&is.0),
+                        "part {i} of {shapes:?} loses a hit at {room}"
+                    );
+                    assert!(
+                        was.1.is_subset(&is.1),
+                        "part {i} of {shapes:?} loses a body at {room}"
+                    );
+                }
+                before = now;
+            }
+        }
+    }
+
+    #[test]
+    fn a_pointer_up_keeps_the_body_it_points_at_in_any_part() {
+        each_several_fit(|_, room, fitted| {
+            let mut sources = HashSet::new();
+            for entry in fitted.iter().flat_map(|part| part.layout.entries()) {
+                match entry {
+                    Entry::One {
+                        hit,
+                        body: Some(Body::Source { .. }),
+                        ..
+                    } => {
+                        sources.insert(&hit.path);
+                    }
+                    Entry::One {
+                        hit,
+                        body: Some(Body::Above),
+                        ..
+                    } => {
+                        assert!(sources.contains(&hit.path), "line {} at {room}", hit.line);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// A copy of `part`, to fit apart from it.
+    fn copy<'a>(part: &Part<'a>) -> Part<'a> {
+        let layout = match &part.layout {
+            Layout::Linear(list) => Layout::Linear(list.clone()),
+            Layout::Faceted(facets) => Layout::Faceted(facets.each_ref().map(|f| Facet {
+                kind: f.kind,
+                entries: f.entries.clone(),
+            })),
+        };
+        Part {
+            overview: part.overview.clone(),
+            layout,
+            ..*part
+        }
+    }
+
+    /// The fit across parts keeps every hit and every source that fitting
+    /// each part alone to an equal share of the room keeps, when each part's
+    /// floor fits its share. A pointer waits for its body, and meanwhile
+    /// other parts may take its room.
+    #[test]
+    fn no_part_keeps_less_than_an_equal_share_of_the_room_keeps() {
+        each_several_fit(|whole, room, fitted| {
+            let share = room / whole.len();
+            let alone: Vec<Part<'_>> = whole
+                .iter()
+                .map(|part| (len(&fit(copy(part), 0)) <= share).then(|| fit(copy(part), share)))
+                .collect::<Option<_>>()
+                .unwrap_or_default();
+            for (i, ((part, alone), fitted)) in whole.iter().zip(&alone).zip(fitted).enumerate() {
+                let pointers: HashSet<u32> = part
+                    .layout
+                    .entries()
+                    .filter_map(|entry| match entry {
+                        Entry::One {
+                            hit,
+                            body: Some(Body::Above),
+                            ..
+                        } => Some(hit.line),
+                        _ => None,
+                    })
+                    .collect();
+                let (alone, joint) = (kept(alone), kept(fitted));
+                assert!(
+                    alone.0.is_subset(&joint.0)
+                        && alone
+                            .1
+                            .difference(&pointers)
+                            .all(|line| joint.1.contains(line)),
+                    "part {i} of {} at {room}: {alone:?} alone, {joint:?} together",
+                    whole.len()
+                );
             }
         });
     }

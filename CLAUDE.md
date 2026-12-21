@@ -97,7 +97,7 @@ src/
     answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
-    fit.rs             Cuts a search answer to its budget: the longest prefix of one fixed order of heads, bodies and sections, so more budget never shows less.
+    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
     blast.rs           Blast radius — find callers of definitions touched by edits.
   edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.
   edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.
@@ -140,7 +140,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 119 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, and 9 deps, 8 grok and 1 test-file read answers on small checkouts. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 121 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, 9 deps, 8 grok and 1 test-file read answers on small checkouts, and 2 maps of a small tree of several languages, through the CLI's map. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`. `rust-version` in `[workspace.package]` of the root `Cargo.toml` is the oldest Rust both crates build on, and CI's `rust-version` job checks both on exactly that version: a change that needs a newer Rust raises the field in the same PR, or that job fails.
 

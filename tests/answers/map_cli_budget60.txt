@@ -1,0 +1,5 @@
+# Map: TREE (depth 3)
+README.md (~9 tokens)
+api/ (~21 tokens)
+
+... truncated (64 tokens omitted, budget: 60)

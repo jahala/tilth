@@ -171,7 +171,7 @@ pub fn run(
     } else {
         classify(query, walk.scope)?
     };
-    let output = match classified {
+    match classified {
         Classified::Read(path) => {
             let (show, related) = match (flags.section, flags.full_cap) {
                 (Some(range), _) => (read::Show::Section(range.to_owned()), read::Related::Off),
@@ -191,7 +191,7 @@ pub fn run(
                 anchors: false,
                 related,
             };
-            return read::read(&request, cache);
+            read::read(&request, cache)
         }
         Classified::Glob(query) => {
             let pattern = globset::Glob::new(query)
@@ -201,13 +201,13 @@ pub fn run(
                 })?
                 .compile_matcher();
             // The query is the pattern, so the walk's own glob is not applied.
-            return list::list(list::Request {
+            list::list(list::Request {
                 ask: list::Ask::Files {
                     pattern,
                     budget: flags.budget,
                 },
                 walk: Walk { glob: None, ..walk },
-            });
+            })
         }
         Classified::Search(find) => {
             let expand = flags.expand.unwrap_or(match &find {
@@ -215,15 +215,7 @@ pub fn run(
                 Find::Symbol(names) if names.len() > 1 => LIST_EXPAND,
                 _ => 0,
             });
-            // With no `--budget`, a caller search has no cap on the CLI, and
-            // each of several names has the default to itself, as before the
-            // fit covered them together: one cap over all of them would show
-            // a CLI user less (#553).
-            let budget = flags.budget.unwrap_or(match &find {
-                Find::Callers(_) => u64::MAX,
-                Find::Symbol(names) => budget::DEFAULT_BUDGET * names.len() as u64,
-                _ => budget::DEFAULT_BUDGET,
-            });
+            let budget = flags.budget.unwrap_or(budget::DEFAULT_BUDGET);
             let query = Query {
                 find,
                 walk,
@@ -232,15 +224,9 @@ pub fn run(
                 expand,
                 budget,
             };
-            search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
+            search::answer(&query, cache, &tilth_core::BloomFilterCache::new())
         }
-    };
-    // A search was fitted to the budget already, so the cut is a no-op
-    // unless its headers alone overrun.
-    Ok(match flags.budget {
-        Some(b) => budget::apply(&output, b),
-        None => output,
-    })
+    }
 }
 
 /// Grok a symbol: return def + doc + callees + callers + siblings + tests in one call.

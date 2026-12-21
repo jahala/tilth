@@ -11,6 +11,7 @@ use super::args::Args;
 use super::walk_for_call;
 use crate::scope;
 use crate::search::{self, Find, Names, Query};
+use crate::types::estimate_tokens;
 
 /// What a `tilth_search` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -75,6 +76,7 @@ pub(in crate::mcp) fn tool_search(
     let config = walk_for_call(request.gitignore, config);
     let root = request.root;
     let (scope, fallback) = scope::mcp(request.scope, root, server_root, config)?;
+    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
     let base = root.filter(|r| r.is_absolute()).or(server_root);
@@ -99,12 +101,12 @@ pub(in crate::mcp) fn tool_search(
         context: context_path.as_deref(),
         full: request.full,
         expand: request.expand,
-        budget: request.budget,
+        // The fallback note prints above the answer, inside the same budget.
+        budget: request
+            .budget
+            .saturating_sub(estimate_tokens(result.len() as u64)),
     };
-    let output = search::answer(&query, cache, bloom).map_err(|e| e.to_string())?;
-
-    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
-    result.push_str(&crate::budget::apply(&output, request.budget));
+    result.push_str(&search::answer(&query, cache, bloom).map_err(|e| e.to_string())?);
     Ok(result)
 }
 
@@ -116,7 +118,7 @@ mod tests {
     use tilth_core::index::bloom::BloomFilterCache;
     use tilth_core::shown;
 
-    use crate::search::spec_tests::{cli, Kind, Query, Tree, QUERIES};
+    use crate::search::spec_tests::{assert_floor, cli, Kind, Query, Tree, QUERIES};
 
     /// Regression: `kind=callers` with a comma query must search each target
     /// separately, not for a literal symbol named "alpha,beta". Before the
@@ -611,6 +613,40 @@ mod tests {
         );
     }
 
+    /// Below its floor, an MCP answer is each name's header and the fit's
+    /// line under it: the door cuts nothing after the fit.
+    #[test]
+    fn below_its_floor_an_mcp_answer_is_each_header_and_the_fit_s_line() {
+        let tree = Tree::new();
+        let query = Query::new("Router,Context,Engine", Kind::Symbol);
+        let out = run_search(&serde_json::json!({
+            "query": query.text,
+            "scope": tree.scope,
+            "budget": 50,
+        }));
+        assert_floor(query, &out);
+    }
+
+    /// The scope warning prints above the answer, inside its budget.
+    #[test]
+    fn a_scope_warning_is_inside_the_budget() {
+        let tree = Tree::new();
+        for budget in [300, 600, 1500] {
+            let out = run_search(&serde_json::json!({
+                "query": "Context",
+                "scope": "no/such/dir",
+                "root": tree.scope,
+                "budget": budget,
+            }));
+            assert!(out.starts_with("scope \"no/such/dir\""), "{out}");
+            assert!(
+                crate::budget::fits(&out, budget),
+                "{} tokens at {budget}",
+                estimate_tokens(out.len() as u64)
+            );
+        }
+    }
+
     /// How many of the `n` numbered `<prefix>_NN.rs` fixture files the output
     /// names. Counting file names instead of a header phrase keeps these
     /// assertions independent of the header and facet wording.
@@ -667,9 +703,7 @@ mod tests {
             100,
             "second_target",
             "let marker_two =",
-            // The fit's line, or the door's cut when the two headers alone
-            // pass the budget: which one depends on the temp folder's length.
-            "... truncated",
+            "... truncated: ",
         );
     }
 

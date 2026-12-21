@@ -161,8 +161,8 @@ src/
 │   │                    the file overview
 │   ├── print.rs         Writes an answer, callers included; reads no
 │   │                    file (a test in it holds that)
-│   ├── fit.rs           Cuts an answer to a budget: the longest prefix
-│   │                    of one order of its heads, bodies and sections
+│   ├── fit.rs           Cuts an answer to a budget: every part's steps
+│   │                    in one order, taken until one does not fit
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
@@ -409,16 +409,19 @@ the codebase.
    read::read    list::list       └──────┬───────────┘
         │             │                  ↓
         │             │          search::answer(&Query)
-        │             │                  │
-        └─────────────┴──────────────────┴────► budget::apply
+        │             │          (fitted to the budget)
+        ↓             ↓
+  each fits and cuts its own budget
 ```
 
 `answer` dispatches on `Find`: a symbol search of one name or of
 several, a text or regex search, callers of one target or of several,
 and the CLI's `Guess`. Each door applies its own defaults first: the
 CLI shows no source unless `--expand` or `--full` is given, except for
-callers and several names, which show two; MCP shows two. Both pass
-`DEFAULT_BUDGET` when no budget is given.
+callers and several names, which show two; MCP shows two. With no
+budget given, both pass `DEFAULT_BUDGET` for the whole answer. The MCP door
+takes the tokens of its scope fallback note off the budget, since the
+note prints above the answer.
 
 `Find::Guess` is a CLI query of no declared kind, which MCP never
 builds. With `expand` 0, `answer` searches it by a cascade:
@@ -450,35 +453,35 @@ as a list only when it has two or more pieces and each is a symbol name
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
 (`*.{rs,ts}`). `--callers` always reads its query as a list.
 
-Token budgeting (`budget::apply`) is a final filter applied to whatever
-string came out of the dispatch. It walks the output and snips off
-content past the budget; the entry-format header is preserved so the
-caller knows truncation happened. A search's answer is data
-before it is text: `enrich` reads what the hits show (outlines, bodies,
-callees, siblings, Markdown sections, the file overview) into a `Part`,
-and `print` writes it without touching the disk. A caller search does
-the same: `callers::answer` reads each expanded caller's source and
-walks the 2nd hop into `Callers`, and `print::callers` writes it.
-Between the two, `fit` cuts the answer to the budget. An answer that
-fits its budget whole is returned whole (`fit::share`, for every kind
-of search). Otherwise it orders a part's steps once: the first entry,
-then its body and the other entries in print order, then the file
-overview or second hop and the other bodies. An entry that prints
-longer than all the other entries together waits behind them, and so
-does a first body longer than all the entries after the first. A
-caller search lists every call site before any caller's source. It
-keeps the steps before the first prefix
-of that order that does not fit, measured by printing that prefix. The
-order does not depend on the budget, so a larger budget keeps every hit
-and body a smaller one kept. The printer writes each header and facet
-count from what the cut answer holds, and a cut part ends in one line
-that counts what was left out (`budget::left_out`). The names of a
-several-name search, and the targets of a caller search, each get an
-equal share of a budget the whole answer overruns; one fit across them
-is the next step of
-#553. The doors still pass a search through `budget::apply`, which
-leaves a fitted answer as it is and cuts only a part whose header and
-notes alone exceed its share.
+A search's answer is data before it is text: `enrich` reads what the
+hits show (outlines, bodies, callees, siblings, Markdown sections, the
+file overview) into a `Part` per name, and `print` writes it without
+touching the disk. A caller search does the same: `callers::answer`
+reads each expanded caller's source and walks the 2nd hop into
+`Callers`, and `print::callers` writes it. Between the two, `fit` cuts
+the answer to the budget, and nothing cuts it after. A read is cut to
+its budget by position (`budget::apply`).
+
+An answer that fits its budget whole is returned whole. Otherwise each
+part orders its steps once: the first entry, then its body and the other
+entries in print order, then the file overview or second hop and the
+other bodies. An entry that prints longer than all the other entries
+together waits behind them, and so does a first body longer than all
+the entries after the first. A caller search lists every call site
+before any caller's source. The fit then takes steps across the parts
+(the names of a several-name search, the targets of a caller search):
+each time, of every part's next step, the one that leaves its part
+shortest, until the first that does not fit. Each length is measured by
+printing the part with the step. A pointer to a body shown above waits
+until that body is taken, and its part's other steps go on. The order of
+takes does not depend on the budget, so a larger budget keeps every hit
+and body a smaller one kept. It also keeps every hit and body that
+fitting each part alone to an equal share of the budget would keep, but
+a pointer whose body is not kept. Every part keeps its header, so below
+the headers and left-out lines together the answer is exactly those,
+over the budget. The printer writes each header and facet count from
+what the cut answer holds, and a cut part ends in one line that counts
+what was left out of it (`budget::left_out`).
 
 ## Classification (`src/classify.rs`)
 
@@ -1210,8 +1213,8 @@ first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with every
 file whose matches it shows (the enclosing scope and the outline context
-of each match), and the CLI's map with the outline of each code file at
-100 lines. Callers, grok, deps and
+of each match), and the CLI's map with what each code file declares
+(its `Outline`). Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each text outline's length,
@@ -1706,8 +1709,9 @@ user-facing.
   summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, and
   that `tilth overview` prints for its working directory.
 - **`map.rs`** — `tilth --map` generates a structural codebase tree:
-  per-directory token estimates, top-level symbols per file, depth
-  control. CLI-only — the MCP boundary doesn't expose it (no schema
+  per-directory token estimates, per code file the names of its
+  outline's entries (members after their holder; imports and the
+  bindings of a `require` left out), depth control. CLI-only — the MCP boundary doesn't expose it (no schema
   in `tools/list`, no dispatch arm).
 - **`install.rs`** — `tilth install <host>` writes tilth's MCP server
   entry into a host's config file. Supports 23 hosts: claude-code,
