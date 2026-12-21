@@ -420,7 +420,7 @@ Tilth's "what kind of query is this" decision is an 8-rule byte-pattern
 ladder, in priority order:
 
 1. **Slash-wrapped regex** — `/pattern/` with regex metacharacters
-   inside, or `/pattern/flags`, whose flags become an inline group
+   or a space inside, or `/pattern/flags`, whose flags become an inline group
    (`/week/i` is `(?i)week`) and need no metacharacter. Must come
    before glob detection because `[`, `{`, `*` overlap. The metachar
    guard means `/src/` isn't misclassified as regex when it's actually

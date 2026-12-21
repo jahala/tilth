@@ -7,8 +7,8 @@ use crate::types::QueryType;
 pub fn classify(query: &str, scope: &Path) -> QueryType {
     // 0. Slash-wrapped regex — /pattern/ or /pattern/flags → regex content search.
     //    Must come before glob check: regex metacharacters ([, {, *) overlap with glob syntax.
-    //    Bare /pattern/ counts only if the pattern contains regex metacharacters — otherwise
-    //    /src/ would be misclassified as regex instead of a path. Trailing flags (`/week/i`)
+    //    Bare /pattern/ counts only if the pattern contains regex metacharacters or a space —
+    //    otherwise /src/ would be misclassified as regex instead of a path. Trailing flags (`/week/i`)
     //    are a regex by intent, so they need no metacharacter; the flags become an inline
     //    `(?flags)` group. An existing path whose last component happens to spell flags
     //    (`/tmp/s`) stays a path.
@@ -19,7 +19,7 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
             let flags = &query[cut + 1..];
             if !pattern.is_empty() {
                 if flags.is_empty() {
-                    if has_regex_metachar(pattern) {
+                    if has_regex_metachar(pattern) || pattern.contains(' ') {
                         return QueryType::Regex(pattern.into());
                     }
                 } else if flags
@@ -373,6 +373,17 @@ mod tests {
             matches!(classify(&existing, &scope), QueryType::FilePath(_)),
             "an existing path must not become a regex"
         );
+    }
+
+    /// A slash-wrapped phrase cannot be a path, since a path holds no space,
+    /// so it is a regex even with no metacharacter.
+    #[test]
+    fn slash_wrapped_phrase_is_a_regex() {
+        let scope = PathBuf::from(".");
+        assert!(matches!(
+            classify("/user id/", &scope),
+            QueryType::Regex(p) if p == "user id"
+        ));
     }
 
     #[test]

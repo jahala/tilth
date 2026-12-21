@@ -73,7 +73,8 @@ impl ShownBodies {
 /// section)" so the user knows to expand for the rest.
 const MARKDOWN_PREVIEW_MAX_LINES: usize = 40;
 
-/// Parse `/pattern/` regex syntax. Returns (pattern, `is_regex`).
+/// Parse `/pattern/` regex syntax. Returns (pattern, `is_regex`). Only the CLI's
+/// cascade takes it: there an unknown path such as `/week/` is searched as a regex.
 fn parse_pattern(query: &str) -> (&str, bool) {
     if query.starts_with('/') && query.ends_with('/') && query.len() > 2 {
         (&query[1..query.len() - 1], true)
@@ -333,8 +334,7 @@ pub fn search_content(
     full: bool,
     budget: Option<u64>,
 ) -> Result<String, TilthError> {
-    let (pattern, is_regex) = parse_pattern(query);
-    let result = content::search(pattern, walk, is_regex, None, full)?;
+    let result = content::search(query, walk, false, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
     format_search_result(&result, walk, cache, &bloom, 0, budget)
 }
@@ -358,8 +358,7 @@ pub fn search_content_expanded(
     bloom: &tilth_core::index::bloom::BloomFilterCache,
     options: Options<'_>,
 ) -> Result<String, TilthError> {
-    let (pattern, is_regex) = parse_pattern(query);
-    let result = content::search(pattern, walk, is_regex, options.context, options.full)?;
+    let result = content::search(query, walk, false, options.context, options.full)?;
     format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
 }
 
