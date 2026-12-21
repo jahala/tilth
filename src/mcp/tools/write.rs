@@ -1858,4 +1858,41 @@ mod tests {
             "no cross-worktree warning expected for an in-tree hash-mode write"
         );
     }
+
+    /// A hash edit over several lines whose start anchor, end anchor or both
+    /// are stale fails the call at the first stale line and writes nothing.
+    #[test]
+    fn hash_mode_refuses_a_stale_anchor_at_either_end_of_a_range() {
+        let text = "a\nb\nc\nd\n";
+        let anchor =
+            |line: usize, text: &[u8]| format!("{line}:{:03x}", crate::format::line_hash(text));
+        for (case, start, end, named) in [
+            ("start", anchor(2, b"stale"), anchor(3, b"c"), 2),
+            ("end", anchor(2, b"b"), anchor(3, b"stale"), 3),
+            ("both", anchor(2, b"stale"), anchor(3, b"stale"), 2),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            std::fs::write(&path, text).unwrap();
+            let args = serde_json::json!({
+                "scope": dir.path().to_str().unwrap(),
+                "files": [{"path": path.to_str().unwrap(), "mode": "hash",
+                           "edits": [{"start": start, "end": end, "content": "X"}]}],
+            });
+            let out = tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap_err();
+            assert!(
+                out.contains(&format!("Hash mismatch at line {named} (")),
+                "{case}: {out}"
+            );
+            assert_eq!(out.matches("Hash mismatch").count(), 1, "{case}: {out}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
+        }
+    }
 }

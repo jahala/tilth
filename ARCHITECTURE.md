@@ -35,7 +35,8 @@ the binary reaches into them, nothing else should. The two crates
 share one version; `release.yml` publishes `tilth-core` first.
 
 The single most useful function for orienting yourself is
-`lib.rs::run_inner` — every search query funnels through it.
+`lib.rs::run_inner`: every CLI query funnels through it. An MCP search
+enters at `mcp/tools/search.rs::tool_search` and does not pass through it.
 
 ## Layout map
 
@@ -48,7 +49,7 @@ crates/tilth-core/src/
 │                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: rendered outlines + parsed
 │                    tree_sitter::Tree, both keyed by (path, mtime)
-├── imports.rs       Imports as data (one per module named), import lines, related-file resolution
+├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
 │                    per value
@@ -619,12 +620,19 @@ streams through `tilth_core::source::LineBlocks` in blocks of whole
 lines (1 MiB, so a smaller file is one block), and the searcher runs on
 each block, so a file costs a block of memory per thread. A line longer
 than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
-file is cut) is searched and shown in its first 500 KB; a match past
-that in the same line is not seen. A match in a file over the parse
-limit shows its line only: the renderer expands a match, labels its
-markdown section or outlines a file only within the limit
-(`within_parse_limit`). Binary files (a NUL in the first 512 bytes) and
-minified ones are skipped at any size. Both paths return a
+file is cut) is searched in its first 500 KB, and the renderer shows a
+matched line as a 400-character window around its first hit
+(`window.rs`). A file whose line search cut a line is checked for a hit
+that ends past a line's first 500 KB (`hit_past_bound`: one more
+streamed read in 64 KB windows that stops at the first such hit), and
+one that holds such a hit is named under the result, beside any matches
+it has (``> 1 file holds `q` past the first 500 KB of a line, which a
+text search does not read: …``). A match in a
+file over the parse limit shows its line only: the renderer expands a
+match, labels its markdown section or outlines a file only within the
+limit (`within_parse_limit`). Binary files (a NUL in the first 512
+bytes) are skipped at any size. Minified and generated files are
+searched like any other. Both paths return a
 `SearchResult` with `definitions = 0` and all matches in `usages`. They
 do not populate `FacetTotals` (the `Default` zero-value is correct here
 because the renderer suppresses facet headers on zero totals).
@@ -917,12 +925,18 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    (with `format::hashlines` if `edit_mode`, plain `number_lines`
    otherwise). Without `--full`, a full view over the caller's budget
    goes on to the outline instead.
-9. **Otherwise** → `outline::generate` per `FileType`, cached in
-   `OutlineCache::get_or_compute`. OGATE returns the full view instead
-   when the outline saves too little. An outline over the budget is cut
-   by `outline::fit`: a code outline drops its signatures and docs
-   first (`outline::names_only`), so every symbol stays listed, then
-   whole entries from the end, and a closing line says which.
+9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
+   `FileType`: a code file's parsed entries (`code::Entries`), parsed on
+   each read, or text for anything else, cached in
+   `OutlineCache::get_or_compute`. A test file with test structure is
+   outlined by it. OGATE returns the full view instead when the outline
+   at full detail saves too little. `outline::shown` then shows a code
+   outline with docs and signatures while they fit 15% of the file
+   (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
+   budget by whole entries from the end. Any other outline is cut by
+   whole lines. A closing line says what was left out, or that a capped
+   outline stops at the cap, and how to read lines with `section`,
+   naming the first entries without members when there are any.
 
 Every read opens the file through `tilth_core::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which
@@ -1054,10 +1068,10 @@ Entries are computed lazily via `get_or_compute` and `get_or_parse`.
 Both use the entry-API to avoid TOCTOU races. A changed `mtime`
 replaces the file's entry in place.
 
-Reads fill the cache with the files they outline, and `tilth_search`
-with every file whose matches it shows (the enclosing scope and the
-outline context of each match). Callers, grok, deps and diff do not
-use it. A parsed tree takes about 30 times its source in memory, so a
+Reads fill the cache with the outlines of files that are not code, and
+`tilth_search` with every file whose matches it shows (the enclosing
+scope and the outline context of each match). Callers, grok, deps and
+diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each outline's length and
 each tree's node count. When an entry takes the cache over it, the
@@ -1077,8 +1091,8 @@ whole identifiers. It streams the file in 64 KB chunks and stops at the
 first match, so a multi-gigabyte file in the scope costs a few chunks
 of memory whatever its line length. A NUL byte in the first 512 bytes
 makes the file binary, which holds nothing. Text and regex search need
-no parse, so they have no size limit and no note (see Content / regex
-search). Deps checks a big file for the target's names and its module's name,
+no parse, so they have no size limit; their one note is for a line over
+`MAX_LINE_LEN` (see Content / regex search). Deps checks a big file for the target's names and its module's name,
 which for a package's entry file (`mod.rs`, `index.ts`, `__init__.py`)
 is its directory's name. grok names each imported file over the limit
 that holds an extern callee's name: those callees may be defined there.

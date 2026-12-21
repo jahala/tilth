@@ -1,5 +1,5 @@
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -7,13 +7,13 @@ use super::file_metadata;
 
 use crate::search::rank;
 use crate::types::{FacetTotals, Match, SearchResult};
+use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
 use tilth_core::error::TilthError;
-use tilth_core::lang::detection::{is_minified_by_content, MINIFIED_CHECK_THRESHOLD};
 use tilth_core::search::walk::Walk;
-use tilth_core::source::{LineBlocks, OpenFile};
+use tilth_core::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;
@@ -56,6 +56,7 @@ fn search_capped(
     })?;
 
     let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
+    let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
 
@@ -67,6 +68,7 @@ fn search_capped(
     walker.run(|| {
         let matcher = &matcher;
         let matches = &matches;
+        let past_line_bound = &past_line_bound;
         let total_found = &total_found;
         let mut blocks = LineBlocks::new();
 
@@ -81,20 +83,9 @@ fn search_capped(
 
             let path = entry.path();
 
-            // Skip files that look minified by filename — `.min.js`, `app-min.css`.
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(tilth_core::lang::detection::is_minified_by_name)
-            {
-                return ignore::WalkState::Continue;
-            }
-
             let Ok(Some(mut file)) = OpenFile::open(path) else {
                 return ignore::WalkState::Continue;
             };
-            // Catch unmarked minified bundles from 100 KB up.
-            let check_minified = file.len() >= MINIFIED_CHECK_THRESHOLD;
             let Ok(reader) = file.reader() else {
                 return ignore::WalkState::Continue;
             };
@@ -107,12 +98,10 @@ fn search_capped(
 
             // The file streams in blocks of whole lines, so a file of any
             // size costs a block of memory, and a binary one has no text.
+            // A minified bundle is one long line: it is searched like any
+            // other, and the renderer shows a window of the matched line.
             // A read error ends the file's search with the matches so far.
             let _ = blocks.read(reader, |lines_before, text| {
-                // Only the first block has no lines before it.
-                if lines_before == 0 && check_minified && is_minified_by_content(text.as_bytes()) {
-                    return ControlFlow::Break(());
-                }
                 // The sink fails only on a line that is not UTF-8, and the
                 // text holds none, so the search cannot fail.
                 let _ = searcher.search_slice(
@@ -160,6 +149,12 @@ fn search_capped(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 all.extend(file_matches);
             }
+            if blocks.cut_a_line() && hit_past_bound(path, matcher) {
+                past_line_bound
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(path.to_path_buf());
+            }
 
             ignore::WalkState::Continue
         })
@@ -177,6 +172,10 @@ fn search_capped(
 
     rank::sort(&mut all_matches, pattern, walk.scope, context, now);
     all_matches.truncate(max_matches);
+    let mut past_line_bound = past_line_bound
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    past_line_bound.sort();
 
     Ok(SearchResult {
         query: pattern.to_string(),
@@ -190,9 +189,43 @@ fn search_capped(
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),
         skipped_large: Vec::new(),
+        past_line_bound,
         skipped_for: String::new(),
         other_owners: Vec::new(),
         hits: matcher,
+    })
+}
+
+/// Whether the file at `path` holds a hit of `hits` that ends more than
+/// `MAX_LINE_LEN` bytes into its line, past the part the line search reads.
+/// The file streams through a window of two chunks, and the check stops at
+/// the first such hit, so it costs at most one more read of the file, in
+/// bounded memory. A hit up to one chunk (64 KB) long is judged whole.
+fn hit_past_bound(path: &Path, hits: &RegexMatcher) -> bool {
+    const _: () = assert!(
+        3 * STREAM_CHUNK < MAX_LINE_LEN,
+        "a window is shorter than a line's bound"
+    );
+    // Only a hit on the line a window starts in can end past the bound. That
+    // line starts one past the last line break before the window.
+    let mut breaks = Vec::new();
+    let mut line_start = 0;
+    file_holds(path, STREAM_CHUNK, |window, from, offset| {
+        if let Some(&at) = breaks.iter().rev().find(|&&at| at < offset) {
+            line_start = at + 1;
+        }
+        breaks.clear();
+        breaks.extend(memchr::memchr_iter(b'\n', window).map(|at| offset + at));
+        let line_end = breaks.first().map_or(window.len(), |at| at - offset);
+        // The line ends before its break, so no hit crosses into the next.
+        let mut past = None;
+        let _ = hits.find_iter_at(&window[..line_end], from, |hit| {
+            if offset + hit.end() - line_start > MAX_LINE_LEN {
+                past = Some(hit.start()..hit.end());
+            }
+            past.is_none()
+        });
+        past
     })
 }
 
@@ -415,5 +448,160 @@ mod completeness_tests {
             hits(d.path(), "find me"),
             [("late.txt".to_string(), 2, "find me\0".to_string())]
         );
+    }
+
+    /// A file of one line, `var a=1;` over and over, of `len` bytes.
+    fn one_line(len: usize) -> String {
+        "var a=1;".repeat(len / 8)
+    }
+
+    /// A one-line file holds the query and is found at every size, and so
+    /// is a file named as minified. A one-line file is one matched line,
+    /// however many hits it holds: the 4 MB file holds half a million. One
+    /// longer than the line bound is named for its hits past the bound.
+    #[test]
+    fn a_one_line_or_minified_file_is_searched() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("100k.js", one_line(100_000)),
+            ("600k.js", one_line(600_000)),
+            ("4m.js", one_line(4_000_000)),
+            ("x.min.js", "var a=1;\n".to_string()),
+        ];
+        for (name, text) in &files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        for (pattern, is_regex) in [("var a=1", false), (r"var a=\d", true)] {
+            let walk = Walk::new(d.path(), WalkConfig::default());
+            let result = search(pattern, walk, is_regex, None, false).unwrap();
+            let mut found: Vec<_> = result
+                .matches
+                .iter()
+                .map(|m| (m.path.file_name().unwrap().to_str().unwrap(), m.line))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [
+                    ("100k.js", 1),
+                    ("4m.js", 1),
+                    ("600k.js", 1),
+                    ("x.min.js", 1)
+                ],
+                "{pattern}"
+            );
+            assert_eq!(result.total_found, 4, "{pattern}");
+            let named: Vec<_> = result
+                .past_line_bound
+                .iter()
+                .map(|p| p.file_name().unwrap().to_str().unwrap())
+                .collect();
+            assert_eq!(named, ["4m.js", "600k.js"], "{pattern}");
+        }
+    }
+
+    /// A search reads a line up to `MAX_LINE_LEN`. A file whose only hit
+    /// lies past that bound on a line has no match, so the result names it
+    /// as holding the query; a file that holds no hit anywhere is not named.
+    #[test]
+    fn a_hit_past_the_line_bound_names_its_file() {
+        use tilth_core::source::MAX_LINE_LEN;
+        let d = tempfile::tempdir().unwrap();
+        let past = d.path().join("past.js");
+        let pad = "x".repeat(4 * MAX_LINE_LEN);
+        std::fs::write(&past, format!("first line\n{pad}needle_past;\n")).unwrap();
+        std::fs::write(d.path().join("none.js"), &pad).unwrap();
+        for (pattern, is_regex) in [("needle_past", false), (r"needle_p\w+;", true)] {
+            let walk = Walk::new(d.path(), WalkConfig::default());
+            let result = search(pattern, walk, is_regex, None, false).unwrap();
+            assert!(result.matches.is_empty(), "{pattern}");
+            assert_eq!(
+                result.past_line_bound,
+                std::slice::from_ref(&past),
+                "{pattern}"
+            );
+        }
+    }
+
+    /// The matched lines and the files named for a hit past the line bound,
+    /// by file name, after a search of `dir` for `pattern`.
+    fn lines_and_named(
+        dir: &Path,
+        pattern: &str,
+        is_regex: bool,
+    ) -> (Vec<(String, u32)>, Vec<String>) {
+        let name = |p: &Path| p.file_name().unwrap().to_str().unwrap().to_string();
+        let result = search(
+            pattern,
+            Walk::new(dir, WalkConfig::default()),
+            is_regex,
+            None,
+            false,
+        )
+        .unwrap();
+        let mut lines: Vec<_> = result
+            .matches
+            .iter()
+            .map(|m| (name(&m.path), m.line))
+            .collect();
+        lines.sort();
+        let named = result.past_line_bound.iter().map(|p| name(p)).collect();
+        (lines, named)
+    }
+
+    /// A regex hit that spans a line break is no hit on any line, so a long
+    /// line before or after it does not get the file named.
+    #[test]
+    fn a_regex_hit_across_a_line_break_is_not_past_the_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let pad = "x".repeat(700_000);
+        std::fs::write(d.path().join("f.js"), format!("foo\nbar\n{pad}\n")).unwrap();
+        std::fs::write(d.path().join("g.js"), format!("{pad}foo\nbar\n")).unwrap();
+        assert_eq!(
+            lines_and_named(d.path(), r"foo\s+bar", true),
+            (Vec::new(), Vec::new())
+        );
+    }
+
+    /// A file is named when a hit on one of its lines ends past the line
+    /// bound, whether or not it has matches before the bound; a hit that
+    /// ends before the bound of a line that starts deep in the file is a
+    /// match and no more.
+    #[test]
+    fn a_file_is_named_when_a_hit_ends_past_the_line_bound() {
+        use tilth_core::source::MAX_LINE_LEN;
+        let d = tempfile::tempdir().unwrap();
+        let pad = |len: usize| "y".repeat(len);
+        let files = [
+            (
+                "both.js",
+                format!("short needle_q\n{}needle_q\n", pad(3 * MAX_LINE_LEN)),
+            ),
+            (
+                "before.js",
+                format!(
+                    "{}{}needle_q{}\n",
+                    "short\n".repeat(1000),
+                    pad(MAX_LINE_LEN - 20),
+                    pad(MAX_LINE_LEN)
+                ),
+            ),
+            (
+                "crossing.js",
+                format!("{}needle_q{}", pad(MAX_LINE_LEN - 4), pad(10)),
+            ),
+        ];
+        for (name, text) in &files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        let both_lines = vec![("before.js".to_string(), 1001), ("both.js".to_string(), 1)];
+        let named = vec!["both.js".to_string(), "crossing.js".to_string()];
+        for (pattern, is_regex) in [("needle_q", false), (r"needle_\w", true)] {
+            assert_eq!(
+                lines_and_named(d.path(), pattern, is_regex),
+                (both_lines.clone(), named.clone()),
+                "{pattern}"
+            );
+        }
     }
 }

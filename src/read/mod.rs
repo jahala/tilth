@@ -167,22 +167,16 @@ fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
     estimate_tokens(outline.len() as u64) < tokens * OUTLINE_MIN_COMPRESSION / 100
 }
 
-/// `outline` under `header`, cut to fit `budget` when it does not, falling
-/// back first to `names`, the same outline with names alone.
+/// `outline`, of a file of `byte_len` bytes, under `header`, as
+/// [`outline::shown`] shows it within `budget`.
 fn outline_view(
     header: &str,
-    outline: &str,
-    names: impl FnOnce() -> Option<String>,
+    outline: &outline::Outline,
+    byte_len: u64,
     budget: Option<u64>,
 ) -> String {
-    let view = format!("{header}\n\n{outline}");
-    match budget {
-        Some(b) if estimate_tokens(view.len() as u64) > b => {
-            let room = b.saturating_sub(estimate_tokens(header.len() as u64 + 2));
-            format!("{header}\n\n{}", outline::fit(outline, names(), room))
-        }
-        _ => view,
-    }
+    let room = budget.map(|b| b.saturating_sub(estimate_tokens(header.len() as u64 + 2)));
+    format!("{header}\n\n{}", outline::shown(outline, byte_len, room))
 }
 
 /// Main entry point for read mode. Routes through the decision tree.
@@ -314,7 +308,8 @@ pub fn read_file(
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-                    return Ok(outline_view(&header, &outline, || None, budget));
+                    let outline = outline::Outline::Text(outline.to_string());
+                    return Ok(outline_view(&header, &outline, byte_len, budget));
                 }
                 // OGATE prefers the full view, which needs the lines these
                 // ends left out: the file is read whole below, and the
@@ -341,10 +336,9 @@ pub fn read_file(
     // dumping megabytes that would blow up the MCP client's timeout/memory.
     if let Some(cap) = full_cap.filter(|&cap| byte_len > cap) {
         let file_type = detect_file_type_with_content(path, &content);
-        let outline = cache.get_or_compute(path, mtime, || {
-            outline::generate(path, file_type, strip_bom(&content), true)
-        });
-        return Ok(full_skipped_view(path, byte_len, line_count, cap, &outline));
+        let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), true);
+        let shown = outline::shown(&outline, byte_len, None);
+        return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
     }
 
     // Canonical full-content view — shared by the small-file gate and OGATE below.
@@ -379,14 +373,12 @@ pub fn read_file(
     // The outline parses the file without its byte-order mark, as search
     // does; the full view above prints the bytes as they are, because its
     // hash anchors must match what `tilth_write` reads from disk.
-    let outline = cache.get_or_compute(path, mtime, || {
-        outline::generate(path, file_type, strip_bom(&content), capped)
-    });
+    let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), capped);
 
     // OGATE, only when the full view fits the budget, though: cut to fit, it
     // would show the first lines and hide everything after them, where the
     // outline below names them all.
-    if !outline_saves_enough(&outline, tokens) {
+    if !outline_saves_enough(outline.text(), tokens) {
         let view = full_view();
         if fits(&view) {
             return Ok(view);
@@ -398,8 +390,26 @@ pub fn read_file(
         _ => ViewMode::Outline,
     };
     let header = format::file_header(path, byte_len, line_count, mode);
-    let names = || outline::names_only(path, file_type, strip_bom(&content), capped);
-    Ok(outline_view(&header, &outline, names, budget))
+    Ok(outline_view(&header, &outline, byte_len, budget))
+}
+
+/// The outline of `text`, the file at `path`: a code file's from its
+/// entries, parsed on each read, and any other's from `cache`.
+fn outline_of(
+    cache: &OutlineCache,
+    path: &Path,
+    mtime: std::time::SystemTime,
+    file_type: FileType,
+    text: &str,
+    capped: bool,
+) -> outline::Outline {
+    if let FileType::Code(_) = file_type {
+        return outline::Outline::of(path, file_type, text, capped);
+    }
+    let outline = cache.get_or_compute(path, mtime, || {
+        outline::generate(path, file_type, text, capped)
+    });
+    outline::Outline::Text(outline.to_string())
 }
 
 /// The "Related:" hint under an outlined read of a file whose local imports
@@ -1215,22 +1225,13 @@ mod tests {
         assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 
-    fn write_temp(name: &str, content: &str) -> std::path::PathBuf {
-        use std::io::Write;
-        let path = std::env::temp_dir().join(name);
-        let mut f = std::fs::File::create(&path).unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        path
-    }
-
     #[test]
     fn read_ranges_single_matches_legacy_section() {
         // One range produces no `─── lines X-Y ───` delimiter — output is
         // identical in shape to the pre-multi-section read.
-        let path = write_temp(
-            "tilth_test_ranges_single.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\n").unwrap();
         let out = read_ranges(&path, &["2-3"], false).unwrap();
         assert!(out.contains("[section]"), "expected section header: {out}");
         assert!(
@@ -1239,15 +1240,13 @@ mod tests {
         );
         assert!(out.contains("2  beta"), "expected line 2: {out}");
         assert!(out.contains("3  gamma"), "expected line 3: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_disjoint_two_blocks() {
-        let path = write_temp(
-            "tilth_test_ranges_disjoint.txt",
-            "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n").unwrap();
         let out = read_ranges(&path, &["1-2", "6-7"], false).unwrap();
         assert!(out.contains("─── lines 1-2 ───"), "first delimiter: {out}");
         assert!(out.contains("─── lines 6-7 ───"), "second delimiter: {out}");
@@ -1257,13 +1256,14 @@ mod tests {
         );
         // The header counts the sections, of the file's lines.
         assert!(out.contains("(2 sections of 8 lines,"), "header: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_preserves_user_order() {
         // Out-of-order ranges are NOT sorted — emit verbatim.
-        let path = write_temp("tilth_test_ranges_order.txt", "a\nb\nc\nd\ne\nf\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\nb\nc\nd\ne\nf\n").unwrap();
         let out = read_ranges(&path, &["5-6", "1-2"], false).unwrap();
         let later = out.find("─── lines 5-6 ───").unwrap();
         let earlier = out.find("─── lines 1-2 ───").unwrap();
@@ -1271,13 +1271,14 @@ mod tests {
             later < earlier,
             "5-6 must appear before 1-2 (user order): {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_overlap_is_emitted_verbatim() {
         // Overlap is honored — duplicated content, no coalescing.
-        let path = write_temp("tilth_test_ranges_overlap.txt", "x1\nx2\nx3\nx4\nx5\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "x1\nx2\nx3\nx4\nx5\n").unwrap();
         let out = read_ranges(&path, &["1-3", "2-4"], false).unwrap();
         assert!(out.contains("─── lines 1-3 ───"), "first block: {out}");
         assert!(out.contains("─── lines 2-4 ───"), "second block: {out}");
@@ -1287,15 +1288,17 @@ mod tests {
             occurrences, 2,
             "expected x2 to appear twice (overlap): {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_mixed_line_and_heading() {
-        let path = write_temp(
-            "tilth_test_ranges_mixed.md",
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(
+            &path,
             "# Top\nintro line\n## Foo\nfoo body\n## Bar\nbar body\n",
-        );
+        )
+        .unwrap();
         let out = read_ranges(&path, &["1-2", "## Bar"], false).unwrap();
         assert!(
             out.contains("─── lines 1-2 ───"),
@@ -1310,29 +1313,30 @@ mod tests {
             out.contains("intro line") && out.contains("bar body"),
             "content: {out}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_invalid_second_range_fails_whole_call() {
-        let path = write_temp("tilth_test_ranges_invalid.txt", "one\ntwo\nthree\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         let err = read_ranges(&path, &["1-2", "not-a-range"], false).unwrap_err();
         assert!(
             matches!(err, TilthError::InvalidSection { .. }),
             "expected InvalidSection, got: {err:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn read_ranges_empty_input_errors() {
-        let path = write_temp("tilth_test_ranges_empty.txt", "a\nb\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\nb\n").unwrap();
         let err = read_ranges(&path, &[], false).unwrap_err();
         assert!(
             matches!(err, TilthError::InvalidSection { .. }),
             "expected InvalidSection for empty input, got: {err:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A section of one number, `"3"`, was refused, and the error called it
@@ -1368,10 +1372,9 @@ mod tests {
     fn read_ranges_edit_mode_emits_hashlines_per_block() {
         // Edit-mode output must be hashlined inside every block, not just the first.
         // Hashline format is `<line>:<3hex>|<content>`.
-        let path = write_temp(
-            "tilth_test_ranges_edit_mode.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
         let out = read_ranges(&path, &["1-2", "5-6"], true).unwrap();
         // Both delimiters present
         assert!(out.contains("─── lines 1-2 ───"), "first delimiter: {out}");
@@ -1386,19 +1389,16 @@ mod tests {
             .any(|l| l.starts_with("6:") && l.contains("|zeta"));
         assert!(line_one_match, "expected hashline for line 1: {out}");
         assert!(line_six_match, "expected hashline for line 6: {out}");
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn budgeted_passes_through_when_budget_ample() {
-        let path = write_temp(
-            "tilth_test_budgeted_passthrough.txt",
-            "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
         let plain = read_ranges(&path, &["1-2", "5-6"], false).unwrap();
         let budgeted = read_ranges_with_budget(&path, &["1-2", "5-6"], false, 100_000).unwrap();
         assert_eq!(plain, budgeted);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1409,7 +1409,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_omit.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 240u64;
         let out =
             read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
@@ -1428,7 +1430,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1438,7 +1439,9 @@ mod tests {
             let _ = writeln!(s, "line-{i}-padding-padding-padding");
             s
         });
-        let path = write_temp("tilth_test_budgeted_first_too_large.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 100u64;
         let out = read_ranges_with_budget(&path, &["1-150"], false, budget).unwrap();
         assert!(
@@ -1450,7 +1453,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1461,7 +1463,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_order.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 240u64;
         let out =
             read_ranges_with_budget(&path, &["20-22", "1-3", "10-12"], false, budget).unwrap();
@@ -1481,7 +1485,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1492,7 +1495,9 @@ mod tests {
             let _ = writeln!(s, "{big_line}");
             s
         });
-        let path = write_temp("tilth_test_budgeted_strict_cap.txt", &body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
         let budget = 80u64;
         let out =
             read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
@@ -1501,7 +1506,6 @@ mod tests {
             "output {} tokens > budget {budget}: {out}",
             estimate_tokens(out.len() as u64)
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     // OGATE: "never-worse outline gate" — if the outline barely compresses
@@ -1517,7 +1521,9 @@ mod tests {
         for i in 0..2000 {
             writeln!(src, "pub fn flat_{i}() {{}}").unwrap();
         }
-        let path = write_temp("tilth_ogate_flat_budget.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let budget = 3_000;
@@ -1540,8 +1546,6 @@ mod tests {
             estimate_tokens(result.len() as u64) <= budget,
             "output must fit the budget"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1565,7 +1569,9 @@ mod tests {
             estimate_tokens(src.len() as u64) > TOKEN_THRESHOLD,
             "fixture must exceed TOKEN_THRESHOLD so OGATE, not the small-file gate, returns full"
         );
-        let path = write_temp("tilth_ogate_flat.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let result = read_file(&path, None, None, &cache, false, None).unwrap();
@@ -1583,8 +1589,6 @@ mod tests {
             result.contains("flat_1999() {}"),
             "expected verbatim full content (last fn body present)"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// Contrasting test: a large file with big function bodies compresses well
@@ -1609,7 +1613,9 @@ mod tests {
             writeln!(src, "}}").unwrap();
         }
         // Total ≈ 40 * 202 lines * ~50 bytes = ~400 KB → well over TOKEN_THRESHOLD
-        let path = write_temp("tilth_ogate_heavy.rs", &src);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
         let result = read_file(&path, None, None, &cache, false, None).unwrap();
@@ -1626,8 +1632,6 @@ mod tests {
             !result.contains("_x_0: u64"),
             "outline must not contain body variables; got full content instead"
         );
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A newline ends a line; it does not start one. `gin/errors.go` has 175
@@ -2075,7 +2079,8 @@ mod tests {
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, false);
             let header = format::file_header(&path, len, lines, ViewMode::Outline);
-            let expected = outline_view(&header, &outline, || None, Some(budget));
+            let outline = outline::Outline::Text(outline);
+            let expected = outline_view(&header, &outline, len, Some(budget));
             assert_eq!(out, expected, "{name}, budget");
         }
     }
@@ -2326,6 +2331,214 @@ mod tests {
         assert!(
             err.to_string().contains("Closest matches:\n  ## Two"),
             "{err}"
+        );
+    }
+
+    /// A Go file shaped like gin's `context.go`, and where its entries are.
+    struct GoFile {
+        src: String,
+        /// The line range of its struct.
+        context: (usize, usize),
+        /// Each method's name and line range.
+        methods: Vec<(String, usize, usize)>,
+    }
+
+    /// A [`GoFile`]: a struct, then `methods` methods on it, each with a doc
+    /// comment and a long signature.
+    fn go_methods(methods: usize) -> GoFile {
+        let mut src = String::from(
+            "package gin\n\ntype Context struct {\n\tindex    int8\n\tfullPath string\n}\n",
+        );
+        let mut ranges = Vec::new();
+        for i in 0..methods {
+            let name = format!("HandlerMethod{i}");
+            writeln!(
+                src,
+                "\n// {name} returns the value bound to key, or the default when the key holds nothing."
+            )
+            .unwrap();
+            let start = src.lines().count() + 1;
+            writeln!(
+                src,
+                "func (c *Context) {name}(key string, defaultValue any, options ...RequestOption) (value any, found bool) {{"
+            )
+            .unwrap();
+            src.push_str(&"\tvalue, found = c.Keys[key]\n".repeat(6));
+            src.push_str("\treturn\n}\n");
+            ranges.push((name, start, src.lines().count()));
+        }
+        GoFile {
+            src,
+            context: (3, 6),
+            methods: ranges,
+        }
+    }
+
+    /// Detail goes until the outline is at most 15 percent of its file, and
+    /// every name keeps its line range. A Go test file has no test structure
+    /// of its own, so it gets the same code outline.
+    #[test]
+    fn a_large_outline_costs_at_most_its_share_and_keeps_every_top_level_name() {
+        let GoFile { src, methods, .. } = go_methods(80);
+        assert!(estimate_tokens(src.len() as u64) > TOKEN_THRESHOLD);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["context.go", "context_test.go"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &src).unwrap();
+            let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+            let (header, body) = out.split_once("\n\n").unwrap();
+            assert!(header.ends_with("[outline]"), "{header}");
+            assert!(
+                body.len() * 100 <= src.len() * 15,
+                "{name}: the outline is {} of the file's {} bytes:\n{body}",
+                body.len(),
+                src.len()
+            );
+            for (method, start, end) in &methods {
+                let range = format!("[{start}-{end}]");
+                assert!(
+                    body.lines().any(|line| line.starts_with(&range)
+                        && (line.ends_with(&format!(" {method}"))
+                            || line.contains(&format!(" {method}(")))),
+                    "{name}: {range} {method} missing:\n{body}"
+                );
+            }
+        }
+    }
+
+    /// An outline named line ranges but not how to read them, and agents
+    /// asked the host's reader for an offset and a limit instead (#516). It
+    /// ends with the call that reads its first entries, as `tilth_read`
+    /// takes it.
+    #[test]
+    fn an_outline_ends_with_the_call_that_reads_its_lines() {
+        let GoFile {
+            src,
+            context: (struct_start, struct_end),
+            methods,
+        } = go_methods(80);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context.go");
+        std::fs::write(&path, &src).unwrap();
+        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        let (_, start, end) = &methods[0];
+        let first = format!("\"{struct_start}-{struct_end}\"");
+        let second = format!("\"{start}-{end}\"");
+        let last = out.lines().last().unwrap();
+        assert!(
+            last.ends_with(&format!(
+                "Read lines with section: {first}, or several with sections: [{first}, {second}]."
+            )),
+            "{last}"
+        );
+    }
+
+    /// A view that is not made of entries names no lines to read, though its
+    /// own lines start the way an entry's range does.
+    #[test]
+    fn a_log_outline_names_no_lines_to_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.log");
+        let src = (1..5000).fold(String::new(), |mut s, i| {
+            writeln!(s, "[{i}-{}] request served", i + 9).unwrap();
+            s
+        });
+        std::fs::write(&path, src).unwrap();
+        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        assert!(out.lines().next().unwrap().ends_with("[outline]"), "{out}");
+        assert!(!out.contains("section:"), "{out}");
+    }
+
+    /// The read of a file named `name` holding `src`, within `budget` tokens.
+    fn read_within(name: &str, src: &str, budget: u64) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, src).unwrap();
+        read_file(&path, None, None, &OutlineCache::new(), false, Some(budget)).unwrap()
+    }
+
+    /// A Python file of one class with `methods` methods, each with a long
+    /// signature and a docstring.
+    fn one_class(methods: usize) -> String {
+        let mut src = String::from("import os\nimport sys\n\n\nclass App:\n");
+        for i in 0..methods {
+            writeln!(
+                src,
+                "    def method_{i}(self, request: Request, *, timeout: float = 30.0, retries: int = 3) -> Response:\n        \"\"\"Handle request {i} and return the response it built.\"\"\"\n        return request.get({i})\n"
+            )
+            .unwrap();
+        }
+        src
+    }
+
+    /// A file built around one class lost every member name when its names
+    /// did not fit the budget whole: the outline fell to the class line
+    /// alone. Names are cut from the end instead, as for any outline.
+    #[test]
+    fn a_class_keeps_its_member_names_when_they_do_not_fit_whole() {
+        for (methods, budget, at_least) in [(60, 400, 11), (400, 1_500, 150)] {
+            let out = read_within("app.py", &one_class(methods), budget);
+            assert!(out.contains(" class App\n"), "{out}");
+            let names: Vec<&str> = out
+                .lines()
+                .filter_map(|line| line.split_once(" fn method_").map(|(_, n)| n))
+                .collect();
+            let first: Vec<String> = (0..names.len()).map(|i| i.to_string()).collect();
+            assert_eq!(names, first, "{methods} methods at {budget}:\n{out}");
+            assert!(
+                names.len() >= at_least,
+                "{methods} methods at {budget}: {} names:\n{out}",
+                names.len()
+            );
+        }
+    }
+
+    /// A cut outline of anything but code, and a code outline with no entry
+    /// to name, said what it left out but not how to read lines.
+    #[test]
+    fn a_cut_outline_says_how_to_read_lines() {
+        let markdown = (0..400).fold(String::new(), |mut s, i| {
+            writeln!(
+                s,
+                "## Section {i}\n\nSome words about section {i}, enough to fill a line.\n"
+            )
+            .unwrap();
+            s
+        });
+        let yaml = (0..3_000).fold(String::new(), |mut s, i| {
+            writeln!(s, "key_{i}: a value that is long enough to count {i}").unwrap();
+            s
+        });
+        let constants = (0..4_000).fold(String::new(), |mut s, i| {
+            writeln!(s, "pub const CONSTANT_{i}: u32 = {i};").unwrap();
+            s
+        });
+        for (name, src, budget) in [
+            ("doc.md", &markdown, 400),
+            ("config.yaml", &yaml, 400),
+            ("consts.rs", &constants, 1_500),
+        ] {
+            let out = read_within(name, src, budget);
+            let last = out.lines().last().unwrap();
+            assert!(last.contains(" section"), "{name}: {last}");
+        }
+    }
+
+    /// The closing call names ranges the outline shows, never one the budget
+    /// cut from its end.
+    #[test]
+    fn the_closing_call_names_no_range_the_budget_cut() {
+        let mut src = String::from("fn first() {\n}\n");
+        for i in 0..3_000 {
+            writeln!(src, "pub const CONSTANT_{i}: u32 = {i};").unwrap();
+        }
+        src.push_str("fn last() {\n}\n");
+        let out = read_within("lib.rs", &src, 1_500);
+        assert!(!out.contains("fn last"), "{out}");
+        let last = out.lines().last().unwrap();
+        assert!(
+            last.ends_with("Read lines with section: \"1-2\"."),
+            "{last}"
         );
     }
 }

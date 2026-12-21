@@ -1,7 +1,7 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
-//! language samples, per-module imports in Go, Rust, Python and TypeScript,
-//! a two-file callers case and a two-file deps case.
+//! language samples, per-module imports in Go, Rust, Python and TypeScript
+//! with what each binds, a two-file callers case and a two-file deps case.
 
 use std::collections::HashSet;
 use std::fs;
@@ -10,7 +10,7 @@ use std::path::Path;
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
     extract_imports, find_callers_batch, get_outline_entries, is_external, is_import_line,
-    is_test_file, resolve_related_files_with_content, rust_mod_declarations, test_entries,
+    is_test_file, resolve_related_files_with_content, rust_mod_declarations, test_entries, Binding,
     BloomFilterCache, Call, CallerMatch, Dependent, DepsResult, FileType, Import, Lang, Link,
     LocalDep, ModDecl, OutlineEntry, OutlineKind, TestEntry, TestKind, TilthError, Walk,
     WalkConfig,
@@ -211,6 +211,34 @@ fn rust_use_group_gives_one_import_per_member() {
             ("crate::error::Error", 4, 2, 5),
             ("std::fs", 6, 6, 6),
         ])
+    );
+}
+
+/// Each member of a grouped statement binds its own name, and an alias
+/// binds in place of the name.
+#[test]
+fn each_import_carries_the_names_it_binds() {
+    let rust = "use crate::{color::ColorSpecs, util::PrinterPath as Path};\n";
+    let bindings: Vec<(String, Vec<Binding>)> = extract_imports(rust, Lang::Rust)
+        .into_iter()
+        .map(|i| (i.source, i.bindings))
+        .collect();
+    assert_eq!(
+        bindings,
+        [
+            (
+                "crate::color::ColorSpecs".to_string(),
+                vec![Binding::Source {
+                    name: "ColorSpecs".to_string()
+                }]
+            ),
+            (
+                "crate::util::PrinterPath".to_string(),
+                vec![Binding::Source {
+                    name: "Path".to_string()
+                }]
+            ),
+        ]
     );
 }
 
