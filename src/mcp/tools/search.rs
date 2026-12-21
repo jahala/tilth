@@ -640,7 +640,7 @@ mod tests {
             }));
             assert!(out.starts_with("scope \"no/such/dir\""), "{out}");
             assert!(
-                crate::budget::fits(&out, budget),
+                crate::fit::fits(&out, budget),
                 "{} tokens at {budget}",
                 estimate_tokens(out.len() as u64)
             );

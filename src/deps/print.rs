@@ -364,7 +364,7 @@ fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) ->
         unsearched,
     } = *sections;
     let note = |what: &[String]| {
-        crate::budget::left_out(
+        crate::fit::left_out(
             &what.join(", "),
             budget as u64,
             "Pass a narrower scope or a larger budget.",
@@ -425,7 +425,7 @@ fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) ->
         ])
     };
     let most = used_by.rows.len().saturating_sub(1);
-    let shown = crate::budget::largest_fitting(most, |n| n == 0 || level_one(n).is_some());
+    let shown = crate::fit::prefix(most, |n| n == 0 || level_one(n).is_some());
     if let Some(out) = shown.filter(|&n| n > 0).and_then(level_one) {
         return out;
     }
@@ -950,7 +950,7 @@ mod tests {
         let none = print(&answer, None, Some(60));
         assert_eq!(listed(&none), 0, "{none}");
         assert!(none.contains("truncated: 20 dependents left out"), "{none}");
-        assert!(crate::budget::fits(&none, 60), "{none}");
+        assert!(crate::fit::fits(&none, 60), "{none}");
     }
 
     /// The paths-only level took the first word of each "Uses (local)" line,
