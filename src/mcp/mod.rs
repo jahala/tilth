@@ -15,6 +15,8 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::shown;
 
+#[cfg(test)]
+mod session_tests;
 mod tools;
 pub(crate) mod tree;
 pub(crate) mod write;
