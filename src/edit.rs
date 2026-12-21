@@ -2051,6 +2051,39 @@ mod tests {
         }
     }
 
+    /// An edit over several lines whose start anchor, end anchor or both
+    /// are stale is refused at the first stale line and writes nothing.
+    #[test]
+    fn a_stale_anchor_at_either_end_of_a_range_is_refused() {
+        let text = "a\nb\nc\nd\n";
+        let stale = format::line_hash(b"stale");
+        for (case, stale_start, stale_end, named) in [
+            ("start", true, false, 2),
+            ("end", false, true, 3),
+            ("both", true, true, 2),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            std::fs::write(&path, text).unwrap();
+            let mut edit = edit_lines(text, 2, 3, "X");
+            if stale_start {
+                edit.start_hash = stale;
+            }
+            if stale_end {
+                edit.end_hash = stale;
+            }
+            let EditResult::HashMismatch(msg) = apply_edits(&path, &[edit]).unwrap() else {
+                panic!("{case}: a stale anchor must mismatch");
+            };
+            assert!(
+                msg.starts_with(&format!("Hash mismatch at line {named} (")),
+                "{case}: {msg}"
+            );
+            assert_eq!(msg.matches("Hash mismatch").count(), 1, "{case}: {msg}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
+        }
+    }
+
     /// An edit of one line of a file that mixes `\n` and `\r\n` changes that
     /// line alone. It used to give every line the `\r\n` the file held
     /// somewhere (#527).

@@ -268,6 +268,43 @@ mod tests {
         );
     }
 
+    /// Over every `max` up to 24 and every threshold up to one past it, the
+    /// answer is the threshold capped at `max`: it fits, and one more fits
+    /// only past `max`. When nothing fits there is no answer.
+    #[test]
+    fn largest_fitting_finds_the_largest_n_that_fits() {
+        for max in 0..=24 {
+            for threshold in 0..=max + 1 {
+                assert_eq!(
+                    largest_fitting(max, |n| n <= threshold),
+                    Some(threshold.min(max)),
+                    "max {max}, threshold {threshold}"
+                );
+            }
+            assert_eq!(largest_fitting(max, |_| false), None, "max {max}");
+        }
+    }
+
+    /// A response that fits is returned whole. With one entry more, the cut
+    /// keeps the most first entries that fit: one more would not.
+    #[test]
+    fn fit_keeps_the_most_entries_that_fit() {
+        let whole = sections(&[40]);
+        let budget = estimate_tokens(whole.render().len() as u64);
+        assert_eq!(whole.fit(budget, "how."), whole.render());
+
+        let over = sections(&[41]);
+        assert!(!fits(&over.render(), budget));
+        let out = over.fit(budget, "how.");
+        assert!(fits(&out, budget), "{out}");
+        let shown: Vec<&str> = out.lines().filter(|l| l.starts_with("entry ")).collect();
+        assert_eq!(shown, over.sections[0].entries[..shown.len()], "{out}");
+        assert!(
+            !fits(&over.cut(shown.len() + 1, 1, budget, "how."), budget),
+            "{out}"
+        );
+    }
+
     #[test]
     fn apply_roomy_budget_returns_input_unchanged() {
         // 20 chars ≈ 5 tokens; budget of 1000 is way over.
