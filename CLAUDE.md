@@ -74,7 +74,7 @@ src/
     mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
     print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, related units), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, the room it was answered for), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
     print.rs           Writes an Answer to its budget: the view of each file, the outline fit, the ranges' shared budget, a batch's fair share, and the final cut. Reads nothing; a test in it fails if it names a read.
     views.rs           The signature and stripped views of a code file, read into their answers.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.

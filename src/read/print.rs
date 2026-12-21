@@ -21,24 +21,14 @@ const RELATED_HINT_LIMIT: usize = 8;
 /// The text of a read of one file, as `show` asked for it, cut to `budget`,
 /// with the hint naming `units` where it asks for one.
 pub(super) fn one(answer: &FileAnswer, units: &[Unit], show: &Show, budget: Option<u64>) -> String {
-    let (view, related) = match show {
-        Show::View { view, related } => (*view, related),
-        Show::Section { .. } => return cut(body(answer, None), budget),
-        Show::Sections { .. } => return sections(answer, budget),
-    };
-    let fit = budget.filter(|_| view.is_fitted());
-    let text = match related {
-        Related::Off => body(answer, fit),
-        // The hint is fitted first, so the view takes the room it leaves and
-        // the final cut never removes the note that says what a fit left out.
-        Related::Fitted => {
-            let hint = related_hint(units, related);
-            let room = fit.map(|b| b.saturating_sub(estimate_tokens(hint.len() as u64)));
-            body(answer, room) + &hint
-        }
-        Related::Appended(_) => body(answer, fit) + &related_hint(units, related),
-    };
-    cut(text, budget)
+    match show {
+        // A fitted hint was taken out of the room the view was answered
+        // for, so the final cut never removes the note that says what a fit
+        // left out.
+        Show::View { related, .. } => cut(body(answer) + &related_hint(units, related), budget),
+        Show::Section { .. } => cut(body(answer), budget),
+        Show::Sections { .. } => sections(answer, budget),
+    }
 }
 
 /// The text of a batch, each file first at its own size. Only when the
@@ -50,7 +40,7 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
         .files
         .iter()
         .map(|file| match file {
-            Ok(file) => body(file, fit),
+            Ok(file) => within(file, fit),
             Err((path, e)) => format!("# {} — error: {}", shown::path(path), e),
         })
         .collect();
@@ -74,7 +64,7 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
                 if let Ok(file) = file {
                     if sizes[i] > share {
                         // One token of the share is the separator's.
-                        results[i] = body(file, Some(share.saturating_sub(1)));
+                        results[i] = within(file, Some(share.saturating_sub(1)));
                     }
                 }
             }
@@ -87,7 +77,7 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
 pub(super) fn sections(answer: &FileAnswer, budget: Option<u64>) -> String {
     match &answer.body {
         Body::Ranges(blocks) => ranges_within(&answer.head, blocks, budget.unwrap_or(u64::MAX)),
-        _ => body(answer, None),
+        _ => body(answer),
     }
 }
 
@@ -138,10 +128,26 @@ pub(super) fn related_hint(units: &[Unit], related: &Related) -> String {
     }
 }
 
+/// The view of one file in the room it was answered for.
+pub(super) fn body(answer: &FileAnswer) -> String {
+    view(answer, answer.room)
+}
+
+/// The view of one file within `budget`, or within the room it was
+/// answered for where that is more: what it holds was chosen for that room,
+/// and serves no smaller one.
+fn within(answer: &FileAnswer, budget: Option<u64>) -> String {
+    view(
+        answer,
+        budget
+            .zip(answer.room)
+            .map(|(budget, room)| budget.max(room)),
+    )
+}
+
 /// The view of one file within `budget`: a file whose whole view does not
-/// fit gets its outline, cut to fit. An answer prints within any budget no
-/// smaller than the room it was answered for.
-pub(super) fn body(answer: &FileAnswer, budget: Option<u64>) -> String {
+/// fit gets its outline, cut to fit.
+fn view(answer: &FileAnswer, budget: Option<u64>) -> String {
     let head = &answer.head;
     let path = head.path.as_path();
     let fits = |view: &str| budget.is_none_or(|b| estimate_tokens(view.len() as u64) <= b);

@@ -100,6 +100,10 @@ pub(crate) enum Related {
 pub(crate) struct FileAnswer {
     head: Head,
     body: Body,
+    /// The fewest tokens the answer was made to print in, and so the fewest
+    /// it prints in: what it holds serves that room and any larger one.
+    /// `None` when it was made to print whole, or prints the same anywhere.
+    room: Option<u64>,
 }
 
 /// What a header says of the file.
@@ -327,19 +331,18 @@ fn answer_view(
     }
 }
 
-impl FileAnswer {
-    const fn new(head: Head, body: Body) -> Self {
-        Self { head, body }
-    }
-}
-
+/// The answer `body` of `path`, made to print whole.
 fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
     let head = Head {
         path: path.to_path_buf(),
         bytes,
         lines,
     };
-    FileAnswer::new(head, body)
+    FileAnswer {
+        head,
+        body,
+        room: None,
+    }
 }
 
 /// The answer of an empty file, and of a pipe, socket or device.
@@ -432,6 +435,10 @@ fn answer_file(
     cache: &OutlineCache,
 ) -> Result<FileAnswer, TilthError> {
     let full = full_cap.is_some();
+    let in_room = |bytes, lines, body| FileAnswer {
+        room,
+        ..answered(path, bytes, lines, body)
+    };
     if let Some(answer) = without_lines(path)? {
         return Ok(answer);
     }
@@ -455,7 +462,7 @@ fn answer_file(
     let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
     if detection::is_binary(&head) {
         let mime = mime_from_ext(path);
-        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+        return Ok(in_room(byte_len, 0, Body::Binary { mime }));
     }
 
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -479,7 +486,7 @@ fn answer_file(
             ControlFlow::Continue(())
         })
         .map_err(|e| path_error(path, e))?;
-        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)));
+        return Ok(in_room(byte_len, counter.lines(), Body::Bare(mode)));
     }
 
     // A log, CSV or unknown-type file that gets its outline shows only its
@@ -519,7 +526,7 @@ fn answer_file(
                 if let Some(cap) = full_cap {
                     let outline = FileOutline::Text(outline);
                     let body = Body::OverCap { cap, outline };
-                    return Ok(answered(path, byte_len, line_count, body));
+                    return Ok(in_room(byte_len, line_count, body));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let outline = Outlined {
@@ -530,7 +537,7 @@ fn answer_file(
                         outline,
                         whole: None,
                     };
-                    return Ok(answered(path, byte_len, line_count, body));
+                    return Ok(in_room(byte_len, line_count, body));
                 }
                 // OGATE prefers the full view, which needs the lines these
                 // ends left out: the file is read whole below, and outlined
@@ -549,7 +556,7 @@ fn answer_file(
     // rewritten since the head was read.
     let Some(content) = tilth_core::source::into_text(bytes) else {
         let mime = mime_from_ext(path);
-        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+        return Ok(in_room(byte_len, 0, Body::Binary { mime }));
     };
     // Decoding leaves every line break where it was.
     let head = Head {
@@ -557,72 +564,71 @@ fn answer_file(
         bytes: byte_len,
         lines: count_lines(content.as_bytes()),
     };
-    let over_cap = full_cap.filter(|&cap| byte_len > cap);
-    let small = tokens <= TOKEN_THRESHOLD;
-    let whole = Whole {
-        text: content,
-        anchors,
-    };
-    // Full mode or small file → the full content (skip smart view), unless
-    // a small file's full view overflows the room: cut there, it showed the
-    // first functions and hid the rest.
-    if over_cap.is_none() && full {
-        return Ok(FileAnswer::new(head, Body::Whole(whole)));
-    }
-    if over_cap.is_none()
-        && small
-        && room.is_none_or(|room| crate::fit::fits(&print::full_view(&head, &whole), room))
-    {
-        return Ok(FileAnswer::new(
-            head,
-            Body::Small {
+    let body = 'body: {
+        let over_cap = full_cap.filter(|&cap| byte_len > cap);
+        let small = tokens <= TOKEN_THRESHOLD;
+        let whole = Whole {
+            text: content,
+            anchors,
+        };
+        // Full mode or small file → the full content (skip smart view), unless
+        // a small file's full view overflows the room: cut there, it showed the
+        // first functions and hid the rest.
+        if over_cap.is_none() && full {
+            break 'body Body::Whole(whole);
+        }
+        if over_cap.is_none()
+            && small
+            && room.is_none_or(|room| crate::fit::fits(&print::full_view(&head, &whole), room))
+        {
+            break 'body Body::Small {
                 whole,
                 outline: None,
-            },
-        ));
-    }
-
-    // Large file → smart view by file type
-    let file_type = detect_file_type_with_content(path, &whole.text);
-
-    // A full read over its cap, and a file over the size limit search and the
-    // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
-    let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
-
-    // The outline parses the file without its byte-order mark, as search
-    // does; the full view prints the bytes as they are, because its hash
-    // anchors must match what `tilth_write` reads from disk.
-    let text = strip_bom(&whole.text);
-    let code = match file_type {
-        FileType::Code(lang) => cache.outline(path, text, lang),
-        _ => None,
-    };
-    let outline = outline_of(cache, path, mtime, file_type, text, capped, code);
-
-    // Guard: a full read of a very large file. Its outline + warning instead
-    // of dumping megabytes that would blow up the MCP client's timeout/memory.
-    if let Some(cap) = over_cap {
-        return Ok(FileAnswer::new(head, Body::OverCap { cap, outline }));
-    }
-    let outline = Outlined {
-        outline,
-        mode: match file_type {
-            FileType::StructuredData => ViewMode::Keys,
-            _ => ViewMode::Outline,
-        },
-    };
-    let body = if small {
-        Body::Small {
-            whole,
-            outline: Some(outline),
+            };
         }
-    } else {
-        Body::Large {
+
+        // Large file → smart view by file type
+        let file_type = detect_file_type_with_content(path, &whole.text);
+
+        // A full read over its cap, and a file over the size limit search and the
+        // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
+        let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
+
+        // The outline parses the file without its byte-order mark, as search
+        // does; the full view prints the bytes as they are, because its hash
+        // anchors must match what `tilth_write` reads from disk.
+        let text = strip_bom(&whole.text);
+        let code = match file_type {
+            FileType::Code(lang) => cache.outline(path, text, lang),
+            _ => None,
+        };
+        let outline = outline_of(cache, path, mtime, file_type, text, capped, code);
+
+        // Guard: a full read of a very large file. Its outline + warning instead
+        // of dumping megabytes that would blow up the MCP client's timeout/memory.
+        if let Some(cap) = over_cap {
+            break 'body Body::OverCap { cap, outline };
+        }
+        let outline = Outlined {
             outline,
-            whole: Some(whole),
+            mode: match file_type {
+                FileType::StructuredData => ViewMode::Keys,
+                _ => ViewMode::Outline,
+            },
+        };
+        if small {
+            Body::Small {
+                whole,
+                outline: Some(outline),
+            }
+        } else {
+            Body::Large {
+                outline,
+                whole: Some(whole),
+            }
         }
     };
-    Ok(FileAnswer::new(head, body))
+    Ok(FileAnswer { head, body, room })
 }
 
 /// One file as a read shows it before the final cut: `section`, else the
@@ -640,7 +646,7 @@ pub(crate) fn read_file(
         Some(range) => answer_section(path, range, anchors)?,
         None => answer_file(path, full_cap, anchors, budget, cache)?,
     };
-    Ok(print::body(&answer, budget))
+    Ok(print::body(&answer))
 }
 
 /// The outline of `text`, the file at `path`: a code file's from `code`,
@@ -1270,7 +1276,7 @@ mod tests {
 
     /// The line ranges `ranges` of `path`, as a `section` read shows them.
     fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, TilthError> {
-        answer_ranges(path, ranges, anchors).map(|answer| print::body(&answer, None))
+        answer_ranges(path, ranges, anchors).map(|answer| print::body(&answer))
     }
 
     /// The line ranges `ranges` of `path`, as a `sections` read shows them
@@ -1295,6 +1301,30 @@ mod tests {
         assert_eq!(fair_share(&[5_000, 100, 100], 24_000), None);
         assert_eq!(fair_share(&[30_000, 100], 24_000), Some(23_900));
         assert_eq!(fair_share(&[20_000, 100, 20_000], 24_000), Some(11_950));
+    }
+
+    /// A batch file is answered for the even split of the budget and
+    /// printed in its fair share: the share is never under the split, so a
+    /// file never prints in less than the room it was answered for.
+    #[test]
+    fn fair_share_is_never_under_the_even_split() {
+        use print::fair_share;
+        let mut seed: u64 = 605;
+        for budget in [0, 1, 59, 300, 4_000, 24_000] {
+            for files in 1..=20 {
+                for _ in 0..200 {
+                    let sizes: Vec<u64> = (0..files)
+                        .map(|_| {
+                            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                            (seed >> 33) % (2 * budget / files + 3)
+                        })
+                        .collect();
+                    if let Some(share) = fair_share(&sizes, budget) {
+                        assert!(share >= budget / files, "{sizes:?} in {budget}: {share}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

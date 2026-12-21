@@ -977,22 +977,26 @@ from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
 
 Both doors build one `read::Request`. `Request::One` reads one file and
 shows it as its `Show` says: a `View` (`Auto`, `Full { cap }`,
-`Signature`, `Stripped`), one `Section`, or several `Sections`.
+`Signature`, `Stripped`) with the rule for the related hint, one
+`Section`, or several `Sections`. Hash anchors are asked for only where
+they change the lines: `Auto`, `Full` and the sections.
 `Request::Batch` reads up to 20 files in one `View`. The type cannot
-hold a section beside a reshaping view, or a batch beside a section;
+hold a section beside a reshaping view, a hint beside a section, or a
+batch beside a section;
 the MCP door refuses those calls as it parses them, and the CLI builds
 only `One` with `Auto`, `Full` (`--full`, or a piped read) or `Section`.
 `read::read` is `answer`, then `print`. `answer` reads each file once
 into a `FileAnswer`: its header facts, its `Body` (the text where the
 whole file may show, the outline, the line ranges, or why there is
-nothing to show) and the local imports the related hint names. `print`
+nothing to show) and the room it was answered for; a lone read's answer
+adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it names a read, and a test in `src/mcp/pinned_tests/read.rs` prints
 every kind of answer again after deleting the tree it was read from.
 
 The cuts, and where each happens: the outline fit (`outline::shown`)
 and OGATE's choice between the whole file and its outline happen in
-`print::body`; the ranges' shared budget in `print::ranges_within`; a
+`print::view`; the ranges' shared budget in `print::ranges_within`; a
 batch's fair share (`print::fair_share`) in `print::batch`, which prints
 each file of the batch again at its share from the answer it holds; and
 one `budget::apply` at the end of every read but `sections`, in
@@ -1001,7 +1005,9 @@ one `budget::apply` at the end of every read but `sections`, in
 A small file holds its outline only when the room it is answered for
 needs one: the budget, less a fitted hint, or for a batch the least
 share a file can get (an even split), so a small file that fits is never
-parsed. The decision tree `answer_file` follows, in order (`full_cap` is
+parsed. The answer keeps that room, and the printer prints it in no less
+(`print::within`): a lone read prints in exactly that room, and a batch
+file's fair share is never under the even split (a unit test holds it). The decision tree `answer_file` follows, in order (`full_cap` is
 `Some(cap)` for a full read and bounds it at `cap` bytes):
 
 1. `metadata` and open errors → typed `TilthError::NotFound` /

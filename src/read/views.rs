@@ -64,11 +64,11 @@ mod tests {
 
     /// A view as a read prints it: whole, since these views are not fitted.
     fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-        signature(path, cache).map(|answer| super::super::print::body(&answer, None))
+        signature(path, cache).map(|answer| super::super::print::body(&answer))
     }
 
     fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-        stripped(path, cache).map(|answer| super::super::print::body(&answer, None))
+        stripped(path, cache).map(|answer| super::super::print::body(&answer))
     }
 
     /// A pipe, socket or device shows as empty in the signature and stripped
