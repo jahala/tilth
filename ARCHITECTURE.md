@@ -1459,7 +1459,9 @@ A handful of small files cut across every subsystem.
   as fit, and only when the headings alone do not fit, the first
   sections. Each section that lost entries counts them, and the last
   line (`left_out`) says what the budget left out and how to get it.
-  The CLI applies a budget only when `--budget` is given. Over MCP,
+  On the CLI, a symbol, text or regex search with no `--budget` is
+  fitted to `DEFAULT_BUDGET`; callers and the other commands apply a
+  budget only when `--budget` is given. Over MCP,
   every tool caps its response at `DEFAULT_BUDGET` (24,000 tokens) when
   the call passes no `budget` (#422): `tilth_read`, `tilth_search` and
   `tilth_list` cut with `apply`, `tilth_diff` and `tilth_grok` fit
