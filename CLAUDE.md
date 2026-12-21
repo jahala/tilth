@@ -57,6 +57,9 @@ src/
       list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20.
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
+  deps/
+    mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
+    print.rs           print(): writes an Answer to its budget (the degrader's levels, apply_budget_truncation) and reads nothing; a test in it fails if it names a read.
   diff/
     mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
@@ -81,7 +84,6 @@ src/
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     grok.rs            One-call symbol bundle (def + body + callers + callees + siblings + tests).
-    deps.rs            tilth_deps output: renders tilth_core's DepsResult with budget truncation.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).

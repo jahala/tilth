@@ -7,7 +7,7 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
-use crate::scope;
+use crate::{deps, scope};
 
 /// What a `tilth_deps` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -50,15 +50,18 @@ pub(in crate::mcp) fn tool_deps(
          for that file's dependents in",
     )?;
 
-    let deps_result =
-        tilth_core::analyze_deps(&path, &scope, bloom, walk).map_err(|e| e.to_string())?;
-    Ok(crate::search::deps::format_deps(
-        &deps_result,
-        &scope,
-        &fallback.map(|f| f.to_string()).unwrap_or_default(),
-        Some(usize::try_from(request.budget).unwrap_or(usize::MAX)),
-        request.full,
-    ))
+    deps::deps(
+        &deps::Request {
+            path,
+            scope,
+            fallback,
+            full: request.full,
+            budget: Some(request.budget),
+        },
+        bloom,
+        walk,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -171,9 +174,14 @@ mod tests {
         std::fs::write(tmp.path().join("user.rs"), user).unwrap();
         let args = serde_json::json!({ "path": target.to_str().unwrap() });
         let capped = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path())).unwrap();
-        let result =
-            tilth_core::analyze_deps(&target, tmp.path(), &bloom(), WalkConfig::default()).unwrap();
-        let full = crate::search::deps::format_deps(&result, tmp.path(), "", None, false);
+        let request = deps::Request {
+            path: target,
+            scope: tmp.path().to_path_buf(),
+            fallback: None,
+            full: false,
+            budget: None,
+        };
+        let full = deps::deps(&request, &bloom(), WalkConfig::default()).unwrap();
         // Both end in a `[~N tokens]` line whose count differs.
         let body = |out: &str| out.rsplit_once("\n\n[~").unwrap().0.to_string();
         assert!(crate::budget::fits(&capped, crate::budget::DEFAULT_BUDGET));

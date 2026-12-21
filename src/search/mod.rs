@@ -2,7 +2,6 @@ mod answer;
 pub mod blast;
 pub mod callers;
 pub mod content;
-pub mod deps;
 mod enrich;
 pub mod facets;
 mod fit;
@@ -1398,14 +1397,15 @@ mod tests {
             &crate::config::Config::default(),
         )
         .unwrap();
-        let deps = crate::run_deps(
-            &tmp.path().join("lib.rs"),
-            tmp.path(),
-            None,
-            false,
-            WalkConfig::default(),
-        )
-        .unwrap();
+        let request = crate::deps::Request {
+            path: tmp.path().join("lib.rs"),
+            scope: tmp.path().to_path_buf(),
+            fallback: None,
+            full: false,
+            budget: None,
+        };
+        let deps =
+            crate::deps::deps(&request, &BloomFilterCache::new(), WalkConfig::default()).unwrap();
         for (held, out) in [
             ("`big_callee`", callers),
             ("`big_callee` or `small_caller`", multi),
