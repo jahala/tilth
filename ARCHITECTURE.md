@@ -130,7 +130,16 @@ src/
 │                    nodes an edit introduced
 │
 ├── search/          Search engine
-│   ├── mod.rs           Formatter, dispatch
+│   ├── mod.rs           Query, Find and answer(): dispatch, the
+│   │                    per-name value fit, the token footer
+│   ├── answer.rs        The answer as data: Part, Layout, Entry,
+│   │                    Shown, Preview, Body, Fence
+│   ├── enrich.rs        Every read an answer needs past the search:
+│   │                    outlines, bodies, callees, siblings, sections,
+│   │                    the file overview
+│   ├── print.rs         Writes an answer; reads no file (a test in it
+│   │                    holds that)
+│   ├── alloc.rs         Value fit: keeps the highest-value entry blocks
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
@@ -397,8 +406,12 @@ This gate prevents collisions with regex (`/foo,bar/`) and brace globs
 Token budgeting (`budget::apply`) is a final filter applied to whatever
 string came out of the dispatch. It walks the output and snips off
 content past the budget; the entry-format header is preserved so the
-caller knows truncation happened. Search output goes through
-`alloc::fit_to_budget` first, which cuts by value instead of position:
+caller knows truncation happened. A search's answer is data
+before it is text: `enrich` reads what the hits show (outlines, bodies,
+callees, siblings, Markdown sections, the file overview) into a `Part`,
+and `print` writes it without touching the disk, recording each
+entry's byte offsets. Search output then goes through
+`alloc::fit_to_budget`, which cuts by value instead of position:
 the lowest-value match blocks lose their expanded source first and are
 dropped only after that, so a definition whose body alone overruns the
 budget still shows where it is.
@@ -586,7 +599,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
      trailing blank lines are trimmed.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
-   so a substring is not a hit. The renderer labels each usage with its
+   so a substring is not a hit. `enrich` labels each usage with its
    enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
    sort key in `symbol.rs` ensures real code defs (weight ≥60) outrank
    doc-heading defs (weight 30) when the display cap is binding.
@@ -617,7 +630,7 @@ streamed read in 64 KB windows that stops at the first such hit), and
 one that holds such a hit is named under the result, beside any matches
 it has (``> 1 file holds `q` past the first 500 KB of a line, which a
 text search does not read: …``). A match in a
-file over the parse limit shows its line only: the renderer expands a
+file over the parse limit shows its line only: `enrich` expands a
 match, labels its markdown section or outlines a file only within the
 limit (`within_parse_limit`). Binary files (a NUL in the first 512
 bytes) are skipped at any size. Minified and generated files are
@@ -651,13 +664,13 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `strip.rs`)
 
-`facet_matches` partitions a `Vec<Hit>` into five groups:
-`definitions`, `implementations`, `tests`, `usages_local`,
-`usages_cross`. "Local" means same package root as the primary
+`facet` partitions the hits into five groups: definitions,
+implementations, tests, usages in the primary definition's package,
+other usages. "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
 It partitions the matches the search kept, so the display cap is the
 search's match cap (10, or 100 with `full`), not a limit per facet.
-`format_search_result` in `search/mod.rs` renders the facets. Two
+`print::part` renders the facets from one table of headings. Two
 display behaviors worth knowing:
 
 - `FacetTotals` on `SearchResult` lets the renderer print
@@ -1152,7 +1165,8 @@ So the same call gives the same answer, whoever sends it and however
 often. A search response dedups within itself only, where the body is
 in the text the reader is given: a definition that comes up twice in
 one response is printed once, and the second place reads
-`[shown above]` (`ShownBodies` in `search/mod.rs`).
+`[shown above]` (`Body::Above`, from the reader's `shown` set in
+`search/enrich.rs`).
 
 Memory across calls could return only for a host that vouches for both
 halves: one opaque token per context, which the host changes whenever
@@ -1567,9 +1581,9 @@ Concrete "if you wanted to change X, edit Y":
   `requests()` table of the schema test. If the tool needs cross-call state, take it from
   `Services` as an argument and propagate.
 - **Add a new search facet.** `FacetTotals` field in `types.rs` →
-  `FacetedResult` field + partition rule in `search/facets.rs` →
-  header and hidden-count tail in
-  `search/mod.rs::format_search_result`.
+  partition rule in `search/facets.rs::facet` → its slot in
+  `Layout::Faceted` (`search/answer.rs`) and `enrich::enrich` → its
+  heading and nouns in `FACETS` in `search/print.rs`.
 - **Add a new outline strategy** (e.g. for a non-code structured
   format). `FileType` arm in `tilth-core`'s `types.rs` → extension match in
   `lang::detect_file_type` → outline file in `read/outline/` →
@@ -1596,8 +1610,8 @@ tracking.
   through a `.claude → .agents/` symlink) matches twice and the
   post-search dedup misses (the *paths* differ). The workaround is a
   `.tilthignore` that names one of the two paths. A more general fix would
-  be a canonical-path dedup at the `Walk` consumer or at
-  `format_search_result`. Worth a small upstream PR once thought
+  be a canonical-path dedup at the `Walk` consumer or in
+  `enrich`. Worth a small upstream PR once thought
   through; today it's a known workaround.
 
 - **MCP per-request thread model.** Every `tools/call` spawns a fresh
