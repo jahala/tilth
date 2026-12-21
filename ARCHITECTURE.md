@@ -816,11 +816,12 @@ machinery:
   an import or the package confirms first, then those found by a call
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when
   an import of the target, or of a file that re-exports it, binds the
-  called name or the first name the call is written with
-  (`CallerMatch::head`: `json` in `json.API.Marshal()`), or binds every
+  first name the call is written with (`CallerMatch::head`: `json` in
+  `json.API.Marshal()`, the called name in a bare call), or binds every
   name of the target and the call is bare or written through one of the
   target's top-level names; `SamePackage` in the target's package; else
-  `ByName`. A Rust `mod foo;` binds `foo`. A Rust name no item declares
+  `ByName`. A Rust `mod foo;` binds `foo` for a path through it
+  (`foo::run()`), never for a bare call, which reaches a function. A Rust name no item declares
   `pub` (trait members, and the names a `pub use` binds, count as `pub`)
   is not searched in files of another Cargo package, the nearest
   directory above a file with a `Cargo.toml`. A file that a second

@@ -265,21 +265,22 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
         // One row per caller and link, at its first line, and the rows in
         // the order of their callers' first lines.
         let mut by_caller: HashMap<(&str, Link), (u32, Vec<&str>)> = HashMap::new();
-        let mut first_line: HashMap<&str, u32> = HashMap::new();
         for call in &dep.calls {
             let row = by_caller
                 .entry((call.caller.as_str(), call.link))
                 .or_insert((call.line, Vec::new()));
             row.0 = row.0.min(call.line);
             row.1.push(call.name.as_str());
-            let first = first_line.entry(call.caller.as_str()).or_insert(call.line);
-            *first = (*first).min(call.line);
         }
         let mut rows: Vec<(&str, u32, Link, Vec<&str>)> = by_caller
             .into_iter()
             .map(|((caller, link), (line, names))| (caller, line, link, names))
             .collect();
-        rows.sort_unstable_by_key(|&(caller, line, ..)| (first_line.get(caller), caller, line));
+        let first_line = |caller: &str| {
+            let lines = dep.calls.iter().filter(|call| call.caller == caller);
+            lines.map(|call| call.line).min()
+        };
+        rows.sort_by_cached_key(|&(caller, line, ..)| (first_line(caller), caller, line));
         // A file whose imports of the target tie none of its calls.
         if !dep.calls.iter().any(|call| call.link == Link::Imports) {
             if let Some(line) = dep.import_lines.first() {

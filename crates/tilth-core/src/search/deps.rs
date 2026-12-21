@@ -114,7 +114,7 @@ pub struct Call {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Link {
     /// An import of the target ties it: for a call, an import binds the
-    /// called name or the first name the call is written with.
+    /// first name the call is written with.
     Imports,
     /// It is in the target's package, which needs no import.
     SamePackage,
@@ -311,10 +311,8 @@ pub fn analyze_deps(
         &every_name,
         &mut skipped_importers,
     )?;
-    let bindings: HashMap<&Path, &[Binding]> = importers
-        .iter()
-        .map(|i| (i.path.as_path(), i.bindings.as_slice()))
-        .collect();
+    let importer_of: HashMap<&Path, &Importer> =
+        importers.iter().map(|i| (i.path.as_path(), i)).collect();
     // Rust says in the source what another crate can name. Files of the
     // target's Cargo package count as its crate, which keeps every call
     // its other crates (tests, binaries) may make.
@@ -342,17 +340,14 @@ pub fn analyze_deps(
             if dep_path == *path {
                 return None;
             }
-            let bindings = bindings
-                .get(dep_path.as_path())
-                .copied()
-                .unwrap_or_default();
+            let importer = importer_of.get(dep_path.as_path()).copied();
             let other_crate =
                 !crate_private.is_empty() && manifest_root(&dep_path, &[Lang::Rust]) != own_package;
             let mut calls: Vec<Call> = sites
                 .into_iter()
                 .filter(|(name, _)| !(other_crate && crate_private.contains(name)))
                 .map(|(name, m)| Call {
-                    link: link(&name, &m, bindings, &top_level),
+                    link: link(&m, importer, &top_level),
                     caller: m.calling_function,
                     name,
                     line: m.line,
@@ -457,23 +452,21 @@ fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
     shares && declared_package(&content, file_lang).as_deref() == Some(package)
 }
 
-/// How the file's imports of the target, which bind `bindings`, tie its
-/// call `m` of the target's `name`: an import binds the called name or the
-/// first name the call is written with, or binds every name of the target
-/// and the call is bare or written through one of its `top_level` names.
-fn link(name: &str, m: &CallerMatch, bindings: &[Binding], top_level: &HashSet<&str>) -> Link {
-    let binds = |local: &str| {
-        bindings.iter().any(|binding| {
-            matches!(binding, Binding::Source { name } | Binding::Member { name, .. } if name == local)
-        })
+/// How the file's imports of the target, as `importer` found them, tie its
+/// call `m`: an import binds the first name the call is written with (the
+/// called name, in a bare call), or a `mod` declares the module the call
+/// is written through, or an import binds every name of the target and the
+/// call is bare or written through one of its `top_level` names.
+fn link(m: &CallerMatch, importer: Option<&Importer>, top_level: &HashSet<&str>) -> Link {
+    let (Some(importer), Some(head)) = (importer, m.head.as_deref()) else {
+        return Link::ByName;
     };
-    let every_name = bindings.contains(&Binding::Glob);
-    // A call with a first name and no last one is bare: `run()`.
-    let imported = binds(name)
-        || m.head.as_deref().is_some_and(|head| {
-            binds(head) || (every_name && (m.qualifier.is_none() || top_level.contains(head)))
-        });
-    if imported {
+    let bound = importer.bindings.iter().any(|binding| match binding {
+        Binding::Source { name } | Binding::Member { name, .. } => name == head,
+        Binding::Glob => m.qualifier.is_none() || top_level.contains(head),
+    });
+    let through_module = m.qualifier.is_some() && importer.modules.iter().any(|name| name == head);
+    if bound || through_module {
         Link::Imports
     } else {
         Link::ByName
@@ -539,6 +532,9 @@ struct Importer {
     statements: String,
     /// What those statements bind in the file.
     bindings: Vec<Binding>,
+    /// The modules among them a Rust `mod name;` declares, which a call is
+    /// written through and never calls.
+    modules: Vec<String>,
     /// The re-exporting file the import goes through, `None` for the target.
     via: Option<PathBuf>,
     /// What the file passes on of what it imports to its own importers.
@@ -852,7 +848,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     };
     let mut lines = Vec::new();
     let mut statements = String::new();
-    let mut bindings = Vec::new();
+    let (mut bindings, mut modules) = (Vec::new(), Vec::new());
     let mut via = None;
     let barrel_file = is_reexporting_file(file);
     let mut passes_on = if barrel_file {
@@ -904,7 +900,10 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         passes_on = passes_on.max(passes);
         statements.push_str(&statement);
         statements.push('\n');
-        bindings.extend(reference.bindings());
+        match &reference {
+            Reference::Import { import, .. } => bindings.extend(import.bindings.iter().cloned()),
+            Reference::Mod(decl) => modules.push(decl.name.clone()),
+        }
     }
     if lines.is_empty() {
         return None;
@@ -916,6 +915,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         lines,
         statements,
         bindings,
+        modules,
         via,
         passes_on,
     })
@@ -3008,6 +3008,33 @@ mod tests {
         assert_eq!(
             calls_of(&files, "codec/json/api.go"),
             owned(&[("render.go", 6, "Marshal", Link::Imports)])
+        );
+    }
+
+    /// An import binds the first name a call is written with, never a name
+    /// further along: `Kind::Searcher(1)` is the file's own enum variant.
+    /// A Rust `mod search;` binds a module, which a path goes through and a
+    /// bare call never calls: `search(1)` is the file's own function.
+    #[test]
+    fn an_import_binds_the_first_name_of_a_call_and_a_mod_only_a_path() {
+        let files = [
+            (
+                "src/main.rs",
+                "mod search;\nuse crate::search::Searcher;\nenum Kind { Searcher(u8) }\nfn search(n: u32) {}\nfn main() {\n    search(1);\n    search::run();\n    let _ = Kind::Searcher(1);\n    Searcher.search();\n}\n",
+            ),
+            (
+                "src/search.rs",
+                "pub struct Searcher;\nimpl Searcher {\n    pub fn search(&self) {}\n}\npub fn run() {}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "src/search.rs"),
+            owned(&[
+                ("src/main.rs", 6, "search", Link::ByName),
+                ("src/main.rs", 7, "run", Link::Imports),
+                ("src/main.rs", 8, "Searcher", Link::ByName),
+                ("src/main.rs", 9, "search", Link::Imports),
+            ])
         );
     }
 
