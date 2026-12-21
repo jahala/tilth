@@ -1,5 +1,6 @@
 use std::fmt::Write;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::budget::{Section, Sections};
 use crate::format::{noun, rel};
@@ -344,7 +345,14 @@ pub(crate) fn format_conflicts(conflicts: &[Conflict], path: &Path) -> String {
 /// ## abc1234 — "message" (2h ago, @author)
 ///   path:  [~:sig] name, [+] name
 /// ```
-pub(crate) fn format_log(summaries: &[CommitSummary], scope: &str, budget: Option<u64>) -> String {
+///
+/// Each commit's age counts to `now`.
+pub(crate) fn format_log(
+    summaries: &[CommitSummary],
+    scope: &str,
+    now: SystemTime,
+    budget: Option<u64>,
+) -> String {
     let path_scope = Path::new(".");
 
     let total_files: usize = summaries.iter().map(|s| s.overlays.len()).sum();
@@ -366,10 +374,7 @@ pub(crate) fn format_log(summaries: &[CommitSummary], scope: &str, budget: Optio
         sections: Vec::new(),
     };
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
 
     for summary in summaries {
         let short_hash = &summary.hash[..summary.hash.len().min(7)];
@@ -965,11 +970,15 @@ mod tests {
             author: "alice".to_string(),
             overlays: vec![overlay],
         };
-        let out = format_log(&[summary], "HEAD~1..HEAD", None);
+        let now = UNIX_EPOCH + std::time::Duration::from_hours(3 * 24);
+        let out = format_log(&[summary], "HEAD~1..HEAD", now, None);
         assert!(out.starts_with("# Log:"), "bad header:\n{out}");
         assert!(out.contains("abc1234"), "missing short hash:\n{out}");
         assert!(out.contains("add foo"), "missing commit message:\n{out}");
-        assert!(out.contains("@alice"), "missing author:\n{out}");
+        assert!(
+            out.contains("(3d ago, @alice)"),
+            "missing age or author:\n{out}"
+        );
         assert!(out.contains("[+]"), "missing marker:\n{out}");
         assert!(out.contains("foo"), "missing fn name:\n{out}");
     }

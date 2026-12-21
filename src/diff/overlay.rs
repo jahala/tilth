@@ -417,7 +417,7 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{resolve_sides, DiffSource};
+    use crate::diff::{resolve_sides, From};
 
     /// A file with several conflicts is parsed once for all of them.
     #[test]
@@ -451,7 +451,7 @@ mod tests {
     fn revision_ranges_pick_both_sides() {
         // None of these ranges runs git, so the repository is never entered.
         let repo = Path::new("/nonexistent");
-        let sides = |r: &str| resolve_sides(&DiffSource::GitRef(r.to_string()), repo).unwrap();
+        let sides = |r: &str| resolve_sides(&From::Rev(r.to_string()), repo).unwrap();
         // A bare ref compares that ref with the working tree.
         assert_eq!(
             sides("HEAD~1"),
