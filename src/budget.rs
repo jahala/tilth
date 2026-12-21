@@ -146,63 +146,44 @@ impl Sections {
     }
 }
 
-/// Apply token budget to output. Works backwards from the cap:
-/// 1. Reserve 50 tokens for header
-/// 2. Truncate content at section boundaries to avoid broken output
-/// 3. Never exceed the budget
+/// `output` whole when it fits `budget`; otherwise its first line, as much
+/// of the rest as fits, cut at a section, paragraph or line boundary, and a
+/// last line that counts the tokens left out. The result fits whenever the
+/// first line and that last line do; when they alone exceed the budget, they
+/// are returned with nothing between them.
 pub fn apply(output: &str, budget: u64) -> String {
-    let kept = retained_prefix_len(output, budget);
-    if kept == output.len() {
+    if fits(output, budget) {
         return output.to_string();
     }
+    let omitted = |kept: usize| {
+        let tokens = estimate_tokens((output.len() - kept) as u64);
+        format!(
+            "\n\n... truncated ({tokens} {} omitted, budget: {budget})",
+            noun(tokens, "token", "tokens")
+        )
+    };
 
-    let remaining_tokens = estimate_tokens((output.len() - kept) as u64);
-    format!(
-        "{}\n\n... truncated ({remaining_tokens} {} omitted, budget: {budget})",
-        &output[..kept],
-        noun(remaining_tokens, "token", "tokens")
-    )
-}
+    let head_end = output.find('\n').unwrap_or(0);
+    let body = &output[head_end..];
+    // The note is longest when the whole body goes, so its length then bounds
+    // the note of any cut.
+    let room = (budget * 4) as usize; // the bytes `fits` allows
+    let max_bytes = room.saturating_sub(head_end + omitted(head_end).len());
+    let truncated = &body[..body.floor_char_boundary(max_bytes)];
 
-/// Number of original bytes preserved by the position-based budget cut.
-pub(crate) fn retained_prefix_len(output: &str, budget: u64) -> usize {
-    if estimate_tokens(output.len() as u64) <= budget {
-        return output.len();
-    }
-
-    let header_reserve = 50u64;
-    let content_budget = budget.saturating_sub(header_reserve);
-    let max_bytes = (content_budget * 4) as usize; // inverse of estimate_tokens
-
-    // Find the first newline after the header (first line)
-    let header_end = output.find('\n').unwrap_or(0);
-    let body = &output[header_end..];
-
-    if body.len() <= max_bytes {
-        return output.len();
-    }
-
-    let safe_max = body.floor_char_boundary(max_bytes);
-    let truncated = &body[..safe_max];
-
-    // Prefer section boundaries (\n\n##) to avoid cutting mid-match in search results.
-    // Fallback is `safe_max` (= truncated.len()), never `max_bytes`: `max_bytes` may
-    // land mid-UTF-8-codepoint and would panic `&body[..cut_point]` on emoji-heavy
-    // single-line content with no newline in the truncated region.
-    //
-    // Reject `\n\n` cuts at position 0: body always starts with the structural
-    // header/body separator, and for code-rendered output (every line carries
-    // a `<n>:<hash>|` prefix, so blank source lines are still non-empty) that's
-    // the *only* `\n\n` in the body. Without this filter, every truncated code
-    // file would return zero content lines.
+    // Prefer section boundaries (\n\n##) to avoid cutting mid-match in search
+    // results. A cut at 0 would drop the whole body: there the body opens with
+    // the head's newline, and for hashlined code that separator is its only
+    // `\n\n`.
     let cut_point = truncated
         .rfind("\n\n##")
         .filter(|&p| p > 0)
         .or_else(|| truncated.rfind("\n\n").filter(|&p| p > 0))
         .or_else(|| truncated.rfind('\n').filter(|&p| p > 0))
-        .unwrap_or(safe_max);
+        .unwrap_or(truncated.len());
 
-    header_end + cut_point
+    let kept = head_end + cut_point;
+    format!("{}{}", &output[..kept], omitted(kept))
 }
 
 #[cfg(test)]
@@ -384,9 +365,9 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "fails on main: #553 A5 (`apply` does not count its first line); fixed by pull request 1 of docs/plans/step1 (see #553)"]
-    fn apply_counts_a_long_first_line_against_the_budget() {
+    /// A search header over a deep scope path, about 120 tokens, then 200
+    /// short lines.
+    fn long_first_line() -> String {
         let mut input = format!(
             "# Search: \"x\" in /{} — 10 matches\n",
             "a_long_directory_name/".repeat(20)
@@ -394,11 +375,49 @@ mod tests {
         for i in 1..=200 {
             let _ = writeln!(input, "line {i}");
         }
+        input
+    }
+
+    /// What `apply` kept of its input, before the note it adds.
+    fn kept(out: &str) -> &str {
+        out.split_once("\n\n... truncated (")
+            .map_or(out, |(kept, _)| kept)
+    }
+
+    #[test]
+    fn apply_counts_a_long_first_line_against_the_budget() {
+        let input = long_first_line();
         let out = apply(&input, 200);
         assert!(
             fits(&out, 200),
             "{} tokens: {out}",
             estimate_tokens(out.len() as u64)
         );
+    }
+
+    /// At every budget the answer is a prefix of the input and fits, unless
+    /// it keeps the first line alone: then that line and the note are over.
+    #[test]
+    fn apply_fits_every_budget_its_first_line_and_note_fit() {
+        let emoji = format!("# header\n{}", "🦀".repeat(500));
+        for input in [long_first_line(), emoji] {
+            let head = &input[..input.find('\n').unwrap()];
+            for budget in 0..=600 {
+                let out = apply(&input, budget);
+                assert!(input.starts_with(kept(&out)), "budget {budget}: {out}");
+                assert!(
+                    fits(&out, budget) || kept(&out) == head,
+                    "budget {budget}: {out}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apply_below_its_first_line_and_note_returns_them_alone() {
+        let input = long_first_line();
+        let out = apply(&input, 50);
+        assert_eq!(kept(&out), &input[..input.find('\n').unwrap()]);
+        assert!(!fits(&out, 50), "{out}");
     }
 }
