@@ -213,15 +213,7 @@ pub fn run(
                 Find::Symbol(names) if names.len() > 1 => LIST_EXPAND,
                 _ => 0,
             });
-            // With no `--budget`, a caller search has no cap on the CLI, and
-            // each of several names has the default to itself, as before the
-            // fit covered them together: one cap over all of them would show
-            // a CLI user less (#553).
-            let budget = flags.budget.unwrap_or(match &find {
-                Find::Callers(_) => u64::MAX,
-                Find::Symbol(names) => budget::DEFAULT_BUDGET * names.len() as u64,
-                _ => budget::DEFAULT_BUDGET,
-            });
+            let budget = flags.budget.unwrap_or(budget::DEFAULT_BUDGET);
             let query = Query {
                 find,
                 walk,

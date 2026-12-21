@@ -812,10 +812,10 @@ mod tests {
         assert_eq!(at(budget), whole);
     }
 
-    /// The CLI caps no caller search it was given no `--budget` for; an
-    /// explicit one is fitted.
+    /// A CLI caller search with no `--budget` is fitted to the default
+    /// budget, as one given it is.
     #[test]
-    fn a_cli_caller_search_is_cut_only_to_a_budget_it_was_given() {
+    fn a_cli_caller_search_without_a_budget_is_fitted_to_the_default() {
         let tmp = tempfile::tempdir().unwrap();
         let mut code = String::from("pub fn callee_probe() {}\n");
         for i in 0..100 {
@@ -838,19 +838,17 @@ mod tests {
             crate::run("callee_probe", walk, flags, &OutlineCache::new()).unwrap()
         };
 
-        let whole = run(None);
-        assert!(!crate::budget::fits(&whole, DEFAULT_BUDGET));
-        assert!(whole.contains("caller_99_line_39"));
-        assert!(!whole.contains("... truncated"));
-        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+        let unbudgeted = run(None);
+        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(unbudgeted.contains("... truncated: "));
+        assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
 
-    /// With no `--budget`, each name of a CLI search has the default budget
-    /// to itself, as it had before one fit covered every name: four names
-    /// that pass it together, each within it, print whole. A budget that
-    /// was given covers them together.
+    /// A CLI search of several names with no `--budget` is fitted to the
+    /// default budget as one answer: four names that pass it together are
+    /// cut to it, each name keeping its header.
     #[test]
-    fn a_cli_search_of_several_names_gives_each_the_default_budget() {
+    fn a_cli_search_of_several_names_is_fitted_to_one_default_budget() {
         const NAMES: [&str; 4] = ["alpha_probe", "beta_probe", "gamma_probe", "delta_probe"];
         let tmp = tempfile::tempdir().unwrap();
         for name in NAMES {
@@ -875,14 +873,13 @@ mod tests {
             crate::run(&NAMES.join(","), walk, flags, &OutlineCache::new()).unwrap()
         };
 
-        let whole = run(None);
-        assert!(
-            !crate::budget::fits(&whole, DEFAULT_BUDGET),
-            "{} bytes",
-            whole.len()
-        );
-        assert!(!whole.contains("... truncated"));
-        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+        let unbudgeted = run(None);
+        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(unbudgeted.contains("... truncated: "));
+        assert!(NAMES
+            .iter()
+            .all(|name| unbudgeted.contains(&format!("# Search: \"{name}\""))));
+        assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted

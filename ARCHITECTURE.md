@@ -413,8 +413,7 @@ several, a text or regex search, callers of one target or of several,
 and the CLI's `Guess`. Each door applies its own defaults first: the
 CLI shows no source unless `--expand` or `--full` is given, except for
 callers and several names, which show two; MCP shows two. With no
-budget given, MCP passes `DEFAULT_BUDGET`; the CLI passes it once per
-name of a symbol search and sets no cap on a caller search. The MCP door
+budget given, both pass `DEFAULT_BUDGET` for the whole answer. The MCP door
 takes the tokens of its scope fallback note off the budget, since the
 note prints above the answer.
 
