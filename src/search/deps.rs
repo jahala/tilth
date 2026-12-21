@@ -160,6 +160,7 @@ pub fn format_deps(
                     &Sections {
                         header: &header,
                         uses_local: &uses_local_section,
+                        local_paths: &format_uses_local(&result.uses_local, scope, false),
                         uses_external: &uses_external_section,
                         used_by: &used_by,
                         unlisted: &unlisted_dependents(&result.used_by, &prod_deps),
@@ -334,6 +335,8 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> U
 struct Sections<'a> {
     header: &'a str,
     uses_local: &'a str,
+    /// "Uses (local)" without the symbols.
+    local_paths: &'a str,
     uses_external: &'a str,
     /// The production dependents listed in full.
     used_by: &'a UsedBy,
@@ -354,6 +357,7 @@ fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) ->
     let Sections {
         header,
         uses_local,
+        local_paths,
         uses_external,
         used_by,
         unlisted,
@@ -441,11 +445,10 @@ fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) ->
         note(&[dependents.clone(), external.clone()]),
         note(&[dependents, external, symbols]),
     ];
-    let local_paths = paths_only(uses_local);
     let candidates: [Vec<&str>; 3] = [
         vec![header, uses_local, uses_external, unsearched, &levels[0]],
         vec![header, uses_local, unsearched, &levels[1]],
-        vec![header, &local_paths, &levels[2]],
+        vec![header, local_paths, &levels[2]],
     ];
     if let Some(out) = candidates.iter().find_map(|parts| fitting(parts)) {
         return out;
@@ -455,21 +458,6 @@ fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) ->
     // out, so the caller learns what was asked for.
     let everything = ["everything but the header".to_string()];
     assemble(&[header, &note(&everything)])
-}
-
-/// Local deps as paths only, without their symbol lists. Each line is
-/// `path  symbols`, padded: keep the path.
-fn paths_only(uses_local_full: &str) -> String {
-    let local_lines: Vec<&str> = uses_local_full
-        .lines()
-        .skip(1) // skip heading
-        .map(|l| l.split_whitespace().next().unwrap_or(l))
-        .collect();
-    if local_lines.is_empty() {
-        String::new()
-    } else {
-        format!("## Uses (local)\n{}", local_lines.join("\n"))
-    }
 }
 
 /// Whether `text` and `others` bytes of other text fit in `budget` tokens.
@@ -922,5 +910,27 @@ mod tests {
         assert_eq!(listed(&none), 0, "{none}");
         assert!(none.contains("truncated: 20 dependents left out"), "{none}");
         assert!(crate::budget::fits(&none, 60), "{none}");
+    }
+
+    /// The paths-only level took the first word of each "Uses (local)" line,
+    /// so a path with a space was cut at it.
+    #[test]
+    fn the_paths_only_level_prints_a_local_path_with_a_space_whole() {
+        let mut result = twenty_dependents();
+        result.uses_local = vec![LocalDep {
+            unit: tilth_core::Unit::File(PathBuf::from("/r/lib/my helpers.ts")),
+            symbols: (0..8).map(|i| format!("formatCustomerName{i}")).collect(),
+        }];
+        let paths_only: Vec<String> = (1..200)
+            .map(|budget| format_deps(&result, Path::new("/r"), "", Some(budget), false))
+            .filter(|out| out.contains("the symbols of the local imports left out"))
+            .collect();
+        assert_ne!(paths_only.len(), 0);
+        for out in paths_only {
+            assert!(
+                out.contains("## Uses (local)\nlib/my helpers.ts\n"),
+                "{out}"
+            );
+        }
     }
 }
