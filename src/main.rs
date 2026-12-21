@@ -252,11 +252,14 @@ fn main() {
                 scope,
                 full,
             } => {
-                let scope = scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
-                let walk = scope
-                    .walk(None, config.walk)
-                    .unwrap_or_else(|e| usage_exit(&e));
-                match tilth::run_grok(&target, walk, full, &config) {
+                let request = tilth::grok::Request {
+                    target,
+                    scope: scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e)),
+                    fallback: None,
+                    full,
+                    budget: None,
+                };
+                match tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
                         diag::emit(format_args!("grok error: {e}"));

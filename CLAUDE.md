@@ -55,7 +55,7 @@ src/
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
       list.rs          tool_list — reads a call into a list::Request for the tree, a `patterns` batch of up to 20.
-      grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
+      grok.rs          tool_grok — builds a grok::Request (scope note, budget 24,000) and calls grok::grok.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
@@ -70,6 +70,9 @@ src/
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
+  grok/
+    mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
+    print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.
   read/
     mod.rs             File reading with smart view (full vs outline based on token count).
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
@@ -86,7 +89,6 @@ src/
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
-    grok.rs            One-call symbol bundle (def + body + callers + callees + siblings + tests).
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).

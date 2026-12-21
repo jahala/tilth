@@ -5,7 +5,6 @@ pub mod content;
 mod enrich;
 pub mod facets;
 mod fit;
-pub mod grok;
 pub(crate) mod print;
 pub mod rank;
 #[cfg(test)]
@@ -13,7 +12,7 @@ pub(crate) mod spec_tests;
 pub mod strip;
 pub mod symbol;
 pub mod truncate;
-mod window;
+pub(crate) mod window;
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -1316,10 +1315,17 @@ mod tests {
             0,
             DEFAULT_BUDGET,
         );
-        let grok = crate::run_grok(
-            "big_callee",
-            Walk::new(tmp.path(), WalkConfig::default()),
-            false,
+        let request = crate::grok::Request {
+            target: "big_callee".to_owned(),
+            scope: crate::scope::Scope::Dir(tmp.path().to_path_buf()),
+            fallback: None,
+            full: false,
+            budget: None,
+        };
+        let grok = crate::grok::grok(
+            &request,
+            &BloomFilterCache::new(),
+            WalkConfig::default(),
             &crate::config::Config::default(),
         )
         .unwrap();

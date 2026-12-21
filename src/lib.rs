@@ -11,6 +11,7 @@ pub(crate) mod edit_parse_check;
 pub(crate) mod fit;
 pub(crate) mod format;
 pub(crate) mod git;
+pub mod grok;
 pub mod install;
 pub(crate) mod list;
 pub mod map;
@@ -113,7 +114,6 @@ pub mod __fuzz {
 use std::path::Path;
 
 use classify::{classify, Classified};
-use config::Config;
 use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::Walk;
@@ -233,29 +233,10 @@ pub fn run(
     })
 }
 
-/// Grok a symbol: return def + doc + callees + callers + siblings + tests in one call.
-///
-/// `target_spec` accepts a bare symbol name (`parse_unified_diff`), a path:line
-/// pair (`src/diff/parse.rs:7`), or a `Type::method` reference.
-pub fn run_grok(
-    target_spec: &str,
-    walk: Walk<'_>,
-    full: bool,
-    config: &Config,
-) -> Result<String, TilthError> {
-    let bloom = tilth_core::BloomFilterCache::new();
-    let caps = if full {
-        search::grok::GrokCaps::full()
-    } else {
-        search::grok::GrokCaps::default()
-    };
-    let result = search::grok::grok(target_spec, walk, &bloom, caps, config)?;
-    Ok(search::grok::format_grok(&result, walk.scope))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use tilth_core::canonical;
     use tilth_core::search::walk::WalkConfig;
 
