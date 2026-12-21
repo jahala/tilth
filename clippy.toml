@@ -39,6 +39,9 @@ allow-dbg-in-tests = true
 # Every directory walk starts from `tilth_core::search::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
 
+# Code is parsed through `tilth_core::Parsed::new`, which keeps a tree with
+# the text it was parsed from, so a node never reads another text's bytes.
+
 # The environment is read in one place, `tilth::config::env_var`, and never
 # written: `main` builds one `Config` from it and passes it down. The working
 # directory is read in one place, `tilth::config::launch_dir`, and never
@@ -72,5 +75,6 @@ disallowed-methods = [
   { path = "std::path::Path::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
   { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
+  { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text" },
   { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },
 ]

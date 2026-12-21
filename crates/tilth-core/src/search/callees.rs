@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::outline::{get_outline_entries, outline_language};
+use crate::lang::outline::{outline_entries, outline_language};
 use crate::lang::treesitter::compiled_query;
+use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry};
 
 /// A resolved callee: a function/method called from within an expanded definition.
@@ -49,6 +50,7 @@ pub fn extract_callee_names(
         return Vec::new();
     };
 
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&ts_lang).is_err() {
         return Vec::new();
@@ -241,7 +243,9 @@ pub fn resolve_callees(
     let mut resolution = Resolution::new(callee_names);
 
     // 1. Check source file's own outline entries
-    let entries = get_outline_entries(source_content, lang);
+    let entries = Parsed::new(source_content.to_owned(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
     resolution.take(&entries, source_path);
 
     // 2. Check imported files
@@ -272,7 +276,9 @@ pub fn resolve_callees(
             continue;
         };
 
-        let import_entries = get_outline_entries(&import_content, import_lang);
+        let import_entries = Parsed::new(import_content, import_lang)
+            .as_ref()
+            .map_or_else(Vec::new, outline_entries);
         resolution.take(&import_entries, &import_path);
     }
 
@@ -330,7 +336,9 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
             continue;
         };
 
-        let outline = get_outline_entries(&content, Lang::Go);
+        let outline = Parsed::new(content, Lang::Go)
+            .as_ref()
+            .map_or_else(Vec::new, outline_entries);
         resolution.take(&outline, &go_path);
     }
 }

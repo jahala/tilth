@@ -25,6 +25,8 @@ pub mod index;
 pub mod lang;
 mod manifests;
 #[doc(hidden)]
+pub mod parsed;
+#[doc(hidden)]
 pub mod search;
 #[doc(hidden)]
 pub mod shown;
@@ -46,8 +48,9 @@ pub use imports::{
     resolve_units_with_content, rust_mod_declarations, Binding, Import, ModDecl, Unit,
 };
 pub use index::bloom::BloomFilterCache;
-pub use lang::outline::{extract_import_source, get_outline_entries};
+pub use lang::outline::{extract_import_source, outline_entries};
 pub use lang::{detect_file_type, detect_file_type_with_content};
+pub use parsed::Parsed;
 pub use search::callers::{find_callers_batch, CallerMatch, CallerWalk};
 pub use search::deps::{analyze_deps, Call, Dependent, DepsResult, Link, LocalDep};
 pub use search::walk::{Walk, WalkConfig};

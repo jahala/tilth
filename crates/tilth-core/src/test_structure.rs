@@ -40,6 +40,7 @@ pub fn test_entries(content: &str, lang: Lang) -> Vec<TestEntry> {
         return Vec::new();
     };
 
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&language).is_err() {
         return Vec::new();

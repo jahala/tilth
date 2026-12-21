@@ -49,6 +49,7 @@ impl Entries {
     /// The entries of `content`, in `lang`, at most `max_lines` rows of
     /// them. `None` when `lang` has no grammar or the parse fails.
     pub fn parse(content: &str, lang: Lang, max_lines: usize) -> Option<Self> {
+        #[expect(clippy::disallowed_methods, reason = "read from the cache in #554")]
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&outline_language(lang)?).ok()?;
         let tree = parser.parse(content, None)?;

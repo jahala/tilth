@@ -12,7 +12,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
     spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
-    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), get_outline_entries().
+    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries().
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
     <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
@@ -29,7 +29,8 @@ crates/tilth-core/src/
   imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  cache.rs             OutlineCache — text outlines by (path, line cap) and parsed trees by path, each checked by mtime. Shared across tools.
+  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code; clippy.toml forbids tree_sitter::Parser::new elsewhere.
+  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.

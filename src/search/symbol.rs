@@ -451,6 +451,7 @@ fn find_defs_treesitter(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
+    #[expect(clippy::disallowed_methods, reason = "moves into the library in #309")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(ts_lang).is_err() {
         return FileDefs::default();
