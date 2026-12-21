@@ -13,8 +13,7 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 
 /// Parse markdown content into a tree-sitter block tree.
 ///
-/// Returns `None` if the parser fails to set the language (should not happen
-/// in practice). The block grammar is what tilth's outline / definition
+/// `None` as for [`crate::parsed::tree`]. The block grammar is what tilth's outline / definition
 /// scanners need: it emits `atx_heading`, `setext_heading`, `section`, and
 /// `fenced_code_block` nodes. Inline structure (emphasis, links inside the
 /// heading text) is parsed by a separate inline grammar tilth doesn't use —
@@ -25,13 +24,7 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 /// way.
 #[must_use]
 pub fn parse_markdown(content: &str) -> Option<tree_sitter::Tree> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: Markdown's grammar, behind its own one door"
-    )]
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&tree_sitter_md::LANGUAGE.into()).ok()?;
-    parser.parse(content, None)
+    crate::parsed::tree(&tree_sitter_md::LANGUAGE.into(), content)
 }
 
 /// Map an `atx_heading` or `setext_heading` node to its 1-6 level by

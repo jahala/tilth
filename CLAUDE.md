@@ -30,7 +30,7 @@ crates/tilth-core/src/
   imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code; clippy.toml forbids tree_sitter::Parser::new elsewhere.
+  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through parsed::tree(), which gives no tree past a bound of work (#584); clippy.toml forbids tree_sitter::Parser::new elsewhere.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.

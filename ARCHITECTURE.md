@@ -57,8 +57,10 @@ crates/tilth-core/src/
 │                    that names the same file, so git can open it and
 │                    it prints as a path Windows takes back
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
-│                    is the one door to a parse of code (clippy.toml
-│                    forbids tree_sitter::Parser::new elsewhere)
+│                    is the one door to a parse of code. Every parse
+│                    goes through its tree(), bounded by the work it
+│                    does (clippy.toml forbids tree_sitter::Parser::new
+│                    elsewhere)
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -1142,6 +1144,20 @@ that holds an extern callee's name: those callees may be defined there.
 Parsing grows linearly with size, about 0.2 ms per KB for Rust and
 Python, so a 1 MB file costs about twice what a 500 KB one does; that
 is why the limit stays where it is.
+
+Parsing grows linearly on code, but a grammar's error recovery can grow
+without limit on broken input: 57 bytes took the Kotlin grammar 37
+seconds and 3.9 GB (#584). So every parse, in both crates, goes through
+`tilth_core::parsed::tree`, which counts the parser's work and gives no
+tree past a bound. A unit of work is a progress callback (every 100
+parse operations) or a chunk of at most 1 KB the lexer reads; the chunks
+count because a grammar's scanner can read through the whole text within
+one operation. The bound is 1,000 units plus one per 5 bytes: ten times
+the most any real file takes per byte (0.02, over the fixture repos and
+tilth's own tree), and 45 times the most any file under 1 KB takes. It
+counts work, never time, so a file gets the same answer on any machine.
+A parse past it costs at most a few hundred milliseconds, and its
+callers treat it as a file with no grammar.
 
 ### `BloomFilterCache` (`tilth-core` `index/bloom.rs`)
 
