@@ -1,0 +1,5 @@
+[refused]
+invalid query "(": regex parse error:
+    (?:()
+    ^
+error: unclosed group

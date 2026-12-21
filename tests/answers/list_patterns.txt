@@ -1,0 +1,7 @@
+and_a_project_directory_with_another_long_name/      ~1.7k tokens   4 files
+├── core/      ~1.2k tokens   3 files
+│   ├── context.rs      ~29 tokens
+│   ├── engine.rs      ~1.1k tokens
+│   └── router.rs      ~24 tokens
+└── docs/      ~592 tokens   1 file
+    └── guide.md      ~592 tokens

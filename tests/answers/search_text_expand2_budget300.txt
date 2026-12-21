@@ -1,0 +1,36 @@
+# Search: "Context::new()" in TREE — 10 of 520 matches
+
+## Usages — other (10)
+
+### pkg_00/use_000.rs:4 [usage in function use_0_0]
+... expansion omitted to fit budget (~397 tokens)
+
+### pkg_00/use_000.rs:13 [usage in function use_0_2]
+-> [13]       Context::new()
+
+### pkg_00/use_001.rs:4 [usage in function use_1_0]
+
+```pkg_00/use_001.rs:1-14
+   1 | use crate::core::context::Context;
+   2 | 
+   3 | pub fn use_1_0(ctx: &Context) -> u32 {
+   4 |     let local = Context::new();
+   5 |     ctx.id + local.id
+   6 | }
+   7 | 
+   8 | pub fn use_1_1(other: &Context) -> bool {
+   9 |     other.id == 0
+  10 | }
+  11 | 
+  12 | pub fn use_1_2() -> Context {
+  13 |     Context::new()
+  14 | }
+```
+
+### pkg_00/use_001.rs:13 [usage in function use_1_2]
+-> [13]       Context::new()
+
+### pkg_00/use_002.rs:4 [usage in function use_2_0]
+-> [4]       let local = Context::new();
+
+... truncated (49 tokens omitted, budget: 300)
