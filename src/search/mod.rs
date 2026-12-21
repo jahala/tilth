@@ -235,10 +235,7 @@ pub(crate) fn answer(
             show(&symbol::search(name, walk, context, full)?)
         }
         Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
-        Find::Callers(names) => match names[..] {
-            [target] => callers::one_target(target, query, bloom),
-            _ => callers::several_targets(names, query, bloom),
-        },
+        Find::Callers(names) => Ok(print::callers(&callers::answer(names, query, bloom)?)),
     }
 }
 

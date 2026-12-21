@@ -1,0 +1,27 @@
+# Callers of "enqueue" in TREE — 1 call site
+
+## jobs/queue.py:6 [caller: submit]
+-> return enqueue(job)
+
+-- impact (2nd hop) --
+  job_00               jobs/queue.py:10  -> submit
+  job_01               jobs/queue.py:14  -> submit
+  job_02               jobs/queue.py:18  -> submit
+  job_03               jobs/queue.py:22  -> submit
+  job_04               jobs/queue.py:26  -> submit
+  job_05               jobs/queue.py:30  -> submit
+  job_06               jobs/queue.py:34  -> submit
+  job_07               jobs/queue.py:38  -> submit
+  job_08               jobs/queue.py:42  -> submit
+  job_09               jobs/queue.py:46  -> submit
+  job_10               jobs/queue.py:50  -> submit
+  job_11               jobs/queue.py:54  -> submit
+  job_12               jobs/queue.py:58  -> submit
+  job_13               jobs/queue.py:62  -> submit
+  job_14               jobs/queue.py:66  -> submit
+  ... and 2 more
+
+18 functions affected across 2 hops.
+
+
+(~277 tokens)
