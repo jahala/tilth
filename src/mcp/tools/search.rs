@@ -8,8 +8,8 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
-use super::{apply_budget, resolve_scope, walk_for_call};
-use crate::search::{self, callers, Names, Options};
+use super::{resolve_scope, walk_for_call};
+use crate::search::{self, Find, Names, Query};
 
 /// What a `tilth_search` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -72,7 +72,6 @@ pub(in crate::mcp) fn tool_search(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let config = walk_for_call(request.gitignore, config);
-    let query = request.query;
     let root = request.root;
     let (scope, scope_warning) = resolve_scope(request.scope, root, server_root, config)?;
     // A relative context names a file in the caller's checkout, as every
@@ -86,42 +85,25 @@ pub(in crate::mcp) fn tool_search(
         }
     });
     let walk = scope.walk(request.glob, config)?;
-    // Expanded search and the response cap must use the same budget.
-    let options = Options {
-        expand: request.expand,
-        context: context_path.as_deref(),
-        full: request.full,
-        budget: Some(request.budget),
-    };
-
-    let output = match request.kind {
-        Kind::Symbol => Names::parse(query).and_then(|names| match names[..] {
-            [name] => search::search_symbol_expanded(name, walk, cache, bloom, options),
-            _ => search::search_multi_symbol_expanded(&names, walk, cache, bloom, options),
-        }),
-        Kind::Content => search::search_content_expanded(query, walk, cache, bloom, options),
-        Kind::Regex => search::search_regex_expanded(query, walk, cache, bloom, options),
-        Kind::Callers => Names::parse(query).and_then(|names| {
-            let Options {
-                expand,
-                context,
-                full,
-                ..
-            } = options;
-            match names[..] {
-                [target] => {
-                    callers::search_callers_expanded(target, walk, bloom, expand, context, full)
-                }
-                _ => callers::search_callers_multi_expanded(
-                    &names, walk, bloom, expand, context, full,
-                ),
-            }
-        }),
+    let find = match request.kind {
+        Kind::Symbol => Names::parse(request.query).map(Find::Symbol),
+        Kind::Content => Ok(Find::Text(request.query)),
+        Kind::Regex => Ok(Find::Regex(request.query.into())),
+        Kind::Callers => Names::parse(request.query).map(Find::Callers),
     }
     .map_err(|e| e.to_string())?;
+    let query = Query {
+        find,
+        walk,
+        context: context_path.as_deref(),
+        full: request.full,
+        expand: request.expand,
+        budget: request.budget,
+    };
+    let output = search::answer(&query, cache, bloom).map_err(|e| e.to_string())?;
 
     let mut result = scope_warning.unwrap_or_default();
-    result.push_str(&apply_budget(&output, options.budget));
+    result.push_str(&crate::budget::apply(&output, request.budget));
     Ok(result)
 }
 

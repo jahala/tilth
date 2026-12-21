@@ -47,16 +47,13 @@ pub mod __fuzz {
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use classify::classify;
+use classify::{classify, Classified};
 use config::Config;
-use search::Names;
+use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
 use tilth_core::TilthError;
-use types::QueryType;
-
-pub use search::Options as SearchOptions;
 
 /// Matches a callers or several-name search shows the source of when the
 /// CLI is given no `--expand`.
@@ -322,98 +319,82 @@ fn close_directories_within(
     found.into_iter().take(3).map(|(_, _, p)| p).collect()
 }
 
-/// The single public API. Everything flows through here:
-/// classify → match on query type → return formatted string.
+/// The CLI's flags that shape one query's answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Flags<'a> {
+    /// `--callers`: the query names the targets whose call sites to find.
+    pub callers: bool,
+    /// `--section`: the part of a file to read.
+    pub section: Option<&'a str>,
+    /// Read a file whole, up to this many bytes, instead of its smart view:
+    /// with `--full`, or when the output is piped.
+    pub full_cap: Option<u64>,
+    /// `--expand`, `None` without the flag.
+    pub expand: Option<usize>,
+    /// `--full` as typed, which raises a search's match cap. Piping the
+    /// output does not set it.
+    pub full: bool,
+    /// `--budget`: caps the whole response, a file read's too.
+    pub budget: Option<u64>,
+}
+
+/// Answer one CLI query: classify it, then read the file, list the glob's
+/// files, or search.
 pub fn run(
     query: &str,
     walk: Walk<'_>,
-    section: Option<&str>,
-    budget_tokens: Option<u64>,
+    flags: Flags<'_>,
     cache: &OutlineCache,
 ) -> Result<String, TilthError> {
-    let options = search::Options {
-        budget: budget_tokens,
-        ..search::Options::default()
+    let classified = if flags.callers {
+        Classified::Search(Find::Callers(Names::parse(query)?))
+    } else {
+        classify(query, walk.scope)?
     };
-    run_inner(query, walk, section, None, None, options, cache)
-}
-
-/// Full variant — forces full file output, bypassing smart views: the CLI
-/// without `--expand` or `--full` when its output is piped. A file over
-/// `full_size_cap` bytes gets its outline instead.
-pub fn run_full(
-    query: &str,
-    walk: Walk<'_>,
-    section: Option<&str>,
-    budget_tokens: Option<u64>,
-    cache: &OutlineCache,
-    full_size_cap: u64,
-) -> Result<String, TilthError> {
-    let options = search::Options {
-        budget: budget_tokens,
-        ..search::Options::default()
+    let output = match classified {
+        Classified::Read(path) => {
+            let mut out = read::read_file(
+                &path,
+                flags.section,
+                flags.full_cap,
+                cache,
+                false,
+                flags.budget,
+            )?;
+            if flags.section.is_none() && flags.full_cap.is_none() && read::would_outline(&path) {
+                let related = tilth_core::imports::resolve_related_units(&path, cache);
+                out.push_str(&read::related_hint(
+                    related
+                        .iter()
+                        .map(|unit| format::rel_unit(unit, walk.scope)),
+                ));
+            }
+            out
+        }
+        Classified::Glob(pattern) => search::search_glob(pattern, walk)?,
+        Classified::Search(find) => {
+            let expand = flags.expand.unwrap_or(match &find {
+                Find::Callers(_) => LIST_EXPAND,
+                Find::Symbol(names) if names.len() > 1 => LIST_EXPAND,
+                _ => 0,
+            });
+            let query = Query {
+                find,
+                walk,
+                context: None,
+                full: flags.full,
+                expand,
+                budget: flags.budget.unwrap_or(budget::DEFAULT_BUDGET),
+            };
+            search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
+        }
     };
-    run_inner(
-        query,
-        walk,
-        section,
-        Some(full_size_cap),
-        None,
-        options,
-        cache,
-    )
-}
-
-/// Run with an explicit `--expand` (or `--full`'s): inline source for the top
-/// `options.expand` matches, none when it is 0.
-/// `full_cap` shows a `FilePath` query's whole file, up to that many bytes
-/// (driven by `cli.full || !is_tty`). `options.full` is the *parsed* `--full`
-/// flag and alone gates the search match-cap bump; piped invocation must not
-/// raise the cap (see `piped_invocation_does_not_auto_expand` pin).
-/// `options.budget` caps the whole response, a file read's too.
-pub fn run_expanded(
-    query: &str,
-    walk: Walk<'_>,
-    section: Option<&str>,
-    full_cap: Option<u64>,
-    options: search::Options<'_>,
-    cache: &OutlineCache,
-) -> Result<String, TilthError> {
-    run_inner(
-        query,
-        walk,
-        section,
-        full_cap,
-        Some(options.expand),
-        options,
-        cache,
-    )
-}
-
-/// Find all callers of each name `query` lists, one to five. `expand` is
-/// `--expand`, `None` without the flag.
-pub fn run_callers(
-    query: &str,
-    walk: Walk<'_>,
-    expand: Option<usize>,
-    budget_tokens: Option<u64>,
-    full: bool,
-) -> Result<String, TilthError> {
-    let names = Names::parse(query)?;
-    let bloom = tilth_core::BloomFilterCache::new();
-    let expand = expand.unwrap_or(LIST_EXPAND);
-    let output = match names[..] {
-        [target] => {
-            search::callers::search_callers_expanded(target, walk, &bloom, expand, None, full)
-        }
-        _ => {
-            search::callers::search_callers_multi_expanded(&names, walk, &bloom, expand, None, full)
-        }
-    }?;
-    match budget_tokens {
-        Some(b) => Ok(budget::apply(&output, b)),
-        None => Ok(output),
-    }
+    // The only cut for a read, a glob or callers. A symbol, text or regex
+    // search was fitted to the budget already, so for it the cut is a no-op.
+    Ok(match flags.budget {
+        Some(b) => budget::apply(&output, b),
+        None => output,
+    })
 }
 
 /// Analyze blast-radius dependencies of a file.
@@ -454,252 +435,6 @@ pub fn run_grok(
     };
     let result = search::grok::grok(target_spec, walk, &bloom, caps, config)?;
     Ok(search::grok::format_grok(&result, walk.scope))
-}
-
-/// `expand` is `--expand` as given, `None` without the flag; `options.expand`
-/// is its value or 0.
-fn run_inner(
-    query: &str,
-    walk: Walk<'_>,
-    section: Option<&str>,
-    full_cap: Option<u64>,
-    expand: Option<usize>,
-    options: search::Options<'_>,
-    cache: &OutlineCache,
-) -> Result<String, TilthError> {
-    let budget_tokens = options.budget;
-    let scope = walk.scope;
-    let query_type = classify(query, scope);
-
-    let use_expanded =
-        options.expand > 0 && !matches!(query_type, QueryType::FilePath(_) | QueryType::Glob(_));
-
-    // A list of two or more symbol names. Text, a regex (/foo,bar/) or a
-    // glob (*.{rs,ts}) may hold a comma too, so every part must be a name.
-    if !matches!(
-        query_type,
-        QueryType::Regex(_) | QueryType::Glob(_) | QueryType::FilePath(_)
-    ) && Names::split(query).nth(1).is_some()
-        && Names::split(query).all(classify::is_symbol_name)
-    {
-        let names = Names::parse(query)?;
-        if let [name] = names[..] {
-            return run_inner(name, walk, section, full_cap, expand, options, cache);
-        }
-        let bloom = tilth_core::BloomFilterCache::new();
-        let options = search::Options {
-            expand: expand.unwrap_or(LIST_EXPAND),
-            ..options
-        };
-        let output = search::search_multi_symbol_expanded(&names, walk, cache, &bloom, options)?;
-        // fit_to_budget (inside search_multi_symbol_expanded) already applied
-        // the real budget_tokens with value-based selection; budget::apply's
-        // own fast path is a no-op once output is already under budget.
-        return match budget_tokens {
-            Some(b) => Ok(budget::apply(&output, b)),
-            None => Ok(output),
-        };
-    }
-
-    // FilePath and Glob are read operations, not search — handle before expanded dispatch
-    let output = match query_type {
-        QueryType::FilePath(path) => {
-            let mut out = read::read_file(&path, section, full_cap, cache, false, budget_tokens)?;
-            if section.is_none() && full_cap.is_none() && read::would_outline(&path) {
-                let related = tilth_core::imports::resolve_related_units(&path, cache);
-                out.push_str(&read::related_hint(
-                    related.iter().map(|unit| format::rel_unit(unit, scope)),
-                ));
-            }
-            out
-        }
-        QueryType::Glob(pattern) => search::search_glob(&pattern, walk)?,
-        _ if use_expanded => run_query_expanded(&query_type, walk, cache, options)?,
-        _ => run_query_basic(&query_type, walk, cache, options)?,
-    };
-
-    // A search was fitted to budget_tokens already, so this cut is a no-op
-    // for it. For FilePath and Glob it is the only enforcement.
-    match budget_tokens {
-        Some(b) => Ok(budget::apply(&output, b)),
-        None => Ok(output),
-    }
-}
-
-/// Dispatch search queries in expanded mode (inline source for top N matches).
-/// Only called for search query types — FilePath/Glob are handled before this.
-fn run_query_expanded(
-    query_type: &QueryType,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    options: search::Options<'_>,
-) -> Result<String, TilthError> {
-    let bloom = tilth_core::BloomFilterCache::new();
-    match query_type {
-        QueryType::Symbol(name) => {
-            search::search_symbol_expanded(name, walk, cache, &bloom, options)
-        }
-        QueryType::Concept(text) if text.contains(' ') => {
-            search::search_content_expanded(text, walk, cache, &bloom, options)
-        }
-        // Single-word Concept and Fallthrough share the same expanded path:
-        // both go straight to symbol_expanded, intentionally bypassing the
-        // definitions>0 / content fallback cascade in single_query_search.
-        // The expanded variant already provides richer results with inline source.
-        QueryType::Concept(text) | QueryType::Fallthrough(text) => {
-            search::search_symbol_expanded(text, walk, cache, &bloom, options)
-        }
-        QueryType::Content(text) => {
-            search::search_content_expanded(text, walk, cache, &bloom, options)
-        }
-        QueryType::Regex(pattern) => {
-            search::search_regex_expanded(pattern, walk, cache, &bloom, options)
-        }
-        // FilePath/Glob never reach here (gated by use_expanded)
-        QueryType::FilePath(_) | QueryType::Glob(_) => {
-            unreachable!("non-search query type in expanded path")
-        }
-    }
-}
-
-/// Dispatch search queries in basic mode (no expansion).
-/// Only called for search query types — FilePath/Glob are handled before this.
-/// `options.full` raises the match cap and expands nothing, which is exactly
-/// what `--full --expand=0` asks for.
-fn run_query_basic(
-    query_type: &QueryType,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    options: search::Options<'_>,
-) -> Result<String, TilthError> {
-    let search::Options { full, budget, .. } = options;
-    match query_type {
-        QueryType::Symbol(name) => search::search_symbol(name, walk, cache, full, budget),
-        QueryType::Concept(text) if text.contains(' ') => {
-            multi_word_concept_search(text, walk, cache, options)
-        }
-        QueryType::Concept(text) => {
-            // Single-word concept: prefer definitions, then content, then any match.
-            single_query_search(text, walk, cache, true, options)
-        }
-        QueryType::Content(text) => search::search_content(text, walk, cache, full, budget),
-        QueryType::Regex(pattern) => search::search_regex(pattern, walk, cache, full, budget),
-        QueryType::Fallthrough(text) => {
-            // Accept any symbol match immediately (no definitions preference).
-            single_query_search(text, walk, cache, false, options)
-        }
-        // FilePath/Glob never reach here
-        QueryType::FilePath(_) | QueryType::Glob(_) => {
-            unreachable!("non-search query type in basic path")
-        }
-    }
-}
-
-/// Shared cascade for single-word queries: symbol → content → not found.
-///
-/// When `prefer_definitions` is true (Concept path), only accept symbol results
-/// that contain actual definitions; fall back to content otherwise.
-/// When false (Fallthrough path), accept any symbol match immediately.
-fn single_query_search(
-    text: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    prefer_definitions: bool,
-    options: search::Options<'_>,
-) -> Result<String, TilthError> {
-    let search::Options { full, budget, .. } = options;
-    let sym_result = search::search_symbol_raw(text, walk, full)?;
-    let accept_sym = if prefer_definitions {
-        sym_result.definitions > 0
-    } else {
-        sym_result.total_found > 0
-    };
-
-    if accept_sym {
-        return search::format_raw_result(&sym_result, walk, cache, budget);
-    }
-
-    let content_result = search::search_content_raw(text, walk, full)?;
-    if content_result.total_found > 0 {
-        return search::format_raw_result(&content_result, walk, cache, budget);
-    }
-
-    // For concept queries: if symbol had usages but no definitions, show those
-    if prefer_definitions && sym_result.total_found > 0 {
-        return search::format_raw_result(&sym_result, walk, cache, budget);
-    }
-
-    // Fallthrough only carries path-shaped queries (`src/foo.rs`) that name
-    // no existing file, so for them "not found" is the true answer.
-    if !prefer_definitions {
-        return Err(TilthError::NotFound {
-            path: walk.scope.join(text),
-            suggestion: read::suggest_similar_file(walk.scope, text),
-        });
-    }
-    no_matches(&content_result, walk, cache, text, budget)
-}
-
-/// A word or phrase that matched nothing: the standard `0 matches` result,
-/// plus a did-you-mean when a file in `scope` has a close name. This used to
-/// be `TilthError::NotFound`, which printed `not found: <scope>/<query>` and
-/// exited 2, as if the query had named a missing file.
-fn no_matches(
-    result: &types::SearchResult,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    name: &str,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let out = search::format_raw_result(result, walk, cache, budget)?;
-    Ok(match read::suggest_similar_file(walk.scope, name) {
-        Some(file) => format!("{out}\n\n> A file has a similar name: {file}"),
-        None => out,
-    })
-}
-
-/// Multi-word concept search: exact phrase first, then relaxed word proximity.
-fn multi_word_concept_search(
-    text: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    options: search::Options<'_>,
-) -> Result<String, TilthError> {
-    let search::Options { full, budget, .. } = options;
-    // Try exact phrase match first
-    let mut content_result = search::search_content_raw(text, walk, full)?;
-    content_result.query = text.to_string();
-    if content_result.total_found > 0 {
-        return search::format_raw_result(&content_result, walk, cache, budget);
-    }
-
-    // Relaxed: match all words in any order
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let relaxed = if words.len() == 2 {
-        format!(
-            "{}.*{}|{}.*{}",
-            regex_syntax::escape(words[0]),
-            regex_syntax::escape(words[1]),
-            regex_syntax::escape(words[1]),
-            regex_syntax::escape(words[0]),
-        )
-    } else {
-        // 3+ words: match any word (OR), rely on multi_word_boost in ranking
-        words
-            .iter()
-            .map(|w| regex_syntax::escape(w))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-
-    let mut relaxed_result = search::search_regex_raw(&relaxed, walk, full)?;
-    relaxed_result.query = text.to_string();
-    if relaxed_result.total_found > 0 {
-        return search::format_raw_result(&relaxed_result, walk, cache, budget);
-    }
-
-    let first_word = words.first().copied().unwrap_or(text);
-    no_matches(&content_result, walk, cache, first_word, budget)
 }
 
 #[cfg(test)]
@@ -951,8 +686,8 @@ mod tests {
         }
     }
 
-    /// 15 files, each carrying one instance of every query shape that reaches
-    /// `run_inner` with `expand == 0`, so one fixture covers them all.
+    /// 15 files, each carrying one instance of every query shape a search
+    /// answers with `expand == 0`, so one fixture covers them all.
     fn fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         for i in 0..15 {
@@ -968,23 +703,22 @@ mod tests {
         dir
     }
 
-    /// Every query shape `run_inner` can dispatch with `expand == 0`, each
-    /// labelled with the route it takes, so a dropped forwarding names itself
-    /// in the failure message. "cascade" is `single_query_search`, reached
-    /// from two different arms and accepting at two different stages;
-    /// "phrase" is `multi_word_concept_search`, whose exact and relaxed
-    /// stages call different raw searches; the multi-symbol branch leaves
-    /// `run_query_basic` entirely.
+    /// Every query shape a search answers with `expand == 0`, each labelled
+    /// with the route it takes, so a dropped forwarding names itself in the
+    /// failure message. "cascade" is the guess cascade, reached by a word and
+    /// by a path and accepting at different stages; a phrase's exact and
+    /// relaxed stages run different searches; several names take their own
+    /// renderer.
     const UNEXPANDED_QUERIES: &[(&str, &str)] = &[
-        ("WidgetThing", "Symbol arm -> search_symbol"),
-        ("widget", "Concept arm -> cascade, symbol stage"),
-        ("marks", "Concept arm -> cascade, content stage"),
-        ("424242", "Content arm -> search_content"),
-        ("/4242[0-9]{2}/", "Regex arm -> search_regex"),
-        ("tag 424242", "phrase -> search_content_raw"),
-        ("widget 424242", "phrase -> search_regex_raw"),
-        ("src/widget.rs", "Fallthrough arm -> cascade"),
-        ("widget,WidgetThing", "multi-symbol branch"),
+        ("WidgetThing", "Symbol"),
+        ("widget", "Guess::Word -> cascade, symbol stage"),
+        ("marks", "Guess::Word -> cascade, content stage"),
+        ("424242", "Text"),
+        ("/4242[0-9]{2}/", "Regex"),
+        ("tag 424242", "Guess::Phrase -> exact text"),
+        ("widget 424242", "Guess::Phrase -> relaxed regex"),
+        ("src/widget.rs", "Guess::Path -> cascade"),
+        ("widget,WidgetThing", "several names"),
     ];
 
     /// Every `# Search: ...` header count in the output. Each reports one
@@ -1017,48 +751,64 @@ mod tests {
         let scope = dir.path();
 
         // "widget" is accepted at the symbol stage, so it never falls through.
-        let widget =
-            search::search_symbol_raw("widget", Walk::new(scope, WalkConfig::default()), false)
-                .expect("symbol search");
+        let widget = search::symbol::search(
+            "widget",
+            Walk::new(scope, WalkConfig::default()),
+            None,
+            false,
+        )
+        .expect("symbol search");
         assert!(widget.definitions > 0, "widget must have definitions");
 
         // "marks" has no definition but does have content hits, so it is the
         // only query that exercises the content stage of the cascade.
-        let marks =
-            search::search_symbol_raw("marks", Walk::new(scope, WalkConfig::default()), false)
-                .expect("symbol search");
+        let marks = search::symbol::search(
+            "marks",
+            Walk::new(scope, WalkConfig::default()),
+            None,
+            false,
+        )
+        .expect("symbol search");
         assert_eq!(marks.definitions, 0, "marks must have no definition");
-        let marks_text =
-            search::search_content_raw("marks", Walk::new(scope, WalkConfig::default()), false)
-                .expect("content");
+        let marks_text = search::content::search(
+            "marks",
+            Walk::new(scope, WalkConfig::default()),
+            false,
+            None,
+            false,
+        )
+        .expect("content");
         assert!(marks_text.total_found > 0, "marks must have content hits");
 
         // "widget 424242" must not appear verbatim, or the multi-word search
         // stops at the exact-phrase stage and never reaches the relaxed regex.
-        let phrase = search::search_content_raw(
+        let phrase = search::content::search(
             "widget 424242",
             Walk::new(scope, WalkConfig::default()),
+            false,
+            None,
             false,
         )
         .expect("content");
         assert_eq!(phrase.total_found, 0, "the phrase must not match verbatim");
     }
 
-    /// `--full --expand=0` lands here: `expand == 0` keeps `run_inner` off the
-    /// expanded dispatch, and every entry point it reaches instead used to
-    /// receive a hardcoded `false`, handing back 10 of the up-to-100 matches
-    /// `--full` had asked for.
+    /// `--full --expand=0` lands here: `expand == 0` sends a guess through the
+    /// cascade, and every search it reaches used to receive a hardcoded
+    /// `false`, handing back 10 of the up-to-100 matches `--full` had asked
+    /// for.
     #[test]
     fn full_at_expand_zero_raises_match_cap_on_every_unexpanded_path() {
         let dir = fixture();
         let cache = OutlineCache::new();
         for &(query, path) in UNEXPANDED_QUERIES {
-            let options = SearchOptions {
-                expand: 0,
+            let flags = Flags {
+                full_cap: Some(Config::default().full_size_cap),
+                expand: Some(0),
                 full: true,
-                ..SearchOptions::default()
+                ..Flags::default()
             };
-            let out = run_expanded(
+            let out = run(
                 query,
                 Walk {
                     scope: dir.path(),
@@ -1066,9 +816,7 @@ mod tests {
                     glob: Some("*.rs"),
                     config: WalkConfig::default(),
                 },
-                None,
-                Some(Config::default().full_size_cap),
-                options,
+                flags,
                 &cache,
             )
             .unwrap_or_else(|e| panic!("{path}: {query:?} failed: {e}"));
@@ -1081,16 +829,20 @@ mod tests {
         }
     }
 
-    /// The other half of the contract: `run_full` is the piped-stdout
-    /// promotion path (`full = !is_tty`, no `--full` typed), where the cap
-    /// must stay at 10. This is the `piped_invocation_does_not_auto_expand`
-    /// rule one layer down, at the place the cap is actually chosen.
+    /// The other half of the contract: a piped run reads files whole
+    /// (`full = !is_tty`, no `--full` typed), and there the cap must stay at
+    /// 10. This is the `piped_invocation_does_not_auto_expand` rule one layer
+    /// down, at the place the cap is actually chosen.
     #[test]
-    fn run_full_keeps_default_cap() {
+    fn a_piped_run_keeps_default_cap() {
         let dir = fixture();
         let cache = OutlineCache::new();
         for &(query, path) in UNEXPANDED_QUERIES {
-            let out = run_full(
+            let flags = Flags {
+                full_cap: Some(Config::default().full_size_cap),
+                ..Flags::default()
+            };
+            let out = run(
                 query,
                 Walk {
                     scope: dir.path(),
@@ -1098,10 +850,8 @@ mod tests {
                     glob: Some("*.rs"),
                     config: WalkConfig::default(),
                 },
-                None,
-                None,
+                flags,
                 &cache,
-                Config::default().full_size_cap,
             )
             .unwrap_or_else(|e| panic!("{path}: {query:?} failed: {e}"));
             for shown in header_match_counts(&out) {
@@ -1123,8 +873,12 @@ mod tests {
         .expect("write fixture");
         let walk = || Walk::new(dir.path(), WalkConfig::default());
         let cache = OutlineCache::new();
-        let several = run("alpha,beta", walk(), None, None, &cache).expect("several names");
-        let callers = run_callers("alpha", walk(), None, None, false).expect("callers");
+        let several = run("alpha,beta", walk(), Flags::default(), &cache).expect("several names");
+        let callers = Flags {
+            callers: true,
+            ..Flags::default()
+        };
+        let callers = run("alpha", walk(), callers, &cache).expect("callers");
         assert!(several.contains("```"), "{several}");
         assert!(callers.contains("```"), "{callers}");
     }
@@ -1138,7 +892,11 @@ mod tests {
         let path = dir.path().join("large.rs");
         std::fs::write(&path, "pub fn first() {}\n\npub fn second() {}\n").unwrap();
         let cache = OutlineCache::new();
-        let out = run_full(
+        let flags = Flags {
+            full_cap: Some(10),
+            ..Flags::default()
+        };
+        let out = run(
             path.to_str().unwrap(),
             Walk {
                 scope: dir.path(),
@@ -1146,10 +904,8 @@ mod tests {
                 glob: None,
                 config: WalkConfig::default(),
             },
-            None,
-            None,
+            flags,
             &cache,
-            10,
         )
         .unwrap();
         assert!(
@@ -1169,8 +925,7 @@ mod tests {
             let out = run(
                 query,
                 Walk::new(dir.path(), WalkConfig::default()),
-                None,
-                None,
+                Flags::default(),
                 &cache,
             )
             .unwrap_or_else(|e| panic!("{query:?} must not be an error, got: {e}"));
@@ -1193,8 +948,7 @@ mod tests {
         let out = run(
             "confg",
             Walk::new(dir.path(), WalkConfig::default()),
-            None,
-            None,
+            Flags::default(),
             &cache,
         )
         .expect("no error");
@@ -1214,8 +968,7 @@ mod tests {
         let err = run(
             "src/nothing_here.rs",
             Walk::new(dir.path(), WalkConfig::default()),
-            None,
-            None,
+            Flags::default(),
             &cache,
         )
         .expect_err("a missing path is an error");
@@ -1246,8 +999,7 @@ mod tests {
         let out = run(
             "dense.js",
             Walk::new(&scope, WalkConfig::default()),
-            None,
-            None,
+            Flags::default(),
             &OutlineCache::new(),
         )
         .unwrap();
@@ -1288,8 +1040,7 @@ mod tests {
         let out = run(
             "context.go",
             Walk::new(&scope, WalkConfig::default()),
-            None,
-            None,
+            Flags::default(),
             &OutlineCache::new(),
         )
         .unwrap();

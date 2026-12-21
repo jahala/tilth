@@ -189,18 +189,15 @@ pub(crate) fn cli(query: Query, scope: &Path, expand: usize, budget: Option<u64>
         Kind::Regex => format!("/{}/", query.text),
         Kind::Symbol | Kind::Text | Kind::Callers => query.text.to_owned(),
     };
-    let options = crate::SearchOptions {
-        expand,
-        context: None,
+    let flags = crate::Flags {
+        callers: matches!(query.kind, Kind::Callers),
+        section: None,
+        full_cap: Some(full_cap),
+        expand: Some(expand),
         full: query.full,
         budget,
     };
-    let answer = if matches!(query.kind, Kind::Callers) {
-        crate::run_callers(&text, walk, Some(expand), budget, query.full)
-    } else {
-        crate::run_expanded(&text, walk, None, Some(full_cap), options, &cache)
-    };
-    answer.unwrap()
+    crate::run(&text, walk, flags, &cache).unwrap()
 }
 
 /// A printed answer, as the properties read it.
