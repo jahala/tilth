@@ -8,6 +8,11 @@
 //! CI runs them in the release profile: it is the one that ships, and it
 //! sets its own panic strategy.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test starts the binary, names paths to it and reads what it prints"
+)]
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};

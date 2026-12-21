@@ -50,11 +50,7 @@ pub fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::
             fs::create_dir_all(p)?;
         }
     }
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
+    match fs::File::create_new(path) {
         Ok(mut f) => f.write_all(content.as_bytes()).map(|()| Overwrite::Created),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && overwrite => {
             rewrite_existing(path, content)
@@ -98,6 +94,10 @@ fn holds(path: &Path, bytes: &[u8]) -> bool {
 /// truncates nor writes — it exists only to make the kernel resolve
 /// `O_NOFOLLOW` for us.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: opens to write, never to read"
+)]
 fn refuse_symlink_target(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -130,6 +130,10 @@ pub fn write_append(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: opens to write, never to read"
+)]
 fn open_append(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
@@ -141,6 +145,10 @@ fn open_append(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: opens to write, never to read"
+)]
 fn open_append(path: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new().create(true).append(true).open(path)
 }

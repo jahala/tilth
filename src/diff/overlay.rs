@@ -341,12 +341,16 @@ fn file_contents(
 /// Read the file the patch names `path` from one side of a diff. Git runs
 /// in `repo` and names a file from there: from the repository top, or for
 /// a file pair from the side's own root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the structural diff reads strictly until #312"
-)]
 fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
+    )]
     let path_str = path.to_string_lossy();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the structural diff reads strictly until #312"
+    )]
     let read = |file: &Path| {
         tilth_core::source::read_to_string(&repo.join(file))
             .map_err(|e| format!("cannot read {}: {e}", shown::path(file)))

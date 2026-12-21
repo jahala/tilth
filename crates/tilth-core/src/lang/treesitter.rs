@@ -863,7 +863,7 @@ mod tests {
     fn every_bodiless_member_kind_is_a_definition_kind() {
         for kind in BODILESS_MEMBER_KINDS {
             assert!(
-                crate::lang::mod_all_langs_for_test()
+                crate::types::Lang::ALL
                     .iter()
                     .any(|&lang| crate::lang::spec::spec(lang)
                         .definition_kinds

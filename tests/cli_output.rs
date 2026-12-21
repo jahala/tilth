@@ -6,6 +6,12 @@
 //! write fails with a broken pipe no matter how small the output is or how
 //! fast the child runs.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test starts the binary, names paths to it and reads what it prints"
+)]
+
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -175,7 +181,7 @@ fn a_missing_scope_is_refused_on_every_path() {
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
-fn run(args: &[&str], cwd: &Path) -> (Option<i32>, String, String) {
+fn run<S: AsRef<OsStr>>(args: &[S], cwd: &Path) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
         .args(args)
         .current_dir(cwd)
@@ -249,4 +255,25 @@ fn a_file_scope_is_refused_where_only_a_directory_makes_sense() {
         assert!(stderr.contains(says), "{args:?}: {stderr}");
         assert!(stdout.is_empty(), "{args:?} printed a result");
     }
+}
+
+/// A file named on the command line by bytes that are not UTF-8 is diffed
+/// under its own name. Only Linux is tested: macOS refuses such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn diff_reads_a_file_whose_name_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let old = OsStr::from_bytes(b"old\xff.rs");
+    std::fs::write(dir.path().join(old), "fn a() {}\n").expect("write file");
+    std::fs::write(dir.path().join("new.rs"), "fn b() {}\n").expect("write file");
+    let args = [
+        OsStr::new("diff"),
+        OsStr::new("--a"),
+        old,
+        OsStr::new("--b"),
+        OsStr::new("new.rs"),
+    ];
+    let (code, _, stderr) = run(&args, dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
 }

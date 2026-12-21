@@ -370,7 +370,7 @@ pub(in crate::mcp) fn tool_write(
     // check — two entries must never race a write against the same file.
     {
         use std::collections::HashSet;
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
         for f in files_val {
             if let Some(path_str) = f.get("path").and_then(|v| v.as_str()) {
                 if !seen.insert(crate::edit::normalize_path_key(Path::new(path_str))) {
@@ -690,7 +690,7 @@ fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "by design: tests read the files they check directly"
+    reason = "by design: tests set up and read the files they check directly"
 )]
 mod tests {
     use super::*;

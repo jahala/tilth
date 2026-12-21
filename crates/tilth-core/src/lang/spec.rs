@@ -226,7 +226,6 @@ pub fn spec(lang: Lang) -> &'static LangSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::mod_all_langs_for_test;
 
     // ── StdlibRule::matches — locks each variant's historical `is_stdlib` rule ──
 
@@ -298,7 +297,7 @@ mod tests {
     #[test]
     fn spec_resolves_for_every_lang() {
         // Exercises the single surviving full-`Lang` dispatch over the whole set.
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             let s = spec(lang);
             assert!(!s.display.is_empty(), "{lang:?} has empty display name");
         }
@@ -306,7 +305,7 @@ mod tests {
 
     #[test]
     fn only_dockerfile_and_make_lack_a_grammar() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             let has_grammar = spec(lang).grammar.is_some();
             let expected = !matches!(lang, Lang::Dockerfile | Lang::Make);
             assert_eq!(
@@ -318,7 +317,7 @@ mod tests {
 
     #[test]
     fn name_rule_languages() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             let names = spec(lang).names;
             let letters: &[char] = match lang {
                 Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Java | Lang::Scala => {
@@ -351,7 +350,7 @@ mod tests {
 
     #[test]
     fn only_go_extracts_a_receiver() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             assert_eq!(
                 spec(lang).extract_receiver.is_some(),
                 matches!(lang, Lang::Go),
@@ -362,7 +361,7 @@ mod tests {
 
     #[test]
     fn only_rust_ruby_elixir_cpp_swift_and_scala_filter_callee_captures() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             assert_eq!(
                 spec(lang).callee_filter.is_some(),
                 matches!(
@@ -378,7 +377,7 @@ mod tests {
 
     #[test]
     fn only_rust_detects_test_sites() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             assert_eq!(
                 spec(lang).test_site.is_some(),
                 matches!(lang, Lang::Rust),
@@ -391,11 +390,11 @@ mod tests {
 
     #[test]
     fn extensions_are_unique_across_langs() {
-        // detect_file_type scans ALL_LANGS and returns the first lang whose
+        // detect_file_type scans Lang::ALL and returns the first lang whose
         // `spec.extensions` contains the ext. Overlapping extensions would make
         // detection order-dependent and silently misroute files.
         let mut seen: Vec<(&str, Lang)> = Vec::new();
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             for &ext in spec(lang).extensions {
                 if let Some((_, other)) = seen.iter().find(|(e, _)| *e == ext) {
                     panic!("extension {ext:?} claimed by both {other:?} and {lang:?}");
@@ -411,7 +410,7 @@ mod tests {
         // DEFAULT_DEF_KINDS except Elixir, whose definitions are `call` nodes, Go,
         // whose `type`/`const`/`var` names live on specs inside a declaration,
         // and C/C++, whose types are defined by `*_specifier` nodes with a body.
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             let uses_default = spec(lang).definition_kinds == DEFAULT_DEF_KINDS;
             assert_eq!(
                 uses_default,
@@ -424,7 +423,7 @@ mod tests {
     /// A misspelled kind would match no node and fail silently.
     #[test]
     fn every_declaration_kind_is_a_node_kind_of_its_grammar() {
-        for &lang in mod_all_langs_for_test() {
+        for &lang in Lang::ALL {
             let s = spec(lang);
             if s.declaration_kinds.is_empty() {
                 continue;

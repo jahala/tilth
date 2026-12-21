@@ -364,7 +364,7 @@ mod completeness_tests {
             .matches
             .iter()
             .map(|m| {
-                let name = m.path.file_name().unwrap().to_string_lossy().into_owned();
+                let name = m.path.file_name().unwrap().to_str().unwrap().to_owned();
                 (name, m.line, m.text.clone())
             })
             .collect();

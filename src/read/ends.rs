@@ -61,11 +61,19 @@ impl<'a> Ends<'a> {
     /// The first lines as text, line breaks included. The ends are cut at
     /// line breaks and no invalid UTF-8 sequence runs through one, so the
     /// two decoded apart read as the whole text decoded and then cut.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the ends of a file found to be text, decoded by the rule of `into_text`"
+    )]
     pub(crate) fn head(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.head)
     }
 
     /// The last lines as text, line breaks included.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the ends of a file found to be text, decoded by the rule of `into_text`"
+    )]
     pub(crate) fn tail(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.tail)
     }
@@ -215,6 +223,10 @@ fn start_of_last_lines(buf: &[u8], lines: usize) -> usize {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: tests decode their texts by the rule the ends keep"
+)]
 mod tests {
     use super::*;
     use std::fmt::Write as _;
