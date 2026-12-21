@@ -16,7 +16,7 @@ Thanks for your interest. tilth is small and intentionally so — clean, focused
    ```bash
    rustup component add rust-src rust-analyzer
    ```
-   A change to what a tool prints fails `pinned_answers_match_their_files`, which shows the lines that changed. If the change is meant, pin the new text and commit `tests/answers/` with it:
+   A change to what a tool prints fails a test in `src/mcp/pinned_tests.rs`, which shows the lines that changed. If the change is meant, pin the new text and commit `tests/answers/` with it:
    ```bash
    TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned
    ```

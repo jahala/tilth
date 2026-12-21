@@ -1,0 +1,8 @@
+# Diff: src/shapes.rs — [~:sig] area (L8-10)
+  area (signature changed)
+  BEFORE: pub fn area(w: u32, h: u32) -> u32
+  AFTER:  pub fn area(w: u64, h: u64) -> u64
+  -   8| pub fn area(w: u32, h: u32) -> u32 {
+  +   8| pub fn area(w: u64, h: u64) -> u64 {
+      9|     w * h
+     10| }

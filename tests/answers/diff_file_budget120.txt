@@ -1,0 +1,18 @@
+# Diff: src/shapes.rs — 3 symbols touched, +6/−2 lines
+
+## [ ] unit_0 (L1-1, unchanged)
+
+## [ ] unit_1 (L2-2, unchanged)
+
+## [ ] unit_2 (L3-3, unchanged)
+
+## [ ] unit_3 (L4-4, unchanged)
+
+## [ ] unit_4 (L5-5, unchanged)
+
+## [ ] unit_5 (L6-6, unchanged)
+
+## [~:sig] area — signature changed (L8-10)
+  ... and 6 more
+
+... truncated: 6 lines and 3 sections left out (budget: 120). Scope to src/shapes.rs:<symbol> for one symbol, or pass a larger budget.

@@ -1,7 +1,8 @@
-//! The exact text of a fixed set of answers on the spec tree, pinned in
-//! `tests/answers/`, one file per answer (see #555). A change of output
-//! fails here with the answer's name and the lines that changed. A change
-//! meant to change output pins the new text with
+//! The exact text of a fixed set of answers, pinned in `tests/answers/`,
+//! one file per answer (see #555): searches and reads on the spec tree
+//! here, diffs on a git repository in `diff`, writes in `write`. A change of
+//! output fails here with the answer's name and the lines that changed. A
+//! change meant to change output pins the new text with
 //! `TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned`, and its pull
 //! request shows the difference.
 
@@ -15,6 +16,9 @@ use tilth_core::shown;
 use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
+
+mod diff;
+mod write;
 
 /// One pinned answer: what its call is there to reach, and the call.
 struct Pin {
@@ -179,12 +183,18 @@ impl Pin {
             Call::Tool { tool, args } => {
                 let mut args = args.clone();
                 args["root"] = json!(tree.scope);
-                let services = Services::new(Config::default(), false, Some(tree.scope.clone()));
-                dispatch_tool(tool, &args, &services).unwrap_or_else(|e| format!("[refused]\n{e}"))
+                tool_answer(tool, &args, &tree.scope, false)
             }
         };
         text.replace(&shown::path(&tree.scope).to_string(), "TREE")
     }
+}
+
+/// What `tool` answers through the MCP server's dispatch on a server whose
+/// root is `root`, in edit mode or not; an error result is marked as one.
+fn tool_answer(tool: &str, args: &Value, root: &Path, edit_mode: bool) -> String {
+    let services = Services::new(Config::default(), edit_mode, Some(root.to_path_buf()));
+    dispatch_tool(tool, args, &services).unwrap_or_else(|e| format!("[refused]\n{e}"))
 }
 
 fn answers_dir() -> PathBuf {
@@ -222,17 +232,15 @@ fn line_diff(pinned: &str, now: &str) -> String {
     out
 }
 
-#[test]
-fn pinned_answers_match_their_files() {
+/// Compares each `(name, answer)` with its file in `tests/answers/`, or
+/// writes the file when `TILTH_PIN_ANSWERS` is set, and fails naming every
+/// answer that changed.
+fn assert_pinned(answers: impl IntoIterator<Item = (String, String)>) {
     let pin_all = env_var("TILTH_PIN_ANSWERS").is_some();
     let dir = answers_dir();
-    let tree = Tree::new();
-    let pins = pins();
     let mut faults = Vec::new();
-    for pin in &pins {
-        let name = pin.name();
+    for (name, now) in answers {
         let path = dir.join(format!("{name}.txt"));
-        let now = pin.answer(&tree);
         let pinned = tilth_core::source::read_source(&path).ok().flatten();
         if pinned.as_deref() == Some(now.as_str()) {
             continue;
@@ -246,16 +254,37 @@ fn pinned_answers_match_their_files() {
             |pinned| format!("`{name}` changed:\n{}", line_diff(&pinned, &now)),
         ));
     }
-    let named: HashSet<String> = pins.iter().map(|p| format!("{}.txt", p.name())).collect();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let file = entry.unwrap().file_name();
-        if !file.to_str().is_some_and(|f| named.contains(f)) {
-            faults.push(format!("{} is no pinned answer's file", shown::path(&file)));
-        }
-    }
     assert!(
         faults.is_empty(),
-        "{}\n\nIf the change is meant, pin it with `TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned`, delete any file no pin names, and commit tests/answers/.",
+        "{}\n\nIf the change is meant, pin it with `TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned`, and commit tests/answers/.",
         faults.join("\n\n")
+    );
+}
+
+#[test]
+fn pinned_answers_match_their_files() {
+    let tree = Tree::new();
+    assert_pinned(pins().iter().map(|pin| (pin.name(), pin.answer(&tree))));
+}
+
+#[test]
+fn pinned_answer_files_each_have_a_pin() {
+    let named: HashSet<String> = pins()
+        .iter()
+        .map(Pin::name)
+        .chain(diff::names())
+        .chain(write::names())
+        .map(|name| format!("{name}.txt"))
+        .collect();
+    let stray: Vec<String> = std::fs::read_dir(answers_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|file| !file.to_str().is_some_and(|f| named.contains(f)))
+        .map(|file| shown::path(&file).to_string())
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "no pinned answer names {}: delete the file, or add its pin",
+        stray.join(", ")
     );
 }
