@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use tilth_core::index::bloom::BloomFilterCache;
+use tilth_core::WalkConfig;
 
 use super::args::Args;
 use super::resolve_scope;
@@ -33,13 +34,13 @@ impl<'a> Request<'a> {
 pub(in crate::mcp) fn tool_grok(
     args: &Value,
     bloom: &Arc<BloomFilterCache>,
+    walk: WalkConfig<'_>,
     config: &Config,
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
-    let (scope, scope_warning) =
-        resolve_scope(request.scope, request.root, server_root, config.walk)?;
-    let walk = scope.walk(None, config.walk)?;
+    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
+    let walk = scope.walk(None, walk)?;
     let caps = if request.full {
         crate::search::grok::GrokCaps::full()
     } else {
@@ -80,7 +81,7 @@ mod tests {
         let args = serde_json::json!({ "target": "huge", "full": true });
         let bloom = Arc::new(BloomFilterCache::new());
         let config = Config::default();
-        let capped = tool_grok(&args, &bloom, &config, Some(dir.path())).unwrap();
+        let capped = tool_grok(&args, &bloom, config.walk, &config, Some(dir.path())).unwrap();
         let caps = crate::search::grok::GrokCaps::full();
         let result = crate::search::grok::grok(
             "huge",
@@ -116,7 +117,14 @@ mod tests {
                 "scope": format!("src/{name}"),
                 "root": tmp.path().to_str().unwrap(),
             });
-            let out = tool_grok(&args, &bloom, &Config::default(), None).unwrap();
+            let out = tool_grok(
+                &args,
+                &bloom,
+                WalkConfig::default(),
+                &Config::default(),
+                None,
+            )
+            .unwrap();
             assert!(
                 out.starts_with(&format!("# grok: needle [{name}:1]")),
                 "{out}"
