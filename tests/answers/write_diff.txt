@@ -1,0 +1,24 @@
+## TREE/src/geometry.rs
+── diff ──
+:2
+- 2:210|    w * h
++ 2:310|    h * w
+
+1:341|pub fn area(w: u32, h: u32) -> u32 {
+2:310|    h * w
+3:8a8|}
+
+
+---
+
+## TREE/notes.txt
+overwrote: 8 bytes, 2 lines
+1:16f|uno
+2:a25|dos
+── diff ──
+--- before
++++ after
+- one
+- two
++ uno
++ dos
