@@ -370,9 +370,8 @@ fn main() {
     // pipeline callers (Claude Code's Bash tool, CI scripts, `tilth foo | rg`)
     // still receive the concise outline they want. They opt into expand-all by
     // adding `--full` themselves. Explicit `--expand=N` still wins, 0 included.
-    // We over-apply to all query types — `run_inner` only forwards `expand`
-    // to search dispatches, so the value is silently ignored for FilePath
-    // and Glob.
+    // We over-apply to all query types: `tilth::run` reads `expand` only for
+    // a search, so a read or a glob ignores it.
     let expand = compute_expand(cli.expand, cli.full);
 
     // Deps mode
@@ -408,41 +407,15 @@ fn main() {
         .walk(cli.glob.as_deref(), config.walk)
         .unwrap_or_else(|e| usage_exit(&e));
 
-    // Callers mode
-    if cli.callers {
-        let result = tilth::run_callers(&query, walk, expand, cli.budget, cli.full);
-        emit_result(result, &query, cli.json, is_tty);
-        return;
-    }
-
-    let result = match expand {
-        Some(expand) => {
-            let options = tilth::SearchOptions {
-                expand,
-                context: None,
-                full: cli.full,
-                budget: cli.budget,
-            };
-            tilth::run_expanded(
-                &query,
-                walk,
-                cli.section.as_deref(),
-                full.then_some(config.full_size_cap),
-                options,
-                &cache,
-            )
-        }
-        None if full => tilth::run_full(
-            &query,
-            walk,
-            cli.section.as_deref(),
-            cli.budget,
-            &cache,
-            config.full_size_cap,
-        ),
-        None => tilth::run(&query, walk, cli.section.as_deref(), cli.budget, &cache),
+    let flags = tilth::Flags {
+        callers: cli.callers,
+        section: cli.section.as_deref(),
+        full_cap: full.then_some(config.full_size_cap),
+        expand,
+        full: cli.full,
+        budget: cli.budget,
     };
-
+    let result = tilth::run(&query, walk, flags, &cache);
     emit_result(result, &query, cli.json, is_tty);
 }
 

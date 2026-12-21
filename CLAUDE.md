@@ -35,7 +35,7 @@ crates/tilth-core/src/
   error.rs             TilthError, with exit codes.
 src/
   main.rs              CLI entry (clap). Builds the one Config, then dispatches to MCP, map, or single-query mode.
-  lib.rs               Public API: classify query → read/search/glob → formatted output.
+  lib.rs               Public API: run() classifies a CLI query, then reads the file, lists the glob or calls search::answer.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
@@ -52,7 +52,7 @@ src/
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
       list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20, scope resolution.
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
-  classify.rs          Query type detection (file path, glob, symbol, content, fallthrough).
+  classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   diff/
     mod.rs             Structural diff types, source resolution, orchestrator pipeline (diff()).
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
@@ -72,7 +72,7 @@ src/
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
       test_file.rs     Test-suite outline, rendered over tilth_core::test_entries().
   search/
-    mod.rs             Search orchestration. Symbol, content, regex, callers search types.
+    mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search output: ranks tilth_core's call sites, renders buckets and the 2nd-hop impact block.
@@ -98,7 +98,7 @@ src/
   util.rs              atomic_write_bytes() — shared by edit.rs and install.rs.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. tests/git_runner.rs fails on any other Command::new("git").
-  types.rs             Binary-only types (QueryType, ViewMode, Hit, HitKind, SearchResult, FacetTotals) and estimate_tokens().
+  types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 scripts/fixtures/      setup_repos.py clones four real-world repos at pinned commits (README examples, speed table, parity checks).
 prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md). Embedded into the binary at compile time and regenerated into AGENTS.md.

@@ -35,8 +35,10 @@ the binary reaches into them, nothing else should. The two crates
 share one version; `release.yml` publishes `tilth-core` first.
 
 The single most useful function for orienting yourself is
-`lib.rs::run_inner`: every CLI query funnels through it. An MCP search
-enters at `mcp/tools/search.rs::tool_search` and does not pass through it.
+`search::answer`: every search, from the CLI or over MCP, funnels
+through it. A CLI query enters at `lib.rs::run`, which classifies it
+and reads, lists or searches; an MCP search enters at
+`mcp/tools/search.rs::tool_search`.
 
 ## Layout map
 
@@ -98,8 +100,8 @@ crates/tilth-core/src/
                          (BloomFilterCache wraps the per-file filters)
 
 src/
-├── lib.rs           Public API + dispatch (run / run_full / run_expanded /
-│                    run_callers / run_deps)
+├── lib.rs           Public API: run (classify a CLI query, then read,
+│                    list or search), run_deps, run_grok
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── config.rs        Config: built once from the environment and the
 │                    flags, then passed down; env_var, the one read of
@@ -114,8 +116,8 @@ src/
 │   └── tree.rs          The directory tree tilth_list prints
 ├── timeout.rs       Per-request time limit: worker thread, bounded
 │                    channel, abandoned-thread cap
-├── classify.rs      Query string → QueryType (8-rule precedence ladder)
-├── types.rs         Binary types: QueryType, ViewMode, Hit, HitKind,
+├── classify.rs      CLI query string → Classified (precedence ladder)
+├── types.rs         Binary types: ViewMode, Hit, HitKind,
 │                    SearchResult, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
@@ -227,9 +229,9 @@ alongside the free-form path:
 - `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
   `tilth_grok` returns.
 
-The default (no-subcommand) mode dispatches into `lib::run` (or
-`run_full`, `run_expanded`, `run_callers`, `run_deps`,
-`map::generate`) based on the active flags. The output is printed
+The default (no-subcommand) mode dispatches into `lib::run` with the
+active flags as `lib::Flags` (or `run_deps` for `--deps` and
+`map::generate` for `--map`). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
 `--map` ignores it.
@@ -334,78 +336,62 @@ describing `tilth_write` and unlocks the `tilth_write` dispatch arm.
 
 ## Query pipeline
 
-The whole search/read/glob/regex flow funnels through one function:
-`lib.rs::run_inner`. It is the single most useful place to set a
-breakpoint when learning the codebase.
+Every search, from either door, is one call to `search::answer` with a
+`search::Query`: what to find (`Find`), the walk, the context file, the
+`full` match cap, how many hits `expand` shows, and the token budget.
+It is the single most useful place to set a breakpoint when learning
+the codebase.
 
 ```
-        run / run_full / run_expanded
-                    ↓
-             ┌──────────────┐
-             │  run_inner   │
-             └──────┬───────┘
-                    │
-        classify(query, scope) → QueryType
-                    │
-            ┌───────┴───────┐
-            │               │
-   contains ',' &&     QueryType arms
-   2..=5 idents             │
-   (multi-symbol)           │
-            │       ┌───────┼─────────┐
-            │  FilePath   Glob    other QT
-            │       │       │         │
-            │   read_file  glob   use_expanded?
-            │       │       │       │       │
-            │       │       │      yes      no
-            │       │       │       ↓        ↓
-            │       │       │   run_query_   run_query_
-            │       │       │   expanded     basic
-            │       │       │       │        │
-            └───────┴───────┴───────┴────────┴────► budget::apply
+   CLI: lib::run(query, walk, Flags)        MCP: tool_search(args)
+                    │                                │
+   --callers? Find::Callers               kind → Find::Symbol / Text /
+   else classify(query) → Classified             Regex / Callers
+        │             │           │                  │
+      Read          Glob       Search(Find)          │
+        │             │           │                  │
+    read_file    search_glob      └──────┬───────────┘
+        │             │                  ↓
+        │             │          search::answer(&Query)
+        │             │                  │
+        └─────────────┴──────────────────┴────► budget::apply
 ```
 
-`use_expanded` is `expand > 0 && QueryType is search-like`. Its purpose
-is to gate the inline-source paths from the outline-only paths: read
-queries (`FilePath`, `Glob`) ignore `--expand` because their output
-shape is already determined.
+`answer` dispatches on `Find`: a symbol search of one name or of
+several, a text or regex search, callers of one target or of several,
+and the CLI's `Guess`. Each door applies its own defaults first: the
+CLI shows no source unless `--expand` or `--full` is given, except for
+callers and several names, which show two; MCP shows two. Both pass
+`DEFAULT_BUDGET` when no budget is given.
 
-The two dispatch helpers (`run_query_basic`, `run_query_expanded`) match
-on the `QueryType` arms. They look almost identical, but with two
-non-obvious twists:
+`Find::Guess` is a CLI query of no declared kind, which MCP never
+builds. With `expand` 0, `answer` searches it by a cascade:
 
-- **Single-word concept fallthrough.** `Concept(text)` (when
-  `text.contains(' ')` is false) drops into `single_query_search` in the
-  basic path: try `search_symbol_raw`; if it returned definitions
-  (concept queries prefer real defs), accept; otherwise try
-  `search_content_raw`; otherwise — if the original symbol search had
-  any usages even without definitions — fall back to those; otherwise
-  the standard `0 matches` result, with a similar-file hint when one
-  exists. The `Fallthrough` arm (path-like-but-didn't-resolve queries)
-  shares the same cascade with `prefer_definitions: false` so any symbol
-  match is accepted; with no match at all it ends in `NotFound`, because
-  that query really named a missing path.
-- **Multi-word concept relaxation.** `Concept(text)` with whitespace
-  goes through `multi_word_concept_search`. First tries an exact-phrase
-  content search; on no hits, escapes each word and runs a relaxed
-  regex (`a.*b|b.*a` for two words; full OR for 3+). Then ranking's
-  `multi_word_boost` does the actual relevance lifting.
+- **Word** (`Guess::Word`, a lowercase identifier): a symbol search; if
+  it found definitions, accept; otherwise a text search; otherwise any
+  usages the symbol search found; otherwise the standard `0 matches`
+  result, with a similar-file hint when one exists.
+- **Path** (`Guess::Path`, path-shaped but no such file): any symbol
+  hit, else a text search (`/x/` is a regex there), else `NotFound`,
+  because that query really named a missing path.
+- **Phrase** (`Guess::Phrase`, two to four simple words): an exact
+  text search; on no hits, each word escaped into a relaxed regex
+  (`a.*b|b.*a` for two words; full OR for 3+). Ranking's
+  `multi_word_boost` then does the relevance lifting.
 
-The expanded path skips the cascades — `Concept` and `Fallthrough` go
-straight to `search_symbol_expanded`. The comment explains why: the
-expanded variant already carries the inline source so the
-definitions-vs-content distinction doesn't earn its keep.
+With `expand` above 0 the cascade is skipped: a phrase is a text
+search, a word or a path a symbol search, since the inline source
+already makes the definitions-vs-content distinction moot.
 
 A comma list of names follows one rule, `search::Names::parse`, in both
 doors and for both symbol and callers searches: the pieces are trimmed,
 empty and repeated ones are dropped, and the rest stay in the order
 given. One name is searched alone, two to five get a section each, and
 six or more are an `InvalidQuery` error. MCP's `kind` says a query is a
-list. The CLI must tell a list from text, so multi-symbol search sits at
-the top of `run_inner`, before the `QueryType` dispatch, and takes a
-query only when it has two or more pieces and each is a symbol name (per
-`classify::is_symbol_name`: an identifier or a `::` path of them). This
-gate prevents collisions with regex (`/foo,bar/`) and brace globs
+list. The CLI must tell a list from text, so `classify` takes a query
+as a list only when it has two or more pieces and each is a symbol name
+(per `classify::is_symbol_name`: an identifier or a `::` path of them).
+This gate prevents collisions with regex (`/foo,bar/`) and brace globs
 (`*.{rs,ts}`). `--callers` always reads its query as a list.
 
 Token budgeting (`budget::apply`) is a final filter applied to whatever
@@ -419,8 +405,9 @@ budget still shows where it is.
 
 ## Classification (`src/classify.rs`)
 
-Tilth's "what kind of query is this" decision is an 8-rule byte-pattern
-ladder, in priority order:
+Tilth's "what kind of CLI query is this" decision is a byte-pattern
+ladder that returns a `Classified`: a file to `Read`, a `Glob`, or a
+`Search` with its `Find`. In priority order:
 
 1. **Slash-wrapped regex** — `/pattern/` with regex metacharacters
    or a space inside, or `/pattern/flags`, whose flags become an inline group
@@ -434,34 +421,33 @@ ladder, in priority order:
    `import { X }`. A query in this shape that also uses syntax no file
    glob needs (`|`, a leading `^`, `.*` between name characters as in
    `Searcher.*Builder`, a `+` or `{n}` quantifier, a backslash escape)
-   is a `Regex` instead (`is_regex_shaped`).
+   is a regex instead (`is_regex_shaped`).
 3. **Path** — starts with `./` or `../`, or contains `/` without
-   spaces. If the resolved path exists, returns `FilePath`; otherwise
-   `Fallthrough` so the symbol/content cascades still get a shot.
+   spaces. If the resolved path exists, returns `Read`; otherwise
+   `Guess::Path` so the symbol/content cascade still gets a shot.
 4. **Dotfile** — starts with `.`; check the filesystem for an exact
    match (catches `.gitignore` etc.).
-5. **Pure numeric** — all ASCII digits → `Content` search (HTTP codes,
+5. **Pure numeric** — all ASCII digits → text search (HTTP codes,
    error numbers).
 6. **Bare filename** — has an extension or is a known
    extensionless-name (README, Makefile, etc.); check the filesystem.
 7. **Identifier vs concept** — starts with letter/underscore/$/@, no
    whitespace. `looks_like_exact_symbol` (case + length heuristics)
-   splits `Symbol` from `Concept`.
-8. **Multi-word phrase** — 2-4 simple words → `Concept`.
+   splits a symbol search from a `Guess::Word`.
+8. **Multi-word phrase** — 2-4 simple words → `Guess::Phrase`.
+9. **List of names** — two or more comma-separated symbol names → a
+   symbol search of each; one distinct name is classified alone; six
+   or more are refused.
 
-When nothing else matches, the catch-all is `Content` (the query was
-typed by a user who didn't quote it, but it doesn't look like a path,
-glob, identifier, or short concept phrase, so treat it as a literal
-text search). The narrower `Fallthrough` variant is reserved for
-queries that *did* look path-shaped (rule 3) but failed to resolve on
-disk; downstream callers (`run_query_basic`, `run_query_expanded`)
-hand `Fallthrough` to the same single-symbol cascade as `Concept` but
-with `prefer_definitions: false`, so any symbol or content match is
-accepted.
+When nothing else matches, the catch-all is a text search (the query
+was typed by a user who didn't quote it, but it doesn't look like a
+path, glob, identifier, or short concept phrase, so treat it as
+literal text). The narrower `Guess::Path` is reserved for queries that
+*did* look path-shaped (rule 3) but failed to resolve on disk.
 
 Classification is deliberately syntactic — no regex engine, no fuzzy
-matching — so adding a query type means adding a `QueryType` enum arm
-and one rule. The ordering encodes the precedence policy ("globs
+matching — so adding a query type means adding a variant and one
+rule. The ordering encodes the precedence policy ("globs
 before paths," "regex first if metachars present," "filesystem only
 checked when the shape suggests a file").
 
@@ -1512,7 +1498,7 @@ A handful of small files cut across every subsystem.
 - **`types.rs`** — already covered above; the type alphabet that every
   module speaks. `Lang` / `FileType` / `OutlineEntry` / `OutlineKind`
   live in `tilth-core`; `Hit` / `SearchResult` / `FacetTotals` /
-  `ViewMode` / `QueryType` live in the binary.
+  `ViewMode` live in the binary.
 
 ## Auxiliary modules
 
@@ -1568,10 +1554,9 @@ Concrete "if you wanted to change X, edit Y":
   definition kinds, queries, `StripFamily`) → its arm in
   `lang::spec::spec`. The compiler will tell you what else needs
   touching (see the Language layer section above).
-- **Add a new query type.** `QueryType` arm in `types.rs` → rule in
-  `classify::classify` (place by precedence) → match arms in
-  `lib::run_query_basic` and `lib::run_query_expanded` → handler in
-  `search/`.
+- **Add a new query type.** `Find` variant in `search/mod.rs` → rule in
+  `classify::classify` (place by precedence) → its arm in
+  `search::answer` → handler in `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
   (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
   → `tool_*` function in its own file under `mcp/tools/`, which reads its
