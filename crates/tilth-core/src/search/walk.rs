@@ -211,13 +211,7 @@ fn include_entry(entry: &ignore::DirEntry, cancel: &Cancel) -> bool {
 /// The glob only narrows the walk: it never brings back an entry that an
 /// ignore file or `SKIP_DIRS` hides.
 pub fn walker(walk: Walk<'_>) -> Result<ParallelWalk, TilthError> {
-    let mut builder = walk_builder(walk)?;
-    // The walker reads 0 as "choose for me".
-    builder.threads(walk.config.threads.map_or(0, NonZeroUsize::get));
-    Ok(ParallelWalk {
-        walk: builder.build_parallel(),
-        cancel: walk.config.cancel.clone(),
-    })
+    walk_builder(walk).map(|builder| ParallelWalk::new(builder, walk.config))
 }
 
 /// A parallel walk that stops once its [`Cancel`] is set.
@@ -227,6 +221,18 @@ pub struct ParallelWalk {
 }
 
 impl ParallelWalk {
+    /// `builder` walked on `config`'s threads, stopped by its [`Cancel`]:
+    /// for a caller that sets its own `.max_depth()` on [`walk_builder`].
+    #[must_use]
+    pub fn new(mut builder: WalkBuilder, config: WalkConfig) -> Self {
+        // The walker reads 0 as "choose for me".
+        builder.threads(config.threads.map_or(0, NonZeroUsize::get));
+        Self {
+            walk: builder.build_parallel(),
+            cancel: config.cancel.clone(),
+        }
+    }
+
     /// Hand every entry to a visitor `visitors` builds, one per thread, as
     /// [`ignore::WalkParallel::run`] does. Once the flag is set, every
     /// visitor quits at its next entry: the filter cannot stop the files
@@ -253,8 +259,9 @@ impl ParallelWalk {
 }
 
 /// The builder [`walker`] runs, for a caller that needs a sequential walk
-/// or its own `.max_depth()`: [`base_walk_builder`] rooted at `walk.file`,
-/// else at `walk.scope`, and narrowed by `walk.glob`.
+/// or its own `.max_depth()` ([`ParallelWalk::new`] runs it in parallel):
+/// [`base_walk_builder`] rooted at `walk.file`, else at `walk.scope`, and
+/// narrowed by `walk.glob`.
 pub fn walk_builder(walk: Walk<'_>) -> Result<WalkBuilder, TilthError> {
     let mut builder = base_walk_builder(walk.searched(), walk.config);
     if let Some(pattern) = walk.glob {
