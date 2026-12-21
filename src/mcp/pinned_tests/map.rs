@@ -10,6 +10,9 @@ use super::{assert_pinned, write_files};
 /// Each answer's name and the budget of its map.
 const PINS: [(&str, Option<u64>); 2] = [("map_cli", None), ("map_cli_budget60", Some(60))];
 
+/// The length of the root's path as printed, on every machine.
+const ROOT_LEN: usize = 120;
+
 pub(super) fn names() -> impl Iterator<Item = String> {
     PINS.map(|(name, _)| name.to_owned()).into_iter()
 }
@@ -42,7 +45,12 @@ const FILES: [(&str, &[u8]); 6] = [
 #[test]
 fn map_answers_match_their_files() {
     let dir = tempfile::tempdir().unwrap();
-    let root = canonical::path(dir.path()).unwrap();
+    let base = canonical::path(dir.path()).unwrap();
+    // The header prints the root's path, and the budget counts it: the
+    // root's name takes up what the temp folder leaves of a fixed length, so
+    // the cut lands on the same line on every machine.
+    let width = ROOT_LEN - shown::path(&base).to_string().len() - 1;
+    let root = base.join(format!("{:_<width$}", "a_tree"));
     write_files(&root, &FILES);
     let tree_path = shown::path(&root).to_string();
     assert_pinned(PINS.map(|(name, budget)| {
