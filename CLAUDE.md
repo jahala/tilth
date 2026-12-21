@@ -17,7 +17,7 @@ crates/tilth-core/src/
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
     <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
-    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore), SKIP_DIRS, .tilthignore, glob filter.
+    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         Callee extraction and resolution for expanded definitions.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
@@ -99,7 +99,7 @@ src/
   budget.rs            Token budget enforcement.
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
   overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.
-  timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel, tracks abandoned threads on expiry.
+  timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
   util.rs              atomic_write_bytes() — shared by edit.rs and install.rs.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.

@@ -14,7 +14,7 @@ use crate::diag;
 use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::shown;
+use tilth_core::{shown, Cancel, WalkConfig};
 
 #[cfg(test)]
 mod pinned_tests;
@@ -38,6 +38,8 @@ struct Services {
     cache: Arc<OutlineCache>,
     bloom: Arc<BloomFilterCache>,
     tracker: Arc<ThreadTracker>,
+    /// Stops the call's walks: set when its time limit runs out.
+    cancel: Cancel,
     config: Config,
     edit_mode: bool,
     /// The project root: what a call without `root` resolves against, and
@@ -52,6 +54,7 @@ impl Services {
             cache: Arc::new(OutlineCache::new()),
             bloom: Arc::new(BloomFilterCache::new()),
             tracker: Arc::new(ThreadTracker::new()),
+            cancel: Cancel::default(),
             config,
             edit_mode,
             root,
@@ -632,14 +635,17 @@ fn dispatch_tool(tool: &str, args: &Value, services: &Services) -> Result<String
         return Err(format!("unknown tool: {tool}"));
     };
     takes.refuse_unknown(args)?;
-    let walk = config.walk;
+    let walk = WalkConfig {
+        cancel: &services.cancel,
+        ..config.walk
+    };
     let root = services.root();
     match tool {
         "tilth_read" => tool_read(args, services.cache(), edit_mode, config),
         "tilth_search" => tool_search(args, services.cache(), services.bloom(), walk, root),
         "tilth_list" => tool_list(args, walk, root),
         "tilth_deps" => tool_deps(args, services.bloom(), walk, root),
-        "tilth_grok" => tool_grok(args, services.bloom(), config, root),
+        "tilth_grok" => tool_grok(args, services.bloom(), walk, config, root),
         "tilth_diff" => tool_diff(args, walk, root),
         "tilth_write" if edit_mode => tool_write(
             args,
@@ -706,10 +712,14 @@ fn run_tool(services: &Services, tool_name: &str, args: &Value) -> Result<String
     let tool_name_owned = tool_name.to_string();
     let args_owned = args.clone();
 
-    let outcome = spawn_with_timeout(services.tracker(), timeout, move || {
+    let outcome = spawn_with_timeout(services.tracker(), timeout, move |cancel| {
         #[cfg(feature = "panic-probe")]
         panic_probe(&args_owned);
-        dispatch_tool(&tool_name_owned, &args_owned, &services_worker)
+        let services = Services {
+            cancel: cancel.clone(),
+            ..services_worker
+        };
+        dispatch_tool(&tool_name_owned, &args_owned, &services)
     });
 
     match outcome {
@@ -1406,6 +1416,32 @@ mod tests {
         });
         assert!(text.contains("user.rs:2"), "{text}");
         assert!(!text.contains("not checked"), "{text}");
+    }
+
+    /// #587: a call that times out stops its walk, so its thread ends. More
+    /// such calls than the server refuses work at, one after another, leave
+    /// it ready for the next; each used to hold its thread until its walk
+    /// had run out.
+    #[test]
+    fn calls_whose_walks_stopped_leave_the_server_ready() {
+        use crate::timeout::tests::{time_out_stalled_walk, wait_for_no_abandoned};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn f() {}\n").unwrap();
+        let services = Services::new(
+            Config::default(),
+            false,
+            Some(canonical::path(dir.path()).unwrap()),
+        );
+        let tracker = services.tracker();
+        for _ in 0..=crate::timeout::MAX_ABANDONED_THREADS {
+            let walk = time_out_stalled_walk(tracker);
+            walk.go.send(()).unwrap();
+            wait_for_no_abandoned(tracker);
+        }
+        let args = serde_json::json!({ "query": "fn f", "kind": "content" });
+        let (text, is_error) = call_tool(&services, "tilth_search", &args);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("a.rs"), "{text}");
     }
 
     // -- an argument a tool does not take (#513) ------------------------------

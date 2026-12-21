@@ -20,7 +20,7 @@ pub struct Config {
     /// for the rayon pool; `0` lets each choose. `TILTH_RESPECT_GITIGNORE`
     /// set to `1`, `true`, `yes` or `on` (in any case), or the
     /// `--respect-gitignore` flag, makes walks honor gitignore-style files.
-    pub walk: WalkConfig,
+    pub walk: WalkConfig<'static>,
     /// Files above this many bytes get an outline instead of their full text
     /// on a full read, so a multi-megabyte response cannot time out an MCP
     /// client. Grok shares the cap to bound its decode and parse.
@@ -70,6 +70,7 @@ impl Config {
                         "1" | "true" | "yes" | "on"
                     )
                 }),
+                ..default.walk
             },
             full_size_cap: parse(env("TILTH_FULL_SIZE_CAP")).unwrap_or(default.full_size_cap),
             request_timeout: secs("TILTH_TIMEOUT", default.request_timeout),
@@ -152,6 +153,7 @@ mod tests {
                 walk: WalkConfig {
                     threads: NonZeroUsize::new(3),
                     respect_gitignore: true,
+                    ..WalkConfig::default()
                 },
                 full_size_cap: 100,
                 request_timeout: Duration::from_secs(7),
