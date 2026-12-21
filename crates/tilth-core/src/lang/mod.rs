@@ -141,17 +141,18 @@ fn file_type_from_name(path: &Path) -> FileType {
 /// manifest hit.
 #[must_use]
 pub fn package_root(path: &Path) -> Option<&Path> {
-    let mut dir = path;
-    loop {
-        for &lang in ALL_LANGS {
-            for m in spec::spec(lang).manifests {
-                if dir.join(m).exists() {
-                    return Some(dir);
-                }
-            }
-        }
-        dir = dir.parent()?;
-    }
+    manifest_root(path, ALL_LANGS)
+}
+
+/// The nearest directory at or above `path` that holds a manifest of one of
+/// `langs`: `Cargo.toml` alone finds a file's Cargo package.
+pub(crate) fn manifest_root<'a>(path: &'a Path, langs: &[Lang]) -> Option<&'a Path> {
+    path.ancestors().find(|dir| {
+        langs
+            .iter()
+            .flat_map(|&lang| spec::spec(lang).manifests)
+            .any(|manifest| dir.join(manifest).exists())
+    })
 }
 
 #[cfg(test)]

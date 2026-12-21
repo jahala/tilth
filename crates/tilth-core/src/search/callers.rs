@@ -28,6 +28,10 @@ pub struct CallerMatch {
     /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
     /// a bare call and for one through an expression (`make().run()`).
     pub qualifier: Option<String>,
+    /// The first name the call is written with: `json` in
+    /// `json.API.Marshal()`, the called name in a bare call. `None` when an
+    /// expression starts it (`make().run()`).
+    pub head: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
     /// The call sits in test code that only the source says is test code: a
@@ -467,6 +471,7 @@ fn find_callers_treesitter_batch(
                     calling_function,
                     call_text,
                     qualifier: super::scope::call_qualifier(cap.node, content),
+                    head: super::scope::call_head(cap.node, content),
                     caller_range,
                     in_test: test_site
                         .is_some_and(|in_test| in_test(&cap.node, content_bytes, path, scope)),
@@ -1428,9 +1433,14 @@ mod tests {
         pairs.iter().map(|&(l, s)| (l, s.to_string())).collect()
     }
 
-    /// Each call site of `target` in `source`, by line, with the owner its
-    /// syntax names.
-    fn named_owners(file: &str, source: &str, target: &str) -> Vec<(u32, Option<String>)> {
+    /// Each call site of `target` in `source`, by line, with what `read`
+    /// takes from it.
+    fn sites(
+        file: &str,
+        source: &str,
+        target: &str,
+        read: fn(&CallerMatch) -> Option<&str>,
+    ) -> Vec<(u32, Option<String>)> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(file), source).unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
@@ -1443,7 +1453,7 @@ mod tests {
             |sites| {
                 sites
                     .into_iter()
-                    .map(|(_, m)| (m.line, m.named_owner().map(str::to_string)))
+                    .map(|(_, m)| (m.line, read(&m).map(str::to_string)))
                     .collect::<Vec<_>>()
             },
         )
@@ -1550,7 +1560,59 @@ mod tests {
                 .iter()
                 .map(|&(line, owner)| (line, owner.map(str::to_string)))
                 .collect();
-            assert_eq!(named_owners(file, source, target), want, "{file}");
+            assert_eq!(
+                sites(file, source, target, CallerMatch::named_owner),
+                want,
+                "{file}"
+            );
+        }
+    }
+
+    /// A call site's head is the first name it is written with, whatever
+    /// separators follow it, or the called name when the call is bare. A
+    /// call that an expression starts has none.
+    #[test]
+    fn a_call_sites_head_is_the_first_name_it_is_written_with() {
+        fn head(m: &CallerMatch) -> Option<&str> {
+            m.head.as_deref()
+        }
+        for (file, source, target, want) in [
+            (
+                "m.rs",
+                "fn drive(e: Engine) {\n    crate::m::Engine::run();\n    e.run();\n    run();\n    make().run();\n    make().e.run();\n}\n",
+                "run",
+                &[
+                    (2, Some("crate")),
+                    (3, Some("e")),
+                    (4, Some("run")),
+                    (5, None),
+                    (6, None),
+                ][..],
+            ),
+            (
+                "m.go",
+                "package m\n\nfunc drive() {\n\tjson.API.Marshal(1)\n\tjson.Get()[0].Marshal(1)\n}\n",
+                "Marshal",
+                &[(4, Some("json")), (5, None)],
+            ),
+            (
+                "m.php",
+                "<?php\nfunction drive() {\n    $this->engine?->run();\n}\n",
+                "run",
+                &[(3, Some("$this"))],
+            ),
+            (
+                "m.ex",
+                "defmodule M do\n  def drive(id) do\n    Shop.Repo.get!(id)\n  end\nend\n",
+                "get!",
+                &[(3, Some("Shop"))],
+            ),
+        ] {
+            let want: Vec<(u32, Option<String>)> = want
+                .iter()
+                .map(|&(line, head)| (line, head.map(str::to_string)))
+                .collect();
+            assert_eq!(sites(file, source, target, head), want, "{file}");
         }
     }
 
