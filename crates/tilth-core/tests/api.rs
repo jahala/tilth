@@ -12,10 +12,10 @@ use tilth_core::canonical;
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
     extract_imports, find_callers_batch, is_external, is_import_line, is_test_file,
-    outline_entries, resolve_related_files_with_content, resolve_units_with_content,
-    rust_mod_declarations, test_entries, Binding, BloomFilterCache, Call, CallerMatch, CallerWalk,
-    Dependent, DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, OutlineEntry,
-    OutlineKind, Parsed, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
+    outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
+    Binding, BloomFilterCache, Call, CallerMatch, CallerWalk, Dependent, DepsResult, FileType,
+    Import, Lang, Link, LocalDep, ModDecl, OutlineEntry, OutlineKind, Parsed, TestEntry, TestKind,
+    TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -74,13 +74,18 @@ fn line_of(source: &str, needle: &str) -> u32 {
     u32::try_from(idx + 1).unwrap()
 }
 
-/// The outline entries of `source`, parsed with `lang`'s grammar.
+/// `source` parsed with `lang`'s grammar.
 #[expect(
     clippy::unwrap_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
+fn parse(source: &str, lang: Lang) -> Parsed {
+    Parsed::new(source.to_owned(), lang).unwrap()
+}
+
+/// The outline entries of `source`, parsed with `lang`'s grammar.
 fn entries_of(source: &str, lang: Lang) -> Vec<OutlineEntry> {
-    outline_entries(&Parsed::new(source.to_owned(), lang).unwrap())
+    outline_entries(&parse(source, lang))
 }
 
 fn find_entry<'a>(entries: &'a [OutlineEntry], name: &str) -> Option<&'a OutlineEntry> {
@@ -211,7 +216,7 @@ fn import_lines_are_recognised_and_their_source_extracted() {
 
 /// `(source, line, start_line, end_line)` of each import, for a readable assert.
 fn imports_of(content: &str, lang: Lang) -> Vec<(String, u32, u32, u32)> {
-    extract_imports(content, lang)
+    extract_imports(&parse(content, lang))
         .into_iter()
         .map(|i: Import| (i.source, i.line, i.start_line, i.end_line))
         .collect()
@@ -261,7 +266,7 @@ fn rust_use_group_gives_one_import_per_member() {
 #[test]
 fn each_import_carries_the_names_it_binds() {
     let rust = "use crate::{color::ColorSpecs, util::PrinterPath as Path};\n";
-    let bindings: Vec<(String, Vec<Binding>)> = extract_imports(rust, Lang::Rust)
+    let bindings: Vec<(String, Vec<Binding>)> = extract_imports(&parse(rust, Lang::Rust))
         .into_iter()
         .map(|i| (i.source, i.bindings))
         .collect();
@@ -289,7 +294,7 @@ fn each_import_carries_the_names_it_binds() {
 #[test]
 fn rust_mod_declaration_is_a_local_import() {
     let rust = "mod engine;\n#[path = \"sys/unix.rs\"]\nmod sys;\nmod tests {}\n";
-    let decls: Vec<(String, Option<String>, u32)> = rust_mod_declarations(rust)
+    let decls: Vec<(String, Option<String>, u32)> = rust_mod_declarations(&parse(rust, Lang::Rust))
         .into_iter()
         .map(
             |ModDecl {
@@ -312,7 +317,7 @@ fn rust_mod_declaration_is_a_local_import() {
     fs::create_dir_all(dir.path().join("sys")).unwrap();
     fs::write(dir.path().join("engine.rs"), "").unwrap();
     fs::write(dir.path().join("sys/unix.rs"), "").unwrap();
-    let related = resolve_related_files_with_content(&dir.path().join("main.rs"), rust);
+    let related = resolve_related_files(&dir.path().join("main.rs"), &parse(rust, Lang::Rust));
     assert_eq!(
         related,
         [dir.path().join("engine.rs"), dir.path().join("sys/unix.rs")]
@@ -380,7 +385,8 @@ fn related_files_resolve_a_relative_typescript_import() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("util.ts"), "export const x = 1;\n").unwrap();
     let main = dir.path().join("main.ts");
-    let related = resolve_related_files_with_content(&main, "import { x } from \"./util\";\n");
+    let ts = parse("import { x } from \"./util\";\n", Lang::TypeScript);
+    let related = resolve_related_files(&main, &ts);
     assert_eq!(related, vec![dir.path().join("util.ts")]);
 }
 
@@ -395,11 +401,11 @@ fn imports_resolve_to_the_units_a_reader_opens() {
     fs::write(dir.path().join("util.ts"), "export const x = 1;\n").unwrap();
 
     let go = "package main\n\nimport \"example.com/shop/cart\"\n";
-    let units = resolve_units_with_content(&dir.path().join("main.go"), go);
+    let units = resolve_units(&dir.path().join("main.go"), &parse(go, Lang::Go));
     assert_eq!(units, [Unit::Package(dir.path().join("cart"))]);
 
     let ts = "import { x } from \"./util\";\n";
-    let units = resolve_units_with_content(&dir.path().join("main.ts"), ts);
+    let units = resolve_units(&dir.path().join("main.ts"), &parse(ts, Lang::TypeScript));
     assert_eq!(units, [Unit::File(dir.path().join("util.ts"))]);
     assert_eq!(units[0].path(), dir.path().join("util.ts"));
 }
@@ -418,7 +424,7 @@ fn test_file_classification_is_by_path() {
 #[test]
 fn typescript_test_structure_comes_back_as_data() {
     let ts = &SAMPLES[0];
-    let entries: Vec<TestEntry> = test_entries(ts.source, ts.lang);
+    let entries: Vec<TestEntry> = test_entries(&parse(ts.source, ts.lang));
     assert_eq!(entries.len(), 2, "one suite, one case: {entries:?}");
     let suite = &entries[0];
     assert_eq!(suite.kind, TestKind::Suite);
@@ -433,7 +439,7 @@ fn typescript_test_structure_comes_back_as_data() {
     assert_eq!(case.start_line, line_of(ts.source, "it("));
     assert!(case.end_line >= case.start_line);
     assert!(
-        test_entries(SAMPLES[2].source, Lang::Rust).is_empty(),
+        test_entries(&parse(SAMPLES[2].source, Lang::Rust)).is_empty(),
         "no describe/it walk for rust"
     );
 }

@@ -125,26 +125,17 @@ pub const TYPE_KINDS: &[&str] = &[
 /// annotation or a TypeScript class decorator is inside its declaration.)
 const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
 
-/// When `line` (1-based) holds a decorator or attribute, the line the
-/// definition it decorates starts on. A decorator line belongs to its
-/// definition, though the definition's own node may start below it. `None`
-/// when the line holds no decorator or the file does not parse.
+/// When `line` (1-based) of `parsed` holds a decorator or attribute, the
+/// line the definition it decorates starts on. A decorator line belongs to
+/// its definition, though the definition's own node may start below it.
+/// `None` when the line holds no decorator.
 #[must_use]
-pub fn decorated_definition_line(
-    content: &str,
-    lang: crate::types::Lang,
-    line: u32,
-) -> Option<u32> {
+pub fn decorated_definition_line(parsed: &crate::parsed::Parsed, line: u32) -> Option<u32> {
     let row = (line as usize).checked_sub(1)?;
-    let text = content.lines().nth(row)?;
+    let text = parsed.text().lines().nth(row)?;
     let column = text.len() - text.trim_start().len();
-    let language = crate::lang::outline::outline_language(lang)?;
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language).ok()?;
-    let tree = parser.parse(content, None)?;
     let point = tree_sitter::Point { row, column };
-    let mut node = tree.root_node().descendant_for_point_range(point, point);
+    let mut node = parsed.root().descendant_for_point_range(point, point);
     while let Some(n) = node {
         if DECORATOR_KINDS.contains(&n.kind()) {
             let mut next = n.next_named_sibling();
@@ -896,7 +887,7 @@ mod tests {
         );
     }
     use crate::lang::outline::outline_language;
-    use crate::parsed::Parsed;
+    use crate::parsed::{parse, Parsed};
     use crate::types::Lang;
 
     #[test]
@@ -962,11 +953,6 @@ mod tests {
         assert_eq!(definition_weight("assignment"), 40);
         // 50 — unrecognized kind falls to the default tier, not 0.
         assert_eq!(definition_weight("comment"), 50);
-    }
-
-    /// `src` parsed with `lang`'s grammar.
-    fn parse(src: &str, lang: Lang) -> Parsed {
-        Parsed::new(src.to_owned(), lang).expect("parse succeeds")
     }
 
     /// Depth-first search for the first descendant node of the given kind.

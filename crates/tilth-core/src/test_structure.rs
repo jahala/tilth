@@ -1,6 +1,7 @@
 //! Test structure as data: the `describe`/`context`/`it`/`test`/`specify`
 //! calls and Bats cases, in source order with their nesting.
 
+use crate::parsed::Parsed;
 use crate::types::Lang;
 
 /// The kind of a test-structure entry.
@@ -29,44 +30,26 @@ pub struct TestEntry {
     pub depth: u8,
 }
 
-/// Walk `content` for `describe`/`context`/`it`/`test`/`specify` calls and
-/// return them as data, in pre-order, each with its nesting depth. Languages
-/// without a tree-sitter grammar, and files with no such calls or Bats cases, yield an
-/// empty vector. Cases derived from naming conventions (`test_*`, `#[test]`,
+/// Walk `parsed` for `describe`/`context`/`it`/`test`/`specify` calls and
+/// return them as data, in pre-order, each with its nesting depth. A file
+/// with no such calls or Bats cases yields an empty vector. Cases derived from naming conventions (`test_*`, `#[test]`,
 /// `Test*`) are not part of this walk; read the outline for those.
 #[must_use]
-pub fn test_entries(content: &str, lang: Lang) -> Vec<TestEntry> {
-    let Some(language) = crate::lang::outline::outline_language(lang) else {
-        return Vec::new();
-    };
-
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(content, None) else {
-        return Vec::new();
-    };
-
-    if lang == Lang::Bash {
-        return extract_bats_cases(tree.root_node(), content, &mut parser);
+pub fn test_entries(parsed: &Parsed) -> Vec<TestEntry> {
+    if parsed.lang() == Lang::Bash {
+        return extract_bats_cases(parsed.root(), parsed.text());
     }
 
-    let lines: Vec<&str> = content.lines().collect();
+    let lines: Vec<&str> = parsed.text().lines().collect();
     let mut entries = Vec::new();
-    extract_test_calls(tree.root_node(), &lines, 0, &mut entries);
+    extract_test_calls(parsed.root(), &lines, 0, &mut entries);
     entries
 }
 
 /// Bash parses `@test "title" {` as a command, without pairing the braces.
 /// Rewrite only those headers as functions in a scratch copy so Bash can
 /// find each body's closing brace. Preserve line breaks for the result ranges.
-fn extract_bats_cases(
-    root: tree_sitter::Node,
-    content: &str,
-    parser: &mut tree_sitter::Parser,
-) -> Vec<TestEntry> {
+fn extract_bats_cases(root: tree_sitter::Node, content: &str) -> Vec<TestEntry> {
     let mut titles = std::collections::BTreeMap::new();
     let mut normalized = String::new();
     let mut copied_until = 0;
@@ -128,10 +111,10 @@ fn extract_bats_cases(
         return Vec::new();
     }
     normalized.push_str(&content[copied_until..]);
-    let Some(tree) = parser.parse(normalized, None) else {
+    let Some(normalized) = Parsed::new(normalized, Lang::Bash) else {
         return Vec::new();
     };
-    let root = tree.root_node();
+    let root = normalized.root();
     let mut cursor = root.walk();
     root.named_children(&mut cursor)
         .filter_map(|node| {
@@ -270,6 +253,7 @@ fn get_node_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 #[cfg(test)]
 mod bats_tests {
     use super::*;
+    use crate::parsed::parse;
 
     #[test]
     fn bats_names_cases_and_their_brace_ranges() {
@@ -289,7 +273,7 @@ END
 @test "inline" { run true; }
 teardown() { echo done; }
 "#;
-        let actual: Vec<_> = test_entries(source, Lang::Bash)
+        let actual: Vec<_> = test_entries(&parse(source, Lang::Bash))
             .into_iter()
             .map(|entry| {
                 (
@@ -318,7 +302,7 @@ teardown() { echo done; }
 @test "and" { true && echo ok; }
 @test "empty" { }
 "#;
-        let entries: Vec<_> = test_entries(source, Lang::Bash)
+        let entries: Vec<_> = test_entries(&parse(source, Lang::Bash))
             .into_iter()
             .map(|entry| (entry.name, entry.start_line, entry.end_line))
             .collect();
@@ -340,6 +324,6 @@ teardown() { echo done; }
 @test "unterminated" {
   run true
 "#;
-        assert_eq!(test_entries(source, Lang::Bash), []);
+        assert_eq!(test_entries(&parse(source, Lang::Bash)), []);
     }
 }

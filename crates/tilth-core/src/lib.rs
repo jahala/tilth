@@ -44,8 +44,8 @@ pub mod types;
 
 pub use error::TilthError;
 pub use imports::{
-    extract_imports, is_external, is_import_line, resolve_related_files_with_content,
-    resolve_units_with_content, rust_mod_declarations, Binding, Import, ModDecl, Unit,
+    extract_imports, is_external, is_import_line, resolve_related_files, resolve_units,
+    rust_mod_declarations, Binding, Import, ModDecl, Unit,
 };
 pub use index::bloom::BloomFilterCache;
 pub use lang::outline::{extract_import_source, outline_entries};
