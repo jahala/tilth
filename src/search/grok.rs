@@ -1,6 +1,7 @@
-//! Grok orchestrator: collapse the "search → expand → search-callers → read-context"
-//! dance into one structured response. A1 ships target resolution; A2 assembles
-//! callees/callers/siblings/tests; A3 will format.
+//! Grok: one answer for a symbol in place of the search, expand, callers and
+//! read calls an agent would make. `grok` resolves the target and gathers its
+//! callees, callers, siblings and tests into a `GrokResult`; `format_grok`
+//! prints it.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
