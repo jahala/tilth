@@ -189,7 +189,7 @@ src/
 │       └── fallback.rs  Last-resort head/tail
 │
 └── diff/            Structural diff
-    ├── mod.rs           DiffSource resolution; diff() pipeline orchestrator
+    ├── mod.rs           Request, Ask, Source; diff() pipeline orchestrator
     ├── parse.rs         Parse unified diff text → FileDiff structs
     ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
     │                    (changed symbols with confidence scores);
@@ -251,8 +251,9 @@ refuses `--expand`, `--section` and `--full`. The other flags combine
 alongside the free-form path:
 
 - `tilth install <host>` — delegates to `install::run`.
-- `tilth diff [<source>]` — bypasses `lib.rs` entirely and goes
-  through `diff::resolve_source` + `diff::diff`.
+- `tilth diff [<source>]` — bypasses `lib.rs` entirely: it builds a
+  `diff::Request` through `diff::Ask::new`, as `tilth_diff` does, and
+  calls `diff::diff`.
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
 - `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
@@ -1233,13 +1234,18 @@ single tool each.
 
 ### Diff (`src/diff/`)
 
-`tilth_diff` (and the `tilth diff` CLI subcommand) ends up in
-`diff::diff`. The pipeline:
+`tilth_diff` (and the `tilth diff` CLI subcommand) builds one
+`diff::Request`: the base, the budget and an `Ask`, which is either
+`Changes` (a source, scope, search, blast and expand) or `Log` (a range,
+a scope, and `now`, the clock the door read for the commits' ages). Both
+doors call `diff::diff` with it. The pipeline:
 
-1. **Resolve source** (`resolve_source`) — `DiffSource` is a
-   six-armed enum: `GitUncommitted` (default), `GitStaged`, `GitRef`
-   (any rev or rev range), `Files(a, b)` (file-to-file), `Patch(path)`
-   (read a `.patch` file), `Log(range)` (per-commit summaries). For a git
+1. **Pick the source** (`Ask::new`, the one place both doors' arguments
+   become an `Ask`) — a patch wins over a log, a log over a file pair, a
+   file pair over `source`. A log keeps no search, blast or expand: both
+   doors ignore them (#585). `Source` names the changes: `Uncommitted`
+   (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
+   (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
    repository top (`git rev-parse --show-toplevel`), because git prints
    paths from there. `checkout` picks the repository: the one the base
@@ -1311,7 +1317,7 @@ single tool each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
     own.
-13. **Conflict detection** — only on `DiffSource::GitUncommitted`,
+13. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` scans each affected tracked file for git
     merge-conflict markers and `format::format_conflicts` appends the
     findings to the output.
@@ -1319,10 +1325,10 @@ single tool each.
 Matching walks hash maps, so `match_symbols` sorts its result by file
 position; the same diff prints the same bytes every run.
 
-`diff_log(range, scope, budget)` is a separate pipeline for `--log
-HEAD~5..HEAD` summaries — runs `git log`, then diffs each commit against
-its first parent (a root commit against the empty tree) and emits a
-structural change list per commit.
+`diff_log` is a separate pipeline for `Ask::Log` (`--log
+HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
+parent (a root commit against the empty tree) and emits a structural
+change list per commit, each commit's age counted to the request's `now`.
 
 ### Edit (`src/edit.rs`, `src/mcp/tools/write.rs`, `src/mcp/write.rs`)
 

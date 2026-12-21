@@ -196,10 +196,15 @@ impl Pin {
 }
 
 /// What `tool` answers through the MCP server's dispatch on a server whose
-/// root is `root`, in edit mode or not; an error result is marked as one.
+/// root is `root`, in edit mode or not.
 fn tool_answer(tool: &str, args: &Value, root: &Path, edit_mode: bool) -> String {
     let services = Services::new(Config::default(), edit_mode, Some(root.to_path_buf()));
-    dispatch_tool(tool, args, &services).unwrap_or_else(|e| format!("[refused]\n{e}"))
+    pinned_text(dispatch_tool(tool, args, &services))
+}
+
+/// A tool's result as it is pinned: an error result is marked as one.
+fn pinned_text(result: Result<String, String>) -> String {
+    result.unwrap_or_else(|e| format!("[refused]\n{e}"))
 }
 
 /// Writes each `(path, text)` under `root`, making its folders.

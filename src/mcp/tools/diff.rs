@@ -1,10 +1,11 @@
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
 
-use crate::diff::DiffSource;
+use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
 use super::{anchor_path, require_root};
@@ -46,10 +47,12 @@ impl<'a> Request<'a> {
     }
 }
 
+/// `now` is the clock as the call arrived: a log's ages count to it.
 pub(in crate::mcp) fn tool_diff(
     args: &Value,
     walk: WalkConfig,
     server_root: Option<&Path>,
+    now: SystemTime,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let root = request.root;
@@ -75,33 +78,34 @@ pub(in crate::mcp) fn tool_diff(
         }
     }
 
-    let mut diff_source = crate::diff::resolve_source(
+    let mut ask = Ask::new(
         request.source,
         request.a.map(Path::new),
         request.b.map(Path::new),
         request.patch.map(Path::new),
         request.log,
-    )?;
-    match &mut diff_source {
-        DiffSource::Files(fa, fb) => {
-            *fa = anchor_path(fa, root, "a")?;
-            *fb = anchor_path(fb, root, "b")?;
-        }
-        DiffSource::Patch(p) => {
-            *p = anchor_path(p, root, "patch")?;
-        }
-        _ => {}
-    }
-    let base = root.map_or_else(|| require_root(server_root), Ok)?;
-    crate::diff::diff(
-        &diff_source,
-        base,
         request.scope,
         request.search,
         request.blast.then_some(walk),
         request.expand,
-        Some(request.budget),
-    )
+        now,
+    )?;
+    if let Ask::Changes { from, .. } = &mut ask {
+        match from {
+            Source::Files(fa, fb) => {
+                *fa = anchor_path(fa, root, "a")?;
+                *fb = anchor_path(fb, root, "b")?;
+            }
+            Source::Patch(p) => *p = anchor_path(p, root, "patch")?,
+            _ => {}
+        }
+    }
+    let base = root.map_or_else(|| require_root(server_root), Ok)?;
+    diff::diff(&diff::Request {
+        base: base.to_path_buf(),
+        budget: Some(request.budget),
+        ask,
+    })
 }
 
 #[cfg(test)]
@@ -134,7 +138,12 @@ mod tests {
 
     /// Call `tool_diff` on a server whose root is `server_root`.
     fn run_tool_diff_in(server_root: &Path, args: &serde_json::Value) -> Result<String, String> {
-        tool_diff(args, WalkConfig::default(), Some(server_root))
+        tool_diff(
+            args,
+            WalkConfig::default(),
+            Some(server_root),
+            SystemTime::UNIX_EPOCH,
+        )
     }
 
     #[test]
@@ -181,7 +190,8 @@ mod tests {
     #[test]
     fn tool_diff_without_any_root_is_refused() {
         let args = serde_json::json!({ "source": "uncommitted" });
-        let err = tool_diff(&args, WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
         assert_eq!(err, super::super::NO_ROOT);
     }
 
@@ -192,7 +202,8 @@ mod tests {
         // The standard refusal (anchor_path) applies, naming the arg and the
         // escape hatch.
         let args = serde_json::json!({ "a": "rel/a.rs", "b": "rel/b.rs" });
-        let err = tool_diff(&args, WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
         assert!(
             err.contains("relative a") && err.contains("root"),
             "refusal must name the arg and the root escape hatch: {err}"
@@ -205,7 +216,8 @@ mod tests {
         // working directory, the exact hazard `root` exists to remove, so it
         // is refused, never silently ignored or defaulted.
         let args = serde_json::json!({ "source": "uncommitted", "root": "some/checkout" });
-        let err = tool_diff(&args, WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
         assert!(
             err.contains("root") && err.contains("absolute"),
             "refusal must direct the caller to an absolute root: {err}"
@@ -228,7 +240,7 @@ mod tests {
                 key: format!("--output={}", victim.display()),
                 "root": repo.path().to_str().unwrap(),
             });
-            let err = tool_diff(&args, WalkConfig::default(), None)
+            let err = tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH)
                 .expect_err("an option-shaped value must be refused");
             assert!(
                 err.contains(key) && err.contains("must not start with '-'"),
@@ -260,9 +272,25 @@ mod tests {
         std::fs::write(&a, fns("x: u32", "x")).unwrap();
         std::fs::write(&b, fns("x: u32, y: u32", "x + y")).unwrap();
         let args = serde_json::json!({ "a": a.to_str().unwrap(), "b": b.to_str().unwrap() });
-        let capped = tool_diff(&args, WalkConfig::default(), Some(dir.path())).unwrap();
-        let source = DiffSource::Files(a, b.clone());
-        let full = crate::diff::diff(&source, dir.path(), None, None, None, 0, None).unwrap();
+        let capped = tool_diff(
+            &args,
+            WalkConfig::default(),
+            Some(dir.path()),
+            SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+        let full = diff::diff(&diff::Request {
+            base: dir.path().to_path_buf(),
+            budget: None,
+            ask: Ask::Changes {
+                from: Source::Files(a, b.clone()),
+                scope: None,
+                search: None,
+                blast: None,
+                expand: 0,
+            },
+        })
+        .unwrap();
         super::super::assert_fitted(&capped, &full);
         let heading = format!("## {} (3000 symbols)", shown::path(&b));
         assert!(capped.lines().any(|l| l == heading), "{capped:.400}");
@@ -280,7 +308,8 @@ mod tests {
             "source": "uncommitted",
             "root": missing,
         });
-        let err = tool_diff(&args, WalkConfig::default(), None).unwrap_err();
+        let err =
+            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
         assert!(
             err.contains(&shown::path(missing).to_string())
                 && err.contains("not a valid directory"),
