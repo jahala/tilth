@@ -405,7 +405,14 @@ fn main() {
                 }
             }
         };
-        let result = tilth::run_deps(&path, &scope, cli.budget, cli.full, config.walk);
+        let request = tilth::deps::Request {
+            path,
+            scope,
+            fallback: None,
+            full: cli.full,
+            budget: cli.budget,
+        };
+        let result = tilth::deps::deps(&request, &BloomFilterCache::new(), config.walk);
         emit_result(result, &query, cli.json, is_tty);
         return;
     }

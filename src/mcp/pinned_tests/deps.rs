@@ -5,9 +5,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tilth_core::{canonical, WalkConfig};
+use tilth_core::{canonical, BloomFilterCache, WalkConfig};
 
 use super::{assert_pinned, tool_answer, write_files};
+use crate::deps::{self, print::print};
+use crate::scope;
 
 const CART: &str = "shop/cart.py";
 
@@ -109,7 +111,12 @@ fn deps_answers_match_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical::path(dir.path()).unwrap();
     checkout(&root);
-    let cli = crate::run_deps(&root.join(CART), &root, None, false, WalkConfig::default()).unwrap();
+    let cli = deps::deps(
+        &request(&root, CART, false),
+        &BloomFilterCache::new(),
+        WalkConfig::default(),
+    )
+    .unwrap();
     assert_pinned(
         pins()
             .into_iter()
@@ -122,4 +129,63 @@ fn deps_answers_match_their_files() {
             })
             .chain([("deps_cli".to_owned(), cli)]),
     );
+}
+
+/// The question the CLI asks about `path` in the checkout at `root`, with
+/// no budget.
+fn request(root: &Path, path: &str, full: bool) -> deps::Request {
+    deps::Request {
+        path: root.join(path),
+        scope: root.to_path_buf(),
+        fallback: None,
+        full,
+        budget: None,
+    }
+}
+
+/// An answer prints the same text, whole and at each level of the
+/// degrader, after the checkout it was read from is deleted: the printer
+/// reads nothing.
+#[test]
+fn a_deps_answer_prints_the_same_after_its_checkout_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical::path(dir.path()).unwrap();
+    checkout(&root);
+    let walk = WalkConfig::default();
+    let (_, fallback) = scope::mcp(Some("shpo"), Some(&root), None, walk).unwrap();
+    let answers: Vec<deps::Answer> = [(CART, false), (CART, true), ("shop/stock.py", false)]
+        .into_iter()
+        .map(|(path, full)| {
+            deps::answer(&request(&root, path, full), &BloomFilterCache::new(), walk).unwrap()
+        })
+        .collect();
+    let print_all = || -> Vec<String> {
+        let budgets = [
+            None,
+            Some(60),
+            Some(150),
+            Some(180),
+            Some(200),
+            Some(280),
+            Some(390),
+        ];
+        let prints = answers
+            .iter()
+            .flat_map(|answer| budgets.map(|budget| print(answer, fallback.as_ref(), budget)));
+        prints.collect()
+    };
+    let before = print_all();
+    for read in [
+        "## Used by (tests)",
+        "was not searched: big.py",
+        "scope \"shpo\"",
+    ] {
+        assert!(
+            before.iter().any(|text| text.contains(read)),
+            "no answer holds {read:?}"
+        );
+    }
+    dir.close().unwrap();
+    assert!(!root.exists());
+    assert_eq!(print_all(), before);
 }
