@@ -111,14 +111,26 @@ mod tests {
         }
         std::fs::write(&log, &text).unwrap();
         let cache = OutlineCache::new();
-        let default = crate::read::read_file(&log, None, None, &cache, false, None).unwrap();
+        let default = crate::read::tests::read_whole(
+            &log,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
         assert!(default.contains("[outline]"), "{default}");
         assert_eq!(read_signature_file(&log, &cache).unwrap(), default);
         assert_eq!(read_stripped_file(&log, &cache).unwrap(), default);
 
         let bad = dir.path().join("bad.log");
         std::fs::write(&bad, b"ok\n\xff\n").unwrap();
-        let default = crate::read::read_file(&bad, None, None, &cache, false, None).unwrap();
+        let default = crate::read::tests::read_whole(
+            &bad,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
         assert!(default.ends_with("ok\n\u{fffd}\n"), "{default}");
         assert_eq!(read_signature_file(&bad, &cache).unwrap(), default);
         assert_eq!(read_stripped_file(&bad, &cache).unwrap(), default);
@@ -140,7 +152,13 @@ mod tests {
 
         let binary = dir.path().join("blob.rs");
         std::fs::write(&binary, b"fn alpha() {}\n\0\n").unwrap();
-        let default = crate::read::read_file(&binary, None, None, &cache, false, None).unwrap();
+        let default = crate::read::tests::read_whole(
+            &binary,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
         assert!(default.contains("(binary, "), "{default}");
         assert_eq!(read_signature_file(&binary, &cache).unwrap(), default);
         assert_eq!(read_stripped_file(&binary, &cache).unwrap(), default);

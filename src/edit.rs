@@ -1801,7 +1801,13 @@ mod tests {
         let bytes = b"/* caf\xe9 */\nint a;\nint b;\n";
         std::fs::write(&path, bytes).unwrap();
         let cache = tilth_core::cache::OutlineCache::new();
-        let view = crate::read::read_file(&path, None, None, &cache, true, None).unwrap();
+        let view = crate::read::tests::read_whole(
+            &path,
+            crate::read::View::Auto { anchors: true },
+            None,
+            &cache,
+        )
+        .unwrap();
         let anchor = view
             .lines()
             .find_map(|line| line.strip_suffix("|int a;"))

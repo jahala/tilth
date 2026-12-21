@@ -635,24 +635,6 @@ fn answer_file(
     Ok(FileAnswer { head, body, room })
 }
 
-/// One file as a read shows it before the final cut: `section`, else the
-/// whole file within `budget`, through [`answer_file`] and the printer.
-#[cfg(test)]
-pub(crate) fn read_file(
-    path: &Path,
-    section: Option<&str>,
-    full_cap: Option<u64>,
-    cache: &OutlineCache,
-    anchors: bool,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let answer = match section {
-        Some(range) => answer_section(path, range, anchors)?,
-        None => answer_file(path, full_cap, anchors, budget, cache)?,
-    };
-    Ok(print::body(&answer))
-}
-
 /// The outline of `text`, the file at `path`: a code file's from `code`,
 /// what `text` declares, and any other's from `cache`.
 fn outline_of(
@@ -1261,10 +1243,49 @@ pub(crate) fn mime_from_ext(path: &Path) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use print::empty_view;
     use std::fmt::Write as _;
+
+    /// `path` read whole in `view` within `budget`, through the request
+    /// both doors build, with no hint.
+    pub(crate) fn read_whole(
+        path: &Path,
+        view: View,
+        budget: Option<u64>,
+        cache: &OutlineCache,
+    ) -> Result<String, TilthError> {
+        let show = Show::View {
+            view,
+            related: Related::Off,
+        };
+        let path = path.to_path_buf();
+        read(&Request::One { path, show, budget }, cache)
+    }
+
+    /// The line range or heading `range` of `path`, through the request both
+    /// doors build.
+    fn read_section(
+        path: &Path,
+        range: &str,
+        anchors: bool,
+        cache: &OutlineCache,
+    ) -> Result<String, TilthError> {
+        let show = Show::Section {
+            range: range.to_owned(),
+            anchors,
+        };
+        let path = path.to_path_buf();
+        read(
+            &Request::One {
+                path,
+                show,
+                budget: None,
+            },
+            cache,
+        )
+    }
 
     /// The line ranges `ranges` of `path`, as a `section` read shows them.
     fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, TilthError> {
@@ -1395,7 +1416,16 @@ mod tests {
         assert!(src.len() > cap);
 
         let cache = OutlineCache::new();
-        let result = read_file(&path, None, Some(cap as u64), &cache, false, None).unwrap();
+        let result = read_whole(
+            &path,
+            View::Full {
+                cap: cap as u64,
+                anchors: false,
+            },
+            None,
+            &cache,
+        )
+        .unwrap();
 
         assert!(
             result.contains("full read skipped"),
@@ -1405,7 +1435,16 @@ mod tests {
             result.contains("func_0") && result.contains("func_1"),
             "expected outline content in output: {result}"
         );
-        let under = read_file(&path, None, Some(src.len() as u64), &cache, false, None).unwrap();
+        let under = read_whole(
+            &path,
+            View::Full {
+                cap: src.len() as u64,
+                anchors: false,
+            },
+            None,
+            &cache,
+        )
+        .unwrap();
         assert!(
             under.contains(src.trim_end()) && !under.contains("full read skipped"),
             "a file at its cap reads in full: {under}"
@@ -1639,7 +1678,7 @@ mod tests {
         let path = dir.path().join("a.rs");
         std::fs::write(&path, "fn one() {}\nfn two() {}\nfn three() {}\n").unwrap();
         let cache = OutlineCache::new();
-        let read = |section| read_file(&path, Some(section), None, &cache, true, None);
+        let read = |section| read_section(&path, section, true, &cache);
         assert_eq!(read("3").unwrap(), read("3-3").unwrap());
         assert_eq!(
             read_ranges(&path, &["1", "3"], true).unwrap(),
@@ -1813,7 +1852,8 @@ mod tests {
 
         let cache = OutlineCache::new();
         let budget = 3_000;
-        let result = read_file(&path, None, None, &cache, false, Some(budget)).unwrap();
+        let result =
+            read_whole(&path, View::Auto { anchors: false }, Some(budget), &cache).unwrap();
 
         assert!(
             !result.contains("[full]"),
@@ -1860,7 +1900,7 @@ mod tests {
         std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
-        let result = read_file(&path, None, None, &cache, false, None).unwrap();
+        let result = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
 
         // Gate fired → full view. The header tag records the decision directly
         // (an outline would read `[outline]`), and the trailing fn's body braces
@@ -1904,7 +1944,7 @@ mod tests {
         std::fs::write(&path, &src).unwrap();
 
         let cache = OutlineCache::new();
-        let result = read_file(&path, None, None, &cache, false, None).unwrap();
+        let result = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
 
         // Gate must NOT have fired: the output should be an outline, not full content.
         // An outline shows signatures but omits the body.
@@ -1936,7 +1976,16 @@ mod tests {
         ] {
             let path = dir.path().join("f.txt");
             std::fs::write(&path, content).unwrap();
-            let full = read_file(&path, None, Some(full_cap()), &cache, false, None).unwrap();
+            let full = read_whole(
+                &path,
+                View::Full {
+                    cap: full_cap(),
+                    anchors: false,
+                },
+                None,
+                &cache,
+            )
+            .unwrap();
             assert!(
                 full.contains(&format!("({lines},")),
                 "{content:?} should read as {lines}: {full}"
@@ -1983,7 +2032,7 @@ mod tests {
         }
         // The single `section` of tilth_read and its budgeted form agree.
         let cache = OutlineCache::new();
-        let single = read_file(&path, Some("2-3"), None, &cache, false, None).unwrap();
+        let single = read_section(&path, "2-3", false, &cache).unwrap();
         assert!(
             header_of(&single).contains(" (lines 2-3 of 5, ~"),
             "{single}"
@@ -2190,7 +2239,7 @@ mod tests {
         // looking at the range, malformed or not.
         let cache = OutlineCache::new();
         for range in ["1-2", "x-y"] {
-            let single = read_file(&path, Some(range), None, &cache, false, None).unwrap();
+            let single = read_section(&path, range, false, &cache).unwrap();
             assert_eq!(single, empty_view(&path), "{range}");
         }
     }
@@ -2247,8 +2296,8 @@ mod tests {
             let reads = unless_blocked_on(&pipe, || {
                 let cache = OutlineCache::new();
                 [
-                    read_file(path, None, None, &cache, false, None),
-                    read_file(path, Some("1-2"), None, &cache, false, None),
+                    read_whole(path, View::Auto { anchors: false }, None, &cache),
+                    read_section(path, "1-2", false, &cache),
                     read_ranges(path, &["1-2", "4-5"], false),
                     read_ranges_with_budget(path, &["1-2", "4-5"], false, 100),
                 ]
@@ -2301,8 +2350,18 @@ mod tests {
             assert!(estimate_tokens(content.len() as u64) > TOKEN_THRESHOLD);
             assert_eq!(full, content.len() as u64 > full_cap());
             let cache = OutlineCache::new();
-            let out =
-                read_file(&path, None, full.then_some(full_cap()), &cache, false, None).unwrap();
+            let out = {
+                let anchors = false;
+                let view = if full {
+                    View::Full {
+                        cap: full_cap(),
+                        anchors,
+                    }
+                } else {
+                    View::Auto { anchors }
+                };
+                read_whole(&path, view, None, &cache).unwrap()
+            };
 
             let file_type = detect_file_type(&path);
             assert!(
@@ -2360,15 +2419,16 @@ mod tests {
             let full_header = format::file_header(&path, len, lines, ViewMode::Full);
             let cache = OutlineCache::new();
 
-            let out = read_file(&path, None, None, &cache, false, None).unwrap();
+            let out = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
             assert_eq!(out, format!("{full_header}\n\n{content}"), "{name}");
 
-            let out = read_file(&path, None, None, &cache, true, None).unwrap();
+            let out = read_whole(&path, View::Auto { anchors: true }, None, &cache).unwrap();
             let numbered = format::hashlines(&content, 1);
             assert_eq!(out, format!("{full_header}\n\n{numbered}"), "{name}, edit");
 
             let budget = 2_000;
-            let out = read_file(&path, None, None, &cache, false, Some(budget)).unwrap();
+            let out =
+                read_whole(&path, View::Auto { anchors: false }, Some(budget), &cache).unwrap();
             let text = strip_bom(&content);
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, usize::MAX);
@@ -2439,7 +2499,7 @@ mod tests {
         ] {
             let path = dir.path().join(name);
             std::fs::write(&path, &content).unwrap();
-            let out = read_file(&path, None, None, &cache, false, None).unwrap();
+            let out = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
             let lines = count_lines(content.as_bytes());
             assert!(out.contains(&format!("{lines} lines")), "{name}: {out}");
         }
@@ -2487,7 +2547,16 @@ mod tests {
         let path = dir.path().join("a.py");
         std::fs::write(&path, "\u{feff}import os\n").unwrap();
         let cache = OutlineCache::new();
-        let out = read_file(&path, None, Some(full_cap()), &cache, true, None).unwrap();
+        let out = read_whole(
+            &path,
+            View::Full {
+                cap: full_cap(),
+                anchors: true,
+            },
+            None,
+            &cache,
+        )
+        .unwrap();
         let hash = format::line_hash("\u{feff}import os".as_bytes());
         assert!(out.contains(&format!("1:{hash:03x}|")), "{out}");
     }
@@ -2508,16 +2577,25 @@ mod tests {
         assert!(estimate_tokens(src.len() as u64) < TOKEN_THRESHOLD);
         std::fs::write(&path, &src).unwrap();
         let cache = OutlineCache::new();
-        let unbudgeted = read_file(&path, None, None, &cache, false, None).unwrap();
+        let unbudgeted = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
         assert!(unbudgeted.contains("[full]"), "{unbudgeted}");
 
-        let out = read_file(&path, None, None, &cache, false, Some(500)).unwrap();
+        let out = read_whole(&path, View::Auto { anchors: false }, Some(500), &cache).unwrap();
         assert!(out.contains("[outline]"), "{out}");
         assert!(out.contains("fn entry_7"), "{out}");
         assert!(!out.contains("body_only_marker"), "{out}");
         assert!(estimate_tokens(out.len() as u64) <= 500, "{out}");
         // Asked for in full, the file is what was asked for.
-        let full = read_file(&path, None, Some(full_cap()), &cache, false, Some(500)).unwrap();
+        let full = read_whole(
+            &path,
+            View::Full {
+                cap: full_cap(),
+                anchors: false,
+            },
+            Some(500),
+            &cache,
+        )
+        .unwrap();
         assert!(full.contains("[full]"), "{full}");
     }
 
@@ -2545,13 +2623,13 @@ mod tests {
         std::fs::write(&path, &src).unwrap();
         let cache = OutlineCache::new();
         let budget = 150;
-        let unbudgeted = read_file(&path, None, None, &cache, false, None).unwrap();
+        let unbudgeted = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
         assert!(
             estimate_tokens(unbudgeted.len() as u64) > budget,
             "{unbudgeted}"
         );
 
-        let out = read_file(&path, None, None, &cache, false, Some(budget)).unwrap();
+        let out = read_whole(&path, View::Auto { anchors: false }, Some(budget), &cache).unwrap();
         for name in ["fn first", "fn second", "fn third"] {
             assert!(out.contains(name), "{name} missing:\n{out}");
         }
@@ -2577,7 +2655,7 @@ mod tests {
         std::fs::write(&path, &src).unwrap();
         let cache = OutlineCache::new();
         let budget = 200;
-        let out = read_file(&path, None, None, &cache, false, Some(budget)).unwrap();
+        let out = read_whole(&path, View::Auto { anchors: false }, Some(budget), &cache).unwrap();
         assert!(out.contains("fn function_number_0\n"), "{out}");
         assert!(!out.contains("function_number_59"), "{out}");
         let shown = out.lines().filter(|l| l.starts_with('[')).count();
@@ -2608,7 +2686,13 @@ mod tests {
         let md = latin1_markdown(3_000);
         assert!(estimate_tokens(md.len() as u64) > TOKEN_THRESHOLD);
         std::fs::write(&path, &md).unwrap();
-        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        let out = read_whole(
+            &path,
+            View::Auto { anchors: false },
+            None,
+            &OutlineCache::new(),
+        )
+        .unwrap();
         assert!(
             out.contains("[1-3004] # One\n[3003-3004]   ## Two"),
             "{out}"
@@ -2683,7 +2767,13 @@ mod tests {
         for name in ["context.go", "context_test.go"] {
             let path = dir.path().join(name);
             std::fs::write(&path, &src).unwrap();
-            let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+            let out = read_whole(
+                &path,
+                View::Auto { anchors: false },
+                None,
+                &OutlineCache::new(),
+            )
+            .unwrap();
             let (header, body) = out.split_once("\n\n").unwrap();
             assert!(header.ends_with("[outline]"), "{header}");
             assert!(
@@ -2718,7 +2808,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("context.go");
         std::fs::write(&path, &src).unwrap();
-        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        let out = read_whole(
+            &path,
+            View::Auto { anchors: false },
+            None,
+            &OutlineCache::new(),
+        )
+        .unwrap();
         let (_, start, end) = &methods[0];
         let first = format!("\"{struct_start}-{struct_end}\"");
         let second = format!("\"{start}-{end}\"");
@@ -2742,7 +2838,13 @@ mod tests {
             s
         });
         std::fs::write(&path, src).unwrap();
-        let out = read_file(&path, None, None, &OutlineCache::new(), false, None).unwrap();
+        let out = read_whole(
+            &path,
+            View::Auto { anchors: false },
+            None,
+            &OutlineCache::new(),
+        )
+        .unwrap();
         assert!(out.lines().next().unwrap().ends_with("[outline]"), "{out}");
         assert!(!out.contains("section:"), "{out}");
     }
@@ -2752,7 +2854,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
         std::fs::write(&path, src).unwrap();
-        read_file(&path, None, None, &OutlineCache::new(), false, Some(budget)).unwrap()
+        read_whole(
+            &path,
+            View::Auto { anchors: false },
+            Some(budget),
+            &OutlineCache::new(),
+        )
+        .unwrap()
     }
 
     /// A Python file of one class with `methods` methods, each with a long
@@ -2860,7 +2968,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.rs");
         let cache = OutlineCache::new();
-        let read = || read_file(&path, None, None, &cache, false, None).unwrap();
+        let read = || read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
 
         std::fs::write(&path, &old).unwrap();
         let first = read();
@@ -2886,7 +2994,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.rs");
         let cache = OutlineCache::new();
-        let read = |cache: &OutlineCache| read_file(&path, None, None, cache, false, None).unwrap();
+        let read = |cache: &OutlineCache| {
+            read_whole(&path, View::Auto { anchors: false }, None, cache).unwrap()
+        };
 
         std::fs::write(&path, engine(3)).unwrap();
         let mtime = fs::metadata(&path).unwrap().modified().unwrap();
