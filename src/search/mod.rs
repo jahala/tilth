@@ -220,16 +220,17 @@ pub(crate) fn file_metadata(path: &Path) -> (u32, SystemTime) {
 
 /// Dispatch search by query type. `full` is the caller's `--full`, with the
 /// same meaning here and in the five siblings below: it raises the match cap.
-/// The totals are exact either way.
+/// The totals are exact either way. `budget` is [`Options::budget`].
 pub fn search_symbol(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
     full: bool,
+    budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let result = symbol::search(query, walk, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, budget)
 }
 
 /// How one expanded search shows its matches. The options travel together
@@ -331,10 +332,11 @@ pub fn search_content(
     walk: Walk<'_>,
     cache: &OutlineCache,
     full: bool,
+    budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let result = content::search(query, walk, false, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, budget)
 }
 
 pub fn search_regex(
@@ -342,10 +344,11 @@ pub fn search_regex(
     walk: Walk<'_>,
     cache: &OutlineCache,
     full: bool,
+    budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let result = content::search(pattern, walk, true, None, full)?;
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, None)
+    format_search_result(&result, walk, cache, &bloom, 0, budget)
 }
 
 pub fn search_content_expanded(
@@ -405,9 +408,10 @@ pub fn format_raw_result(
     result: &SearchResult,
     walk: Walk<'_>,
     cache: &OutlineCache,
+    budget: Option<u64>,
 ) -> Result<String, TilthError> {
     let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(result, walk, cache, &bloom, 0, None)
+    format_search_result(result, walk, cache, &bloom, 0, budget)
 }
 
 /// A glob query: the files under the walk whose path matches `pattern`.
@@ -2821,6 +2825,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
             search_content(
@@ -2828,6 +2833,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
             search_regex(
@@ -2835,6 +2841,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
         ] {
@@ -2942,6 +2949,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         let note =
@@ -2957,6 +2965,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
             search_regex(
@@ -2964,6 +2973,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
         ] {
@@ -2975,6 +2985,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         assert!(!quiet.contains("not searched"), "{quiet}");
@@ -2999,6 +3010,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
             search_content(
@@ -3006,6 +3018,7 @@ mod tests {
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &cache,
                 false,
+                None,
             )
             .unwrap(),
         ] {
@@ -3030,6 +3043,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         assert!(symbol.contains("not searched: bundle.js"), "{symbol}");
@@ -3052,14 +3066,14 @@ mod tests {
         std::fs::write(tmp.path().join("big.js"), "var a=1;".repeat(500_000)).unwrap();
         let cache = OutlineCache::new();
         let walk = || Walk::new(tmp.path(), WalkConfig::default());
-        let out = search_content("var a=1", walk(), &cache, false).unwrap();
+        let out = search_content("var a=1", walk(), &cache, false, None).unwrap();
         assert_eq!(out.matches("### big.js:1 ").count(), 1, "{out}");
         assert!(out.contains(" more matches]"), "{out}");
         assert!(out.len() < 1000, "{} bytes: {out}", out.len());
 
         let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
         std::fs::write(tmp.path().join("past.js"), format!("{pad}needle_past")).unwrap();
-        let out = search_content("needle_past", walk(), &cache, false).unwrap();
+        let out = search_content("needle_past", walk(), &cache, false, None).unwrap();
         assert!(
             out.contains(
                 "\n> 1 file holds `needle_past` past the first 500 KB of a line, \
@@ -3090,6 +3104,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         assert!(symbol.contains("not searched: app.log"), "{symbol}");
@@ -3238,6 +3253,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         assert!(out.contains("not searched: big.rs"), "{out}");
@@ -3249,6 +3265,7 @@ mod tests {
             Walk::new(tmp.path(), WalkConfig::default()),
             &cache,
             false,
+            None,
         )
         .unwrap();
         assert!(out.contains("response.js:3"), "{out}");
@@ -3300,7 +3317,7 @@ mod tests {
         let second_line = |out: &str| out.lines().nth(1).unwrap_or_default().to_string();
 
         for (query, name) in [("Engine::run", "run"), ("Cache.get", "get")] {
-            let cli = search_symbol(query, walk, &cache, false).unwrap();
+            let cli = search_symbol(query, walk, &cache, false, None).unwrap();
             assert!(cli.contains("(1 definition, 0 usages)"), "{cli}");
             assert_eq!(second_line(&cli), note(query, name), "{cli}");
 
@@ -3343,12 +3360,12 @@ mod tests {
         // What counts its own claim carries no such line: a bare query, a
         // content search, and a header with no definition, which states no
         // usage count.
-        let no_owner = search_symbol("Gamma::run", walk, &cache, false).unwrap();
+        let no_owner = search_symbol("Gamma::run", walk, &cache, false, None).unwrap();
         assert!(no_owner.contains("0 matches"), "{no_owner}");
         assert_eq!(second_line(&no_owner), "", "{no_owner}");
-        let bare = search_symbol("run", walk, &cache, false).unwrap();
+        let bare = search_symbol("run", walk, &cache, false, None).unwrap();
         assert_eq!(second_line(&bare), "", "{bare}");
-        let content = search_content("Engine::run", walk, &cache, false).unwrap();
+        let content = search_content("Engine::run", walk, &cache, false, None).unwrap();
         assert!(!content.contains("Usages match"), "{content}");
     }
 
@@ -3609,7 +3626,7 @@ mod tests {
                 glob,
                 config,
             };
-            let out = search_symbol(query, walk, &cache, false).unwrap();
+            let out = search_symbol(query, walk, &cache, false, None).unwrap();
             let shown = out
                 .lines()
                 .find_map(|line| line.strip_prefix("## File overview: "))

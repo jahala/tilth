@@ -435,7 +435,6 @@ fn run_inner(
 ) -> Result<String, TilthError> {
     let search::Options {
         expand,
-        full: cli_full,
         budget: budget_tokens,
         ..
     } = options;
@@ -498,13 +497,11 @@ fn run_inner(
         }
         QueryType::Glob(pattern) => search::search_glob(&pattern, walk)?,
         _ if use_expanded => run_query_expanded(&query_type, walk, cache, options)?,
-        _ => run_query_basic(&query_type, walk, cache, cli_full)?,
+        _ => run_query_basic(&query_type, walk, cache, options)?,
     };
 
-    // For the expanded-search branch, fit_to_budget already applied
-    // budget_tokens with value-based selection — this pass is then a no-op
-    // (already under budget). For FilePath/Glob (no fit_to_budget path),
-    // this remains the only enforcement, unchanged from before this fix.
+    // A search was fitted to budget_tokens already, so this cut is a no-op
+    // for it. For FilePath and Glob it is the only enforcement.
     match budget_tokens {
         Some(b) => Ok(budget::apply(&output, b)),
         None => Ok(output),
@@ -549,30 +546,29 @@ fn run_query_expanded(
 
 /// Dispatch search queries in basic mode (no expansion).
 /// Only called for search query types — FilePath/Glob are handled before this.
-/// `full_search` is the parsed `--full` flag. It is named apart from
-/// `run_inner`'s `full`, which means full-*file* display: this one raises the
-/// match cap and expands nothing, which is exactly what `--full --expand=0`
-/// asks for.
+/// `options.full` raises the match cap and expands nothing, which is exactly
+/// what `--full --expand=0` asks for.
 fn run_query_basic(
     query_type: &QueryType,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    full_search: bool,
+    options: search::Options<'_>,
 ) -> Result<String, TilthError> {
+    let search::Options { full, budget, .. } = options;
     match query_type {
-        QueryType::Symbol(name) => search::search_symbol(name, walk, cache, full_search),
+        QueryType::Symbol(name) => search::search_symbol(name, walk, cache, full, budget),
         QueryType::Concept(text) if text.contains(' ') => {
-            multi_word_concept_search(text, walk, cache, full_search)
+            multi_word_concept_search(text, walk, cache, options)
         }
         QueryType::Concept(text) => {
             // Single-word concept: prefer definitions, then content, then any match.
-            single_query_search(text, walk, cache, true, full_search)
+            single_query_search(text, walk, cache, true, options)
         }
-        QueryType::Content(text) => search::search_content(text, walk, cache, full_search),
-        QueryType::Regex(pattern) => search::search_regex(pattern, walk, cache, full_search),
+        QueryType::Content(text) => search::search_content(text, walk, cache, full, budget),
+        QueryType::Regex(pattern) => search::search_regex(pattern, walk, cache, full, budget),
         QueryType::Fallthrough(text) => {
             // Accept any symbol match immediately (no definitions preference).
-            single_query_search(text, walk, cache, false, full_search)
+            single_query_search(text, walk, cache, false, options)
         }
         // FilePath/Glob never reach here
         QueryType::FilePath(_) | QueryType::Glob(_) => {
@@ -591,9 +587,10 @@ fn single_query_search(
     walk: Walk<'_>,
     cache: &OutlineCache,
     prefer_definitions: bool,
-    full_search: bool,
+    options: search::Options<'_>,
 ) -> Result<String, TilthError> {
-    let sym_result = search::search_symbol_raw(text, walk, full_search)?;
+    let search::Options { full, budget, .. } = options;
+    let sym_result = search::search_symbol_raw(text, walk, full)?;
     let accept_sym = if prefer_definitions {
         sym_result.definitions > 0
     } else {
@@ -601,17 +598,17 @@ fn single_query_search(
     };
 
     if accept_sym {
-        return search::format_raw_result(&sym_result, walk, cache);
+        return search::format_raw_result(&sym_result, walk, cache, budget);
     }
 
-    let content_result = search::search_content_raw(text, walk, full_search)?;
+    let content_result = search::search_content_raw(text, walk, full)?;
     if content_result.total_found > 0 {
-        return search::format_raw_result(&content_result, walk, cache);
+        return search::format_raw_result(&content_result, walk, cache, budget);
     }
 
     // For concept queries: if symbol had usages but no definitions, show those
     if prefer_definitions && sym_result.total_found > 0 {
-        return search::format_raw_result(&sym_result, walk, cache);
+        return search::format_raw_result(&sym_result, walk, cache, budget);
     }
 
     // Fallthrough only carries path-shaped queries (`src/foo.rs`) that name
@@ -622,7 +619,7 @@ fn single_query_search(
             suggestion: read::suggest_similar_file(walk.scope, text),
         });
     }
-    no_matches(&content_result, walk, cache, text)
+    no_matches(&content_result, walk, cache, text, budget)
 }
 
 /// A word or phrase that matched nothing: the standard `0 matches` result,
@@ -634,8 +631,9 @@ fn no_matches(
     walk: Walk<'_>,
     cache: &OutlineCache,
     name: &str,
+    budget: Option<u64>,
 ) -> Result<String, TilthError> {
-    let out = search::format_raw_result(result, walk, cache)?;
+    let out = search::format_raw_result(result, walk, cache, budget)?;
     Ok(match read::suggest_similar_file(walk.scope, name) {
         Some(file) => format!("{out}\n\n> A file has a similar name: {file}"),
         None => out,
@@ -647,13 +645,14 @@ fn multi_word_concept_search(
     text: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
-    full_search: bool,
+    options: search::Options<'_>,
 ) -> Result<String, TilthError> {
+    let search::Options { full, budget, .. } = options;
     // Try exact phrase match first
-    let mut content_result = search::search_content_raw(text, walk, full_search)?;
+    let mut content_result = search::search_content_raw(text, walk, full)?;
     content_result.query = text.to_string();
     if content_result.total_found > 0 {
-        return search::format_raw_result(&content_result, walk, cache);
+        return search::format_raw_result(&content_result, walk, cache, budget);
     }
 
     // Relaxed: match all words in any order
@@ -675,14 +674,14 @@ fn multi_word_concept_search(
             .join("|")
     };
 
-    let mut relaxed_result = search::search_regex_raw(&relaxed, walk, full_search)?;
+    let mut relaxed_result = search::search_regex_raw(&relaxed, walk, full)?;
     relaxed_result.query = text.to_string();
     if relaxed_result.total_found > 0 {
-        return search::format_raw_result(&relaxed_result, walk, cache);
+        return search::format_raw_result(&relaxed_result, walk, cache, budget);
     }
 
     let first_word = words.first().copied().unwrap_or(text);
-    no_matches(&content_result, walk, cache, first_word)
+    no_matches(&content_result, walk, cache, first_word, budget)
 }
 
 #[cfg(test)]

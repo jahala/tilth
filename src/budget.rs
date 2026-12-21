@@ -7,8 +7,8 @@ use crate::types::estimate_tokens;
 /// cut with [`apply`]; `tilth_diff` and `tilth_grok` fit their
 /// [`Sections`]; `tilth_deps` degrades its sections in steps; `tilth_write`
 /// leaves out the echo of what it wrote, never the write or the statement
-/// of it. On the CLI a search is fitted to this cap too; the other commands
-/// have no default cap.
+/// of it. On the CLI, a symbol, text or regex search with no `--budget` is
+/// fitted to this cap; callers and the other commands have no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// Whether `text` fits in `budget` tokens, by tilth's own estimate.

@@ -1036,7 +1036,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails on main: #553 the CLI cuts a budgeted search without `--expand` by position; fixed by pull request 3 of docs/plans/step1 (see #553)"]
     fn both_doors_give_one_answer_to_a_symbol_search() {
         assert_doors_agree(
             |q| matches!(q.kind, Kind::Symbol) && !q.text.contains(','),
@@ -1059,7 +1058,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails on main: #553 the CLI cuts a budgeted search without `--expand` by position; fixed by pull request 3 of docs/plans/step1 (see #553)"]
     fn both_doors_give_one_answer_to_a_regex_search() {
         assert_doors_agree(|q| matches!(q.kind, Kind::Regex), &[0, 2]);
     }
