@@ -18,7 +18,10 @@ The corpus covers:
   each, plain, at budgets 300 and 1,500, in signature mode and `full` under
   `TILTH_FULL_SIZE_CAP=1000`, then all of it again warm;
 - a search whose usages show their file's outline, one for a file's stem,
-  and the map of the whole repo.
+  and the map of the whole repo;
+- two several-name searches with `full` and no budget, over both doors,
+  each whole within the default budget while one name alone takes more
+  than an equal share of it.
 
 Each binary runs `--runs` times (default 3). A case whose base runs agree
 with each other must match the candidate byte for byte (stdout, stderr and
@@ -62,7 +65,8 @@ SOURCE_EXTS = {
 DOC_EXTS = {".md", ".json", ".yaml", ".yml", ".toml"}
 
 # Per repo: files to read and analyse, symbols to search, callers and grok
-# targets, a name whose usages show their file's outline, and a file's stem.
+# targets, a name whose usages show their file's outline, a file's stem, and
+# several-name queries searched with `full` at an `expand`.
 SAMPLES = {
     "express": {
         "files": ["lib/application.js", "lib/router/index.js", "lib/request.js", "index.js"],
@@ -75,6 +79,7 @@ SAMPLES = {
         "text": "res.send(",
         "outlined": "next",
         "stem": "application",
+        "full_multi": [("next,get,set,send,use", 5), ("next,set,render,get,app", 5)],
     },
     "fastapi": {
         "files": ["fastapi/routing.py", "fastapi/params.py", "fastapi/dependencies/utils.py", "fastapi/applications.py"],
@@ -87,6 +92,7 @@ SAMPLES = {
         "text": "Depends(",
         "outlined": "Depends",
         "stem": "routing",
+        "full_multi": [("__call__,get_current_user,User,Event,get_discussion_nodes", 5), ("APIRouter,get_dependant", 2)],
     },
     "gin": {
         "files": ["context.go", "gin.go", "tree.go", "binding/binding.go"],
@@ -99,6 +105,7 @@ SAMPLES = {
         "text": "c.Next()",
         "outlined": "abortIndex",
         "stem": "context",
+        "full_multi": [("Engine,Next,Abort,Param", 2), ("Engine,Run,Group,Use", 5)],
     },
     "ripgrep": {
         "files": ["crates/core/flags/defs.rs", "crates/core/main.rs", "crates/searcher/src/searcher/mod.rs", "crates/core/search.rs"],
@@ -111,6 +118,7 @@ SAMPLES = {
         "text": "Searcher::new(",
         "outlined": "Searcher",
         "stem": "walk",
+        "full_multi": [("update,is_valid_cap_letter,link_file,add_elapsed", 2), ("search_path,Printer,Sink,matched,build", 2)],
     },
 }
 
@@ -181,6 +189,8 @@ def cli_cases(name: str, s: dict) -> list[tuple[str, list[str]]]:
     cases.append((f"cli-search-expand-{s['symbols'][0]}", [s["symbols"][0], "--scope", ".", "--expand"]))
     cases.append((f"cli-search-glob-{s['symbols'][0]}", [s["symbols"][0], "--scope", ".", "--glob", s["glob"]]))
     cases.append(("cli-search-multi", [f"{s['symbols'][0]},{s['symbols'][1]}", "--scope", "."]))
+    for i, (query, expand) in enumerate(s["full_multi"]):
+        cases.append((f"cli-search-full-multi-{i}", [query, "--scope", ".", "--full", f"--expand={expand}"]))
     cases.append(("cli-search-content", ["TODO", "--scope", "."]))
     cases.append(("cli-search-regex", [s["regex"], "--scope", "."]))
     for sym in s["callers"]:
@@ -253,6 +263,9 @@ def mcp_sessions(root: str, repo: Path, s: dict) -> list[tuple[str, list[tuple[s
     single.append((f"mcp-search-expand-{s['symbols'][0]}", "tilth_search", {"query": s["symbols"][0], "root": root, "expand": 3}))
     single.append((f"mcp-search-outlined-{s['outlined']}", "tilth_search", {"query": s["outlined"], "root": root}))
     single.append((f"mcp-search-stem-{s['stem']}", "tilth_search", {"query": s["stem"], "root": root}))
+    for i, (query, expand) in enumerate(s["full_multi"]):
+        args = {"query": query, "root": root, "full": True, "expand": expand}
+        single.append((f"mcp-search-full-multi-{i}", "tilth_search", args))
     for sym in s["callers"]:
         single.append((f"mcp-callers-{sym}", "tilth_search", {"query": sym, "kind": "callers", "root": root}))
     for name, query, kind in budgeted_searches(s):

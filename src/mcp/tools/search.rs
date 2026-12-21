@@ -646,7 +646,7 @@ mod tests {
             300,
             "big_target",
             "let v0 =",
-            "expansion omitted to fit budget",
+            "... truncated: 2 expansions left out (budget: 300).",
         );
     }
 
@@ -667,7 +667,9 @@ mod tests {
             100,
             "second_target",
             "let marker_two =",
-            "... truncated (",
+            // The fit's line, or the door's cut when the two headers alone
+            // pass the budget: which one depends on the temp folder's length.
+            "... truncated",
         );
     }
 
@@ -722,7 +724,10 @@ mod tests {
 
         let tight = search(240);
         assert_eq!(tight.matches("# Search:").count(), 2, "{tight}");
-        assert!(tight.contains("expansion omitted to fit budget"), "{tight}");
+        assert!(
+            tight.contains("1 expansion left out (budget: 240)"),
+            "{tight}"
+        );
         assert!(!tight.contains("let marker_0 ="), "{tight}");
         assert!(!tight.contains("[shown above]"), "{tight}");
 

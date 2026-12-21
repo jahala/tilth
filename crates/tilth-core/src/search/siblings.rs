@@ -10,7 +10,7 @@ use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry, OutlineKind};
 
 /// A sibling field or method resolved from the same parent struct/class/impl.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ResolvedSibling {
     pub name: String,
     pub kind: OutlineKind,

@@ -3,12 +3,13 @@ use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
 /// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. `tilth_read`, `tilth_search` and `tilth_list`
-/// cut with [`apply`]; `tilth_diff` and `tilth_grok` fit their
-/// [`Sections`]; `tilth_deps` degrades its sections in steps; `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement
-/// of it. On the CLI, a symbol, text or regex search with no `--budget` is
-/// fitted to this cap; callers and the other commands have no default cap.
+/// refuses a larger response. `tilth_search` fits its answer to it, and
+/// `tilth_read`, `tilth_search` and `tilth_list` cut with [`apply`];
+/// `tilth_diff` and `tilth_grok` fit their [`Sections`]; `tilth_deps`
+/// degrades its sections in steps; `tilth_write` leaves out the echo of
+/// what it wrote, never the write or the statement of it. On the CLI, a
+/// symbol, text or regex search with no `--budget` is fitted to this cap;
+/// callers and the other commands have no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
@@ -16,10 +17,31 @@ pub(crate) fn fits(text: &str, budget: u64) -> bool {
     estimate_tokens(text.len() as u64) <= budget
 }
 
+/// The most bytes [`fits`] allows in `budget` tokens.
+pub(crate) fn bytes(budget: u64) -> usize {
+    usize::try_from(budget.saturating_mul(4)).unwrap_or(usize::MAX)
+}
+
 /// The last line of a response a budget cut: what was left out, and how to
 /// get it.
 pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
     format!("... truncated: {what} left out (budget: {budget}). {how}")
+}
+
+/// Each count of `counts` that is not zero with its noun, singular or
+/// plural, as a list: `7 matches, 2 expansions and 1 section`.
+pub(crate) fn counted<const N: usize>(counts: [(usize, (&str, &str)); N]) -> String {
+    let mut what: Vec<String> = counts
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, (one, many))| format!("{n} {}", noun(n, one, many)))
+        .collect();
+    let last = what.pop().unwrap_or_default();
+    if what.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", what.join(", "))
+    }
 }
 
 /// The largest `n` in `0..=max` for which `fits(n)` holds, or `None` when
@@ -126,22 +148,12 @@ impl Sections {
                 lines_left_out += section.entries.len() - shown;
             }
         }
-        let sections_left_out = self.sections.len() - kept;
-        let mut what = Vec::new();
-        if lines_left_out > 0 {
-            what.push(format!(
-                "{lines_left_out} {}",
-                noun(lines_left_out, "line", "lines")
-            ));
-        }
-        if sections_left_out > 0 {
-            what.push(format!(
-                "{sections_left_out} {}",
-                noun(sections_left_out, "section", "sections")
-            ));
-        }
+        let what = counted([
+            (lines_left_out, ("line", "lines")),
+            (self.sections.len() - kept, ("section", "sections")),
+        ]);
         out.push('\n');
-        out.push_str(&left_out(&what.join(" and "), budget, how));
+        out.push_str(&left_out(&what, budget, how));
         out
     }
 }
@@ -167,7 +179,7 @@ pub fn apply(output: &str, budget: u64) -> String {
     let body = &output[head_end..];
     // The note is longest when the whole body goes, so its length then bounds
     // the note of any cut.
-    let room = (budget * 4) as usize; // the bytes `fits` allows
+    let room = bytes(budget);
     let max_bytes = room.saturating_sub(head_end + omitted(head_end).len());
     let truncated = &body[..body.floor_char_boundary(max_bytes)];
 

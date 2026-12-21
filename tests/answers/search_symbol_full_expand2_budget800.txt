@@ -58,9 +58,11 @@
 ```
 
 ### pkg_04/use_080.rs:24-54 [definition]
-... expansion omitted to fit budget (~386 tokens)
+-> [24]   pub fn Handle(ctx: &Context) -> u32 {
 
 ### pkg_08/use_160.rs:24-54 [definition]
 -> [24]   pub fn Handle(ctx: &Context) -> u32 {
 
-(~496 tokens)
+... truncated: 1 expansion left out (budget: 800). Raise budget, or narrow with scope.
+
+(~518 tokens)

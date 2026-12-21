@@ -1,6 +1,6 @@
 //! A search's answer as data: what `enrich`, or `callers::answer` for a
 //! caller search, read from the disk for the hits a search found, which
-//! `print` writes without reading anything.
+//! `fit` cuts to a budget and `print` writes without reading anything.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCalleeNode;
 
+use super::ShownBody;
 use crate::types::{FacetKind, Hit, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
 
@@ -17,9 +18,38 @@ pub(super) struct Part<'a> {
     pub facts: &'a SearchResult,
     pub overview: Option<Overview>,
     pub layout: Layout<'a>,
+    /// What the fit left out; `None` when the whole part fits.
+    pub left_out: Option<LeftOut>,
+}
+
+/// What a fit left out of an answer to keep it within `budget` tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LeftOut {
+    /// Hits, or call sites, not shown.
+    pub hits: usize,
+    /// Bodies, or callers' sources, not shown.
+    pub bodies: usize,
+    /// File overviews and second hops not shown.
+    pub sections: usize,
+    pub budget: u64,
+}
+
+impl LeftOut {
+    /// What a cut that shows `kept` leaves out of `whole`, each counted as
+    /// hits, bodies and sections; `None` when it leaves out nothing.
+    pub(super) fn of(whole: [usize; 3], kept: [usize; 3], budget: u64) -> Option<Self> {
+        let [hits, bodies, sections] = std::array::from_fn(|i| whole[i] - kept[i]);
+        (whole != kept).then_some(Self {
+            hits,
+            bodies,
+            sections,
+            budget,
+        })
+    }
 }
 
 /// A file whose name, without its extension, is the query, outlined.
+#[derive(Clone)]
 pub(super) struct Overview {
     pub path: PathBuf,
     /// How many lines the file has.
@@ -38,20 +68,19 @@ pub(super) enum Layout<'a> {
 /// One facet of a part.
 pub(super) struct Facet<'a> {
     pub kind: FacetKind,
-    /// How many hits the facet holds, counted before a repeated definition
-    /// is dropped and usages are grouped into entries.
-    pub count: usize,
     pub entries: Vec<Entry<'a>>,
 }
 
 /// One entry of an answer: what it shows of its hits.
+#[derive(Clone)]
 pub(super) enum Entry<'a> {
     /// One hit, and the source under it. `scope` names the definition or
-    /// section around a usage.
+    /// section around a usage. A fence holds the hit's line, so a `Line`
+    /// preview is not printed over a body of source.
     One {
         hit: &'a Hit,
         scope: Option<String>,
-        preview: Option<Preview>,
+        preview: Preview,
         body: Option<Body>,
     },
     /// Usages in one file and one outline entry, collapsed into one entry.
@@ -64,7 +93,58 @@ pub(super) enum Entry<'a> {
     Test(&'a Hit),
 }
 
+impl Entry<'_> {
+    /// How many hits the entry shows.
+    pub(super) fn hits(&self) -> usize {
+        match self {
+            Self::Group { hits, .. } => hits.len(),
+            Self::One { .. } | Self::Test(_) => 1,
+        }
+    }
+
+    /// Whether the entry shows a body, or points up at one.
+    pub(super) fn has_body(&self) -> bool {
+        matches!(self, Self::One { body: Some(_), .. })
+    }
+}
+
+impl Part<'_> {
+    /// The hits, bodies and sections the part shows.
+    pub(super) fn counts(&self) -> [usize; 3] {
+        let entries = || self.layout.entries();
+        let hits = entries().map(Entry::hits).sum();
+        let bodies = entries().filter(|entry| entry.has_body()).count();
+        [hits, bodies, usize::from(self.overview.is_some())]
+    }
+
+    /// The definitions whose body the part shows.
+    pub(super) fn bodies(&self) -> impl Iterator<Item = ShownBody> + '_ {
+        self.layout.entries().filter_map(|entry| match entry {
+            Entry::One {
+                hit,
+                body: Some(Body::Source { .. }),
+                ..
+            } => hit.range().map(|(start, _)| (hit.path.clone(), start)),
+            _ => None,
+        })
+    }
+}
+
+impl<'a> Layout<'a> {
+    /// Every entry, in print order.
+    pub(super) fn entries(&self) -> impl Iterator<Item = &Entry<'a>> {
+        let (linear, facets): (&[Entry<'a>], &[Facet<'a>]) = match self {
+            Self::Linear(entries) => (entries, &[]),
+            Self::Faceted(facets) => (&[], facets),
+        };
+        linear
+            .iter()
+            .chain(facets.iter().flat_map(|facet| &facet.entries))
+    }
+}
+
 /// The lines under a hit's heading.
+#[derive(Clone)]
 pub(super) enum Preview {
     /// The hit's own line.
     Line,
@@ -76,12 +156,14 @@ pub(super) enum Preview {
 }
 
 /// Lines of a file's outline, and which of them holds the hit.
+#[derive(Clone)]
 pub(super) struct Outline {
     pub lines: Vec<String>,
     pub at: usize,
 }
 
 /// The source under a hit.
+#[derive(Clone)]
 pub(super) enum Body {
     Source {
         fence: Fence,
@@ -97,12 +179,14 @@ pub(super) enum Body {
 
 /// The source lines a hit shows, between the fence's opening and closing
 /// lines. `range` is what the opening line names.
+#[derive(Clone)]
 pub(super) struct Fence {
     pub range: (u32, u32),
     pub lines: Vec<FenceLine>,
 }
 
 /// One line inside a fence.
+#[derive(Clone)]
 pub(super) enum FenceLine {
     /// A source line and its number.
     Code(u32, String),
@@ -111,6 +195,7 @@ pub(super) enum FenceLine {
 }
 
 /// The first rows of a list, up to a cap, and how many the list held.
+#[derive(Clone)]
 pub(super) struct Capped<T> {
     pub rows: Vec<T>,
     pub found: usize,
@@ -144,23 +229,40 @@ pub(super) struct Callers<'a> {
     reason = "by design: an answer holds at most five parts, so boxing saves nothing"
 )]
 pub(super) enum CallerPart<'a> {
-    Sites {
-        target: &'a str,
-        /// How many call sites the walk found.
-        total: usize,
-        /// Whether a site may call another owner's definition of the name.
-        by_name: bool,
-        /// The called name as a word, which places a long line's window.
-        marker: RegexMatcher,
-        /// The first sites in rank order.
-        sites: Vec<Site>,
-        impact: Option<Impact>,
-    },
+    Sites(CallSites<'a>),
     /// No call site; `seen` is whether the name appears in scope at all.
-    NoSites { target: &'a str, seen: bool },
+    NoSites {
+        target: &'a str,
+        seen: bool,
+    },
+}
+
+/// A target's call sites.
+pub(super) struct CallSites<'a> {
+    pub target: &'a str,
+    /// How many call sites the walk found.
+    pub total: usize,
+    /// Whether a site may call another owner's definition of the name.
+    pub by_name: bool,
+    /// The called name as a word, which places a long line's window.
+    pub marker: RegexMatcher,
+    /// The first sites in rank order.
+    pub sites: Vec<Site>,
+    pub impact: Option<Impact>,
+    /// What the fit left out; `None` when the whole part fits.
+    pub left_out: Option<LeftOut>,
+}
+
+impl CallSites<'_> {
+    /// The call sites, callers' sources and second hops the part shows.
+    pub(super) fn counts(&self) -> [usize; 3] {
+        let fences = self.sites.iter().filter(|s| s.fence.is_some()).count();
+        [self.sites.len(), fences, usize::from(self.impact.is_some())]
+    }
 }
 
 /// A call site, and the source of its caller when it expands.
+#[derive(Clone)]
 pub(super) struct Site {
     pub path: PathBuf,
     pub line: u32,
@@ -173,6 +275,7 @@ pub(super) struct Site {
 }
 
 /// The second hop: the functions that call the target's callers.
+#[derive(Clone)]
 pub(super) struct Impact {
     /// The first functions by depth, path and line, each at its first call.
     pub functions: Capped<Reached>,
@@ -186,6 +289,7 @@ pub(super) struct Impact {
 }
 
 /// A function the second hop reaches, and where it calls `via`.
+#[derive(Clone)]
 pub(super) struct Reached {
     pub function: String,
     pub path: PathBuf,
@@ -194,6 +298,7 @@ pub(super) struct Reached {
 }
 
 /// The call sites of a method name that `types` types define.
+#[derive(Clone)]
 pub(super) struct Unattributed {
     pub name: String,
     pub sites: usize,
