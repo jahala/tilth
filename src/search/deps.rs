@@ -123,8 +123,8 @@ pub fn format_deps(
 
     let uses_local_section = format_uses_local(&result.uses_local, scope, true);
     let uses_external_section = format_uses_external(&result.uses_external);
-    let used_by_section = format_used_by(&prod_deps, scope, "## Used by");
-    let used_by_tests_section = format_used_by(&test_deps, scope, "## Used by (tests)");
+    let used_by = format_used_by(&prod_deps, scope, "## Used by");
+    let used_by_tests = format_used_by(&test_deps, scope, "## Used by (tests)");
     let unsearched = unsearched_note(result);
 
     // Full output
@@ -132,8 +132,8 @@ pub fn format_deps(
         &header,
         &uses_local_section,
         &uses_external_section,
-        &used_by_section,
-        &used_by_tests_section,
+        &used_by.render(used_by.rows.len()),
+        &used_by_tests.render(used_by_tests.rows.len()),
         &unlisted_dependents(&result.used_by, &listed),
         &unsearched,
     ]);
@@ -157,14 +157,18 @@ pub fn format_deps(
             } else {
                 // Apply truncation in priority order
                 apply_budget_truncation(
-                    &header,
-                    &uses_local_section,
-                    &uses_external_section,
-                    &used_by_section,
-                    &unlisted_dependents(&result.used_by, &prod_deps),
-                    (dep_count, test_deps.len()),
-                    &unsearched,
-                    (b, others),
+                    &Sections {
+                        header: &header,
+                        uses_local: &uses_local_section,
+                        uses_external: &uses_external_section,
+                        used_by: &used_by,
+                        unlisted: &unlisted_dependents(&result.used_by, &prod_deps),
+                        total_dependents: dep_count,
+                        tests: test_deps.len(),
+                        unsearched: &unsearched,
+                    },
+                    b,
+                    others,
                 )
             }
         }
@@ -247,12 +251,31 @@ fn format_uses_external(externals: &[String]) -> String {
     out
 }
 
-/// Format a "Used by" section from a slice of dependents.
-fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
-    if deps.is_empty() {
-        return String::new();
+/// A "Used by" section: its heading, then one row per line.
+struct UsedBy {
+    heading: &'static str,
+    rows: Vec<String>,
+}
+
+impl UsedBy {
+    /// The heading and the first `n` rows, or nothing for a section without
+    /// rows.
+    fn render(&self, n: usize) -> String {
+        if self.rows.is_empty() {
+            return String::new();
+        }
+        let mut out = self.heading.to_owned();
+        for row in &self.rows[..n] {
+            out.push('\n');
+            out.push_str(row);
+        }
+        out
     }
-    let mut out = String::from(heading);
+}
+
+/// Build a "Used by" section from a slice of dependents.
+fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> UsedBy {
+    let mut out = Vec::new();
     for dep in deps {
         let file = rel(&dep.path, scope);
         // One row per caller and link, at its first line. Rows follow their
@@ -283,10 +306,10 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
                 match &dep.via {
                     Some(via) => {
                         let via = rel(via, scope);
-                        let _ = write!(out, "\n{loc:<30} imports it through {via}");
+                        out.push(format!("{loc:<30} imports it through {via}"));
                     }
                     None => {
-                        let _ = write!(out, "\n{loc:<30} imports it");
+                        out.push(format!("{loc:<30} imports it"));
                     }
                 }
             }
@@ -296,36 +319,48 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
         for (caller, line, link, names) in &rows {
             let loc = format!("{file}:{line}");
             let joined = names.join(", ");
-            let _ = write!(out, "\n{loc:<30} {caller:<20} \u{2192} {joined}");
+            let mut row = format!("{loc:<30} {caller:<20} \u{2192} {joined}");
             if marked != Some(*link) {
-                let _ = write!(out, " ({})", mark(*link));
+                let _ = write!(row, " ({})", mark(*link));
                 marked = Some(*link);
             }
+            out.push(row);
         }
     }
-    out
+    UsedBy { heading, rows: out }
+}
+
+/// The parts of a deps answer the budget levels choose among.
+struct Sections<'a> {
+    header: &'a str,
+    uses_local: &'a str,
+    uses_external: &'a str,
+    /// The production dependents listed in full.
+    used_by: &'a UsedBy,
+    /// The lines that count the dependents `used_by` leaves out.
+    unlisted: &'a str,
+    /// Every dependent.
+    total_dependents: usize,
+    /// The test dependents listed in full.
+    tests: usize,
+    unsearched: &'a str,
 }
 
 /// Apply progressive budget truncation and reassemble the output.
 ///
-/// `dependents` is the count of every dependent, then of the test ones
-/// listed in full. `budget` is the response's, then the bytes of it that
-/// other text takes. Each level ends in the line that says what it left
-/// out.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn apply_budget_truncation(
-    header: &str,
-    uses_local_full: &str,
-    uses_external_full: &str,
-    prod_listed: &str,
-    prod_unlisted: &str,
-    (total_dependents, tests): (usize, usize),
-    unsearched: &str,
-    (budget, others): (usize, usize),
-) -> String {
+/// `budget` is the response's, and `others` the bytes of it that other text
+/// takes. Each level ends in the line that says what it left out.
+fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) -> String {
+    let Sections {
+        header,
+        uses_local,
+        uses_external,
+        used_by,
+        unlisted,
+        total_dependents,
+        tests,
+        unsearched,
+    } = *sections;
     let note = |what: &[String]| {
         crate::budget::left_out(
             &what.join(", "),
@@ -344,10 +379,10 @@ fn apply_budget_truncation(
     let level_zero = tests.as_ref().and_then(|tests| {
         fitting(&[
             header,
-            uses_local_full,
-            uses_external_full,
-            prod_listed,
-            prod_unlisted,
+            uses_local,
+            uses_external,
+            &used_by.render(used_by.rows.len()),
+            unlisted,
             unsearched,
             &note(std::slice::from_ref(tests)),
         ])
@@ -357,15 +392,9 @@ fn apply_budget_truncation(
     }
 
     // Level 1: the first "Used by" rows that fit, at least one
-    let mut lines = prod_listed.lines();
-    let heading = lines.next().unwrap_or_default();
-    let rows: Vec<&str> = lines.collect();
     let first_rows = |n: usize| {
-        let left = rows.len() - n;
-        let mut section = std::iter::once(heading)
-            .chain(rows[..n].iter().copied())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let left = used_by.rows.len() - n;
+        let mut section = used_by.render(n);
         let _ = write!(
             section,
             "\n... and {left} more {}",
@@ -385,15 +414,15 @@ fn apply_budget_truncation(
         let [section, level] = first_rows(n);
         fitting(&[
             header,
-            uses_local_full,
-            uses_external_full,
+            uses_local,
+            uses_external,
             &section,
-            prod_unlisted,
+            unlisted,
             unsearched,
             &level,
         ])
     };
-    let most = rows.len().saturating_sub(1);
+    let most = used_by.rows.len().saturating_sub(1);
     let shown = crate::budget::largest_fitting(most, |n| n == 0 || level_one(n).is_some());
     if let Some(out) = shown.filter(|&n| n > 0).and_then(level_one) {
         return out;
@@ -412,16 +441,10 @@ fn apply_budget_truncation(
         note(&[dependents.clone(), external.clone()]),
         note(&[dependents, external, symbols]),
     ];
-    let local_paths = paths_only(uses_local_full);
+    let local_paths = paths_only(uses_local);
     let candidates: [Vec<&str>; 3] = [
-        vec![
-            header,
-            uses_local_full,
-            uses_external_full,
-            unsearched,
-            &levels[0],
-        ],
-        vec![header, uses_local_full, unsearched, &levels[1]],
+        vec![header, uses_local, uses_external, unsearched, &levels[0]],
+        vec![header, uses_local, unsearched, &levels[1]],
         vec![header, &local_paths, &levels[2]],
     ];
     if let Some(out) = candidates.iter().find_map(|parts| fitting(parts)) {
