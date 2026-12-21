@@ -155,8 +155,6 @@ diff --git a/src/draw.rs b/src/draw.rs
  }
 ";
 
-const PAIR_A: &str = "pub fn one() -> u32 {\n    1\n}\n";
-
 /// Writes each `(path, text)` under `root`.
 fn write(root: &Path, files: &[(&str, &[u8])]) {
     for (path, text) in files {
@@ -166,11 +164,10 @@ fn write(root: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-/// Commits every change under `message`, and tags the commit `tag`.
-fn commit(root: &Path, message: &str, tag: &str) {
+/// Commits every change under `message`.
+fn commit(root: &Path, message: &str) {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "-m", message]);
-    git(root, &["tag", tag]);
 }
 
 /// The repository the pins read. Commits `one`, `two` and `wide` on `main`:
@@ -195,7 +192,7 @@ fn build(root: &Path) {
             ("Cargo.lock", b"version = 3\n"),
             ("logo.png", b"PNG\0one\n"),
             ("fixtures/change.patch", PATCH.as_bytes()),
-            ("fixtures/pair_a.rs", PAIR_A.as_bytes()),
+            ("fixtures/pair_a.rs", b"pub fn one() -> u32 {\n    1\n}\n"),
             (
                 "fixtures/pair_b.rs",
                 b"pub fn one() -> u32 {\n    2\n}\n\npub fn two() -> u32 {\n    2\n}\n",
@@ -208,7 +205,8 @@ fn build(root: &Path) {
             ),
         ],
     );
-    commit(root, "add the shapes", "one");
+    commit(root, "add the shapes");
+    git(root, &["tag", "one"]);
     write(
         root,
         &[
@@ -218,7 +216,8 @@ fn build(root: &Path) {
             ("logo.png", b"PNG\0two\n"),
         ],
     );
-    commit(root, "change the shapes", "two");
+    commit(root, "change the shapes");
+    git(root, &["tag", "two"]);
     let parts: Vec<(String, String)> = (0..8)
         .map(|i| {
             let fns = ["a", "b", "c"].map(|f| format!("pub fn p{i}_{f}() {{}}\n"));
@@ -230,16 +229,17 @@ fn build(root: &Path) {
         .map(|(p, t)| (p.as_str(), t.as_bytes()))
         .collect();
     write(root, &parts);
-    commit(root, "add the parts", "wide");
+    commit(root, "add the parts");
+    git(root, &["tag", "wide"]);
 
     git(root, &["checkout", "-q", "-b", "topic"]);
     let topic = shapes_two.replace("(w + h) * 2", "2 * w + 2 * h");
     write(root, &[("src/shapes.rs", topic.as_bytes())]);
-    commit(root, "spell out the perimeter", "topic_tip");
+    commit(root, "spell out the perimeter");
     git(root, &["checkout", "-q", "main"]);
     let main = shapes_two.replace("(w + h) * 2", "w + w + h + h");
     write(root, &[("src/shapes.rs", main.as_bytes())]);
-    commit(root, "add up the perimeter", "main_tip");
+    commit(root, "add up the perimeter");
     git_stderr(root, &["merge", "-q", "topic"]);
 
     let untracked: Vec<String> = (0..101).map(|i| format!("build/out_{i:03}.txt")).collect();
