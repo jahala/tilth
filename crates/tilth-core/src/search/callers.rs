@@ -263,14 +263,8 @@ where
                 return ignore::WalkState::Continue;
             };
 
-            let (mut file_callers, owners) = find_callers_treesitter_batch(
-                path,
-                &live,
-                owner_names,
-                &ts_lang,
-                &content,
-                lang,
-            );
+            let (mut file_callers, owners) =
+                find_callers_treesitter_batch(path, &live, owner_names, &ts_lang, &content, lang);
 
             if !file_callers.is_empty() || !owners.is_empty() {
                 // Stable, so two calls on one line keep the query's order.

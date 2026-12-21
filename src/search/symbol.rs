@@ -1705,7 +1705,10 @@ Body to end.
             false,
         )
         .expect("search");
-        assert_eq!(found.facet_totals[crate::types::FacetKind::Tests as usize], 2);
+        assert_eq!(
+            found.facet_totals[crate::types::FacetKind::Tests as usize],
+            2
+        );
     }
 
     /// The collection bound must be invisible in the result: at the

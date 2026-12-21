@@ -135,9 +135,9 @@ pub fn is_test_file(path: &Path, scope: &Path) -> bool {
 }
 
 /// The test convention a directory named `name` follows: `tests/` (Rust,
-/// Python, PHP), `test/` (Elixir, Ruby, Mocha, and the `src/test/` of Maven,
-/// Gradle and sbt), `spec/` (RSpec), `__tests__/` (Jest), `Tests/` (`SwiftPM`)
-/// or `*.Tests/` (.NET).
+/// Python, PHP), `test/` (JavaScript, Ruby, Elixir, and the `src/test/` of
+/// Java, Kotlin and Scala), `spec/` (Ruby), `__tests__/` (JavaScript),
+/// `Tests/` (Swift) or `*.Tests/` (C#).
 #[must_use]
 pub fn test_dir(name: &OsStr) -> Option<&'static str> {
     match name.to_str()? {
@@ -250,7 +250,10 @@ mod tests {
     /// scope that itself sits under a `tests` folder.
     #[test]
     fn test_files_follow_each_languages_tooling() {
-        let scope = Path::new(MAIN_SEPARATOR_STR).join("work").join("tests").join("proj");
+        let scope = Path::new(MAIN_SEPARATOR_STR)
+            .join("work")
+            .join("tests")
+            .join("proj");
         let under = |rel: &str| scope.join(rel.split('/').collect::<PathBuf>());
         for (rel, is_test) in [
             ("pkg/server_test.go", true),
@@ -296,7 +299,9 @@ mod tests {
         ] {
             assert_eq!(is_test_file(&under(rel), &scope), is_test, "{rel}");
         }
-        let elsewhere = Path::new(MAIN_SEPARATOR_STR).join("elsewhere").join("tests");
+        let elsewhere = Path::new(MAIN_SEPARATOR_STR)
+            .join("elsewhere")
+            .join("tests");
         assert!(!is_test_file(&elsewhere.join("a.py"), &scope));
         assert!(is_test_file(&elsewhere.join("test_a.py"), &scope));
     }

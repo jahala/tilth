@@ -520,9 +520,7 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
             let FileType::Code(lang) = detect_file_type(path) else {
                 continue;
             };
-            sample
-                .test_conventions
-                .extend(test_convention(path, root));
+            sample.test_conventions.extend(test_convention(path, root));
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };

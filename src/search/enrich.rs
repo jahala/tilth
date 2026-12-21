@@ -52,14 +52,16 @@ pub(super) fn enrich<'a>(
     let mut reader = Reader::new(query.expand, cache, bloom);
     let overview = overview(&found.query, &found.matches, query.walk, cache);
     let layout = if found.matches.len() > 5 {
-        Layout::Faceted(facets::facet(&found.matches, query.walk.scope).map(|(kind, hits)| Facet {
-            kind,
-            count: hits.len(),
-            entries: match kind {
-                FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
-                _ => reader.entries(&hits),
-            },
-        }))
+        Layout::Faceted(
+            facets::facet(&found.matches, query.walk.scope).map(|(kind, hits)| Facet {
+                kind,
+                count: hits.len(),
+                entries: match kind {
+                    FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
+                    _ => reader.entries(&hits),
+                },
+            }),
+        )
     } else {
         Layout::Linear(reader.entries(&found.matches.iter().collect::<Vec<_>>()))
     };

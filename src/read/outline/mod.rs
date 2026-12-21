@@ -108,8 +108,7 @@ impl Outline {
             View::Code(lang) => {
                 // A read names a file, not a scope: a test directory counts
                 // inside the file's package, and outside one only its name.
-                let dir = path.parent().unwrap_or(Path::new(""));
-                let package = tilth_core::lang::package_root(dir).unwrap_or(dir);
+                let package = tilth_core::lang::package_root(path).unwrap_or(path);
                 let tests = tilth_core::types::is_test_file(path, package)
                     .then(|| test_file::outline(content, lang, max_lines))
                     .flatten();

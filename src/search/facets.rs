@@ -171,7 +171,10 @@ mod tests {
             let path = scope.join(dir).join("a.rs");
             assert!(is_test_match(&usage_in(&path), &scope), "{path:?}");
         }
-        for path in [scope.join("latest").join("a.rs"), scope.join("src").join("tests.rs")] {
+        for path in [
+            scope.join("latest").join("a.rs"),
+            scope.join("src").join("tests.rs"),
+        ] {
             assert!(!is_test_match(&usage_in(&path), &scope), "{path:?}");
         }
     }
