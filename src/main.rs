@@ -39,7 +39,8 @@ struct Cli {
     #[arg(long)]
     section: Option<String>,
 
-    /// Max tokens in response. Reduces detail to fit.
+    /// Max tokens in response. Reduces detail to fit. A search with no
+    /// --budget is fitted to 24000 tokens; other commands have no default.
     #[arg(long)]
     budget: Option<u64>,
 

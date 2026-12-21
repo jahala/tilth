@@ -15,11 +15,11 @@ pub mod truncate;
 pub(crate) mod window;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::budget;
 use crate::format;
 use crate::read;
 use crate::types::SearchResult;
@@ -366,10 +366,9 @@ impl<'a> std::ops::Deref for Names<'a> {
     }
 }
 
-/// Several names, each in a section of its own under its own header. An
-/// answer over the budget fits each name on its own to an equal share of
-/// it. The names share the `expand` slots, at least one each, and a body
-/// shown in one section points the later ones up at it.
+/// Several names, each in a section of its own under its own header, fitted
+/// together to the budget. The names share the `expand` slots, at least one
+/// each, and a body shown in one section points the later ones up at it.
 fn several_symbols(
     names: &Names<'_>,
     query: &Query<'_>,
@@ -394,31 +393,14 @@ fn several_symbols(
         .map(|name| symbol::search(name, walk, context, full))
         .collect::<Result<Vec<_>, _>>()?;
     let mut reader = enrich::Reader::new(slots, cache, bloom);
-    let whole = found
+    let parts = found.iter().map(|result| reader.several(result)).collect();
+    let room = budget::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
+    let parts = fit::parts(parts, room, budget, |part| printed(part).len());
+    Ok(parts
         .iter()
-        .map(|result| printed(&reader.several(result)))
+        .map(printed)
         .collect::<Vec<_>>()
-        .join(SEPARATOR);
-    let separators = SEPARATOR.len() * (names.len() - 1);
-    let Some(share) = fit::share(&whole, separators, names.len(), budget) else {
-        return Ok(whole);
-    };
-    let mut reader = enrich::Reader::new(slots, cache, bloom);
-    // The bodies earlier sections' fits kept. A later section may say "shown
-    // above" only of one of these.
-    let mut fitted = HashSet::new();
-    let parts: Vec<String> = found
-        .iter()
-        .map(|result| {
-            reader.keep_only(&fitted);
-            let part = fit::part(reader.several(result), share, budget, |part| {
-                printed(part).len()
-            });
-            fitted.extend(part.bodies());
-            printed(&part)
-        })
-        .collect();
-    Ok(parts.join(SEPARATOR))
+        .join(SEPARATOR))
 }
 
 /// What sets the sections of a several-name answer apart.
@@ -445,12 +427,13 @@ fn single(
         out
     };
     let part = enrich::enrich(found, query, cache, bloom);
-    let whole = with_footer(&part);
-    fit::share(&whole, 0, 1, query.budget).map_or(whole, |room| {
-        with_footer(&fit::part(part, room, query.budget, |part| {
-            with_footer(part).len()
-        }))
+    let room = budget::bytes(query.budget);
+    fit::parts(vec![part], room, query.budget, |part| {
+        with_footer(part).len()
     })
+    .iter()
+    .map(with_footer)
+    .collect()
 }
 
 /// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
@@ -828,10 +811,10 @@ mod tests {
         assert_eq!(at(budget), whole);
     }
 
-    /// The CLI caps no caller search it was given no `--budget` for; an
-    /// explicit one is fitted.
+    /// A CLI caller search with no `--budget` is fitted to the default
+    /// budget, as one given it is.
     #[test]
-    fn a_cli_caller_search_is_cut_only_to_a_budget_it_was_given() {
+    fn a_cli_caller_search_without_a_budget_is_fitted_to_the_default() {
         let tmp = tempfile::tempdir().unwrap();
         let mut code = String::from("pub fn callee_probe() {}\n");
         for i in 0..100 {
@@ -854,19 +837,17 @@ mod tests {
             crate::run("callee_probe", walk, flags, &OutlineCache::new()).unwrap()
         };
 
-        let whole = run(None);
-        assert!(!crate::budget::fits(&whole, DEFAULT_BUDGET));
-        assert!(whole.contains("caller_99_line_39"));
-        assert!(!whole.contains("... truncated"));
-        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+        let unbudgeted = run(None);
+        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(unbudgeted.contains("... truncated: "));
+        assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
 
-    /// With no `--budget`, each name of a CLI search has the default budget
-    /// to itself, as it had before one fit covered every name: four names
-    /// that pass it together, each within it, print whole. A budget that
-    /// was given covers them together.
+    /// A CLI search of several names with no `--budget` is fitted to the
+    /// default budget as one answer: four names that pass it together are
+    /// cut to it, each name keeping its header.
     #[test]
-    fn a_cli_search_of_several_names_gives_each_the_default_budget() {
+    fn a_cli_search_of_several_names_is_fitted_to_one_default_budget() {
         const NAMES: [&str; 4] = ["alpha_probe", "beta_probe", "gamma_probe", "delta_probe"];
         let tmp = tempfile::tempdir().unwrap();
         for name in NAMES {
@@ -891,14 +872,13 @@ mod tests {
             crate::run(&NAMES.join(","), walk, flags, &OutlineCache::new()).unwrap()
         };
 
-        let whole = run(None);
-        assert!(
-            !crate::budget::fits(&whole, DEFAULT_BUDGET),
-            "{} bytes",
-            whole.len()
-        );
-        assert!(!whole.contains("... truncated"));
-        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+        let unbudgeted = run(None);
+        assert!(crate::budget::fits(&unbudgeted, DEFAULT_BUDGET));
+        assert!(unbudgeted.contains("... truncated: "));
+        assert!(NAMES
+            .iter()
+            .all(|name| unbudgeted.contains(&format!("# Search: \"{name}\""))));
+        assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted

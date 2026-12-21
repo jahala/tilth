@@ -111,12 +111,6 @@ impl<'r> Reader<'r> {
         }
     }
 
-    /// Forgets the bodies shown that are not in `fitted`, so that a later
-    /// hit points up only at a body the fit kept.
-    pub(super) fn keep_only(&mut self, fitted: &HashSet<ShownBody>) {
-        self.shown.retain(|body| fitted.contains(body));
-    }
-
     /// The entries of `hits`, in their order: each definition alone, and
     /// consecutive usages in one outline entry of a file as one group.
     pub(super) fn entries<'a>(&mut self, hits: &[&'a Hit]) -> Vec<Entry<'a>> {
