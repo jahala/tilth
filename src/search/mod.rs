@@ -8,6 +8,8 @@ pub mod glob;
 pub mod grok;
 pub mod rank;
 pub mod siblings;
+#[cfg(test)]
+pub(crate) mod spec_tests;
 pub mod strip;
 pub mod symbol;
 pub mod truncate;

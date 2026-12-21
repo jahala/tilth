@@ -1,0 +1,631 @@
+//! What a search answer must be at every budget (#553), as five properties
+//! of the printed text. Each is read from the answer alone, so it holds
+//! whatever builds the answer.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use tilth_core::cache::OutlineCache;
+use tilth_core::search::walk::{Walk, WalkConfig};
+
+use crate::budget::{fits, DEFAULT_BUDGET};
+use crate::config::Config;
+use crate::types::estimate_tokens;
+
+/// The checkout every test here searches: about 285 small files under two
+/// long directory names, so a header holds a long path.
+pub(crate) struct Tree {
+    /// Removes the checkout when the tree drops.
+    _dir: tempfile::TempDir,
+    /// The directory searched, canonical, so both doors print it alike.
+    pub(crate) scope: PathBuf,
+}
+
+impl Tree {
+    pub(crate) fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("a_workspace_directory_with_a_rather_long_name")
+            .join("and_a_project_directory_with_another_long_name");
+        let tree = Self { _dir: dir, scope };
+        tree.write_files();
+        tree
+    }
+
+    /// `core/` defines `Context`, `Engine` with a 120-line `run`, and
+    /// `trait Router`. 240 files in 12 packages use `Context` six times;
+    /// every 40th implements `Router` and every 80th defines a 30-line
+    /// `Handle`. 40 tests, and a guide with a 60-line `## Context`.
+    fn write_files(&self) {
+        self.write("lib.rs", "pub mod core;\n");
+        self.write(
+            "core/context.rs",
+            "pub struct Context {\n    pub id: u32,\n}\n\n\
+             impl Context {\n    pub fn new() -> Self {\n        Self { id: 0 }\n    }\n}\n",
+        );
+        self.write(
+            "core/router.rs",
+            "use crate::core::context::Context;\n\n\
+             pub trait Router {\n    fn route(&self, ctx: &Context);\n}\n",
+        );
+        let steps = lines(118, |i| format!("        let step_{i} = ctx.id + {i};\n"));
+        self.write(
+            "core/engine.rs",
+            &format!(
+                "use crate::core::context::Context;\nuse crate::core::router::Router;\n\n\
+                 pub struct Engine {{\n    pub router: Box<dyn Router>,\n}}\n\n\
+                 impl Engine {{\n    pub fn run(&self, ctx: &Context) {{\n        self.router.route(ctx);\n{steps}    }}\n}}\n"
+            ),
+        );
+        for i in 0..240 {
+            let mut file = format!(
+                "use crate::core::context::Context;\n\n\
+                 pub fn use_{i}_0(ctx: &Context) -> u32 {{\n    let local = Context::new();\n    ctx.id + local.id\n}}\n\n\
+                 pub fn use_{i}_1(other: &Context) -> bool {{\n    other.id == 0\n}}\n\n\
+                 pub fn use_{i}_2() -> Context {{\n    Context::new()\n}}\n"
+            );
+            if i % 40 == 0 {
+                write!(
+                    file,
+                    "\npub struct Handler{i};\n\nimpl Router for Handler{i} {{\n    fn route(&self, ctx: &Context) {{\n        use_{i}_0(ctx);\n    }}\n}}\n"
+                )
+                .unwrap();
+            }
+            if i % 80 == 0 {
+                let body = lines(28, |k| format!("    let n_{k} = ctx.id + {k};\n"));
+                write!(
+                    file,
+                    "\npub fn Handle(ctx: &Context) -> u32 {{\n{body}    ctx.id\n}}\n"
+                )
+                .unwrap();
+            }
+            self.write(&format!("pkg_{:02}/use_{i:03}.rs", i / 20), &file);
+        }
+        for i in 0..40 {
+            self.write(
+                &format!("tests/context_{i:02}.rs"),
+                &format!(
+                    "#[test]\nfn context_{i:02}() {{\n    let ctx = Context::new();\n    assert_eq!(ctx.id, 0);\n}}\n"
+                ),
+            );
+        }
+        let section = lines(60, |k| format!("Line {k} of the section on the context.\n"));
+        self.write(
+            "docs/guide.md",
+            &format!("# Guide\n\n## Context\n\n{section}\n## Other\n\nText.\n"),
+        );
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.scope.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
+    (0..n).map(line).collect()
+}
+
+/// What a query looks for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    Symbol,
+    Text,
+    Regex,
+    Callers,
+}
+
+/// One query of the specification, as either door asks for it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Query {
+    pub(crate) text: &'static str,
+    pub(crate) kind: Kind,
+    /// Raise the match cap from 10 to 100.
+    pub(crate) full: bool,
+}
+
+impl Query {
+    const fn new(text: &'static str, kind: Kind) -> Self {
+        Self {
+            text,
+            kind,
+            full: false,
+        }
+    }
+
+    /// The names a symbol or callers query asks for, each of which the
+    /// answer must hold a part for; text and regex ask for one.
+    fn names(self) -> Vec<&'static str> {
+        match self.kind {
+            Kind::Symbol | Kind::Callers => self.text.split(',').collect(),
+            Kind::Text | Kind::Regex => vec![self.text],
+        }
+    }
+
+    /// The `kind` argument of `tilth_search`.
+    pub(crate) fn mcp_kind(self) -> &'static str {
+        match self.kind {
+            Kind::Symbol => "symbol",
+            Kind::Text => "content",
+            Kind::Regex => "regex",
+            Kind::Callers => "callers",
+        }
+    }
+}
+
+pub(crate) const QUERIES: [Query; 9] = [
+    Query::new("Context", Kind::Symbol),
+    Query {
+        full: true,
+        ..Query::new("Handle", Kind::Symbol)
+    },
+    Query::new("Engine", Kind::Symbol),
+    Query::new("Router,Context,Engine", Kind::Symbol),
+    // A name and its qualified form find one definition, so the second
+    // part points up at the first one's body: the query P5 reads.
+    Query::new("run,Engine::run", Kind::Symbol),
+    // The CLI reads `Context::new` as a symbol; the call's parentheses make
+    // it text to both doors.
+    Query::new("Context::new()", Kind::Text),
+    Query::new(r"fn use_\d+_0", Kind::Regex),
+    Query::new("new", Kind::Callers),
+    Query::new("new,route", Kind::Callers),
+];
+
+/// The answer the CLI prints for `query` with `--expand=<expand>` and
+/// `--budget`, through its library entry with the arguments `main` passes
+/// when its output is piped.
+pub(crate) fn cli(query: Query, scope: &Path, expand: usize, budget: Option<u64>) -> String {
+    let walk = Walk::new(scope, WalkConfig::default());
+    let cache = OutlineCache::new();
+    let full_cap = Config::default().full_size_cap;
+    let text = match query.kind {
+        Kind::Regex => format!("/{}/", query.text),
+        Kind::Symbol | Kind::Text | Kind::Callers => query.text.to_owned(),
+    };
+    let answer = match query.kind {
+        Kind::Callers => crate::run_callers(&text, walk, expand, budget, query.full),
+        _ if expand > 0 => {
+            let options = crate::SearchOptions {
+                expand,
+                context: None,
+                full: query.full,
+                budget,
+            };
+            crate::run_expanded(&text, walk, None, Some(full_cap), options, &cache)
+        }
+        _ => crate::run_full(&text, walk, None, budget, &cache, query.full, full_cap),
+    };
+    answer.unwrap()
+}
+
+/// A printed answer, as the properties read it.
+#[derive(Default)]
+struct Answer<'a> {
+    parts: Vec<Part<'a>>,
+    /// Each fence's label and each `[shown above]` target, in print order.
+    bodies: Vec<Body<'a>>,
+}
+
+/// One name's part of an answer: its header and the hits under it.
+struct Part<'a> {
+    name: &'a str,
+    /// How many hits the header says the part shows.
+    claimed: usize,
+    headings: Vec<Heading<'a>>,
+    entries: Vec<Entry<'a>>,
+}
+
+/// A facet heading, with what it claims and what stands under it.
+struct Heading<'a> {
+    line: &'a str,
+    claimed: usize,
+    hits: usize,
+}
+
+/// One printed entry: a file and the lines of its hits, one or several.
+struct Entry<'a> {
+    path: &'a str,
+    lines: Vec<&'a str>,
+    fenced: bool,
+}
+
+enum Body<'a> {
+    Fence(&'a str),
+    Above(&'a str),
+}
+
+impl Answer<'_> {
+    fn hits(&self) -> usize {
+        self.parts
+            .iter()
+            .flat_map(|p| &p.entries)
+            .map(|e| e.lines.len())
+            .sum()
+    }
+
+    /// Each hit shown, and each hit shown with a fence, as `name path:line`.
+    fn shown(&self) -> (HashSet<String>, HashSet<String>) {
+        let (mut shown, mut fenced) = (HashSet::new(), HashSet::new());
+        for part in &self.parts {
+            for entry in &part.entries {
+                for line in &entry.lines {
+                    let hit = format!("`{}` {}:{line}", part.name, entry.path);
+                    if entry.fenced {
+                        fenced.insert(hit.clone());
+                    }
+                    shown.insert(hit);
+                }
+            }
+        }
+        (shown, fenced)
+    }
+}
+
+/// Reads `answer` line by line; a fence's lines are code, never structure.
+fn read(answer: &str) -> Answer<'_> {
+    let mut read = Answer::default();
+    let mut in_fence = false;
+    for line in answer.lines() {
+        if let Some(label) = line.strip_prefix("```") {
+            if !in_fence {
+                read.bodies.push(Body::Fence(label));
+                if let Some(entry) = read.parts.last_mut().and_then(|p| p.entries.last_mut()) {
+                    entry.fenced = true;
+                }
+            }
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some((name, claimed)) = header(line) {
+            read.parts.push(Part {
+                name,
+                claimed,
+                headings: Vec::new(),
+                entries: Vec::new(),
+            });
+        } else if let Some(target) = shown_above(line) {
+            read.bodies.push(Body::Above(target));
+        } else if let Some(part) = read.parts.last_mut() {
+            if let Some(claimed) = heading(line) {
+                part.headings.push(Heading {
+                    line,
+                    claimed,
+                    hits: 0,
+                });
+            } else if let Some(entry) = entry(line) {
+                if let Some(heading) = part.headings.last_mut() {
+                    heading.hits += entry.lines.len();
+                }
+                part.entries.push(entry);
+            }
+        }
+    }
+    read
+}
+
+/// A part's header, `# Search: "q" in … — k of T matches …` or
+/// `# Callers of "q" in … — T call sites`: the name, and how many hits it
+/// says are shown (`k`, or `T` when all are, or none).
+fn header(line: &str) -> Option<(&str, usize)> {
+    let rest = line
+        .strip_prefix("# Search: \"")
+        .or_else(|| line.strip_prefix("# Callers of \""))?;
+    let (name, rest) = rest.split_once('"')?;
+    let (_, count) = rest.rsplit_once(" — ")?;
+    let shown = count.split(' ').next()?.parse().unwrap_or(0);
+    Some((name, shown))
+}
+
+/// A facet heading, `## Definitions (2)` or `## Usages — other (1/1454)`:
+/// how many hits it says stand under it.
+fn heading(line: &str) -> Option<usize> {
+    let (_, count) = line
+        .strip_prefix("## ")?
+        .strip_suffix(')')?
+        .rsplit_once('(')?;
+    count.split('/').next()?.parse().ok()
+}
+
+/// The line that opens a hit: `### path:12-40 [definition]`,
+/// `### path:3,9 [2 usages …]`, a call site `## path:4 [caller: f]`, or a
+/// test `  path:3 — text`.
+fn entry(line: &str) -> Option<Entry<'_>> {
+    let (at, rest) = line
+        .strip_prefix("### ")
+        .or_else(|| line.strip_prefix("## "))
+        .or_else(|| line.strip_prefix("  "))?
+        .split_once(' ')?;
+    if !(rest.starts_with('[') || rest.starts_with("— ")) {
+        return None;
+    }
+    let (path, lines) = at.rsplit_once(':')?;
+    let lines: Vec<&str> = lines.split(',').collect();
+    let numbers = |l: &&str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    lines.iter().all(numbers).then_some(Entry {
+        path,
+        lines,
+        fenced: false,
+    })
+}
+
+/// `[shown above] path:12-40 text`: the range it points up at.
+fn shown_above(line: &str) -> Option<&str> {
+    line.strip_prefix("[shown above] ")?.split(' ').next()
+}
+
+/// Whether a fence labelled `path:a-b` holds `path:c-d`.
+fn covers(fence: &str, target: &str) -> bool {
+    match (span(fence), span(target)) {
+        (Some((path, start, end)), Some((at, from, to))) => {
+            path == at && start <= from && to <= end
+        }
+        _ => false,
+    }
+}
+
+/// `path:a-b` as its path and its first and last line.
+fn span(at: &str) -> Option<(&str, u32, u32)> {
+    let (path, lines) = at.rsplit_once(':')?;
+    let (start, end) = lines.split_once('-')?;
+    Some((path, start.parse().ok()?, end.parse().ok()?))
+}
+
+/// P1: the answer fits its budget, or it holds no hit.
+fn p1_fits(answer: &str, budget: Option<u64>) -> Vec<String> {
+    let budget = budget.unwrap_or(DEFAULT_BUDGET);
+    let hits = read(answer).hits();
+    if fits(answer, budget) || hits == 0 {
+        return Vec::new();
+    }
+    vec![format!(
+        "{} tokens with {hits} hits",
+        estimate_tokens(answer.len() as u64)
+    )]
+}
+
+/// P2: each header's count and each facet heading's count equal the hits
+/// under them, and no heading stands over nothing.
+fn p2_counts(answer: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for part in read(answer).parts {
+        let hits: usize = part.entries.iter().map(|e| e.lines.len()).sum();
+        if hits != part.claimed {
+            found.push(format!(
+                "the header of `{}` counts {} hits over {hits}",
+                part.name, part.claimed
+            ));
+        }
+        for heading in part.headings {
+            if heading.hits != heading.claimed || heading.hits == 0 {
+                found.push(format!(
+                    "`{}` stands over {} hits",
+                    heading.line, heading.hits
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// P3: the hits shown, and those shown with a fence, at a budget are among
+/// those at a larger one.
+fn p3_grows(smaller: &str, larger: &str) -> Vec<String> {
+    let (shown, fenced) = read(smaller).shown();
+    let (more_shown, more_fenced) = read(larger).shown();
+    let mut lost: Vec<String> = shown
+        .difference(&more_shown)
+        .map(|hit| format!("loses {hit}"))
+        .chain(
+            fenced
+                .difference(&more_fenced)
+                .filter(|hit| more_shown.contains(*hit))
+                .map(|hit| format!("loses the fence of {hit}")),
+        )
+        .collect();
+    lost.sort();
+    lost
+}
+
+/// P4: every name of the query has its header.
+fn p4_names(query: Query, answer: &str) -> Vec<String> {
+    let parts = read(answer).parts;
+    query
+        .names()
+        .into_iter()
+        .filter(|name| !parts.iter().any(|p| p.name == *name))
+        .map(|name| format!("`{name}` has no header"))
+        .collect()
+}
+
+/// P5: every `[shown above]` names a fence printed earlier.
+fn p5_points_up(answer: &str) -> Vec<String> {
+    let bodies = read(answer).bodies;
+    bodies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, body)| match body {
+            Body::Above(target)
+                if !bodies[..i]
+                    .iter()
+                    .any(|b| matches!(b, Body::Fence(label) if covers(label, target))) =>
+            {
+                Some(format!(
+                    "`[shown above] {target}` names no fence printed earlier"
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sweep's `expand`: the MCP default, which the reproductions of #553 used.
+const EXPAND: usize = 2;
+
+/// 100 to 3,000 tokens in steps of 50, then none, in rising order.
+fn budgets() -> impl Iterator<Item = Option<u64>> {
+    (100..=3000).step_by(50).map(Some).chain([None])
+}
+
+struct Run {
+    query: Query,
+    budget: Option<u64>,
+    answer: String,
+}
+
+impl Run {
+    fn at(&self) -> String {
+        let budget = self
+            .budget
+            .map_or_else(|| "no budget".to_owned(), |b| format!("budget {b}"));
+        format!("`{}` at {budget}", self.query.text)
+    }
+}
+
+/// Every query at every budget through the CLI, run once for all the
+/// tests here; one thread per query.
+fn sweep() -> &'static [Run] {
+    static SWEEP: OnceLock<Vec<Run>> = OnceLock::new();
+    SWEEP.get_or_init(|| {
+        let tree = Tree::new();
+        std::thread::scope(|threads| {
+            let queries: Vec<_> = QUERIES
+                .map(|query| {
+                    let scope = &tree.scope;
+                    threads.spawn(move || {
+                        budgets()
+                            .map(|budget| Run {
+                                query,
+                                budget,
+                                answer: cli(query, scope, EXPAND, budget),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .into_iter()
+                .collect();
+            queries
+                .into_iter()
+                .flat_map(|q| q.join().unwrap())
+                .collect()
+        })
+    })
+}
+
+/// Fails, naming each fault, when any run in `faults` found one.
+fn verdict(property: &str, runs: usize, faults: &[(String, Vec<String>)]) {
+    const SHOWN: usize = 12;
+    let failing: Vec<_> = faults
+        .iter()
+        .filter(|(_, found)| !found.is_empty())
+        .collect();
+    if failing.is_empty() {
+        return;
+    }
+    let mut report = format!("{property} fails in {} of {runs} runs:", failing.len());
+    for (at, found) in failing.iter().take(SHOWN) {
+        write!(report, "\n  {at}: {}", found.join("; ")).unwrap();
+    }
+    if failing.len() > SHOWN {
+        write!(report, "\n  and {} more", failing.len() - SHOWN).unwrap();
+    }
+    panic!("{report}");
+}
+
+/// Checks `check` on every run of the sweep.
+fn each_run(property: &str, check: impl Fn(&Run) -> Vec<String>) {
+    let runs = sweep();
+    let faults: Vec<_> = runs.iter().map(|run| (run.at(), check(run))).collect();
+    verdict(property, runs.len(), &faults);
+}
+
+#[test]
+#[ignore = "fails on main: #553 A5 (`budget::apply` does not count its first line); fixed by pull request 1 of docs/plans/step1 (see #553)"]
+fn p1_every_answer_fits_its_budget_or_holds_no_hit() {
+    each_run("P1", |run| p1_fits(&run.answer, run.budget));
+}
+
+#[test]
+#[ignore = "fails on main: #553 A2 (counts over hits the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
+fn p2_every_count_equals_the_hits_under_it() {
+    each_run("P2", |run| p2_counts(&run.answer));
+}
+
+#[test]
+#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
+fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
+    let runs = sweep();
+    let faults: Vec<_> = runs
+        .windows(2)
+        .filter(|pair| pair[0].query.text == pair[1].query.text)
+        .map(|pair| {
+            let at = format!("{} → {}", pair[0].at(), pair[1].at());
+            (at, p3_grows(&pair[0].answer, &pair[1].answer))
+        })
+        .collect();
+    verdict("P3", faults.len(), &faults);
+}
+
+#[test]
+#[ignore = "fails on main: #553 A1 (a name is dropped) and the CLI's one-target callers; fixed by pull request 12 of docs/plans/step1 (see #553)"]
+fn p4_every_name_of_a_several_name_query_has_its_header() {
+    let several: Vec<_> = sweep()
+        .iter()
+        .filter(|r| r.query.names().len() > 1)
+        .collect();
+    let faults: Vec<_> = several
+        .iter()
+        .map(|run| (run.at(), p4_names(run.query, &run.answer)))
+        .collect();
+    verdict("P4", several.len(), &faults);
+}
+
+#[test]
+fn p5_every_shown_above_names_a_fence_printed_earlier() {
+    each_run("P5", |run| p5_points_up(&run.answer));
+}
+
+#[test]
+#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
+fn a_three_name_search_at_1500_keeps_every_name() {
+    let query = Query::new("Router,Context,Engine", Kind::Symbol);
+    let answer = cli(query, &Tree::new().scope, EXPAND, Some(1500));
+    let found = p4_names(query, &answer);
+    assert!(found.is_empty(), "{}\n\n{answer}", found.join("; "));
+}
+
+#[test]
+#[ignore = "fails on main: #553 A2 (the header counts matches the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
+fn a_tight_budget_header_counts_only_the_hits_shown() {
+    let query = Query::new("Context", Kind::Symbol);
+    let answer = cli(query, &Tree::new().scope, EXPAND, Some(150));
+    let found = p2_counts(&answer);
+    assert!(found.is_empty(), "{}\n\n{answer}", found.join("; "));
+}
+
+#[test]
+#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
+fn handle_at_850_shows_every_hit_it_showed_at_800() {
+    let tree = Tree::new();
+    let query = Query {
+        full: true,
+        ..Query::new("Handle", Kind::Symbol)
+    };
+    let at = |budget| cli(query, &tree.scope, EXPAND, Some(budget));
+    let (smaller, larger) = (at(800), at(850));
+    let found = p3_grows(&smaller, &larger);
+    assert!(
+        found.is_empty(),
+        "{}\n\n{smaller}\n\n{larger}",
+        found.join("; ")
+    );
+}
