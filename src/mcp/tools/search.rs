@@ -666,7 +666,9 @@ mod tests {
             100,
             "second_target",
             "let marker_two =",
-            "... truncated (",
+            // The fit's line, or the door's cut when the two headers alone
+            // pass the budget: which one depends on the temp folder's length.
+            "... truncated",
         );
     }
 
