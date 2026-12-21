@@ -1568,23 +1568,7 @@ mod tests {
     fn the_git_line_names_the_branch_or_the_detached_commit() {
         let repo = crate::git::tests::repo();
         let dir = repo.path();
-        git(
-            dir,
-            &[
-                "-c",
-                "user.name=tilth",
-                "-c",
-                "user.email=tilth@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "--no-verify",
-                "--allow-empty",
-                "-m",
-                "first",
-            ],
-        );
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
         let branch = git(dir, &["branch", "--show-current"]);
         assert_eq!(
             git_context(dir, Deadline::new(far_off())),
