@@ -6,8 +6,6 @@
 //! definition-name extraction and weight) lives once as `DEFAULT_*` items; only
 //! the languages that diverge carry their own values.
 
-use std::path::Path;
-
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::treesitter::{
@@ -17,9 +15,9 @@ use crate::lang::treesitter::{
 use crate::parsed::Parsed;
 use crate::types::Lang;
 
-/// Signature of [`LangSpec::test_site`]: the captured node, the file's bytes,
-/// the file's path, and the search scope that path is judged relative to.
-pub type TestSiteFn = fn(&tree_sitter::Node, &[u8], &Path, &Path) -> bool;
+/// Signature of [`LangSpec::test_site`]: the captured node and the file's
+/// bytes.
+pub type TestSiteFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -69,10 +67,10 @@ pub struct LangSpec {
     /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
     /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
-    /// Rust-only: whether a call site is test code by a signal only the source
-    /// carries — a `#[test]` function, a `#[cfg(test)]` module, or a file under
-    /// a `tests` directory. Languages whose tests `is_test_file` recognises
-    /// from the filename alone leave this `None`.
+    /// Rust-only: whether a call site is test code by its source alone (a
+    /// `#[test]` function or a `#[cfg(test)]` module) in a file that is not
+    /// a test file. Languages that keep tests in test files, which
+    /// `is_test_file` names, leave this `None`.
     pub test_site: Option<TestSiteFn>,
     /// Definition-name extraction + weight (Elixir overrides the defaults).
     pub definitions: DefinitionOps,
@@ -385,8 +383,7 @@ mod tests {
                 spec(lang).test_site.is_some(),
                 matches!(lang, Lang::Rust),
                 "{lang:?} test-site detector presence mismatch — only Rust marks \
-                 test code by attribute and `tests/` directory rather than by \
-                 the filename conventions `is_test_file` knows"
+                 test code by attribute inside an application file"
             );
         }
     }

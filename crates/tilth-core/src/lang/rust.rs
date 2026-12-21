@@ -1,8 +1,6 @@
 //! Rust language spec. Diverges on: stdlib prefix rule, lifetime ticks,
 //! callee filtering, test-site detection.
 
-use std::path::Path;
-
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -48,17 +46,9 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
     }
 }
 
-/// Whether a Rust call site is test code. Rust says so in the source — a
-/// `#[test]` or `#[<path>::test]` function, a `#[cfg(test)]` module — or by
-/// putting the file under a crate's `tests` directory, and none of that is
-/// visible to `is_test_file`, which checks filename conventions rather than
-/// Rust syntax. `scope` is the search root the path is judged against, so a
-/// checkout that happens to sit under some `tests/` is not read as all tests.
-fn rust_test_site(node: &tree_sitter::Node, content: &[u8], path: &Path, scope: &Path) -> bool {
-    let relative = path.strip_prefix(scope).unwrap_or(path);
-    if relative.components().any(|c| c.as_os_str() == "tests") {
-        return true;
-    }
+/// Whether a Rust call site is test code by its source: it sits in a
+/// `#[test]` or `#[<path>::test]` function, or a `#[cfg(test)]` module.
+fn rust_test_site(node: &tree_sitter::Node, content: &[u8]) -> bool {
     let mut current = Some(*node);
     while let Some(n) = current {
         if matches!(n.kind(), "function_item" | "mod_item") && has_test_attribute(n, content) {

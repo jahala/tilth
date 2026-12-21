@@ -360,7 +360,7 @@ pub fn analyze_deps(
             }
             calls.sort();
             calls.dedup();
-            let is_test = is_test_file(&dep_path);
+            let is_test = is_test_file(&dep_path, scope);
             Some(Dependent {
                 path: dep_path,
                 calls,
@@ -388,7 +388,7 @@ pub fn analyze_deps(
         let dependent = found_by_path
             .entry(importer.path.clone())
             .or_insert_with(|| Dependent {
-                is_test: is_test_file(&importer.path),
+                is_test: is_test_file(&importer.path, scope),
                 path: importer.path,
                 calls: Vec::new(),
                 import_lines: Vec::new(),
