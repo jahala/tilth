@@ -336,7 +336,16 @@ pub fn read_file(
     // dumping megabytes that would blow up the MCP client's timeout/memory.
     if let Some(cap) = full_cap.filter(|&cap| byte_len > cap) {
         let file_type = detect_file_type_with_content(path, &content);
-        let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), true);
+        let code = cache.outline(path);
+        let outline = outline_of(
+            cache,
+            path,
+            mtime,
+            file_type,
+            strip_bom(&content),
+            true,
+            code.as_deref(),
+        );
         let shown = outline::shown(&outline, byte_len, None);
         return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
     }
@@ -373,7 +382,16 @@ pub fn read_file(
     // The outline parses the file without its byte-order mark, as search
     // does; the full view above prints the bytes as they are, because its
     // hash anchors must match what `tilth_write` reads from disk.
-    let outline = outline_of(cache, path, mtime, file_type, strip_bom(&content), capped);
+    let code = cache.outline(path);
+    let outline = outline_of(
+        cache,
+        path,
+        mtime,
+        file_type,
+        strip_bom(&content),
+        capped,
+        code.as_deref(),
+    );
 
     // OGATE, only when the full view fits the budget, though: cut to fit, it
     // would show the first lines and hide everything after them, where the
@@ -393,19 +411,20 @@ pub fn read_file(
     Ok(outline_view(&header, &outline, byte_len, budget))
 }
 
-/// The outline of `text`, the file at `path`: a code file's from its
-/// entries, parsed on each read, and any other's from `cache`.
-fn outline_of(
+/// The outline of `text`, the file at `path`: a code file's from `code`,
+/// what the cache holds that it declares, and any other's text from `cache`.
+fn outline_of<'a>(
     cache: &OutlineCache,
     path: &Path,
     mtime: std::time::SystemTime,
     file_type: FileType,
     text: &str,
     capped: bool,
-) -> outline::Outline {
+    code: Option<&'a tilth_core::Outline>,
+) -> outline::Outline<'a> {
     let max_lines = outline::max_lines(capped);
     if let FileType::Code(_) = file_type {
-        return outline::Outline::of(path, file_type, text, max_lines);
+        return outline::Outline::of(path, file_type, text, max_lines, code);
     }
     let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
         outline::generate(path, file_type, text, max_lines)
@@ -2552,6 +2571,41 @@ mod tests {
         assert!(
             last.ends_with("Read lines with section: \"1-2\"."),
             "{last}"
+        );
+    }
+
+    /// A read of a code file takes its outline from the cache: a second read
+    /// of the unchanged file parses nothing, and a read after it changed
+    /// parses the new text once.
+    #[test]
+    fn a_repeated_read_parses_only_a_changed_file() {
+        let text = |version: u32| {
+            (0..400).fold(String::new(), |mut s, i| {
+                let body = format!("    let _x = {i};\n").repeat(20);
+                let _ = writeln!(s, "pub fn read_v{version}_{i}() {{\n{body}}}\n");
+                s
+            })
+        };
+        let (old, new) = (text(1), text(2));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.rs");
+        let cache = OutlineCache::new();
+        let read = || read_file(&path, None, None, &cache, false, None).unwrap();
+
+        std::fs::write(&path, &old).unwrap();
+        let first = read();
+        assert!(first.contains("[outline]"), "{first}");
+        assert_eq!(tilth_core::parsed::parses::of(&old), 1, "the first read");
+        assert_eq!(read(), first);
+        assert_eq!(tilth_core::parsed::parses::of(&old), 1, "a second read");
+
+        std::fs::write(&path, &new).unwrap();
+        tilth_core::test_readers::modify_later(&path);
+        assert!(read().contains("read_v2_0"));
+        assert_eq!(
+            tilth_core::parsed::parses::of(&new),
+            1,
+            "a read after a change"
         );
     }
 }

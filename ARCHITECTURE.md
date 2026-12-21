@@ -50,8 +50,8 @@ crates/tilth-core/src/
 │                    AlreadyExists, InvalidQuery, InvalidSection,
 │                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
-│                    line cap) + parses (Parsed) keyed by path, both
-│                    checked by mtime
+│                    line cap) + parses (Parsed) and code outlines
+│                    (Outline) keyed by path, each checked by mtime
 ├── canonical.rs     canonical::path, the one way a path is resolved: on
 │                    Windows it spells `\\?\C:\…` as `C:\…` wherever
 │                    that names the same file, so git can open it and
@@ -961,8 +961,9 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    otherwise). Without `--full`, a full view over the caller's budget
    goes on to the outline instead.
 9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
-   `FileType`: a code file's parsed entries (`code::Entries`), parsed on
-   each read, or text for anything else, cached in
+   `FileType`: a code file's rows (`code::Rows`) over the `Outline`
+   cached by `OutlineCache::outline`, so a repeated read parses nothing,
+   or text for anything else, cached in
    `OutlineCache::text_outline` under its line cap. A test file with test structure is
    outlined by it. OGATE returns the full view instead when the outline
    at full detail saves too little. `outline::shown` then shows a code
@@ -1004,9 +1005,8 @@ and a binary one, gets its default view.
 The `outline/` submodule dispatches on `FileType` through
 `outline::View`, the one mapping from file type to view:
 
-- `code.rs` — calls `lang::outline::walk_top_level` with the parsed
-  tree-sitter tree, formats `OutlineEntry` instances as `[start-end]
-  symbol_name signature`.
+- `code.rs` — `Rows`: a `tilth_core::Outline`'s entries as rows up to
+  a cap, formatted as `[start-end] symbol_name signature`.
 - `markdown.rs` — ATX headings outline via tree-sitter-md `section`
   walk (no manual fence pre-pass; the grammar handles fenced and
   indented code blocks).
@@ -1094,7 +1094,7 @@ neither holds anything about who called or what a call showed.
 
 ### `OutlineCache` (`tilth-core` `cache.rs`)
 
-Two `DashMap` tables, each value carrying the file's `mtime`:
+Three `DashMap` tables, each value carrying the file's `mtime`:
 
 - `texts`: rendered outline strings (`Arc<str>`), keyed by path and
   the most lines the outline lists. `text_outline` hands the key's cap
@@ -1103,12 +1103,20 @@ Two `DashMap` tables, each value carrying the file's `mtime`:
 - `trees`: parses, keyed by path (`Arc<Parsed>`: the file's text, its
   `Lang` and its `tree_sitter::Tree`, which only `Parsed::new` makes, so
   a tree is always of the text beside it).
+- `outlines`: what a code file declares, keyed by path
+  (`Arc<Outline>`: its language, entries, imports, and test entries
+  for a test file), uncapped: each view applies its own cap and detail.
+  It is made from the file's tree in `trees`, or, for a file over the
+  parse ceiling, from a parse of its own.
 
-Entries are computed lazily via `text_outline` and `parsed`.
-Both use the entry-API to avoid TOCTOU races. A changed `mtime`
+Entries are computed lazily via `text_outline`, `parsed` and `outline`.
+All three use the entry-API to avoid TOCTOU races. `outline` takes the
+tree before it holds its own entry: storing an entry may drop every
+entry, which locks each shard of every table. A changed `mtime`
 replaces the file's entry in place.
 
-Reads fill the cache with the outlines of Markdown and data files. The
+Reads fill the cache with the outlines of code, Markdown and data files,
+and with the trees of code files within the parse ceiling. The
 first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with every
@@ -1117,8 +1125,8 @@ of each match), and the CLI's map with the outline of each code file at
 100 lines. Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
-`CACHE_BUDGET_BYTES` (128 MiB), counted from each outline's length and
-each tree's node count. When an entry takes the cache over it, the
+`CACHE_BUDGET_BYTES` (128 MiB), counted from each text outline's length,
+each code outline's strings and each tree's node count. When an entry takes the cache over it, the
 cache drops every entry and starts again, the way `BloomFilterCache`
 does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.

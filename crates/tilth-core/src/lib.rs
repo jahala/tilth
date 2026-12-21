@@ -48,7 +48,7 @@ pub use imports::{
     rust_mod_declarations, Binding, Import, ModDecl, Unit,
 };
 pub use index::bloom::BloomFilterCache;
-pub use lang::outline::{extract_import_source, outline_entries};
+pub use lang::outline::{extract_import_source, outline_entries, Outline};
 pub use lang::{detect_file_type, detect_file_type_with_content};
 pub use parsed::Parsed;
 pub use search::callers::{find_callers_batch, CallerMatch, CallerWalk};

@@ -9,9 +9,8 @@ use crate::types::ViewMode;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::lang::detect_file_type;
-use tilth_core::lang::outline::outline_entries;
+use tilth_core::shown;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
-use tilth_core::{shown, Parsed};
 
 use super::apply_budget;
 use super::args::Args;
@@ -261,35 +260,29 @@ pub(in crate::mcp) fn tool_read(
     Ok(apply_budget(&output, budget))
 }
 
-// `cache` is intentionally unwired on the tree-sitter path: OutlineCache stores
-// formatted outline strings, not Vec<OutlineEntry>, so outline_entries below
-// re-parses every call. Wiring a structured cache is a separate change. The param
-// is still used by the non-code fallback (read_file), so it keeps its real name.
 fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-    // The path says whether a file is code; its content only settles which
-    // language a `.h` is. Any other file gets its default view, streamed.
-    let FileType::Code(lang) = detect_file_type(path) else {
+    // Any file that is not code gets its default view, streamed.
+    let FileType::Code(_) = detect_file_type(path) else {
         return crate::read::default_view(path, cache);
     };
     // A binary file, and a pipe, socket or device, show as a read shows them.
     let Some((content, byte_len)) = crate::read::read_text(path)? else {
         return crate::read::default_view(path, cache);
     };
-    let lang = tilth_core::lang::refine_lang(lang, path, &content);
     let line_count = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
 
     // Build the signature header only on the code path — the non-code fallback
     // above returns the normal read and never uses it.
     let header = crate::format::file_header(path, byte_len, line_count, ViewMode::Signature);
-    // Parse without the byte-order mark, so a line-1 import is still one,
-    // but print the file's own lines: their hash anchors must match what
-    // `tilth_write` reads from disk. Removing the mark keeps line numbers.
-    let entries = Parsed::new(tilth_core::source::strip_bom(&content).to_owned(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
+    // The outline is of the text without its byte-order mark, so a line-1
+    // import is still one, but the file's own lines print: their hash
+    // anchors must match what `tilth_write` reads from disk. Removing the
+    // mark keeps line numbers.
+    let outline = cache.outline(path);
+    let entries = outline.as_ref().map_or(&[][..], |outline| &outline.entries);
     let lines: Vec<&str> = content.lines().collect();
     let mut body = String::new();
-    render_signature_entries(&entries, &lines, &mut body);
+    render_signature_entries(entries, &lines, &mut body);
     if body.is_empty() {
         body = crate::format::hashlines(&content, 1);
     }
@@ -314,10 +307,6 @@ fn render_signature_entries(entries: &[OutlineEntry], lines: &[&str], out: &mut 
     }
 }
 
-// `cache` is intentionally unwired on the tree-sitter path: OutlineCache stores
-// formatted outline strings, not Vec<OutlineEntry>, so strip_noise re-parses every
-// call. Wiring a structured cache is a separate change. The param is still used by
-// the non-code fallback (read_file), so it keeps its real name.
 fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
     // Any file that is not code gets its default view, streamed.
     if !matches!(detect_file_type(path), FileType::Code(_)) {

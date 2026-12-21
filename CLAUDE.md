@@ -12,7 +12,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
     spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
-    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries().
+    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
     <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
@@ -31,7 +31,7 @@ crates/tilth-core/src/
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through parsed::tree(), which gives no tree past a bound of work (#584); clippy.toml forbids tree_sitter::Parser::new elsewhere.
-  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime. Shared across tools.
+  cache.rs             OutlineCache — text outlines by (path, line cap), and parses (Parsed) and code outlines (Outline) by path, each checked by mtime. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
@@ -68,12 +68,12 @@ src/
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit.
-      code.rs          Outline string formatting for code files. Uses lang/outline for extraction.
+      code.rs          Rows: a code file's tilth_core::Outline as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       structured.rs    JSON/YAML/TOML structured outlines.
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
-      test_file.rs     Test-suite outline, rendered over tilth_core::test_entries().
+      test_file.rs     Test-suite outline, rendered from an Outline's test entries.
   search/
     mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).

@@ -7,7 +7,10 @@ use std::time::SystemTime;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 
+use crate::imports::{Binding, Import};
+use crate::lang::outline::Outline;
 use crate::parsed::Parsed;
+use crate::types::{FileType, OutlineEntry};
 
 /// The most memory the cached entries may hold, by [`Weigh::bytes`]. A
 /// scripted MCP session of 105 reads, searches, callers, grok and deps calls
@@ -42,6 +45,12 @@ struct ParsedEntry {
     parsed: Arc<Parsed>,
 }
 
+/// A code file's outline, keyed by its path.
+struct CodeEntry {
+    mtime: SystemTime,
+    outline: Arc<Outline>,
+}
+
 /// An entry's share of the cache's memory budget.
 trait Weigh {
     /// What the entry's table keys it by.
@@ -71,17 +80,67 @@ impl Weigh for ParsedEntry {
     }
 }
 
+impl Weigh for CodeEntry {
+    type Key = PathBuf;
+
+    fn bytes(&self, path: &PathBuf) -> usize {
+        let Outline {
+            entries,
+            imports,
+            tests,
+            ..
+        } = &*self.outline;
+        std::mem::size_of::<(PathBuf, Self)>()
+            + std::mem::size_of::<Outline>()
+            + path.as_os_str().len()
+            + entries.iter().map(entry_bytes).sum::<usize>()
+            + imports.iter().map(import_bytes).sum::<usize>()
+            + tests
+                .iter()
+                .map(|t| std::mem::size_of_val(t) + t.name.len() + t.callee.len())
+                .sum::<usize>()
+    }
+}
+
+/// The memory `entry` and its members hold.
+fn entry_bytes(entry: &OutlineEntry) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    std::mem::size_of_val(entry)
+        + entry.name.len()
+        + text(&entry.signature)
+        + text(&entry.doc)
+        + text(&entry.local_name)
+        + entry.children.iter().map(entry_bytes).sum::<usize>()
+}
+
+/// The memory `import` holds.
+fn import_bytes(import: &Import) -> usize {
+    let names = |binding: &Binding| match binding {
+        Binding::Source { name } => name.len(),
+        Binding::Member { name, member } => name.len() + member.len(),
+        Binding::Glob => 0,
+    };
+    std::mem::size_of_val(import)
+        + import.source.len()
+        + import
+            .bindings
+            .iter()
+            .map(|b| std::mem::size_of_val(b) + names(b))
+            .sum::<usize>()
+}
+
 /// Outline cache keyed by canonical path. A stale entry is replaced in O(1):
 /// on every access the stored `mtime` is compared to the caller-supplied
 /// value; a mismatch replaces the entry without scanning the whole map.
 ///
-/// Stores two derived analyses: text outlines, keyed by path and line cap
-/// (Markdown, data files and search's file overview), and parsed tree-sitter
-/// trees, keyed by path (AST scope queries). Both check the file's `mtime`.
+/// Stores three derived analyses: text outlines, keyed by path and line cap
+/// (Markdown, data files and search's file overview), parsed tree-sitter
+/// trees, keyed by path (AST scope queries), and code outlines, keyed by
+/// path (reads). Each checks the file's `mtime`.
 ///
-/// The MCP server keeps one cache for its whole life. Reads fill it with the
-/// outlines of files that are not code, and search with every file whose
-/// matches it shows, so a long session over a large tree would otherwise
+/// The MCP server keeps one cache for its whole life. Reads fill it with
+/// every file they outline, and search with every file whose matches it
+/// shows, so a long session over a large tree would otherwise
 /// hold a tree for every file it ever showed. The entries stay within a memory budget instead.
 /// When an entry takes them over it, the cache drops them all, that one
 /// too, and starts again: a dropped file is outlined or parsed again on its
@@ -89,7 +148,8 @@ impl Weigh for ParsedEntry {
 pub struct OutlineCache {
     texts: DashMap<(PathBuf, usize), TextEntry>,
     trees: DashMap<PathBuf, ParsedEntry>,
-    /// The bytes both tables hold, by [`Weigh::bytes`]. Each change to it is
+    outlines: DashMap<PathBuf, CodeEntry>,
+    /// The bytes the tables hold, by [`Weigh::bytes`]. Each change to it is
     /// made under the lock of the shard that holds the entry it counts, so
     /// an entry's bytes come off only after they went on, and the count
     /// matches the tables whenever no call is part way through a change.
@@ -113,6 +173,7 @@ impl OutlineCache {
         Self {
             texts: DashMap::new(),
             trees: DashMap::new(),
+            outlines: DashMap::new(),
             bytes: AtomicUsize::new(0),
             budget,
         }
@@ -174,15 +235,10 @@ impl OutlineCache {
             }
         }
 
-        // Stale or absent — parse and fill the held entry. Every `?` below
-        // leaves a stale entry in place rather than evicting it; the next
-        // caller retries the parse against the same mtime check.
-        let crate::types::FileType::Code(lang) = crate::lang::detect_file_type(path) else {
-            return None;
-        };
-        let content = crate::source::read_source(path).ok().flatten()?;
-        let lang = crate::lang::refine_lang(lang, path, &content);
-        let parsed = Arc::new(Parsed::new(content, lang)?);
+        // Stale or absent — parse and fill the held entry. A `?` leaves a
+        // stale entry in place rather than evicting it; the next caller
+        // retries the parse against the same mtime check.
+        let parsed = Arc::new(parse(path)?);
         self.store(
             slot,
             ParsedEntry {
@@ -191,6 +247,40 @@ impl OutlineCache {
             },
         );
         Some(parsed)
+    }
+
+    /// The outline of the code file at `path`: the cached one, or a new one,
+    /// cached. Made from the cached parse ([`Self::parsed`]), or for a file
+    /// over `source::MAX_FILE_SIZE` from a parse of its own. `None` for a
+    /// file that is not code or does not parse.
+    ///
+    /// Lookup and fill share one `entry()`, as in [`Self::text_outline`].
+    #[must_use]
+    pub fn outline(&self, path: &Path) -> Option<Arc<Outline>> {
+        let meta = std::fs::metadata(path).ok()?;
+        let mtime = meta.modified().ok()?;
+        // The tree comes before the entry is held: storing it may drop every
+        // entry, which locks each shard of every table, this entry's too.
+        let tree = self.parsed(path);
+        let slot = self.outlines.entry(path.to_path_buf());
+        if let Entry::Occupied(ref occupied) = slot {
+            if occupied.get().mtime == mtime {
+                return Some(Arc::clone(&occupied.get().outline));
+            }
+        }
+        let outline = Arc::new(match tree {
+            Some(parsed) => Outline::of(&parsed, path),
+            None if meta.len() > crate::source::MAX_FILE_SIZE => Outline::of(&parse(path)?, path),
+            None => return None,
+        });
+        self.store(
+            slot,
+            CodeEntry {
+                mtime,
+                outline: Arc::clone(&outline),
+            },
+        );
+        Some(outline)
     }
 
     /// Put `value` in `slot`, in place of any stale value there, then keep
@@ -218,12 +308,25 @@ impl OutlineCache {
         }
     }
 
-    /// Remove every entry of both tables, taking each one's bytes off the
+    /// Remove every entry of every table, taking each one's bytes off the
     /// count.
     fn drop_all(&self) {
         drop_entries(&self.texts, &self.bytes);
         drop_entries(&self.trees, &self.bytes);
+        drop_entries(&self.outlines, &self.bytes);
     }
+}
+
+/// The parse of the code file at `path`, in the language its path and
+/// content settle. `None` for a file that is not code, cannot be read, or
+/// does not parse.
+fn parse(path: &Path) -> Option<Parsed> {
+    let FileType::Code(lang) = crate::lang::detect_file_type(path) else {
+        return None;
+    };
+    let content = crate::source::read_source(path).ok().flatten()?;
+    let lang = crate::lang::refine_lang(lang, path, &content);
+    Parsed::new(content, lang)
 }
 
 /// Remove every entry of `table`, taking each one's bytes off `bytes`. The
@@ -246,13 +349,16 @@ mod tests {
         /// The bytes are summed from the entries themselves, and must match
         /// the count the cache keeps.
         fn held(&self) -> (usize, usize) {
-            let bytes = weigh(&self.texts) + weigh(&self.trees);
+            let bytes = weigh(&self.texts) + weigh(&self.trees) + weigh(&self.outlines);
             assert_eq!(
                 self.bytes.load(Ordering::Relaxed),
                 bytes,
                 "the cache miscounts its bytes"
             );
-            (self.texts.len() + self.trees.len(), bytes)
+            (
+                self.texts.len() + self.trees.len() + self.outlines.len(),
+                bytes,
+            )
         }
     }
 
@@ -345,12 +451,11 @@ mod tests {
         assert!(bytes <= cache.budget, "the cache holds {bytes} bytes");
     }
 
-    #[test]
-    fn parsed_trees_stay_within_the_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let files: Vec<PathBuf> = (0..30)
+    /// `n` small Rust files in `dir`.
+    fn rust_files(dir: &Path, n: usize) -> Vec<PathBuf> {
+        (0..n)
             .map(|i| {
-                let path = dir.path().join(format!("file_{i:02}.rs"));
+                let path = dir.join(format!("file_{i:02}.rs"));
                 std::fs::write(
                     &path,
                     format!("fn f_{i:02}(x: u32) -> u32 {{ x + {i:02} }}\n"),
@@ -358,7 +463,13 @@ mod tests {
                 .unwrap();
                 path
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn parsed_trees_stay_within_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = rust_files(dir.path(), 30);
         let one = {
             let measure = OutlineCache::new();
             measure.parsed(&files[0]).unwrap();
@@ -449,6 +560,71 @@ mod tests {
                 renders.load(Ordering::SeqCst),
                 1,
                 "iteration {i}: {THREADS} concurrent callers must render the outline once"
+            );
+        }
+    }
+
+    /// Filling the outline table fills the tree table first, and either fill
+    /// may drop every entry. Were an outline's entry held across the tree's
+    /// fill, that drop would wait on its own lock for ever.
+    #[test]
+    fn outlines_and_their_trees_stay_within_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = rust_files(dir.path(), 30);
+        let one = {
+            let measure = OutlineCache::new();
+            measure.outline(&files[0]).unwrap();
+            measure.held().1
+        };
+        let cache = OutlineCache::with_budget(one * 5);
+        for (i, path) in files.iter().enumerate() {
+            assert!(cache.outline(path).is_some(), "{path:?} has no outline");
+            let (_, bytes) = cache.held();
+            assert!(
+                bytes <= cache.budget,
+                "after {} outlines the cache holds {bytes} bytes, over its budget of {}",
+                i + 1,
+                cache.budget
+            );
+        }
+    }
+
+    #[test]
+    fn an_outline_is_cached_until_its_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = &rust_files(dir.path(), 1)[0];
+        let cache = OutlineCache::new();
+        let first = cache.outline(path).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.outline(path).unwrap()));
+
+        crate::test_readers::modify_later(path);
+        assert!(!Arc::ptr_eq(&first, &cache.outline(path).unwrap()));
+    }
+
+    /// Concurrent callers asking for one cold file's outline all get the one
+    /// outline the first of them made.
+    #[test]
+    fn outline_fills_once_under_concurrent_callers() {
+        const THREADS: usize = 8;
+        let dir = tempfile::tempdir().unwrap();
+        let path = &rust_files(dir.path(), 1)[0];
+        for i in 0..40 {
+            let cache = OutlineCache::new();
+            let barrier = std::sync::Barrier::new(THREADS);
+            let outlines: Vec<Arc<Outline>> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        s.spawn(|| {
+                            barrier.wait();
+                            cache.outline(path).unwrap()
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert!(
+                outlines.iter().all(|o| Arc::ptr_eq(o, &outlines[0])),
+                "iteration {i}: {THREADS} concurrent callers must share one outline"
             );
         }
     }
