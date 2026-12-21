@@ -19,6 +19,7 @@ mod tests {
     use streaming_iterator::StreamingIterator;
 
     use super::*;
+    use crate::parsed::Parsed;
 
     /// tree-sitter parses a macro invocation's arguments as a `token_tree` of
     /// raw tokens, so a call inside `write!(..)` has no `call_expression` node
@@ -36,12 +37,10 @@ mod tests {
 
         let src =
             "fn f(out: &mut String, p: &P) { let _ = write!(out, \"{}\", Capped(&p.query)); }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&lang).unwrap();
-        let tree = parser.parse(src, None).unwrap();
+        let parsed = Parsed::new(src.to_owned(), Lang::Rust).unwrap();
 
         let mut cursor = tree_sitter::QueryCursor::new();
-        let mut matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+        let mut matches = cursor.matches(&query, parsed.root(), src.as_bytes());
         let mut names: Vec<&str> = Vec::new();
         while let Some(m) = matches.next() {
             for cap in m.captures() {

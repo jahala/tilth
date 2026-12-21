@@ -10,11 +10,11 @@ use std::path::Path;
 
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
-    extract_imports, find_callers_batch, get_outline_entries, is_external, is_import_line,
-    is_test_file, resolve_related_files_with_content, resolve_units_with_content,
+    extract_imports, find_callers_batch, is_external, is_import_line, is_test_file,
+    outline_entries, resolve_related_files_with_content, resolve_units_with_content,
     rust_mod_declarations, test_entries, Binding, BloomFilterCache, Call, CallerMatch, CallerWalk,
     Dependent, DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, OutlineEntry,
-    OutlineKind, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
+    OutlineKind, Parsed, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -73,6 +73,15 @@ fn line_of(source: &str, needle: &str) -> u32 {
     u32::try_from(idx + 1).unwrap()
 }
 
+/// The outline entries of `source`, parsed with `lang`'s grammar.
+#[expect(
+    clippy::unwrap_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn entries_of(source: &str, lang: Lang) -> Vec<OutlineEntry> {
+    outline_entries(&Parsed::new(source.to_owned(), lang).unwrap())
+}
+
 fn find_entry<'a>(entries: &'a [OutlineEntry], name: &str) -> Option<&'a OutlineEntry> {
     entries.iter().find_map(|e| {
         if e.name == name {
@@ -121,7 +130,7 @@ fn a_header_is_detected_by_its_content() {
 #[test]
 fn outlines_name_the_function_with_a_plausible_range() {
     for s in SAMPLES {
-        let entries = get_outline_entries(s.source, s.lang);
+        let entries = entries_of(s.source, s.lang);
         let entry = find_entry(&entries, s.function)
             .unwrap_or_else(|| panic!("{}: no outline entry named {}", s.file, s.function));
         assert_eq!(entry.kind, OutlineKind::Function, "{}", s.file);
@@ -135,6 +144,37 @@ fn outlines_name_the_function_with_a_plausible_range() {
             entry.end_line
         );
     }
+}
+
+#[test]
+fn a_parse_holds_its_text_and_language() {
+    for s in SAMPLES {
+        let parsed = Parsed::new(s.source.to_owned(), s.lang)
+            .unwrap_or_else(|| panic!("{}: did not parse", s.file));
+        assert_eq!(parsed.text(), s.source, "{}", s.file);
+        assert_eq!(parsed.lang(), s.lang, "{}", s.file);
+    }
+}
+
+#[test]
+fn a_language_without_a_grammar_does_not_parse() {
+    assert!(Parsed::new("FROM rust:1\n".to_owned(), Lang::Dockerfile).is_none());
+}
+
+#[test]
+fn the_cache_parses_a_file_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rs");
+    fs::write(&path, "pub fn greet() {}\n").unwrap();
+    let cache = tilth_core::cache::OutlineCache::new();
+
+    let first = cache.parsed(&path).unwrap();
+    assert_eq!(first.text(), "pub fn greet() {}\n");
+    assert_eq!(first.lang(), Lang::Rust);
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &cache.parsed(&path).unwrap()
+    ));
 }
 
 #[test]
@@ -304,7 +344,7 @@ fn typescript_import_across_lines_names_its_module() {
 
 /// `(name, local_name, start_line, end_line)` of each export entry.
 fn exports_of(content: &str, lang: Lang) -> Vec<(String, Option<String>, u32, u32)> {
-    get_outline_entries(content, lang)
+    entries_of(content, lang)
         .into_iter()
         .filter(|e| e.kind == OutlineKind::Export)
         .map(|e| (e.name, e.local_name, e.start_line, e.end_line))

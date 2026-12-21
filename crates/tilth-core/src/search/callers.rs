@@ -373,6 +373,7 @@ fn find_callers_treesitter_batch(
     content: &str,
     lang: crate::types::Lang,
 ) -> FileSites {
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(ts_lang).is_err() {
         return (Vec::new(), Vec::new());

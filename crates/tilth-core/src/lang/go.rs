@@ -125,6 +125,7 @@ pub(crate) fn extract_go_receiver_name(
 ) -> Option<String> {
     const GO_RECV_QUERY: &str = "(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @recv)))";
 
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(ts_lang).ok()?;
     let tree = parser.parse(content, None)?;

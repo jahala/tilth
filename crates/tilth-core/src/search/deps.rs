@@ -12,12 +12,12 @@ use crate::imports::{
     can_be_imported, declared_package, imports_in_tree, is_external, references, resolves_imports,
     Binding, CommonJsExport, Reference, Unit,
 };
-use crate::lang::outline::walk_top_level;
+use crate::lang::outline::outline_entries;
 use crate::lang::{detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;
+use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::{find_callers_batch, CallerMatch};
-use crate::search::scope::parse;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
 use crate::types::{is_test_file, FileType, Lang, OutlineKind};
@@ -179,11 +179,8 @@ pub fn analyze_deps(
 
     // ── Phase 1: Extract exported symbols ────────────────────────────────────
 
-    let tree = parse(&content, lang);
-    let lines: Vec<&str> = content.lines().collect();
-    let entries = tree.as_ref().map_or_else(Vec::new, |tree| {
-        walk_top_level(tree.root_node(), &lines, lang)
-    });
+    let parsed = Parsed::new(content.clone(), lang);
+    let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     let mut all_names: Vec<String> = Vec::new();
     // The names only declared here, without a body: an interface's or a
@@ -317,8 +314,8 @@ pub fn analyze_deps(
     // target's Cargo package count as its crate, which keeps every call
     // its other crates (tests, binaries) may make, and so does a file that
     // declares the target as its module (through `#[path]`).
-    let crate_private = match (&tree, lang) {
-        (Some(tree), Lang::Rust) => crate_private_names(tree.root_node(), &content),
+    let crate_private = match (&parsed, lang) {
+        (Some(parsed), Lang::Rust) => crate_private_names(parsed.root(), parsed.text()),
         _ => HashSet::new(),
     };
     let own_package = manifest_root(path, &[Lang::Rust]);
