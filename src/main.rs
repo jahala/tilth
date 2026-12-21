@@ -98,7 +98,7 @@ struct Cli {
     #[arg(long)]
     glob: Option<String>,
 
-    /// Find all callers of a symbol.
+    /// Find all callers of a symbol, or of each in a comma list of up to five.
     #[arg(long, conflicts_with_all = ["deps", "map", "edit"])]
     callers: bool,
 

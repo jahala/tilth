@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use crate::format::{noun, rel};
 use crate::search::symbol::word_matcher;
 use crate::search::window;
+use crate::search::Names;
 use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
@@ -510,7 +511,7 @@ fn write_second_hop_impact(
 /// MED — header shape parity). The walk runs to the end and counts each
 /// target on its own, so a hit-rich target cannot starve a rarer one.
 pub fn search_callers_multi_expanded(
-    targets: &[&str],
+    targets: &Names<'_>,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     expand: usize,
@@ -520,20 +521,9 @@ pub fn search_callers_multi_expanded(
     let scope = walk.scope;
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
 
-    // Dedupe targets, preserving first-seen order: a repeated target (e.g.
-    // query "foo,foo") must not render an empty no-callers section on its
-    // second occurrence after the first consumed the matched bucket. The
-    // deduped list also feeds the batch search, so the input is deduped once.
-    let mut seen: HashSet<&str> = HashSet::new();
-    let ordered: Vec<&str> = targets
-        .iter()
-        .copied()
-        .filter(|t| seen.insert(*t))
-        .collect();
-
     // The bare names the walk looks for, in target order, each once.
     let mut names: Vec<&str> = Vec::new();
-    for target in &ordered {
+    for target in targets.iter() {
         let name = called_name(target);
         if !names.contains(&name) {
             names.push(name);
@@ -546,7 +536,7 @@ pub fn search_callers_multi_expanded(
     // Two targets can share a name (`A.run,B.run`), so each reads its sites.
     let none = TargetSites::default();
     let mut output = String::new();
-    for target in &ordered {
+    for target in targets.iter() {
         let name = called_name(target);
         let sites = by_target.get(name).unwrap_or(&none);
 
@@ -1095,7 +1085,7 @@ mod tests {
             assert!(out.contains("matched by the name `handle`"), "{out}");
         }
         let multi = search_callers_multi_expanded(
-            &["Engine.handle", "ServeHTTP"],
+            &Names::parse("Engine.handle,ServeHTTP").unwrap(),
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
             0,
@@ -1143,7 +1133,7 @@ mod tests {
             assert_eq!(out.contains(&note), by_name, "{out}");
         }
         let multi = search_callers_multi_expanded(
-            &["Engine::helper", "Other.helper"],
+            &Names::parse("Engine::helper,Other.helper").unwrap(),
             Walk::new(dir.path(), WalkConfig::default()),
             &bloom,
             0,
