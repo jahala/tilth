@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::answer::{CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed};
+use super::answer::{
+    CallSites, CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed,
+};
 use crate::search::symbol::word_matcher;
 use crate::search::Query;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -213,14 +215,15 @@ fn part<'a>(
             fence: if i < expand { fence(call) } else { None },
         })
         .collect();
-    Ok(CallerPart::Sites {
+    Ok(CallerPart::Sites(CallSites {
         target,
         total: found.total,
         by_name: found.matched_by_name(target),
         marker: word_matcher(target, called_name(target))?,
         sites,
         impact: impact(&found.caller_names, &found.kept, walk, bloom),
-    })
+        left_out: None,
+    }))
 }
 
 /// The lines of the function that makes `call`, from the file text the
@@ -482,12 +485,12 @@ mod tests {
         let targets = ["target", "top", "absent"];
         let answer = answer(&targets, &query, &BloomFilterCache::new()).unwrap();
 
-        let [CallerPart::Sites {
+        let [CallerPart::Sites(CallSites {
             total,
             sites,
             impact: Some(impact),
             ..
-        }, CallerPart::NoSites { seen: true, .. }, CallerPart::NoSites { seen: false, .. }] =
+        }), CallerPart::NoSites { seen: true, .. }, CallerPart::NoSites { seen: false, .. }] =
             &answer.parts[..]
         else {
             panic!("parts: target with sites, top seen, absent unseen");

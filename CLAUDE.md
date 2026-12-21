@@ -86,10 +86,10 @@ src/
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
-    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, Site, Impact.
+    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
-    alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
+    fit.rs             Cuts a search answer to its budget: the longest prefix of one fixed order of heads, bodies and sections, so more budget never shows less.
     glob.rs            File glob search.
     blast.rs           Blast radius — find callers of definitions touched by edits.
   edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.

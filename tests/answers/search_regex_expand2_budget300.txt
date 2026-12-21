@@ -1,28 +1,12 @@
-# Search: "fn use_\d+_0" in TREE — 10 of 240 matches
+# Search: "fn use_\d+_0" in TREE — 8 of 240 matches
 
-## Usages — other (10)
+## Usages — other (8)
 
 ### pkg_00/use_000.rs:3 [usage in function use_0_0]
-... expansion omitted to fit budget (~397 tokens)
+-> [3]   pub fn use_0_0(ctx: &Context) -> u32 {
 
 ### pkg_00/use_001.rs:3 [usage in function use_1_0]
-
-```pkg_00/use_001.rs:1-14
-   1 | use crate::core::context::Context;
-   2 | 
-   3 | pub fn use_1_0(ctx: &Context) -> u32 {
-   4 |     let local = Context::new();
-   5 |     ctx.id + local.id
-   6 | }
-   7 | 
-   8 | pub fn use_1_1(other: &Context) -> bool {
-   9 |     other.id == 0
-  10 | }
-  11 | 
-  12 | pub fn use_1_2() -> Context {
-  13 |     Context::new()
-  14 | }
-```
+-> [3]   pub fn use_1_0(ctx: &Context) -> u32 {
 
 ### pkg_00/use_002.rs:3 [usage in function use_2_0]
 -> [3]   pub fn use_2_0(ctx: &Context) -> u32 {
@@ -33,8 +17,15 @@
 ### pkg_00/use_004.rs:3 [usage in function use_4_0]
 -> [3]   pub fn use_4_0(ctx: &Context) -> u32 {
 
-... and 230 more matches. Narrow with scope.
+### pkg_00/use_005.rs:3 [usage in function use_5_0]
+-> [3]   pub fn use_5_0(ctx: &Context) -> u32 {
 
-... 5 lower-value match(es) omitted to fit budget
+### pkg_00/use_006.rs:3 [usage in function use_6_0]
+-> [3]   pub fn use_6_0(ctx: &Context) -> u32 {
 
-(~292 tokens)
+### pkg_00/use_007.rs:3 [usage in function use_7_0]
+-> [3]   pub fn use_7_0(ctx: &Context) -> u32 {
+
+... truncated: 2 matches and 2 expansions left out (budget: 300). Raise budget, or narrow with scope.
+
+(~287 tokens)

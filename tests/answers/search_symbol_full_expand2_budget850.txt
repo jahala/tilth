@@ -57,4 +57,12 @@
   54 | }
 ```
 
-... truncated (413 tokens omitted, budget: 850)
+### pkg_04/use_080.rs:24-54 [definition]
+-> [24]   pub fn Handle(ctx: &Context) -> u32 {
+
+### pkg_08/use_160.rs:24-54 [definition]
+-> [24]   pub fn Handle(ctx: &Context) -> u32 {
+
+... truncated: 1 expansion left out (budget: 850). Raise budget, or narrow with scope.
+
+(~518 tokens)
