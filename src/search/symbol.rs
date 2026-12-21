@@ -1621,8 +1621,8 @@ Body to end.
             .matches
             .iter()
             .map(|m| {
-                let name = m.path.file_name().expect("file name").to_string_lossy();
-                (name.into_owned(), m.line, stratum_for_display(m))
+                let name = m.path.file_name().expect("file name").to_str().unwrap();
+                (name.to_owned(), m.line, stratum_for_display(m))
             })
             .collect();
         strata.sort();
@@ -3156,7 +3156,7 @@ end
             .matches
             .iter()
             .map(|m| {
-                let name = m.path.file_name().unwrap().to_string_lossy().into_owned();
+                let name = m.path.file_name().unwrap().to_str().unwrap().to_owned();
                 (name, m.line, m.is_definition())
             })
             .collect();

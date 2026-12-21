@@ -36,6 +36,10 @@ pub struct ShownPath<'a>(&'a Path);
 
 impl Display for ShownPath<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: the one way a path becomes text"
+        )]
         let lossy = self.0.to_string_lossy();
         let text = if cfg!(windows) {
             forward_slashes(&lossy)

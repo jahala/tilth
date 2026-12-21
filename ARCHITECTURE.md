@@ -970,9 +970,10 @@ into U+FFFD. The structural diff (until #312) reads strictly too. The
 overwrite and append modes show a file's earlier content by the one
 rule in their echo and diff, and never write that text back: an append
 adds the call's bytes after the file's own, and an overwrite writes the
-call's bytes alone. `clippy.toml` forbids the strict decoders
-(`str::from_utf8`, `String::from_utf8`, `Read::read_to_string`) and
-`source::read_to_string` elsewhere. On Unix it opens with
+call's bytes alone. `clippy.toml` forbids the other decoders
+(`str::from_utf8`, `String::from_utf8`, `String::from_utf8_lossy`,
+`Read::read_to_string`), the other opens (`File::open`,
+`OpenOptions::open`) and `source::read_to_string` elsewhere. On Unix it opens with
 `O_NONBLOCK`, checks the handle's own metadata and clears the flag on a
 regular file, so a pipe swapped in after the path was checked is still
 never read. A pipe, socket or device reads as empty everywhere. The one
@@ -1020,7 +1021,8 @@ code never re-detects file kind. Adding a language is mechanical — the
 compiler tells you every site to update:
 
 - Add an arm to the `Lang` enum (`tilth-core`'s `types.rs`) and to
-  `ALL_LANGS` in `lang/mod.rs`.
+  `Lang::ALL` beside it; a test fails to compile until the list holds
+  every variant.
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
@@ -1502,8 +1504,9 @@ A handful of small files cut across every subsystem.
   pipe cannot hold git up (#356). A failure
   is a `GitError` (`Io`, `NotARepository`, `Failed`, `TimedOut`) whose
   text is git's own words after the command that failed; nothing parses
-  git's stderr, because git translates it. `tests/git_runner.rs` fails
-  on a `Command::new("git")` anywhere else outside test code.
+  git's stderr, because git translates it. `clippy.toml` forbids
+  `Command::new` anywhere else; the pager in `main.rs` is the one other
+  program tilth starts.
 - **`error.rs`** (`tilth-core`) — `TilthError` enum (`NotFound`, `PermissionDenied`,
   `AlreadyExists`, `InvalidQuery`, `InvalidSection`, `IoError`,
   `ParseError`, `ConcurrentModification`) with `Display` impls that
@@ -1563,8 +1566,8 @@ user-facing.
 
 Concrete "if you wanted to change X, edit Y":
 
-- **Add a new language.** `Lang` arm in `tilth-core`'s `types.rs` and
-  `ALL_LANGS` → a `lang/<lang>.rs` spec (extensions, grammar,
+- **Add a new language.** `Lang` arm and `Lang::ALL` entry in
+  `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
   definition kinds, queries, `StripFamily`) → its arm in
   `lang::spec::spec`. The compiler will tell you what else needs
   touching (see the Language layer section above).

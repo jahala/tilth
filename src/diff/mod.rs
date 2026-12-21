@@ -207,9 +207,9 @@ pub struct CommitSummary {
 /// Returns an error if only one of `a` or `b` is provided.
 pub fn resolve_source(
     source: Option<&str>,
-    a: Option<&str>,
-    b: Option<&str>,
-    patch: Option<&str>,
+    a: Option<&Path>,
+    b: Option<&Path>,
+    patch: Option<&Path>,
     log: Option<&str>,
 ) -> Result<DiffSource, String> {
     // `source` and `log` name a revision or range and go to git as
@@ -224,13 +224,13 @@ pub fn resolve_source(
         }
     }
     if let Some(p) = patch {
-        return Ok(DiffSource::Patch(PathBuf::from(p)));
+        return Ok(DiffSource::Patch(p.to_path_buf()));
     }
     if let Some(l) = log {
         return Ok(DiffSource::Log(l.to_string()));
     }
     match (a, b) {
-        (Some(fa), Some(fb)) => return Ok(DiffSource::Files(PathBuf::from(fa), PathBuf::from(fb))),
+        (Some(fa), Some(fb)) => return Ok(DiffSource::Files(fa.to_path_buf(), fb.to_path_buf())),
         (Some(_), None) | (None, Some(_)) => {
             return Err("both --a and --b must be provided together".to_string());
         }
@@ -1988,7 +1988,15 @@ diff --git a/src/main.rs b/src/main.rs
         }
 
         // Files.
-        match resolve_source(None, Some("a.rs"), Some("b.rs"), None, None).unwrap() {
+        match resolve_source(
+            None,
+            Some(Path::new("a.rs")),
+            Some(Path::new("b.rs")),
+            None,
+            None,
+        )
+        .unwrap()
+        {
             DiffSource::Files(a, b) => {
                 assert_eq!(a, PathBuf::from("a.rs"));
                 assert_eq!(b, PathBuf::from("b.rs"));
@@ -1997,10 +2005,10 @@ diff --git a/src/main.rs b/src/main.rs
         }
 
         // Error: only one of a/b.
-        assert!(resolve_source(None, Some("a.rs"), None, None, None).is_err());
+        assert!(resolve_source(None, Some(Path::new("a.rs")), None, None, None).is_err());
 
         // Patch.
-        match resolve_source(None, None, None, Some("test.patch"), None).unwrap() {
+        match resolve_source(None, None, None, Some(Path::new("test.patch")), None).unwrap() {
             DiffSource::Patch(p) => assert_eq!(p, PathBuf::from("test.patch")),
             other => panic!("expected Patch, got {other:?}"),
         }
@@ -2013,7 +2021,7 @@ diff --git a/src/main.rs b/src/main.rs
 
         // Patch takes priority over source.
         assert!(matches!(
-            resolve_source(Some("staged"), None, None, Some("x.patch"), None).unwrap(),
+            resolve_source(Some("staged"), None, None, Some(Path::new("x.patch")), None).unwrap(),
             DiffSource::Patch(_)
         ));
     }

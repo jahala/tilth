@@ -401,7 +401,7 @@ mod tests {
             before,
             after,
             "`{now}` is not in {}",
-            path.to_string_lossy()
+            tilth_core::shown::path(path)
         );
         blast_query(path, &before, &after, scope)?.walk(bloom, walk)
     }

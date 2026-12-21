@@ -34,7 +34,7 @@ use tilth_core::shown;
 /// Entries are never removed: a file edited once costs a key and an `Arc` for
 /// the process lifetime, and evicting one would race a caller that already
 /// cloned it.
-static IN_FLIGHT: LazyLock<DashMap<String, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
+static IN_FLIGHT: LazyLock<DashMap<PathBuf, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
 
 fn file_guard(path: &Path) -> Arc<Mutex<()>> {
     Arc::clone(&IN_FLIGHT.entry(normalize_path_key(path)).or_default())
@@ -535,14 +535,12 @@ fn format_diffs(diffs: &[EditDiff]) -> String {
 /// used to change while others ran, so the same path could get two keys
 /// (a flaky `dedup_catches_nonexistent_alias_spellings`). Pure-lexical
 /// normalization keeps the key a function of the path alone.
-pub(crate) fn normalize_path_key(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
-    let key = resolved.to_string_lossy().into_owned();
+pub(crate) fn normalize_path_key(path: &Path) -> PathBuf {
+    let mut key = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
     if cfg!(target_os = "macos") {
-        key.to_ascii_lowercase()
-    } else {
-        key
+        key.as_mut_os_string().make_ascii_lowercase();
     }
+    key
 }
 
 /// Lexical-only path normalization: skip `CurDir`, walk `ParentDir`
@@ -604,7 +602,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 /// content the first set is about to replace, so it can only fail.
 pub(crate) fn detect_duplicate_paths(tasks: &[FileEditTask]) -> Option<String> {
     use std::collections::HashSet;
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     for task in tasks {
         if let FileEditTask::Ready { path, .. } = task {
             if !seen.insert(normalize_path_key(path)) {
@@ -1456,6 +1454,16 @@ mod tests {
             key_c, key_d,
             "a/../b.rs and b.rs must normalize identically"
         );
+    }
+
+    /// Two names that differ only in bytes that are not UTF-8 are two files,
+    /// so they get two keys.
+    #[cfg(unix)]
+    #[test]
+    fn normalize_path_key_keeps_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let key = |name: &[u8]| normalize_path_key(Path::new(std::ffi::OsStr::from_bytes(name)));
+        assert_ne!(key(b"a\xfe.rs"), key(b"a\xff.rs"));
     }
 
     /// Lexical normalization unit tests — these are the predicates the

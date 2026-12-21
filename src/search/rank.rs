@@ -391,6 +391,10 @@ fn multi_word_boost(m: &Hit, query: &str) -> i32 {
         return 0;
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: ranks by the words of a path, printing nothing"
+    )]
     let path_lower = m.path.to_string_lossy().to_ascii_lowercase();
     let text_lower = m.text.to_ascii_lowercase();
     let haystack = format!("{path_lower} {text_lower}");
@@ -430,7 +434,6 @@ fn non_code_penalty(path: &Path) -> i32 {
 
     let is_docs = ext == "md" || ext == "mdx" || ext == "txt" || ext == "rst" || has_docs_component;
 
-    let path_str = path.to_string_lossy();
     let has_example_component = path.components().any(|c| {
         c.as_os_str().to_str().is_some_and(|s| {
             matches!(
@@ -441,7 +444,8 @@ fn non_code_penalty(path: &Path) -> i32 {
     });
     let is_config_example = has_example_component && (ext == "md" || ext == "txt" || ext == "rst");
 
-    let is_generated = path_str.contains("generated");
+    let is_generated =
+        memchr::memmem::find(path.as_os_str().as_encoded_bytes(), b"generated").is_some();
 
     let mut penalty = 0;
     if is_docs {
@@ -635,7 +639,7 @@ mod tests {
         sort(&mut matches, "thinking", &scope, None, SystemTime::now());
 
         assert!(
-            matches[0].path.to_string_lossy().contains("thinking.go"),
+            matches[0].path.to_str().unwrap().contains("thinking.go"),
             "expected thinking.go first, got {:?}",
             matches[0].path,
         );
@@ -660,7 +664,7 @@ mod tests {
         sort(&mut matches, "alias", &scope, None, SystemTime::now());
 
         assert!(
-            matches[0].path.to_string_lossy().contains("model_mapping"),
+            matches[0].path.to_str().unwrap().contains("model_mapping"),
             "expected model_mapping.go first, got {:?}",
             matches[0].path,
         );

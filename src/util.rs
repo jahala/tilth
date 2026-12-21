@@ -98,7 +98,7 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| e.file_name().into_string().unwrap())
             .filter(|n| n.starts_with(".tilth-tmp."))
             .collect();
         names.sort();

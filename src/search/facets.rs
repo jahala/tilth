@@ -131,8 +131,10 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
 /// Check if a match is in a test file or contains test markers.
 fn is_test_match(m: &Hit) -> bool {
     // Path-based detection
-    let path_str = m.path.to_string_lossy();
-    if path_str.contains("_test.") || path_str.contains("_spec.") || in_test_dir(&m.path) {
+    let holds = |marker: &[u8]| {
+        memchr::memmem::find(m.path.as_os_str().as_encoded_bytes(), marker).is_some()
+    };
+    if holds(b"_test.") || holds(b"_spec.") || in_test_dir(&m.path) {
         return true;
     }
 

@@ -27,6 +27,11 @@ allow-dbg-in-tests = true
 # name holding a control character so it cannot end the line it is printed
 # on and forge a result line (#387).
 
+# tilth starts two programs: git, only through the runner in `src/git.rs`,
+# which pins the settings tilth's parsers depend on and passes every
+# revision and path after `--end-of-options` or `--` (#277), and the pager.
+# A name is matched by its bytes (`as_encoded_bytes`), not as lossy text.
+
 # Every directory walk starts from `tilth_core::search::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
 
@@ -49,12 +54,17 @@ disallowed-methods = [
   { path = "std::fs::read", reason = "read through `tilth_core::source`, whose open never waits on a pipe" },
   { path = "std::fs::read_to_string", reason = "read through `tilth_core::source`, whose open never waits on a pipe" },
   { path = "std::fs::File::open", reason = "open through `tilth_core::source::OpenFile`, which never waits on a pipe" },
+  { path = "std::fs::OpenOptions::open", reason = "open through `tilth_core::source::OpenFile`, which never waits on a pipe" },
   { path = "std::str::from_utf8", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
   { path = "std::string::String::from_utf8", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
+  { path = "std::string::String::from_utf8_lossy", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
   { path = "std::io::Read::read_to_string", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
   { path = "std::io::read_to_string", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
   { path = "tilth_core::source::read_to_string", reason = "a strict read, for the hash-anchored writes only; read text through `tilth_core::source::read_source` or `into_text`" },
   { path = "std::path::Path::display", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::path::Path::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::ffi::OsStr::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
   { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
+  { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },
 ]
