@@ -11,10 +11,10 @@ use super::alloc::Block;
 use super::answer::{
     Body, Capped, Entry, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
 };
-use super::siblings::ResolvedSibling;
 use super::{format_token_count, skipped_large_note, window};
 use crate::format::{self, rel};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
+use tilth_core::search::siblings::ResolvedSibling;
 
 /// A facet's heading, and the nouns of the line that counts what it leaves
 /// out.

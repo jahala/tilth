@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use tilth_core::canonical;
 
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
@@ -473,7 +474,7 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
 fn dependency_analysis_runs_on_a_file_in_scope() {
     // The scope is canonical, as the CLI and the MCP server pass it.
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
     fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",

@@ -807,7 +807,6 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
- "streaming-iterator",
  "strsim",
  "terminal_size",
  "tilth-core",

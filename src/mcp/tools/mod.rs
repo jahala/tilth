@@ -19,6 +19,7 @@ pub(super) use search::tool_search;
 pub(super) use write::tool_write;
 
 use std::path::{Path, PathBuf};
+use tilth_core::canonical;
 
 use tilth_core::shown;
 use tilth_core::WalkConfig;
@@ -114,7 +115,7 @@ pub(super) fn resolve_scope(
     let raw = Path::new(raw_str);
 
     let anchored = anchor_path(raw, root, "scope")?;
-    let resolved = anchored.canonicalize().unwrap_or(anchored);
+    let resolved = canonical::path(&anchored).unwrap_or(anchored);
     if let Some(scope) = Scope::at(&resolved) {
         return Ok((scope, None));
     }
@@ -236,7 +237,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let scope = Some(tmp.path().to_str().unwrap());
         let (scope, warning) = resolve_scope(scope, None, None, WalkConfig::default()).unwrap();
-        assert_eq!(scope, Scope::Dir(tmp.path().canonicalize().unwrap()));
+        assert_eq!(scope, Scope::Dir(canonical::path(tmp.path()).unwrap()));
         assert!(warning.is_none());
     }
 
@@ -303,7 +304,7 @@ mod tests {
         std::fs::create_dir(tmp.path().join("src")).unwrap();
         let file = tmp.path().join("src/x.py");
         std::fs::write(&file, "").unwrap();
-        let want = Scope::File(file.canonicalize().unwrap());
+        let want = Scope::File(canonical::path(&file).unwrap());
         for (scope, root) in [
             ("src/x.py", Some(tmp.path())),
             (file.to_str().unwrap(), None),
@@ -467,7 +468,7 @@ mod tests {
         let scope = Some("sub");
         let (scope, warning) =
             resolve_scope(scope, Some(root), None, WalkConfig::default()).unwrap();
-        assert_eq!(scope, Scope::Dir(sub.canonicalize().unwrap()));
+        assert_eq!(scope, Scope::Dir(canonical::path(&sub).unwrap()));
         assert!(warning.is_none());
     }
 

@@ -868,7 +868,6 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
- "streaming-iterator",
  "strsim",
  "syn 2.0.119",
  "tempfile",

@@ -111,6 +111,7 @@ pub(in crate::mcp) fn tool_search(
 mod tests {
     use super::*;
     use tilth_core::cache::OutlineCache;
+    use tilth_core::canonical;
     use tilth_core::index::bloom::BloomFilterCache;
     use tilth_core::shown;
 
@@ -481,7 +482,7 @@ mod tests {
     #[test]
     fn file_scope_searches_that_file_alone_in_every_kind() {
         let tmp = two_file_checkout();
-        let file = tmp.path().canonicalize().unwrap().join("src/x.py");
+        let file = canonical::path(tmp.path()).unwrap().join("src/x.py");
         for (kind, query) in [
             ("symbol", "needle"),
             ("content", "needle()"),

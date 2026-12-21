@@ -16,6 +16,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use tilth_core::canonical;
 
 const TILTH: &str = env!("CARGO_BIN_EXE_tilth");
 
@@ -223,7 +224,7 @@ fn roots_response(root: &Path) -> String {
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn search_dir(dir: &Path) -> PathBuf {
-    let dir = dir.canonicalize().expect("resolve the launch directory");
+    let dir = canonical::path(dir).expect("resolve the launch directory");
     tilth_core::lang::package_root(&dir).map_or_else(|| dir.clone(), Path::to_path_buf)
 }
 
@@ -471,7 +472,7 @@ fn edit_blast_radius_outside_a_package_searches_the_calls_scope() {
     std::fs::write(&file, "fn old() {}\n").expect("write the file to edit");
     std::fs::write(tmp.path().join("user.rs"), "fn user() {\n    old();\n}\n")
         .expect("write the caller");
-    let canonical = file.canonicalize().expect("resolve the file to edit");
+    let canonical = canonical::path(&file).expect("resolve the file to edit");
     if let Some(package) = tilth_core::lang::package_root(&canonical) {
         eprintln!(
             "skipped: {} holds a package manifest, so the file is not outside every package",
@@ -583,7 +584,7 @@ fn a_failed_relative_edit_gets_no_cross_worktree_warning() {
     std::fs::write(there.join("abs.txt"), "old abs\n").expect("write abs.txt");
     // A package manifest above the temp dir would move the server there, away
     // from the directory the relative path is written for.
-    let canonical = here.canonicalize().expect("resolve the launch directory");
+    let canonical = canonical::path(&here).expect("resolve the launch directory");
     if let Some(package) = tilth_core::lang::package_root(&canonical) {
         eprintln!(
             "skipped: {} holds a package manifest, so the server would not stay in the launch directory",

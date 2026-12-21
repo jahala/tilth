@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tilth_core::canonical;
 
 use rayon::prelude::*;
 
@@ -100,8 +101,8 @@ pub(crate) fn blast_query(
     Some(BlastQuery {
         touched,
         holders,
-        file: path.canonicalize().ok()?,
-        scope: scope.canonicalize().ok()?,
+        file: canonical::path(path).ok()?,
+        scope: canonical::path(scope).ok()?,
     })
 }
 
@@ -481,7 +482,7 @@ mod tests {
         std::fs::write(dir.path().join("__tests__/t.rs"), calls).unwrap();
 
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &lib,
             "target(x: u64)",
@@ -539,7 +540,7 @@ mod tests {
         }
         std::fs::write(dir.path().join("zz.rs"), quiet_calls).unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &lib,
             "(x: u64)",
@@ -595,7 +596,7 @@ mod tests {
         )
         .unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
             "target(x: u64)",
@@ -637,7 +638,7 @@ mod tests {
             std::fs::write(&lib, def).unwrap();
             std::fs::write(dir.path().join(caller), call).unwrap();
             let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-            let scope = dir.path().canonicalize().unwrap();
+            let scope = canonical::path(dir.path()).unwrap();
             let out = blast_radius(&lib, was, now, &scope, &bloom, WalkConfig::default())
                 .unwrap_or_else(|| panic!("{file}: no blast radius"));
             assert!(out.contains(": 1 caller\n"), "{file}: {out}");
@@ -697,7 +698,7 @@ mod tests {
         )
         .unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
             "target(x: u64)",
@@ -729,7 +730,7 @@ mod tests {
         )
         .unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
             "target(x: u64)",
@@ -754,7 +755,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("main.rs"), calls).unwrap();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &config,
             "fn default() -> Config {",

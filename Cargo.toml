@@ -102,7 +102,6 @@ clap_complete = "4"
 
 # Tree-sitter types the read, search, diff and edit layers still name
 tree-sitter = { workspace = true }
-streaming-iterator = { workspace = true }
 
 # Search (ripgrep internals)
 grep-matcher = "0.1"
