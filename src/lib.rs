@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 
 use classify::classify;
 use config::Config;
+use search::Names;
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
@@ -367,18 +368,25 @@ pub fn run_expanded(
     run_inner(query, walk, section, full_cap, options, cache)
 }
 
-/// Find all callers of a symbol.
+/// Find all callers of each name `query` lists, one to five.
 pub fn run_callers(
-    target: &str,
+    query: &str,
     walk: Walk<'_>,
     expand: usize,
     budget_tokens: Option<u64>,
     full: bool,
 ) -> Result<String, TilthError> {
+    let names = Names::parse(query)?;
     let bloom = tilth_core::BloomFilterCache::new();
     let expand = if expand > 0 { expand } else { 2 };
-    let output =
-        search::callers::search_callers_expanded(target, walk, &bloom, expand, None, full)?;
+    let output = match names[..] {
+        [target] => {
+            search::callers::search_callers_expanded(target, walk, &bloom, expand, None, full)
+        }
+        _ => {
+            search::callers::search_callers_multi_expanded(&names, walk, &bloom, expand, None, full)
+        }
+    }?;
     match budget_tokens {
         Some(b) => Ok(budget::apply(&output, b)),
         None => Ok(output),
@@ -444,43 +452,31 @@ fn run_inner(
     let use_expanded =
         expand > 0 && !matches!(query_type, QueryType::FilePath(_) | QueryType::Glob(_));
 
-    // Multi-symbol: comma-separated identifiers, 2..=5 items
-    // Check before main dispatch. Only activate when all parts look like identifiers
-    // to avoid hijacking regex (/foo,bar/) or glob (*.{rs,ts}) queries.
-    if query.contains(',')
-        && !matches!(
-            query_type,
-            QueryType::Regex(_) | QueryType::Glob(_) | QueryType::FilePath(_)
-        )
+    // A list of two or more symbol names. Text, a regex (/foo,bar/) or a
+    // glob (*.{rs,ts}) may hold a comma too, so every part must be a name.
+    if !matches!(
+        query_type,
+        QueryType::Regex(_) | QueryType::Glob(_) | QueryType::FilePath(_)
+    ) && Names::split(query).nth(1).is_some()
+        && Names::split(query).all(classify::is_symbol_name)
     {
-        let parts: Vec<&str> = query
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        let all_identifiers = parts.iter().all(|p| classify::is_symbol_name(p));
-        if parts.len() > 5 && all_identifiers {
-            return Err(TilthError::InvalidQuery {
-                query: query.to_string(),
-                reason: "multi-symbol search supports 2-5 symbols".to_string(),
-            });
+        let names = Names::parse(query)?;
+        if let [name] = names[..] {
+            return run_inner(name, walk, section, full_cap, options, cache);
         }
-        if parts.len() >= 2 && parts.len() <= 5 && all_identifiers {
-            let bloom = tilth_core::BloomFilterCache::new();
-            let options = search::Options {
-                expand: if expand > 0 { expand } else { 2 },
-                ..options
-            };
-            let output =
-                search::search_multi_symbol_expanded(&parts, walk, cache, &bloom, options)?;
-            // fit_to_budget (inside search_multi_symbol_expanded) already applied
-            // the real budget_tokens with value-based selection; budget::apply's
-            // own fast path is a no-op once output is already under budget.
-            return match budget_tokens {
-                Some(b) => Ok(budget::apply(&output, b)),
-                None => Ok(output),
-            };
-        }
+        let bloom = tilth_core::BloomFilterCache::new();
+        let options = search::Options {
+            expand: if expand > 0 { expand } else { 2 },
+            ..options
+        };
+        let output = search::search_multi_symbol_expanded(&names, walk, cache, &bloom, options)?;
+        // fit_to_budget (inside search_multi_symbol_expanded) already applied
+        // the real budget_tokens with value-based selection; budget::apply's
+        // own fast path is a no-op once output is already under budget.
+        return match budget_tokens {
+            Some(b) => Ok(budget::apply(&output, b)),
+            None => Ok(output),
+        };
     }
 
     // FilePath and Glob are read operations, not search — handle before expanded dispatch

@@ -9,6 +9,7 @@ use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
 use super::{apply_budget, resolve_scope, walk_for_call};
+use crate::search::{self, callers, Names, Options};
 
 /// What a `tilth_search` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -86,7 +87,7 @@ pub(in crate::mcp) fn tool_search(
     });
     let walk = scope.walk(request.glob, config)?;
     // Expanded search and the response cap must use the same budget.
-    let options = crate::search::Options {
+    let options = Options {
         expand: request.expand,
         context: context_path.as_deref(),
         full: request.full,
@@ -94,60 +95,28 @@ pub(in crate::mcp) fn tool_search(
     };
 
     let output = match request.kind {
-        Kind::Symbol => {
-            let queries: Vec<&str> = query
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            match queries.len() {
-                0 => return Err("missing required parameter: query".into()),
-                1 => crate::search::search_symbol_expanded(queries[0], walk, cache, bloom, options),
-                2..=5 => crate::search::search_multi_symbol_expanded(
-                    &queries, walk, cache, bloom, options,
-                ),
-                _ => {
-                    return Err(format!(
-                        "multi-symbol search limited to 5 queries (got {})",
-                        queries.len()
-                    ))
+        Kind::Symbol => Names::parse(query).and_then(|names| match names[..] {
+            [name] => search::search_symbol_expanded(name, walk, cache, bloom, options),
+            _ => search::search_multi_symbol_expanded(&names, walk, cache, bloom, options),
+        }),
+        Kind::Content => search::search_content_expanded(query, walk, cache, bloom, options),
+        Kind::Regex => search::search_regex_expanded(query, walk, cache, bloom, options),
+        Kind::Callers => Names::parse(query).and_then(|names| {
+            let Options {
+                expand,
+                context,
+                full,
+                ..
+            } = options;
+            match names[..] {
+                [target] => {
+                    callers::search_callers_expanded(target, walk, bloom, expand, context, full)
                 }
-            }
-        }
-        Kind::Content => crate::search::search_content_expanded(query, walk, cache, bloom, options),
-        Kind::Regex => crate::search::search_regex_expanded(query, walk, cache, bloom, options),
-        Kind::Callers => {
-            let targets: Vec<&str> = query
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            match targets.len() {
-                0 => return Err("missing required parameter: query".into()),
-                1 => crate::search::callers::search_callers_expanded(
-                    targets[0],
-                    walk,
-                    bloom,
-                    options.expand,
-                    options.context,
-                    options.full,
+                _ => callers::search_callers_multi_expanded(
+                    &names, walk, bloom, expand, context, full,
                 ),
-                2..=5 => crate::search::callers::search_callers_multi_expanded(
-                    &targets,
-                    walk,
-                    bloom,
-                    options.expand,
-                    options.context,
-                    options.full,
-                ),
-                _ => {
-                    return Err(format!(
-                        "multi-target callers search limited to 5 queries (got {})",
-                        targets.len()
-                    ))
-                }
             }
-        }
+        }),
     }
     .map_err(|e| e.to_string())?;
 
@@ -750,16 +719,17 @@ mod tests {
         use std::fmt::Write as _;
 
         let tmp = tempfile::tempdir().unwrap();
-        let mut source = String::from("pub fn big_target() {\n");
+        let mut source = String::from("pub struct Big;\nimpl Big {\n    pub fn big_target() {\n");
         for i in 0..400 {
-            let _ = writeln!(source, "    let marker_{i} = {i} + 1;");
+            let _ = writeln!(source, "        let marker_{i} = {i} + 1;");
         }
-        source.push_str("}\n");
+        source.push_str("    }\n}\n");
         std::fs::write(tmp.path().join("big.rs"), source).unwrap();
 
         let search = |budget: u64| {
             run_search(&serde_json::json!({
-                "query": "big_target,big_target",
+                // Two names for one definition: a repeat would count once.
+                "query": "big_target,Big::big_target",
                 "scope": tmp.path(),
                 "expand": 2,
                 "budget": budget,
@@ -1048,8 +1018,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails on main: #553 the CLI takes one callers target and turns `--expand=0` into 2; fixed by pull request 6 of docs/plans/step1 (see #553)"]
+    #[ignore = "fails on main: #553 the CLI turns `--expand=0` into 2 for callers; fixed by pull request 6 of docs/plans/step1 (see #553)"]
     fn both_doors_give_one_answer_to_a_callers_search() {
         assert_doors_agree(|q| matches!(q.kind, Kind::Callers), &[0, 2]);
+    }
+
+    #[test]
+    fn both_doors_give_one_answer_to_an_expanded_callers_search() {
+        assert_doors_agree(|q| matches!(q.kind, Kind::Callers), &[2]);
     }
 }

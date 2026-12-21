@@ -96,7 +96,7 @@ Look up several symbols in one call:
 tilth "ServeHTTP, HandlersChain, Next" --scope .
 ```
 
-Each symbol gets its own block of results. The expand budget is shared across them, with at least one expansion per symbol.
+Each symbol gets its own block of results, up to five, and a repeated name counts once. The same list works with `--callers`. The expand budget is shared across them, with at least one expansion per symbol.
 
 ### Callers
 
