@@ -332,23 +332,7 @@ pub fn read_file(
     // Decoding leaves every line break where it was.
     let line_count = count_lines(content.as_bytes());
 
-    // Guard: a full read of a very large file. Return outline + warning instead of
-    // dumping megabytes that would blow up the MCP client's timeout/memory.
-    if let Some(cap) = full_cap.filter(|&cap| byte_len > cap) {
-        let file_type = detect_file_type_with_content(path, &content);
-        let code = cache.outline(path);
-        let outline = outline_of(
-            cache,
-            path,
-            mtime,
-            file_type,
-            strip_bom(&content),
-            true,
-            code.as_deref(),
-        );
-        let shown = outline::shown(&outline, byte_len, None);
-        return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
-    }
+    let over_cap = full_cap.filter(|&cap| byte_len > cap);
 
     // Canonical full-content view — shared by the small-file gate and OGATE below.
     let full_view = || {
@@ -365,7 +349,7 @@ pub fn read_file(
     // unless the full view overflows the budget: cut there, it showed the
     // first functions and hid the rest.
     let fits = |view: &str| budget.is_none_or(|b| estimate_tokens(view.len() as u64) <= b);
-    if full || tokens <= TOKEN_THRESHOLD {
+    if over_cap.is_none() && (full || tokens <= TOKEN_THRESHOLD) {
         let view = full_view();
         if full || fits(&view) {
             return Ok(view);
@@ -375,23 +359,26 @@ pub fn read_file(
     // Large file → smart view by file type
     let file_type = detect_file_type_with_content(path, &content);
 
-    // Over the size limit search and the parse cache skip, the outline
-    // lists at most `outline::OUTLINE_CAP` entries.
-    let capped = byte_len > tilth_core::source::MAX_FILE_SIZE;
+    // A full read over its cap, and a file over the size limit search and the
+    // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
+    let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
 
     // The outline parses the file without its byte-order mark, as search
     // does; the full view above prints the bytes as they are, because its
     // hash anchors must match what `tilth_write` reads from disk.
-    let code = cache.outline(path);
-    let outline = outline_of(
-        cache,
-        path,
-        mtime,
-        file_type,
-        strip_bom(&content),
-        capped,
-        code.as_deref(),
-    );
+    let text = strip_bom(&content);
+    let code = match file_type {
+        FileType::Code(lang) => cache.outline(path, text, lang),
+        _ => None,
+    };
+    let outline = outline_of(cache, path, mtime, file_type, text, capped, code.as_deref());
+
+    // Guard: a full read of a very large file. Return outline + warning instead of
+    // dumping megabytes that would blow up the MCP client's timeout/memory.
+    if let Some(cap) = over_cap {
+        let shown = outline::shown(&outline, byte_len, None);
+        return Ok(full_skipped_view(path, byte_len, line_count, cap, &shown));
+    }
 
     // OGATE, only when the full view fits the budget, though: cut to fit, it
     // would show the first lines and hide everything after them, where the
@@ -412,7 +399,7 @@ pub fn read_file(
 }
 
 /// The outline of `text`, the file at `path`: a code file's from `code`,
-/// what the cache holds that it declares, and any other's text from `cache`.
+/// what `text` declares, and any other's from `cache`.
 fn outline_of<'a>(
     cache: &OutlineCache,
     path: &Path,
@@ -2574,19 +2561,23 @@ mod tests {
         );
     }
 
+    /// The text of a large Rust file, its functions named for `version`, as
+    /// long as any other version's. Parses are counted by text, so each test
+    /// takes versions of its own.
+    fn engine(version: u32) -> String {
+        (0..400).fold(String::new(), |mut s, i| {
+            let body = format!("    let _x = {i};\n").repeat(20);
+            let _ = writeln!(s, "pub fn read_v{version}_{i}() {{\n{body}}}\n");
+            s
+        })
+    }
+
     /// A read of a code file takes its outline from the cache: a second read
     /// of the unchanged file parses nothing, and a read after it changed
     /// parses the new text once.
     #[test]
     fn a_repeated_read_parses_only_a_changed_file() {
-        let text = |version: u32| {
-            (0..400).fold(String::new(), |mut s, i| {
-                let body = format!("    let _x = {i};\n").repeat(20);
-                let _ = writeln!(s, "pub fn read_v{version}_{i}() {{\n{body}}}\n");
-                s
-            })
-        };
-        let (old, new) = (text(1), text(2));
+        let (old, new) = (engine(1), engine(2));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.rs");
         let cache = OutlineCache::new();
@@ -2600,12 +2591,35 @@ mod tests {
         assert_eq!(tilth_core::parsed::parses::of(&old), 1, "a second read");
 
         std::fs::write(&path, &new).unwrap();
-        tilth_core::test_readers::modify_later(&path);
         assert!(read().contains("read_v2_0"));
         assert_eq!(
             tilth_core::parsed::parses::of(&new),
             1,
             "a read after a change"
+        );
+    }
+
+    /// A file whose text changes while its modification time stays, as
+    /// after a copy that keeps times, is outlined from the text the read
+    /// holds.
+    #[test]
+    fn a_read_after_a_change_that_keeps_the_mtime_outlines_the_new_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.rs");
+        let cache = OutlineCache::new();
+        let read = |cache: &OutlineCache| read_file(&path, None, None, cache, false, None).unwrap();
+
+        std::fs::write(&path, engine(3)).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        read(&cache);
+        std::fs::write(&path, engine(4)).unwrap();
+        tilth_core::test_readers::set_modified(&path, mtime);
+
+        let fresh = read(&OutlineCache::new());
+        assert!(fresh.contains("read_v4_0"), "{fresh}");
+        assert!(
+            read(&cache) == fresh,
+            "the read shows the old text's outline"
         );
     }
 }

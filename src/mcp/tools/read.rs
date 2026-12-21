@@ -261,24 +261,25 @@ pub(in crate::mcp) fn tool_read(
 }
 
 fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-    // Any file that is not code gets its default view, streamed.
-    let FileType::Code(_) = detect_file_type(path) else {
+    // The path says whether a file is code; its content only settles which
+    // language a `.h` is. Any other file gets its default view, streamed.
+    let FileType::Code(lang) = detect_file_type(path) else {
         return crate::read::default_view(path, cache);
     };
     // A binary file, and a pipe, socket or device, show as a read shows them.
     let Some((content, byte_len)) = crate::read::read_text(path)? else {
         return crate::read::default_view(path, cache);
     };
+    let lang = tilth_core::lang::refine_lang(lang, path, &content);
     let line_count = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
 
     // Build the signature header only on the code path — the non-code fallback
     // above returns the normal read and never uses it.
     let header = crate::format::file_header(path, byte_len, line_count, ViewMode::Signature);
-    // The outline is of the text without its byte-order mark, so a line-1
-    // import is still one, but the file's own lines print: their hash
-    // anchors must match what `tilth_write` reads from disk. Removing the
-    // mark keeps line numbers.
-    let outline = cache.outline(path);
+    // Parse without the byte-order mark, so a line-1 import is still one,
+    // but print the file's own lines: their hash anchors must match what
+    // `tilth_write` reads from disk. Removing the mark keeps line numbers.
+    let outline = cache.outline(path, tilth_core::source::strip_bom(&content), lang);
     let entries = outline.as_ref().map_or(&[][..], |outline| &outline.entries);
     let lines: Vec<&str> = content.lines().collect();
     let mut body = String::new();

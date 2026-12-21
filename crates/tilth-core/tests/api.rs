@@ -184,38 +184,24 @@ fn the_cache_parses_a_file_once() {
 }
 
 #[test]
-fn the_cache_outlines_a_file_until_it_changes() {
+fn the_cache_outlines_a_text_until_it_changes() {
     let dir = tempfile::tempdir().unwrap();
     let cache = tilth_core::cache::OutlineCache::new();
     let ts = &SAMPLES[0];
-    for name in ["greet.ts", "greet.test.ts"] {
-        fs::write(dir.path().join(name), ts.source).unwrap();
-    }
     let path = dir.path().join("greet.ts");
+    let outline = |path: &Path, text: &str| cache.outline(path, text, ts.lang).unwrap();
 
-    let first: std::sync::Arc<Outline> = cache.outline(&path).unwrap();
+    let first: std::sync::Arc<Outline> = outline(&path, ts.source);
     assert_eq!(first.lang, Lang::TypeScript);
     assert!(find_entry(&first.entries, ts.function).is_some());
     assert_eq!(first.imports[0].source, ts.import_source);
     assert!(first.tests.is_empty(), "greet.ts is no test file");
-    assert!(std::sync::Arc::ptr_eq(
-        &first,
-        &cache.outline(&path).unwrap()
-    ));
+    assert!(std::sync::Arc::ptr_eq(&first, &outline(&path, ts.source)));
 
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: a test opens a file it wrote to set its time"
-    )]
-    let file = fs::File::options().write(true).open(&path).unwrap();
-    file.set_modified(later).unwrap();
-    assert!(!std::sync::Arc::ptr_eq(
-        &first,
-        &cache.outline(&path).unwrap()
-    ));
+    let edited = format!("{}\n", ts.source);
+    assert!(!std::sync::Arc::ptr_eq(&first, &outline(&path, &edited)));
 
-    let test_file = cache.outline(&dir.path().join("greet.test.ts")).unwrap();
+    let test_file = outline(&dir.path().join("greet.test.ts"), ts.source);
     assert_eq!(test_file.tests.len(), 2, "a suite and its case");
 }
 

@@ -1356,8 +1356,10 @@ pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
 }
 
 /// What a code file declares, uncapped: every view of its outline prints
-/// from this, applying its own cap and detail.
+/// from this, applying its own cap and detail. Only [`Outline::of`] makes
+/// one, so a field may be added.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Outline {
     /// The language whose grammar parsed the file.
     pub lang: Lang,

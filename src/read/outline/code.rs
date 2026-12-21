@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use crate::format;
 use tilth_core::imports::Import;
 use tilth_core::lang::outline::extract_import_source;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
-use tilth_core::{extract_imports, outline_entries, Outline, Parsed};
+use tilth_core::{Outline, Parsed};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,26 +19,20 @@ pub enum Detail {
     Names,
 }
 
-/// The outline of `content`, a text in `lang` that is no file's, so no test
-/// file's, at [`Detail::Full`].
+/// The outline of `content`, a text in `lang` that is no file's, at
+/// [`Detail::Full`].
 #[must_use]
 pub fn outline(content: &str, lang: Lang, max_lines: usize) -> String {
     let Some(parsed) = Parsed::new(content.to_owned(), lang) else {
         return fallback_outline(content);
     };
-    let outline = Outline {
-        lang,
-        entries: outline_entries(&parsed),
-        imports: extract_imports(&parsed),
-        tests: Vec::new(),
-    };
-    Rows::new(&outline, max_lines).full
+    // An empty path names no file, so no test file.
+    Rows::new(&Outline::of(&parsed, Path::new("")), max_lines).full
 }
 
 /// A code file's outline as rows, to render at any [`Detail`].
 pub struct Rows<'a> {
-    lang: Lang,
-    imports: &'a [Import],
+    outline: &'a Outline,
     pub(super) list: Vec<Row<'a>>,
     /// The index and range of the first two entries of more than one line
     /// without members: a container's range holds its members' too.
@@ -62,8 +58,7 @@ impl<'a> Rows<'a> {
     /// The rows of `outline`, at most `max_lines` of them.
     pub fn new(outline: &'a Outline, max_lines: usize) -> Self {
         let mut rows = Self {
-            lang: outline.lang,
-            imports: &outline.imports,
+            outline,
             list: Vec::new(),
             examples: Vec::new(),
             capped: false,
@@ -138,8 +133,10 @@ impl<'a> Rows<'a> {
     /// Each row's text at `detail`.
     pub fn lines(&self, detail: Detail) -> impl Iterator<Item = String> + '_ {
         self.list.iter().map(move |row| match row {
-            Row::Imports(statements) => format_imports(statements, self.imports, self.lang),
-            Row::Entry { entry, depth } => format_entry(entry, *depth, self.lang, detail),
+            Row::Imports(statements) => {
+                format_imports(statements, &self.outline.imports, self.outline.lang)
+            }
+            Row::Entry { entry, depth } => format_entry(entry, *depth, self.outline.lang, detail),
         })
     }
 
