@@ -549,7 +549,6 @@ fn each_run(property: &str, check: impl Fn(&Run) -> Vec<String>) {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A5 (`budget::apply` does not count its first line); fixed by pull request 1 of docs/plans/step1 (see #553)"]
 fn p1_every_answer_fits_its_budget_or_holds_no_hit() {
     each_run("P1", |run| p1_fits(&run.answer, run.budget));
 }
