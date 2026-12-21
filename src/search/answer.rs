@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use tilth_core::search::callees::ResolvedCalleeNode;
 
-use super::siblings::ResolvedSibling;
 use crate::types::{FacetKind, Hit, SearchResult};
+use tilth_core::search::siblings::ResolvedSibling;
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {

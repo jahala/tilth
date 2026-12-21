@@ -21,6 +21,7 @@ crates/tilth-core/src/
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         Callee extraction and resolution for expanded definitions.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
+    siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
     scope.rs           Enclosing-scope lookup: nearest definition at a line, qualified by containing type/module.
     deps.rs            File-level dependency analysis: analyze_deps() → DepsResult.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
@@ -78,7 +79,6 @@ src/
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search output: ranks tilth_core's call sites, renders buckets and the 2nd-hop impact block.
-    siblings.rs        Sibling symbol surfacing in search results.
     grok.rs            One-call symbol bundle (def + body + callers + callees + siblings + tests).
     deps.rs            tilth_deps output: renders tilth_core's DepsResult with budget truncation.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
