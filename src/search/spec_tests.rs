@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use tilth_core::canonical;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::{Walk, WalkConfig};
@@ -34,7 +35,7 @@ const PROJECT: &str = "and_a_project_directory_with_another_long_name";
 impl Tree {
     pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = canonical::path(dir.path()).unwrap();
         // The workspace's name takes up what the temp folder leaves.
         let width = SCOPE_LEN - shown::path(&base).to_string().len() - PROJECT.len() - 2;
         let scope = base

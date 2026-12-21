@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+use tilth_core::canonical;
 
 use serde_json::{json, Value};
 /// What one server run printed: its responses.
@@ -235,7 +236,9 @@ fn opens_with_overview_of(instructions: &str, lang: &str, dir: &Path) -> bool {
     instructions
         .strip_prefix(&format!("[tilth] {lang} project in "))
         .and_then(|rest| rest.split_once(" — "))
-        .is_some_and(|(named, _)| Path::new(named).canonicalize().ok() == dir.canonicalize().ok())
+        .is_some_and(|(named, _)| {
+            canonical::path(Path::new(named)).ok() == canonical::path(dir).ok()
+        })
 }
 
 /// One process can answer many agents, so the overview cannot ride on the

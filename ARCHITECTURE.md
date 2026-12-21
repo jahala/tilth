@@ -52,6 +52,10 @@ crates/tilth-core/src/
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
 │                    line cap) + parses (Parsed) keyed by path, both
 │                    checked by mtime
+├── canonical.rs     canonical::path, the one way a path is resolved: on
+│                    Windows it spells `\\?\C:\…` as `C:\…` wherever
+│                    that names the same file, so git can open it and
+│                    it prints as a path Windows takes back
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code (clippy.toml
 │                    forbids tree_sitter::Parser::new elsewhere)

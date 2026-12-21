@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tilth_core::canonical;
 
 use crate::budget::{Section, Sections};
 use crate::config::Config;
@@ -481,10 +482,7 @@ pub fn grok(
     // Fallback to raw target.path is harmless — comparisons will simply never
     // match, and recursion will surface in the callers section (still correct,
     // just unfiltered).
-    let canonical_target = target
-        .path
-        .canonicalize()
-        .unwrap_or_else(|_| target.path.clone());
+    let canonical_target = canonical::path(&target.path).unwrap_or_else(|_| target.path.clone());
 
     // Drop self-references: a recursive call shows up as a "callee" because the
     // tree-sitter query matches every call expression, including those pointing

@@ -108,6 +108,7 @@ pub mod __fuzz {
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use tilth_core::canonical;
 
 use classify::{classify, Classified};
 use config::Config;
@@ -275,9 +276,9 @@ fn scope_hint(
     // be `/` or a mount point, where listing directories is slow or, on a
     // stale network mount, blocks. A desktop MCP server often runs in `/`
     // or the home directory, which hold every path, so neither counts.
-    let home = home.and_then(|h| h.canonicalize().ok());
-    let in_project = base.canonicalize().is_ok_and(|base| {
-        project.canonicalize().is_ok_and(|project| {
+    let home = home.and_then(|h| canonical::path(h).ok());
+    let in_project = canonical::path(&base).is_ok_and(|base| {
+        canonical::path(project).is_ok_and(|project| {
             bounds_a_project(&project, home.as_deref()) && base.starts_with(project)
         }) || in_a_checkout(&base, home.as_deref())
     });
@@ -1043,7 +1044,7 @@ mod tests {
     fn read_related_line_counts_the_imports_it_leaves_out() {
         use std::fmt::Write as _;
         let dir = tempfile::tempdir().expect("tempdir");
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         let mut src = String::new();
         for i in 0..12 {
             writeln!(src, "import {{ helper{i:02} }} from './helper{i:02}';").unwrap();
@@ -1080,7 +1081,7 @@ mod tests {
     fn read_related_line_names_a_go_package_once() {
         use std::fmt::Write as _;
         let dir = tempfile::tempdir().expect("tempdir");
-        let scope = dir.path().canonicalize().unwrap();
+        let scope = canonical::path(dir.path()).unwrap();
         let write = |rel: &str, content: &str| {
             let path = scope.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -15,6 +15,7 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use tilth_core::canonical;
 
 #[expect(
     clippy::expect_used,
@@ -201,7 +202,7 @@ fn run<S: AsRef<OsStr>>(args: &[S], cwd: &Path) -> (Option<i32>, String, String)
 #[test]
 fn a_file_scope_searches_that_file_on_every_search_path() {
     let dir = project();
-    let file = dir.path().canonicalize().unwrap().join("src/main.rs");
+    let file = canonical::path(dir.path()).unwrap().join("src/main.rs");
     // A printed path uses `/` on every platform.
     let in_file = format!(" in {} — ", file.to_str().unwrap().replace('\\', "/"));
     for args in [

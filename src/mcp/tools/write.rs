@@ -13,6 +13,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tilth_core::canonical;
 
 use serde_json::Value;
 
@@ -243,7 +244,7 @@ fn earlier_text(path: &Path) -> Option<String> {
 /// For paths that don't yet exist, canonicalize the nearest existing ancestor
 /// and append the remaining components.
 fn path_within_scope(path: &Path, scope: &Path) -> bool {
-    let Ok(scope_canon) = scope.canonicalize() else {
+    let Ok(scope_canon) = canonical::path(scope) else {
         return false;
     };
     let mut cursor: PathBuf = if path.is_absolute() {
@@ -253,7 +254,7 @@ fn path_within_scope(path: &Path, scope: &Path) -> bool {
     };
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let resolved = loop {
-        if let Ok(p) = cursor.canonicalize() {
+        if let Ok(p) = canonical::path(&cursor) {
             break p;
         }
         match (cursor.file_name(), cursor.parent()) {
@@ -309,7 +310,7 @@ fn find_git_root(path: &Path) -> Option<PathBuf> {
     } else {
         path.to_path_buf()
     };
-    let mut dir = start.canonicalize().unwrap_or(start);
+    let mut dir = canonical::path(&start).unwrap_or(start);
     loop {
         if dir.join(".git").exists() {
             return Some(dir);
@@ -324,7 +325,7 @@ fn find_git_root(path: &Path) -> Option<PathBuf> {
 fn cross_worktree_warning(path: &Path, server_root: &Path) -> Option<String> {
     // Callers pass only paths a write landed at. Only warn for those that
     // resolve into a git repo.
-    let resolved = path.canonicalize().ok()?;
+    let resolved = canonical::path(path).ok()?;
     let write_root = find_git_root(&resolved)?;
     let server_git_root = find_git_root(server_root)?;
     if write_root == server_git_root {
@@ -344,7 +345,7 @@ fn cross_worktree_warning(path: &Path, server_root: &Path) -> Option<String> {
 /// back to `path` itself if canonicalize fails. Callers must only invoke
 /// this after a successful write so the file exists.
 fn resolved_display(path: &Path) -> String {
-    shown::path(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf())).to_string()
+    shown::path(&canonical::path(path).unwrap_or_else(|_| path.to_path_buf())).to_string()
 }
 
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
@@ -409,7 +410,7 @@ pub(in crate::mcp) fn tool_write(
     // Fail closed on canonicalize failure: an unresolvable scope refuses
     // writes rather than silently disabling the guard.
     let scope_canon: Result<PathBuf, String> =
-        scope_root.and_then(|scope| scope.canonicalize().map_err(|e| e.to_string()));
+        scope_root.and_then(|scope| canonical::path(&scope).map_err(|e| e.to_string()));
     // The cross-worktree warning for a write that landed at `path`: only a
     // relative path with no `root` can land somewhere the caller did not
     // name, so only those are checked, against the server's root.
@@ -1493,7 +1494,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&expected).unwrap(), "hello root\n");
         // Output must echo the resolved absolute path.
-        let abs_str = expected.canonicalize().unwrap();
+        let abs_str = canonical::path(&expected).unwrap();
         assert!(
             out.contains(&shown::path(&abs_str).to_string()),
             "output must echo resolved absolute path; got: {out}"
@@ -1535,7 +1536,7 @@ mod tests {
             "absolute path must not be placed under root"
         );
         // The output header must contain the target's absolute path.
-        let abs_str = target.canonicalize().unwrap();
+        let abs_str = canonical::path(&target).unwrap();
         assert!(
             out.contains(&shown::path(&abs_str).to_string()),
             "output must echo resolved absolute path; got: {out}"
@@ -1563,7 +1564,7 @@ mod tests {
             &no_limit(),
         )
         .expect("create succeeds");
-        let abs_path = p.canonicalize().unwrap();
+        let abs_path = canonical::path(&p).unwrap();
         assert!(
             out.contains(&shown::path(&abs_path).to_string()),
             "output must echo resolved absolute path; got: {out}"
@@ -1808,7 +1809,7 @@ mod tests {
             written.contains("line ONE"),
             "edit must have applied: {written}"
         );
-        let abs = target.canonicalize().unwrap();
+        let abs = canonical::path(&target).unwrap();
         assert!(
             out.contains(&shown::path(&abs).to_string()),
             "output must echo resolved absolute path; got: {out}"

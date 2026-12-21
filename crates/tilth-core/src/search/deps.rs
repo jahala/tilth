@@ -2,6 +2,7 @@
 //! `analyze_deps` returns the data; the `tilth` binary renders it for
 //! `tilth_deps`.
 
+use crate::canonical;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -139,11 +140,11 @@ pub fn analyze_deps(
     // and the target do: through a symlinked scope (any path under `/tmp`
     // on macOS) they would never compare equal. Every path returned is
     // canonical.
-    let path = &path.canonicalize().map_err(|e| TilthError::IoError {
+    let path = &canonical::path(path).map_err(|e| TilthError::IoError {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let scope = &scope.canonicalize().map_err(|e| TilthError::IoError {
+    let scope = &canonical::path(scope).map_err(|e| TilthError::IoError {
         path: scope.to_path_buf(),
         source: e,
     })?;
@@ -663,10 +664,8 @@ impl Barrels {
         out: &mut Vec<Importer>,
     ) {
         for importer in found {
-            let canonical = importer
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| importer.path.clone());
+            let canonical =
+                canonical::path(&importer.path).unwrap_or_else(|_| importer.path.clone());
             match seen.get(&canonical) {
                 Some(&Some(index)) => {
                     out[index].bindings.extend(importer.bindings);
@@ -857,13 +856,13 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     } else {
         PassesOn::Nothing
     };
-    let own_path = file.canonicalize().ok()?;
+    let own_path = canonical::path(file).ok()?;
     for reference in references(&content, lang) {
         let target = reference
             .resolve(file, lang, manifests)
             .into_iter()
             .filter(|r| r.file_name().is_some_and(|n| names.contains(n)))
-            .map(|r| r.canonicalize().unwrap_or(r))
+            .map(|r| canonical::path(&r).unwrap_or(r))
             .find(|r| targets.contains(r) && *r != own_path);
         let Some(resolved) = target else {
             continue;
@@ -1206,7 +1205,7 @@ mod tests {
     fn dependents_of(root: &Path, rel: &str) -> Vec<(String, Vec<String>, Option<String>)> {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
-        let root = &root.canonicalize().unwrap();
+        let root = &canonical::path(root).unwrap();
         result
             .used_by
             .into_iter()
@@ -1226,7 +1225,7 @@ mod tests {
     #[test]
     fn an_export_used_under_its_alias_has_dependents() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "plan.ts",
@@ -1250,7 +1249,7 @@ mod tests {
     #[test]
     fn a_name_with_a_non_ascii_letter_is_a_dependency_both_ways() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "lib.py", "def größe():\n    return 1\n");
         write(
             &root,
@@ -1275,7 +1274,7 @@ mod tests {
         );
 
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "plan.ts",
@@ -1299,7 +1298,7 @@ mod tests {
     #[test]
     fn a_call_after_a_shell_glob_names_the_symbol_it_depends_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "lib.sh", "fmtx() {\n  echo \"$1\"\n}\n");
         write(
             &root,
@@ -1317,7 +1316,7 @@ mod tests {
     #[test]
     fn a_re_export_is_a_local_use() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "y.ts", "export const y = 1;\n");
         write(&root, "z.ts", "export const z = 1;\n");
         write(
@@ -1339,7 +1338,7 @@ mod tests {
     #[test]
     fn python_import_only_dependents_are_found() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "pyproject.toml", "[project]\nname = \"pkg\"\n");
         write(&root, "src/pkg/__init__.py", "");
         write(&root, "src/pkg/sub/mod.py", "class Thing:\n    pass\n");
@@ -1393,7 +1392,7 @@ mod tests {
     #[test]
     fn a_scope_through_a_symlink_gives_the_same_dependents() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().canonicalize().unwrap().join("real");
+        let real = canonical::path(tmp.path()).unwrap().join("real");
         write(&real, "src/service.ts", "export function serve() { return 1; }\nexport function twice() { return serve() + serve(); }\n");
         write(&real, "src/index.ts", "export * from \"./service\";\n");
         write(
@@ -1425,7 +1424,7 @@ mod tests {
     #[test]
     fn ts_importers_through_a_barrel_are_dependents() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "src/service.ts",
@@ -1476,7 +1475,7 @@ mod tests {
     #[test]
     fn star_re_exports_chain_and_namespace_imports_are_dependents() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "src/core/service.ts",
@@ -1529,7 +1528,7 @@ mod tests {
     #[test]
     fn a_big_importer_is_listed_as_skipped() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "service.py", "def serve():\n    return 1\n");
         let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
         let pad = "# padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
@@ -1579,7 +1578,7 @@ mod tests {
         ];
         for (entry, source, big, entry_word, import) in cases {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path().canonicalize().unwrap();
+            let root = canonical::path(tmp.path()).unwrap();
             write(&root, entry, source);
             write(&root, big, &pad(entry_word));
             write(
@@ -1607,7 +1606,7 @@ mod tests {
     #[test]
     fn past_the_cap_declared_methods_are_searched_last() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         let mut target = String::from("package p\n\nfunc Run() {}\n\ntype Big interface {\n");
         for i in 0..MAX_EXPORTED_SYMBOLS + 4 {
             let _ = writeln!(target, "\tARatherLongMethodName{i:02}()");
@@ -1626,7 +1625,7 @@ mod tests {
     #[test]
     fn past_the_cap_the_names_importers_use_are_searched() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         let mut target = String::from("def run():\n    pass\n");
         for i in 0..MAX_EXPORTED_SYMBOLS + 4 {
             let _ = write!(
@@ -1772,7 +1771,7 @@ mod tests {
     #[test]
     fn rust_mod_declarations_are_local_dependencies() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "src/main.rs",
@@ -1826,7 +1825,7 @@ mod tests {
     #[test]
     fn commonjs_requires_are_local_uses_and_importers() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "ledger.js",
@@ -1869,7 +1868,7 @@ mod tests {
     #[test]
     fn a_commonjs_re_export_passes_its_importers_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "b.js",
@@ -1901,7 +1900,7 @@ mod tests {
     #[test]
     fn commonjs_re_exports_chain() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "t.js",
@@ -1937,7 +1936,7 @@ mod tests {
     #[test]
     fn commonjs_re_exports_of_some_names_pass_on_the_importers_that_name_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "t.js",
@@ -1982,7 +1981,7 @@ mod tests {
     #[test]
     fn a_cycle_of_commonjs_re_exports_ends() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "t.js",
@@ -2019,7 +2018,7 @@ mod tests {
     fn links_of(root: &Path, rel: &str) -> Vec<(String, bool, Option<String>)> {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
-        let root = &root.canonicalize().unwrap();
+        let root = &canonical::path(root).unwrap();
         let rel = |p: &Path| crate::test_paths::relative(p, root);
         let mut links: Vec<_> = result
             .used_by
@@ -2048,7 +2047,7 @@ mod tests {
     #[test]
     fn object_assign_into_the_exports_passes_every_name_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "a.js", ALPHA);
         write(&root, "b.js", "module.exports = { beta: 1 };\n");
         let barrels = [
@@ -2108,7 +2107,7 @@ mod tests {
     #[test]
     fn an_exported_object_property_set_from_a_require_passes_one_name_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "a.js", ALPHA);
         write(
             &root,
@@ -2153,7 +2152,7 @@ mod tests {
     #[test]
     fn a_typescript_export_assignment_passes_every_importer_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "a.ts", "export function alpha() {}\n");
         write(&root, "eq.ts", "export = require('./a');\n");
         write(&root, "eq2.ts", "export = require('./eq');\n");
@@ -2195,7 +2194,7 @@ mod tests {
     /// in the target's package, and whether an import can name the target.
     fn packages_of(files: &[(&str, &str)], target: &str) -> (Vec<(String, bool)>, bool) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         for (rel, content) in files {
             write(&root, rel, content);
         }
@@ -2351,7 +2350,7 @@ mod tests {
     fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
-        let root = &root.canonicalize().unwrap();
+        let root = &canonical::path(root).unwrap();
         let local = result
             .uses_local
             .iter()
@@ -2368,7 +2367,7 @@ mod tests {
     #[test]
     fn a_js_specifier_resolves_to_its_typescript_source() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "types.ts", "export function makeT() { return 1; }\n");
         write(
             &root,
@@ -2423,7 +2422,7 @@ mod tests {
     #[test]
     fn a_go_import_of_the_modules_own_path_is_local() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "go.mod", "module example.com/shop\n\ngo 1.22\n");
         write(
             &root,
@@ -2471,7 +2470,7 @@ mod tests {
     fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
-        let root = &root.canonicalize().unwrap();
+        let root = &canonical::path(root).unwrap();
         result
             .uses_local
             .into_iter()
@@ -2486,7 +2485,7 @@ mod tests {
     #[test]
     fn a_go_package_is_used_as_one_package() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(&root, "go.mod", "module example.com/shop\n\ngo 1.22\n");
         write(
             &root,
@@ -2543,7 +2542,7 @@ mod tests {
     #[test]
     fn a_rust_path_into_a_workspace_member_is_local() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write(
             &root,
             "Cargo.toml",
@@ -2623,7 +2622,7 @@ mod tests {
     /// sorted.
     fn calls_of(files: &[(&str, &str)], target: &str) -> Vec<(String, u32, String, Link)> {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         for (rel, content) in files {
             write(&root, rel, content);
         }
