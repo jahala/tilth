@@ -104,7 +104,7 @@ fn resolve_by_name(
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
     let result = search_symbol_raw(name, walk, false)?;
-    let Some(top) = result.matches.iter().find(|m| m.is_definition) else {
+    let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
         return Err(TilthError::NotFound {
@@ -114,11 +114,11 @@ fn resolve_by_name(
     };
     // A doc heading that names the symbol is no rival definition.
     let other_def_count = result.code_definitions.saturating_sub(1);
-    let range = top.def_range.ok_or_else(|| TilthError::ParseError {
+    let range = top.range().ok_or_else(|| TilthError::ParseError {
         path: top.path.clone(),
         reason: format!("definition match for `{name}` had no def_range"),
     })?;
-    let def_name = top.def_name.clone().unwrap_or_else(|| name.to_string());
+    let def_name = top.name().unwrap_or(name).to_string();
     enrich_from_outline(
         top.path.clone(),
         range,

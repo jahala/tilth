@@ -22,7 +22,7 @@ use std::time::SystemTime;
 
 use crate::format;
 use crate::read;
-use crate::types::{estimate_tokens, Match, SearchResult};
+use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
 use grep_regex::RegexMatcher;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
@@ -496,7 +496,7 @@ fn write_hidden_tail(out: &mut String, shown: usize, total: usize, (one, many): 
     reason = "renderers become functions of a result model in #311"
 )]
 fn format_matches(
-    matches: &[Match],
+    matches: &[Hit],
     hits: &RegexMatcher,
     scope: &Path,
     cache: &OutlineCache,
@@ -534,7 +534,7 @@ fn format_matches(
                 out,
             );
             segments.push(alloc::Block {
-                value: i64::from(group[0].def_weight),
+                value: i64::from(group[0].weight()),
                 start,
                 body_start,
                 end: out.len(),
@@ -544,13 +544,9 @@ fn format_matches(
             // Multiple usages collapsed into one entry
             let start = out.len();
             format_grouped_usages(group, scope, cache, out);
-            let value = group
-                .iter()
-                .map(|m| i64::from(m.def_weight))
-                .max()
-                .unwrap_or(0);
+            // A group holds only usages, which weigh nothing.
             segments.push(alloc::Block {
-                value,
+                value: 0,
                 start,
                 body_start: out.len(),
                 end: out.len(),
@@ -560,50 +556,27 @@ fn format_matches(
     }
 }
 
-/// Group consecutive non-definition matches by (path, enclosing outline entry).
-/// Dedup key for definition matches: (path, line, `def_range`, `def_name`, `impl_target`).
-type DefKey<'a> = (
-    &'a Path,
-    u32,
-    Option<(u32, u32)>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-/// Returns a Vec of groups, where each group is a slice of matches.
-/// Definitions and impl matches are always singleton groups.
-fn group_matches<'a>(matches: &'a [Match], cache: &OutlineCache) -> Vec<Vec<&'a Match>> {
-    let mut groups: Vec<Vec<&Match>> = Vec::new();
-    let mut seen_defs: HashSet<DefKey<'_>> = HashSet::new();
+/// Group consecutive usages by (path, enclosing outline entry). Each
+/// definition is a group of its own, and one already seen at the same line,
+/// range and name is dropped: two grammar nodes can name one definition, as
+/// a C `typedef struct` does.
+fn group_matches<'a>(matches: &'a [Hit], cache: &OutlineCache) -> Vec<Vec<&'a Hit>> {
+    let mut groups: Vec<Vec<&Hit>> = Vec::new();
+    let mut seen_defs = HashSet::new();
 
     for m in matches {
-        if m.is_definition || m.impl_target.is_some() {
-            let key = (
-                m.path.as_path(),
-                m.line,
-                m.def_range,
-                m.def_name.as_deref(),
-                m.impl_target.as_deref(),
-            );
-            if !seen_defs.insert(key) {
-                continue;
+        if m.is_definition() {
+            if seen_defs.insert((m.path.as_path(), m.line, m.range(), m.name())) {
+                groups.push(vec![m]);
             }
-        }
-        // Definitions and impls are never grouped
-        if m.is_definition || m.impl_target.is_some() {
-            groups.push(vec![m]);
             continue;
         }
 
-        // For usages: try to merge with previous group if same (path, outline_idx)
+        // A usage joins the previous group when that is a usage in the same
+        // file and outline entry.
         if let Some(last_group) = groups.last_mut() {
             let prev = last_group[0];
-            // Only merge usages (previous must also be a usage in the same file)
-            if !prev.is_definition
-                && prev.impl_target.is_none()
-                && prev.path == m.path
-                && m.file_lines >= 50
-            {
+            if !prev.is_definition() && prev.path == m.path && m.file_lines >= 50 {
                 let prev_idx = find_enclosing_outline_idx(&prev.path, prev.line, cache);
                 let curr_idx = find_enclosing_outline_idx(&m.path, m.line, cache);
                 if prev_idx.is_some() && prev_idx == curr_idx {
@@ -618,7 +591,7 @@ fn group_matches<'a>(matches: &'a [Match], cache: &OutlineCache) -> Vec<Vec<&'a 
 }
 
 /// Format a group of usages collapsed into a single entry.
-fn format_grouped_usages(group: &[&Match], scope: &Path, cache: &OutlineCache, out: &mut String) {
+fn format_grouped_usages(group: &[&Hit], scope: &Path, cache: &OutlineCache, out: &mut String) {
     let first = group[0];
     let path_str = rel(&first.path, scope);
 
@@ -676,15 +649,14 @@ fn format_line_list(lines: &[u32]) -> String {
 
 /// The symbol to feed query-aware truncation when expanding a match's body.
 ///
-/// For `impl`/`implements` matches the user searched for the trait or interface,
-/// which is held in `impl_target` — `def_name` is the rendered label
-/// (`"impl Trait for Type"` / `"Type implements Trait"`) and never appears
-/// verbatim in the body, so boosting on it is a no-op. For plain definitions
-/// `impl_target` is `None` and the searched token is the symbol name in
-/// `def_name`. Preferring `impl_target` routes the real query into the boost for
-/// both shapes.
-fn boost_query(m: &Match) -> Option<&str> {
-    m.impl_target.as_deref().or(m.def_name.as_deref())
+/// For an impl the user searched for the trait or interface: its label
+/// (`"impl Trait for Type"` / `"Type implements Trait"`) never appears
+/// verbatim in the body, so boosting on it would be a no-op.
+fn boost_query(m: &Hit) -> Option<&str> {
+    match &m.kind {
+        HitKind::Impl { target, .. } => Some(target),
+        _ => m.name(),
+    }
 }
 
 /// Format a single match entry (unchanged from original behavior).
@@ -694,7 +666,7 @@ fn boost_query(m: &Match) -> Option<&str> {
     reason = "renderers become functions of a result model in #311"
 )]
 fn format_single_match(
-    m: &Match,
+    m: &Hit,
     hits: &RegexMatcher,
     scope: &Path,
     cache: &OutlineCache,
@@ -705,80 +677,59 @@ fn format_single_match(
     multi_file: bool,
     out: &mut String,
 ) -> (usize, Option<ShownBody>) {
-    let kind = if m.impl_target.is_some() {
-        "impl"
-    } else if m.is_definition {
-        "definition"
-    } else {
-        "usage"
-    };
-
-    // For usages, append the enclosing function/section if we can recover one.
-    // Definitions and impls already are the named scope.
-    let scope_suffix = if m.is_definition || m.impl_target.is_some() {
-        String::new()
-    } else {
-        enclosing_scope_label(&m.path, m.line, cache)
-            .map(|s| format!(" in {s}"))
-            .unwrap_or_default()
-    };
-
-    // Show line range for definitions with def_range, otherwise just the line
-    if m.is_definition {
-        if let Some((start, end)) = m.def_range {
-            let _ = write!(
-                out,
-                "\n\n### {}:{}-{} [{kind}]",
-                rel(&m.path, scope),
-                start,
-                end
-            );
-        } else {
-            let _ = write!(out, "\n\n### {}:{} [{kind}]", rel(&m.path, scope), m.line);
+    let range = m.range();
+    let path = rel(&m.path, scope);
+    let _ = match (&m.kind, range) {
+        (HitKind::Usage, _) => {
+            // A usage names the function or section around it, if one is
+            // found. Definitions and impls already are the named scope.
+            let scope_suffix = enclosing_scope_label(&m.path, m.line, cache)
+                .map(|s| format!(" in {s}"))
+                .unwrap_or_default();
+            write!(out, "\n\n### {path}:{} [usage{scope_suffix}]", m.line)
         }
-    } else {
-        let _ = write!(
-            out,
-            "\n\n### {}:{} [{kind}{scope_suffix}]",
-            rel(&m.path, scope),
-            m.line
-        );
-    }
+        (HitKind::Impl { .. }, Some((start, end))) => {
+            write!(out, "\n\n### {path}:{start}-{end} [impl]")
+        }
+        (_, Some((start, end))) => write!(out, "\n\n### {path}:{start}-{end} [definition]"),
+        (_, None) => write!(out, "\n\n### {path}:{} [definition]", m.line),
+    };
 
-    // Markdown-heading defs (`def_weight == 30`): the heading text alone is
-    // just the query, so the default preview slot would carry no information.
-    // Inline the section body directly. Bypasses the --expand budget — this
-    // is a fixed-cost preview, not the on-demand expand — and short-circuits
-    // the rest of the function (no callees / siblings etc. apply to a
-    // markdown section). On any read failure or empty body, fall through to
-    // the existing outline / single-line preview branches.
-    if m.is_definition && m.def_weight == 30 {
-        if let Some((heading_line_1, section_end_1)) = m.def_range {
-            if let Ok(Some(content)) = tilth_core::source::read_source(&m.path) {
-                let lines: Vec<&str> = content.lines().collect();
-                // def_range is `(heading_line, section_end)` in 1-indexed
-                // inclusive form (see `find_defs_markdown_buf`). The body
-                // starts at the line *after* the heading. In 0-indexed
-                // half-open form: `[heading_line_1 .. section_end_1)`.
-                let body_start = heading_line_1 as usize;
-                let body_end = (section_end_1 as usize).min(lines.len());
-                if body_start < body_end {
-                    let total_body_lines = body_end - body_start;
-                    let take_n = total_body_lines.min(MARKDOWN_PREVIEW_MAX_LINES);
-                    out.push('\n');
-                    for line in &lines[body_start..body_start + take_n] {
-                        let _ = writeln!(out, "{}", window::line(line, Some(hits)));
-                    }
-                    if total_body_lines > take_n {
-                        let truncated = total_body_lines - take_n;
-                        let _ = write!(
-                            out,
-                            "… ({truncated} more {} — pass --expand to see the full section)",
-                            format::noun(truncated, "line", "lines")
-                        );
-                    }
-                    return (out.len(), None);
+    // A heading's text alone is just the query, so the default preview slot
+    // would carry no information. Inline the section body directly. Bypasses
+    // the --expand budget — this is a fixed-cost preview, not the on-demand
+    // expand — and short-circuits the rest of the function (no callees /
+    // siblings etc. apply to a markdown section). On any read failure or
+    // empty body, fall through to the existing outline / single-line preview
+    // branches.
+    if let HitKind::Heading {
+        section: (heading_line_1, section_end_1),
+        ..
+    } = m.kind
+    {
+        if let Ok(Some(content)) = tilth_core::source::read_source(&m.path) {
+            let lines: Vec<&str> = content.lines().collect();
+            // The section is 1-indexed and inclusive, and the body starts at
+            // the line *after* the heading. In 0-indexed half-open form:
+            // `[heading_line_1 .. section_end_1)`.
+            let body_start = heading_line_1 as usize;
+            let body_end = (section_end_1 as usize).min(lines.len());
+            if body_start < body_end {
+                let total_body_lines = body_end - body_start;
+                let take_n = total_body_lines.min(MARKDOWN_PREVIEW_MAX_LINES);
+                out.push('\n');
+                for line in &lines[body_start..body_start + take_n] {
+                    let _ = writeln!(out, "{}", window::line(line, Some(hits)));
                 }
+                if total_body_lines > take_n {
+                    let truncated = total_body_lines - take_n;
+                    let _ = write!(
+                        out,
+                        "… ({truncated} more {} — pass --expand to see the full section)",
+                        format::noun(truncated, "line", "lines")
+                    );
+                }
+                return (out.len(), None);
             }
         }
     }
@@ -786,13 +737,12 @@ fn format_single_match(
     // A definition whose body this response already shows points up at it
     // instead of repeating it. Only an expansion can repeat a body, so
     // nothing is looked up when none is left.
-    let body = m
-        .def_range
-        .filter(|_| m.is_definition && *expand_remaining > 0)
+    let body = range
+        .filter(|_| *expand_remaining > 0)
         .map(|(start, _)| (m.path.clone(), start));
     let deduped = body.as_ref().is_some_and(|body| shown.holds(body));
     // expand_match always prints a range containing m.line (a definition's
-    // def_range holds its name line; the ±10 fallback for def_range: None /
+    // range holds its name line; the ±10 fallback for a hit with no range /
     // usages trivially contains it), so the raw "-> [line] text" preview would
     // reprint m.text byte-for-byte inside the fence below. Only the
     // structural outline_context (neighboring entries' signatures, not the
@@ -831,11 +781,11 @@ fn format_single_match(
 
     if *expand_remaining > 0 {
         if deduped {
-            if let Some((start, end)) = m.def_range {
+            if let Some((start, end)) = range {
                 let _ = write!(
                     out,
                     "\n\n[shown above] {}:{}-{} {}",
-                    rel(&m.path, scope),
+                    path,
                     start,
                     end,
                     window::line(&m.text, Some(hits))
@@ -847,9 +797,9 @@ fn format_single_match(
                 if let Some((code, content)) = expand_match(m, hits, scope) {
                     let file_type =
                         tilth_core::lang::detect_file_type_with_content(&m.path, &content);
-                    let mut skip_lines = strip::strip_noise(&content, &m.path, m.def_range);
+                    let mut skip_lines = strip::strip_noise(&content, &m.path, range);
 
-                    if let Some((def_start, def_end)) = m.def_range {
+                    if let Some((def_start, def_end)) = range {
                         if let tilth_core::types::FileType::Code(_) = file_type {
                             if let Some(keep) = truncate::select_diverse_lines(
                                 &content,
@@ -876,16 +826,14 @@ fn format_single_match(
                     out.push('\n');
                     out.push_str(&stripped_code);
 
-                    if m.is_definition && m.def_range.is_some() {
+                    if let Some(def_range) = range {
                         if let Some(body) = body {
                             shown.staged.insert(body.clone());
                             shown_body = Some(body);
                         }
                         if let tilth_core::types::FileType::Code(lang) = file_type {
                             let callee_names = tilth_core::search::callees::extract_callee_names(
-                                &content,
-                                lang,
-                                m.def_range,
+                                &content, lang, range,
                             );
                             if !callee_names.is_empty() {
                                 let first_hop = tilth_core::search::callees::resolve_callees(
@@ -896,7 +844,7 @@ fn format_single_match(
                                 );
                                 let mut shown: Vec<_> = first_hop
                                     .iter()
-                                    .filter(|c| m.def_name.as_ref() != Some(&c.name))
+                                    .filter(|c| m.name() != Some(c.name.as_str()))
                                     .cloned()
                                     .collect();
                                 let total = shown.len();
@@ -953,42 +901,37 @@ fn format_single_match(
                                 }
                             }
 
-                            if let Some(def_range) = m.def_range {
-                                let entries =
-                                    tilth_core::lang::outline::get_outline_entries(&content, lang);
-                                if let Some(parent) = siblings::find_parent_entry(&entries, m.line)
-                                {
-                                    let refs = siblings::extract_sibling_references(
-                                        &content, lang, def_range,
-                                    );
-                                    if !refs.is_empty() {
-                                        let filtered: Vec<String> =
-                                            if let Some(ref name) = m.def_name {
-                                                refs.into_iter().filter(|r| r != name).collect()
-                                            } else {
-                                                refs
-                                            };
+                            let entries =
+                                tilth_core::lang::outline::get_outline_entries(&content, lang);
+                            if let Some(parent) = siblings::find_parent_entry(&entries, m.line) {
+                                let refs =
+                                    siblings::extract_sibling_references(&content, lang, def_range);
+                                if !refs.is_empty() {
+                                    let filtered: Vec<String> = if let Some(name) = m.name() {
+                                        refs.into_iter().filter(|r| r != name).collect()
+                                    } else {
+                                        refs
+                                    };
 
-                                        let resolved =
-                                            siblings::resolve_siblings(&filtered, &parent.children);
-                                        if !resolved.is_empty() {
-                                            out.push_str("\n\n-- siblings --");
-                                            for s in resolved.iter().take(SIBLINGS_SHOWN) {
-                                                let _ = write!(
-                                                    out,
-                                                    "\n  {}  {}:{}-{}  {}",
-                                                    s.name,
-                                                    rel(&m.path, scope),
-                                                    s.start_line,
-                                                    s.end_line,
-                                                    s.signature,
-                                                );
-                                            }
-                                            if let Some(more) =
-                                                format::and_more(resolved.len(), SIBLINGS_SHOWN)
-                                            {
-                                                let _ = write!(out, "\n  ... {more}");
-                                            }
+                                    let resolved =
+                                        siblings::resolve_siblings(&filtered, &parent.children);
+                                    if !resolved.is_empty() {
+                                        out.push_str("\n\n-- siblings --");
+                                        for s in resolved.iter().take(SIBLINGS_SHOWN) {
+                                            let _ = write!(
+                                                out,
+                                                "\n  {}  {}:{}-{}  {}",
+                                                s.name,
+                                                rel(&m.path, scope),
+                                                s.start_line,
+                                                s.end_line,
+                                                s.signature,
+                                            );
+                                        }
+                                        if let Some(more) =
+                                            format::and_more(resolved.len(), SIBLINGS_SHOWN)
+                                        {
+                                            let _ = write!(out, "\n  ... {more}");
                                         }
                                     }
                                 }
@@ -1022,7 +965,7 @@ fn source_priority(path: &Path) -> u8 {
 }
 
 /// Find a basename-matching candidate among already-collected search matches.
-fn find_basename_candidate(matches: &[Match], query_lower: &str) -> Option<PathBuf> {
+fn find_basename_candidate(matches: &[Hit], query_lower: &str) -> Option<PathBuf> {
     let mut candidate: Option<&Path> = None;
     let mut best_priority: u8 = 0;
 
@@ -1120,7 +1063,7 @@ fn find_basename_fallback(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> 
 /// a lightweight directory walk when the basename file didn't survive truncation.
 fn basename_file_outline(
     query: &str,
-    matches: &[Match],
+    matches: &[Hit],
     walk: Walk<'_>,
     cache: &OutlineCache,
 ) -> Option<String> {
@@ -1399,9 +1342,9 @@ fn within_parse_limit(path: &Path) -> bool {
 /// The raw content is returned so the caller can reuse it (e.g. for related-file hints)
 /// without a redundant file read.
 ///
-/// For definitions: use tree-sitter node range (`def_range`).
+/// For definitions: the range the hit spans.
 /// For usages: ±10 lines around the match.
-fn expand_match(m: &Match, hits: &RegexMatcher, scope: &Path) -> Option<(String, String)> {
+fn expand_match(m: &Hit, hits: &RegexMatcher, scope: &Path) -> Option<(String, String)> {
     let content = tilth_core::source::read_source(&m.path).ok().flatten()?;
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
@@ -1410,13 +1353,13 @@ fn expand_match(m: &Match, hits: &RegexMatcher, scope: &Path) -> Option<(String,
         (1, total)
     } else {
         let (s, e) = m
-            .def_range
+            .range()
             .unwrap_or_else(|| (m.line.saturating_sub(10), m.line.saturating_add(10)));
         (s.max(1), e.min(total))
     };
 
     // Skip leading import blocks in expanded definitions near top of file
-    if m.is_definition && start <= 5 {
+    if m.is_definition() && start <= 5 {
         let mut first_non_import = start;
         for i in start..=end {
             let idx = (i - 1) as usize;
@@ -2058,25 +2001,21 @@ mod tests {
 
     #[test]
     fn format_single_match_renders_usage_scope_suffix() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.ts");
         std::fs::write(&p, "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n").unwrap();
 
-        let m = Match {
-            path: p,
-            line: 3,
-            text: "    const x = 1;".to_string(),
-            is_definition: false,
-            exact: false,
-            file_lines: 5,
-            mtime: SystemTime::now(),
-            def_range: None,
-            def_name: None,
-            def_weight: 0,
-            impl_target: None,
-        };
+        let m = Hit::new(
+            &p,
+            3,
+            "    const x = 1;",
+            false,
+            5,
+            SystemTime::now(),
+            HitKind::Usage,
+        );
         let cache = OutlineCache::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let mut expand_remaining = 0usize;
@@ -2104,7 +2043,7 @@ mod tests {
 
     #[test]
     fn format_single_match_does_not_duplicate_expanded_line() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         // Small file (<50 lines) with no doc comment above the definition —
         // the outline-context preview at line 627 prints `m.text` verbatim,
@@ -2116,19 +2055,19 @@ mod tests {
         let src = "pub struct Thing;\n\nimpl Thing {\n    pub fn exit_code(&self) -> i32 {\n        0\n    }\n}\n";
         std::fs::write(&p, src).unwrap();
 
-        let m = Match {
-            path: p,
-            line: 4,
-            text: "    pub fn exit_code(&self) -> i32 {".to_string(),
-            is_definition: true,
-            exact: true,
-            file_lines: 7,
-            mtime: SystemTime::now(),
-            def_range: Some((4, 6)),
-            def_name: Some("exit_code".to_string()),
-            def_weight: 100,
-            impl_target: None,
-        };
+        let m = Hit::new(
+            &p,
+            4,
+            "    pub fn exit_code(&self) -> i32 {",
+            true,
+            7,
+            SystemTime::now(),
+            HitKind::Definition {
+                name: "exit_code".to_string(),
+                range: Some((4, 6)),
+                weight: 100,
+            },
+        );
         let cache = OutlineCache::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let mut expand_remaining = 1usize;
@@ -2158,42 +2097,31 @@ mod tests {
 
     #[test]
     fn boost_query_routes_impl_target_into_truncation() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
-        let base = Match {
-            path: PathBuf::from("x.rs"),
-            line: 1,
-            text: String::new(),
-            is_definition: true,
-            exact: true,
-            file_lines: 200,
-            mtime: SystemTime::now(),
-            def_range: Some((1, 200)),
-            def_name: None,
-            def_weight: 0,
-            impl_target: None,
-        };
+        let hit = |kind| Hit::new(Path::new("x.rs"), 1, "", true, 200, SystemTime::now(), kind);
 
-        // Plain definition: the searched token is the symbol name in def_name.
-        let plain = Match {
-            def_name: Some("handle_request".to_string()),
-            ..base.clone()
-        };
+        // Plain definition: the searched token is the symbol name.
+        let plain = hit(HitKind::Definition {
+            name: "handle_request".to_string(),
+            range: Some((1, 200)),
+            weight: 0,
+        });
         assert_eq!(boost_query(&plain), Some("handle_request"));
 
-        // impl match: def_name is the rendered label ("impl Iterator for Counter")
-        // which never appears in the body — the searched trait lives in
-        // impl_target. Regression guard for the dead-boost bug where def_name was
-        // passed and the boost matched nothing.
-        let impl_match = Match {
-            def_name: Some("impl Iterator for Counter".to_string()),
-            impl_target: Some("Iterator".to_string()),
-            ..base.clone()
-        };
+        // impl: the label ("impl Iterator for Counter") never appears in the
+        // body — the searched trait is the target. Regression guard for the
+        // dead-boost bug where the label was passed and the boost matched
+        // nothing.
+        let impl_match = hit(HitKind::Impl {
+            label: "impl Iterator for Counter".to_string(),
+            target: "Iterator".to_string(),
+            range: (1, 200),
+        });
         assert_eq!(boost_query(&impl_match), Some("Iterator"));
 
-        // No names: no boost.
-        assert_eq!(boost_query(&base), None);
+        // A usage names nothing: no boost.
+        assert_eq!(boost_query(&hit(HitKind::Usage)), None);
     }
 
     #[test]
@@ -2230,7 +2158,7 @@ mod tests {
 
     #[test]
     fn format_single_match_inlines_markdown_section_body() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("notes.md");
@@ -2240,21 +2168,20 @@ mod tests {
         )
         .unwrap();
 
-        // Mimic the `Match` `find_defs_markdown_buf` would produce for a
-        // markdown-heading def: weight 30, def_range covers the section span.
-        let m = Match {
-            path: p,
-            line: 3, // `## Session 50`
-            text: "## Session 50".to_string(),
-            is_definition: true,
-            exact: true,
-            file_lines: 10,
-            mtime: SystemTime::now(),
-            def_range: Some((3, 7)), // heading line .. section_end (1-indexed inclusive)
-            def_name: Some("Session 50".to_string()),
-            def_weight: 30,
-            impl_target: None,
-        };
+        // Mimic the hit `find_defs_markdown_buf` would produce for a
+        // heading: its section covers the span.
+        let m = Hit::new(
+            &p,
+            3,
+            "## Session 50",
+            true,
+            10,
+            SystemTime::now(),
+            HitKind::Heading {
+                name: "Session 50".to_string(),
+                section: (3, 7),
+            },
+        );
         let cache = OutlineCache::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let mut expand_remaining = 0usize;
@@ -2290,7 +2217,7 @@ mod tests {
 
     #[test]
     fn format_single_match_caps_long_markdown_section() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("long.md");
@@ -2301,19 +2228,18 @@ mod tests {
         }
         std::fs::write(&p, &content).unwrap();
 
-        let m = Match {
-            path: p,
-            line: 1,
-            text: "## Big Section".to_string(),
-            is_definition: true,
-            exact: true,
-            file_lines: 61,
-            mtime: SystemTime::now(),
-            def_range: Some((1, 61)),
-            def_name: Some("Big Section".to_string()),
-            def_weight: 30,
-            impl_target: None,
-        };
+        let m = Hit::new(
+            &p,
+            1,
+            "## Big Section",
+            true,
+            61,
+            SystemTime::now(),
+            HitKind::Heading {
+                name: "Big Section".to_string(),
+                section: (1, 61),
+            },
+        );
         let cache = OutlineCache::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let mut expand_remaining = 0usize;
@@ -2364,7 +2290,7 @@ mod tests {
     /// every markdown-heading match into a multi-hundred-line preview.
     #[test]
     fn format_single_match_markdown_cap_bypasses_expand_budget() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("long.md");
@@ -2374,19 +2300,18 @@ mod tests {
         }
         std::fs::write(&p, &content).unwrap();
 
-        let m = Match {
-            path: p,
-            line: 1,
-            text: "## Big Section".to_string(),
-            is_definition: true,
-            exact: true,
-            file_lines: 61,
-            mtime: SystemTime::now(),
-            def_range: Some((1, 61)),
-            def_name: Some("Big Section".to_string()),
-            def_weight: 30,
-            impl_target: None,
-        };
+        let m = Hit::new(
+            &p,
+            1,
+            "## Big Section",
+            true,
+            61,
+            SystemTime::now(),
+            HitKind::Heading {
+                name: "Big Section".to_string(),
+                section: (1, 61),
+            },
+        );
         let cache = OutlineCache::new();
         let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         // Non-zero expand budget — should NOT change the cap behavior.
@@ -2445,7 +2370,7 @@ mod tests {
 
     #[test]
     fn format_grouped_usages_emits_h3_heading() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.ts");
@@ -2455,23 +2380,21 @@ mod tests {
         )
         .unwrap();
 
-        let mk = |line: u32| Match {
-            path: p.clone(),
-            line,
-            text: "  doThing();".to_string(),
-            is_definition: false,
-            exact: false,
-            file_lines: 5,
-            mtime: SystemTime::now(),
-            def_range: None,
-            def_name: None,
-            def_weight: 0,
-            impl_target: None,
+        let mk = |line: u32| {
+            Hit::new(
+                &p,
+                line,
+                "  doThing();",
+                false,
+                5,
+                SystemTime::now(),
+                HitKind::Usage,
+            )
         };
         let m1 = mk(2);
         let m2 = mk(3);
         let m3 = mk(4);
-        let group: Vec<&Match> = vec![&m1, &m2, &m3];
+        let group: Vec<&Hit> = vec![&m1, &m2, &m3];
         let cache = OutlineCache::new();
         let mut out = String::new();
         format_grouped_usages(&group, tmp.path(), &cache, &mut out);
@@ -2490,25 +2413,27 @@ mod tests {
     // Each push must cover non-empty, non-overlapping ranges that index into `out`.
     #[test]
     fn format_matches_segments_record_correct_byte_ranges() {
-        use crate::types::Match;
+        use crate::types::{Hit, HitKind};
         use tilth_core::index::bloom::BloomFilterCache;
 
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.rs");
         std::fs::write(&p, "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n").unwrap();
 
-        let mk = |line: u32, weight: u16, name: &str| Match {
-            path: p.clone(),
-            line,
-            text: format!("fn {name}()"),
-            is_definition: true,
-            exact: true,
-            file_lines: 3,
-            mtime: SystemTime::now(),
-            def_range: Some((line, line)),
-            def_name: Some(name.to_string()),
-            def_weight: weight,
-            impl_target: None,
+        let mk = |line: u32, weight: u16, name: &str| {
+            Hit::new(
+                &p,
+                line,
+                &format!("fn {name}()"),
+                true,
+                3,
+                SystemTime::now(),
+                HitKind::Definition {
+                    name: name.to_string(),
+                    range: Some((line, line)),
+                    weight,
+                },
+            )
         };
 
         let matches = vec![mk(1, 30, "alpha"), mk(2, 10, "beta"), mk(3, 50, "gamma")];
@@ -2535,7 +2460,7 @@ mod tests {
         // One segment per match (all singletons — definitions are never grouped).
         assert_eq!(segments.len(), 3, "expected one segment per match");
 
-        // Values must match def_weight casts.
+        // Values must match the definitions' weights.
         assert_eq!(segments[0].value, 30i64);
         assert_eq!(segments[1].value, 10i64);
         assert_eq!(segments[2].value, 50i64);
@@ -2560,7 +2485,7 @@ mod tests {
     /// Regression for the hardcoded-`DEFAULT_BUDGET` bug: `fit_to_budget` must
     /// receive the caller's real `budget` instead of always being called with
     /// `crate::budget::DEFAULT_BUDGET` (`24_000`). Fixture: one real definition
-    /// (`budget_probe_target`, high `def_weight`) plus a usage in a file named
+    /// (`budget_probe_target`, high weight) plus a usage in a file named
     /// after the query, so `rank::sort`'s `basename_boost` (+500) renders the
     /// usage FIRST despite it being lower-value — this decouples render order
     /// from value order exactly like the audit's live repro. At a small
@@ -2577,7 +2502,7 @@ mod tests {
         )
         .unwrap();
         // File stem == query triggers basename_boost(+500), outscoring the
-        // definition's own boosts (def_weight*10 + definition_name_boost) so
+        // definition's own boosts (weight*10 + definition_name_boost) so
         // this usage renders FIRST in the linear (<=5 match) format path.
         // Padded with filler lines so its expanded block is large enough that
         // budget 400 must cut ONE of the two blocks — proving which one a

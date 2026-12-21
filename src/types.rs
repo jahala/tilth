@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// What kind of query the user issued.
@@ -47,26 +47,99 @@ impl std::fmt::Display for ViewMode {
     }
 }
 
-/// A single search match, carrying enough context for ranking and display.
+/// A single search hit, carrying enough context for ranking and display.
 #[derive(Debug, Clone)]
-pub struct Match {
+pub struct Hit {
     pub path: PathBuf,
     pub line: u32,
     pub text: String,
-    pub is_definition: bool,
     pub exact: bool,
     pub file_lines: u32,
     pub mtime: SystemTime,
-    /// Line range of the enclosing definition node (for expand).
-    /// Populated by tree-sitter for definitions; None for usages.
-    pub def_range: Option<(u32, u32)>,
-    /// The defined symbol name (populated from AST during definition detection).
-    pub def_name: Option<String>,
-    /// Semantic weight for definition kinds. 0 for usages.
-    pub def_weight: u16,
-    /// For impl/implements matches: the trait or interface being implemented.
-    /// None for primary definitions and plain usages.
-    pub impl_target: Option<String>,
+    pub kind: HitKind,
+}
+
+/// What a hit's line is to the query. Ranges are 1-indexed and inclusive.
+#[derive(Debug, Clone)]
+pub enum HitKind {
+    Usage,
+    /// `range` is `None` for a definition found by the keyword heuristic in
+    /// a file with no grammar.
+    Definition {
+        name: String,
+        range: Option<(u32, u32)>,
+        weight: u16,
+    },
+    /// `impl Trait for T` or `class C implements I`, found by the trait:
+    /// `label` names the block, `target` is the trait.
+    Impl {
+        label: String,
+        target: String,
+        range: (u32, u32),
+    },
+    /// A Markdown heading that names the query, and its section's lines.
+    Heading {
+        name: String,
+        section: (u32, u32),
+    },
+}
+
+impl Hit {
+    /// A hit on `line` of `path`, whose text is the line without its
+    /// trailing whitespace.
+    pub fn new(
+        path: &Path,
+        line: u32,
+        text: &str,
+        exact: bool,
+        file_lines: u32,
+        mtime: SystemTime,
+        kind: HitKind,
+    ) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            line,
+            text: text.trim_end().to_string(),
+            exact,
+            file_lines,
+            mtime,
+            kind,
+        }
+    }
+
+    /// Whether the hit defines the query: every kind but a usage.
+    pub fn is_definition(&self) -> bool {
+        !matches!(self.kind, HitKind::Usage)
+    }
+
+    /// The name a definition carries: an impl's label, the query otherwise.
+    pub fn name(&self) -> Option<&str> {
+        match &self.kind {
+            HitKind::Usage => None,
+            HitKind::Definition { name, .. } | HitKind::Heading { name, .. } => Some(name),
+            HitKind::Impl { label, .. } => Some(label),
+        }
+    }
+
+    /// The lines a definition spans: its node, or a heading's section.
+    pub fn range(&self) -> Option<(u32, u32)> {
+        match self.kind {
+            HitKind::Usage => None,
+            HitKind::Definition { range, .. } => range,
+            HitKind::Impl { range, .. } | HitKind::Heading { section: range, .. } => Some(range),
+        }
+    }
+
+    /// The ranking weight of the kind: a usage weighs nothing, a heading
+    /// least of the definitions.
+    pub fn weight(&self) -> u16 {
+        match self.kind {
+            HitKind::Usage => 0,
+            HitKind::Definition { weight, .. } => weight,
+            HitKind::Impl { .. } => 80,
+            HitKind::Heading { .. } => 30,
+        }
+    }
 }
 
 /// Assembled search results before formatting.
@@ -78,7 +151,7 @@ pub struct SearchResult {
     /// What the search covered, as its header names it: `scope`, or the
     /// one file in it that a file scope names.
     pub searched: PathBuf,
-    pub matches: Vec<Match>,
+    pub matches: Vec<Hit>,
     pub total_found: usize,
     pub definitions: usize,
     /// The definitions in code files: `definitions` without the Markdown
