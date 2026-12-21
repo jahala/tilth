@@ -10,7 +10,8 @@ use serde_json::Value;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::{refusal, Args};
-use super::{apply_budget, resolve_scope, walk_for_call};
+use super::{apply_budget, walk_for_call};
+use crate::scope;
 
 /// What a `tilth_list` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -47,7 +48,7 @@ pub(in crate::mcp) fn tool_list(
     use globset::Glob;
     let request = Request::parse(&Args::new(args)?)?;
     let walk = walk_for_call(request.gitignore, walk);
-    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
+    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
     if request.patterns.len() > 20 {
         return Err(format!(
             "patterns limited to 20 per call (got {})",
@@ -104,7 +105,7 @@ pub(in crate::mcp) fn tool_list(
     }
 
     let tree = crate::mcp::tree::render_tree(scope, &entries);
-    let mut result = scope_warning.unwrap_or_default();
+    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     result.push_str(&apply_budget(&tree, request.budget));
     if entries.is_empty() {
         if extensions.is_empty() {
