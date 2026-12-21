@@ -408,7 +408,7 @@ pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
 /// [`extract_imports`] under `root`, a node of a tree parsed from
 /// `content` with `lang`'s grammar.
 #[must_use]
-pub fn imports_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Import> {
+pub(crate) fn imports_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Import> {
     only_imports(references_in_tree(root, content, lang))
 }
 

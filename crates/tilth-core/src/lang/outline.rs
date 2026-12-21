@@ -3,8 +3,12 @@ use crate::lang::treesitter::{
     extract_definition_name, is_bodiless_declaration, is_or_body_of, is_type_reference,
     node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
 };
+use std::path::Path;
+
+use crate::imports::{extract_imports, Import};
 use crate::parsed::Parsed;
-use crate::types::{Lang, OutlineEntry, OutlineKind};
+use crate::test_structure::{test_entries, TestEntry};
+use crate::types::{is_test_file, Lang, OutlineEntry, OutlineKind};
 
 /// Get the tree-sitter Language for a given Lang variant.
 pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
@@ -1349,6 +1353,43 @@ pub fn extract_import_source(text: &str, lang: Option<crate::types::Lang>) -> St
 pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
     let lines: Vec<&str> = parsed.text().lines().collect();
     walk_top_level(parsed.root(), &lines, parsed.lang())
+}
+
+/// What a code file declares, uncapped: every view of its outline prints
+/// from this, applying its own cap and detail. Only [`Outline::of`] makes
+/// one, so a field may be added.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Outline {
+    /// The language whose grammar parsed the file.
+    pub lang: Lang,
+    /// Its top-level definitions, each with its members: [`outline_entries`].
+    pub entries: Vec<OutlineEntry>,
+    /// The modules it imports: [`extract_imports`].
+    pub imports: Vec<Import>,
+    /// Its suites and cases ([`test_entries`]) when [`is_test_file`] says it
+    /// is a test file; empty otherwise.
+    pub tests: Vec<TestEntry>,
+}
+
+impl Outline {
+    /// The outline of `parsed`, the text of the file at `path`.
+    #[must_use]
+    pub fn of(parsed: &Parsed, path: &Path) -> Self {
+        // A file names no scope: a test directory counts inside the file's
+        // package, and outside one only its name.
+        let package = crate::lang::package_root(path).unwrap_or(path);
+        Self {
+            lang: parsed.lang(),
+            entries: outline_entries(parsed),
+            imports: extract_imports(parsed),
+            tests: if is_test_file(path, package) {
+                test_entries(parsed)
+            } else {
+                Vec::new()
+            },
+        }
+    }
 }
 
 /// The outline entries of `src` parsed with `lang`'s grammar, for tests.

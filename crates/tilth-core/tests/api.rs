@@ -14,8 +14,8 @@ use tilth_core::{
     extract_imports, find_callers_batch, is_external, is_import_line, is_test_file,
     outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
     Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Dependent, DepsResult,
-    FileType, Import, Lang, Link, LocalDep, ModDecl, OutlineEntry, OutlineKind, Parsed, SymbolPath,
-    TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
+    FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed,
+    SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -181,6 +181,28 @@ fn the_cache_parses_a_file_once() {
         &first,
         &cache.parsed(&path).unwrap()
     ));
+}
+
+#[test]
+fn the_cache_outlines_a_text_until_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tilth_core::cache::OutlineCache::new();
+    let ts = &SAMPLES[0];
+    let path = dir.path().join("greet.ts");
+    let outline = |path: &Path, text: &str| cache.outline(path, text, ts.lang).unwrap();
+
+    let first: std::sync::Arc<Outline> = outline(&path, ts.source);
+    assert_eq!(first.lang, Lang::TypeScript);
+    assert!(find_entry(&first.entries, ts.function).is_some());
+    assert_eq!(first.imports[0].source, ts.import_source);
+    assert!(first.tests.is_empty(), "greet.ts is no test file");
+    assert!(std::sync::Arc::ptr_eq(&first, &outline(&path, ts.source)));
+
+    let edited = format!("{}\n", ts.source);
+    assert!(!std::sync::Arc::ptr_eq(&first, &outline(&path, &edited)));
+
+    let test_file = outline(&dir.path().join("greet.test.ts"), ts.source);
+    assert_eq!(test_file.tests.len(), 2, "a suite and its case");
 }
 
 #[test]

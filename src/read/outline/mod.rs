@@ -7,7 +7,8 @@ pub mod test_file;
 
 use std::path::Path;
 
-use tilth_core::types::{FileType, Lang};
+use tilth_core::types::FileType;
+use tilth_core::Parsed;
 
 use code::Detail;
 
@@ -26,16 +27,21 @@ pub(crate) fn max_lines(capped: bool) -> usize {
 }
 
 /// Generate a smart view based on file type: [`Outline::of`] at full
-/// detail.
+/// detail, a code file's from a parse of `content`.
 pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
-    String::from(Outline::of(path, file_type, content, max_lines).text())
+    let code = match file_type {
+        FileType::Code(lang) => Parsed::new(content.to_owned(), lang)
+            .map(|parsed| tilth_core::Outline::of(&parsed, path)),
+        _ => None,
+    };
+    String::from(Outline::of(path, file_type, content, max_lines, code.as_ref()).text())
 }
 
 /// What [`generate`] makes a file type's outline from: the whole text, or
 /// only its first and last lines. The one mapping from file type to view,
 /// so a text in memory and a file streamed from disk get the same view.
 pub(crate) enum View {
-    Code(Lang),
+    Code,
     Markdown,
     Structured,
     Ends(EndsView),
@@ -44,7 +50,7 @@ pub(crate) enum View {
 impl View {
     pub(crate) fn of(file_type: FileType) -> Self {
         match file_type {
-            FileType::Code(lang) => Self::Code(lang),
+            FileType::Code(_) => Self::Code,
             FileType::Markdown => Self::Markdown,
             FileType::StructuredData => Self::Structured,
             FileType::Log => Self::Ends(EndsView::Log),
@@ -93,33 +99,33 @@ impl EndsView {
 }
 
 /// A file's outline, for a read to show.
-pub enum Outline {
-    /// A code file's entries, which show at any [`Detail`].
-    Code(code::Entries),
+pub enum Outline<'a> {
+    /// A code file's rows, which show at any [`Detail`].
+    Code(code::Rows<'a>),
     /// Any other outline.
     Text(String),
 }
 
-impl Outline {
+impl<'a> Outline<'a> {
     /// The outline of `content`, the file at `path`, listing at most
-    /// `max_lines` entries.
-    pub fn of(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> Self {
+    /// `max_lines` entries. A code file's comes from `code`, what it
+    /// declares; without that (no grammar, or no parse) it shows as a file
+    /// of unknown type does.
+    pub fn of(
+        path: &Path,
+        file_type: FileType,
+        content: &str,
+        max_lines: usize,
+        code: Option<&'a tilth_core::Outline>,
+    ) -> Self {
         let text = match View::of(file_type) {
-            View::Code(lang) => {
-                // A read names a file, not a scope: a test directory counts
-                // inside the file's package, and outside one only its name.
-                let package = tilth_core::lang::package_root(path).unwrap_or(path);
-                let tests = tilth_core::types::is_test_file(path, package)
-                    .then(|| test_file::outline(content, lang, max_lines))
-                    .flatten();
-                match tests {
-                    Some(tests) => tests,
-                    None => match code::Entries::parse(content, lang, max_lines) {
-                        Some(entries) => return Self::Code(entries),
-                        None => EndsView::Other.outline_of_text(content),
-                    },
+            View::Code => match code {
+                Some(code) if code.tests.is_empty() => {
+                    return Self::Code(code::Rows::new(code, max_lines));
                 }
-            }
+                Some(code) => test_file::outline(&code.tests, max_lines),
+                None => EndsView::Other.outline_of_text(content),
+            },
             View::Markdown => markdown::outline(content, max_lines),
             View::Structured => structured::outline(path, content, max_lines),
             View::Ends(view) => view.outline_of_text(content),
@@ -130,7 +136,7 @@ impl Outline {
     /// The outline at full detail.
     pub fn text(&self) -> &str {
         match self {
-            Self::Code(entries) => &entries.full,
+            Self::Code(rows) => &rows.full,
             Self::Text(text) => text,
         }
     }
@@ -147,8 +153,8 @@ const SHARE_PERCENT: u64 = 15;
 /// lines. A closing line says what was left out and how to read lines.
 pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
     let fits = |text: &str| room.is_none_or(|room| crate::budget::fits(text, room));
-    let entries = match outline {
-        Outline::Code(entries) => entries,
+    let rows = match outline {
+        Outline::Code(rows) => rows,
         Outline::Text(text) if fits(text) => return text.clone(),
         Outline::Text(text) => {
             let lines: Vec<&str> = text.lines().collect();
@@ -158,7 +164,7 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
             return fitted(total, |kept| lines[..kept].join("\n"), closing, fits);
         }
     };
-    let total = entries.rows.len();
+    let total = rows.list.len();
     let closing = |detail, kept| {
         let mut left_out = match detail {
             Detail::Full => vec![],
@@ -166,14 +172,14 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
             Detail::Names => vec!["signatures and docs left out".to_string()],
         };
         let unit = noun(total, "entry", "entries");
-        let of = if entries.capped { "the first " } else { "" };
+        let of = if rows.capped { "the first " } else { "" };
         if kept < total {
             left_out.push(format!("{kept} of {of}{total} {unit} shown"));
-        } else if entries.capped {
+        } else if rows.capped {
             left_out.push(format!("{of}{total} {unit} shown"));
         }
         // A cut outline names one range: a second would cost it an entry.
-        let ranges: Vec<(u32, u32)> = entries
+        let ranges: Vec<(u32, u32)> = rows
             .examples
             .iter()
             .filter(|&&(row, _)| row < kept)
@@ -187,12 +193,12 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
         let view = format!("{body}{}", closing(detail, total));
         (body.len() as u64 <= share && fits(&view)).then_some(view)
     };
-    if let Some(view) = whole(Detail::Full, &entries.full)
-        .or_else(|| whole(Detail::Signatures, &entries.render(Detail::Signatures)))
+    if let Some(view) = whole(Detail::Full, &rows.full)
+        .or_else(|| whole(Detail::Signatures, &rows.render(Detail::Signatures)))
     {
         return view;
     }
-    let names: Vec<String> = entries.lines(Detail::Names).collect();
+    let names: Vec<String> = rows.lines(Detail::Names).collect();
     let body = |kept| names[..kept].join("\n");
     fitted(total, body, |kept| closing(Detail::Names, kept), fits)
 }
@@ -253,6 +259,14 @@ fn with_omission_note(outline: String, max_lines: usize) -> String {
 mod tests {
     use super::{code, shown, with_omission_note, Outline};
     use std::fmt::Write as _;
+    use std::path::Path;
+    use tilth_core::types::Lang;
+
+    /// What `src`, the text of a file named `name`, declares.
+    fn declared(name: &str, src: &str, lang: Lang) -> tilth_core::Outline {
+        let parsed = tilth_core::Parsed::new(src.to_owned(), lang).unwrap();
+        tilth_core::Outline::of(&parsed, Path::new(name))
+    }
 
     /// A head-and-tail view, a log or a key list has no `[n]` entries, so
     /// the closing line said what was left out with nothing after it. It
@@ -296,9 +310,9 @@ mod tests {
     #[test]
     fn the_closing_call_names_entries_without_members() {
         let src = "import os\n\nclass App:\n    def __init__(self):\n        pass\n\n    def route(self):\n        pass\n\n\ndef main():\n    pass\n";
-        let entries =
-            code::Entries::parse(src, tilth_core::types::Lang::Python, usize::MAX).unwrap();
-        let ranges: Vec<(u32, u32)> = entries.examples.iter().map(|&(_, range)| range).collect();
+        let declared = declared("app.py", src, Lang::Python);
+        let rows = code::Rows::new(&declared, usize::MAX);
+        let ranges: Vec<(u32, u32)> = rows.examples.iter().map(|&(_, range)| range).collect();
         assert_eq!(ranges, [(4, 5), (7, 8)]);
     }
 
@@ -344,11 +358,8 @@ mod tests {
     /// over, and only then.
     #[test]
     fn an_outline_is_capped_only_when_entries_are_left_over() {
-        let capped = |n| {
-            code::Entries::parse(&functions(n), tilth_core::types::Lang::Rust, 100)
-                .unwrap()
-                .capped
-        };
+        let capped =
+            |n| code::Rows::new(&declared("lib.rs", &functions(n), Lang::Rust), 100).capped;
         assert!(capped(150));
         assert!(!capped(100));
         assert!(!capped(5));
@@ -357,13 +368,15 @@ mod tests {
     /// A capped code outline says so in its one closing line.
     #[test]
     fn a_capped_code_outline_says_so_in_its_closing_line() {
-        let file_type = tilth_core::types::FileType::Code(tilth_core::types::Lang::Rust);
+        let file_type = tilth_core::types::FileType::Code(Lang::Rust);
         let src = functions(150);
+        let declared = declared("fake.rs", &src, Lang::Rust);
         let outline = Outline::of(
-            std::path::Path::new("fake.rs"),
+            Path::new("fake.rs"),
             file_type,
             &src,
             super::OUTLINE_CAP,
+            Some(&declared),
         );
         let view = shown(&outline, src.len() as u64, None);
         let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
