@@ -169,7 +169,7 @@ impl Scope {
     pub fn walk<'a>(
         &'a self,
         glob: Option<&'a str>,
-        config: WalkConfig,
+        config: WalkConfig<'a>,
     ) -> Result<Walk<'a>, String> {
         let walk = Walk {
             glob,

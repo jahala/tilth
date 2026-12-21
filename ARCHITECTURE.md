@@ -80,7 +80,8 @@ crates/tilth-core/src/
 │
 ├── search/          Cross-file queries
 │   ├── walk.rs          Walker and ignore policy (WalkConfig, SKIP_DIRS,
-│   │                    .tilthignore, gitignore switch, glob filter)
+│   │                    .tilthignore, gitignore switch, glob filter,
+│   │                    the Cancel flag that stops a walk)
 │   ├── callers.rs       find_callers_batch: call sites of N symbols in one walk
 │   ├── callees.rs       Resolve function calls inside a definition
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
@@ -128,7 +129,7 @@ src/
 │   ├── write.rs         tilth_write overwrite/append primitives
 │   └── tree.rs          The directory tree tilth_list prints
 ├── timeout.rs       Per-request time limit: worker thread, bounded
-│                    channel, abandoned-thread cap
+│                    channel, walk cancel on expiry, abandoned-thread cap
 ├── classify.rs      CLI query string → Classified (precedence ladder)
 ├── types.rs         Binary types: ViewMode, Hit, HitKind,
 │                    SearchResult, FacetKind, FacetTotals
@@ -189,7 +190,7 @@ src/
 │       └── fallback.rs  Last-resort head/tail
 │
 └── diff/            Structural diff
-    ├── mod.rs           DiffSource resolution; diff() pipeline orchestrator
+    ├── mod.rs           Request, Ask, Source; diff() pipeline orchestrator
     ├── parse.rs         Parse unified diff text → FileDiff structs
     ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
     │                    (changed symbols with confidence scores);
@@ -222,9 +223,15 @@ the `Config`, `env_var` reads the CLI's `PAGER` and `LINES` and the
 installer's `APPDATA` on Windows. Those locate things on the host, as
 `HOME` does, so they stay at their one use.
 
-The walk settings are `tilth_core::WalkConfig` (threads, gitignore). A
-walk takes them in a `tilth_core::Walk`, with the directory it starts from
-and an optional glob, so library users set them the same way.
+The walk settings are `tilth_core::WalkConfig` (threads, gitignore, and
+the `Cancel` flag that stops the walk). A walk takes them in a
+`tilth_core::Walk`, with the directory it starts from and an optional
+glob, so library users set them the same way. The flag is checked in the
+shared walker alone: its entry filter refuses every entry once the flag
+is set, and `walker`'s `ParallelWalk::run` makes each visitor quit at its
+next entry, since a parallel walk hands its visitors files it queued
+before the filter could refuse them. The CLI's walks carry a flag nothing
+sets.
 
 `config::launch_dir` is the only read of the working directory, and
 nothing changes it: `clippy.toml` forbids `std::env::current_dir`,
@@ -245,8 +252,9 @@ refuses `--expand`, `--section` and `--full`. The other flags combine
 alongside the free-form path:
 
 - `tilth install <host>` — delegates to `install::run`.
-- `tilth diff [<source>]` — bypasses `lib.rs` entirely and goes
-  through `diff::resolve_source` + `diff::diff`.
+- `tilth diff [<source>]` — bypasses `lib.rs` entirely: it builds a
+  `diff::Request` through `diff::Ask::new`, as `tilth_diff` does, and
+  calls `diff::diff`.
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
 - `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
@@ -345,7 +353,11 @@ default per-tool
 timeout is `Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
 goes back immediately with an `isError: true` payload; the worker thread
 is **abandoned** (not joined, not killed) — this is the safest option in
-Rust since cancelling a thread mid-tree-sitter-parse is unsound. A
+Rust since cancelling a thread mid-tree-sitter-parse is unsound. The
+timeout sets the call's `Cancel`, which `dispatch_tool` puts in every
+walk the call makes, so its walks stop at their next entry and the thread
+ends once the work in hand is done; work that is not a walk (a git
+command, one parse) runs to its end. A
 `ThreadTracker`, owned by `Services`, counts the abandoned workers
 still running: stderr says so once when the count reaches 3, and at 8
 (`MAX_ABANDONED_THREADS`) the server refuses new calls until some
@@ -1233,13 +1245,18 @@ single tool each.
 
 ### Diff (`src/diff/`)
 
-`tilth_diff` (and the `tilth diff` CLI subcommand) ends up in
-`diff::diff`. The pipeline:
+`tilth_diff` (and the `tilth diff` CLI subcommand) builds one
+`diff::Request`: the base, the budget and an `Ask`, which is either
+`Changes` (a source, scope, search, blast and expand) or `Log` (a range,
+a scope, and `now`, the clock the door read for the commits' ages). Both
+doors call `diff::diff` with it. The pipeline:
 
-1. **Resolve source** (`resolve_source`) — `DiffSource` is a
-   six-armed enum: `GitUncommitted` (default), `GitStaged`, `GitRef`
-   (any rev or rev range), `Files(a, b)` (file-to-file), `Patch(path)`
-   (read a `.patch` file), `Log(range)` (per-commit summaries). For a git
+1. **Pick the source** (`Ask::new`, the one place both doors' arguments
+   become an `Ask`) — a patch wins over a log, a log over a file pair, a
+   file pair over `source`. A log keeps no search, blast or expand: both
+   doors ignore them (#585). `Source` names the changes: `Uncommitted`
+   (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
+   (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
    repository top (`git rev-parse --show-toplevel`), because git prints
    paths from there. `checkout` picks the repository: the one the base
@@ -1311,7 +1328,7 @@ single tool each.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
     own.
-13. **Conflict detection** — only on `DiffSource::GitUncommitted`,
+13. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` scans each affected tracked file for git
     merge-conflict markers and `format::format_conflicts` appends the
     findings to the output.
@@ -1319,10 +1336,10 @@ single tool each.
 Matching walks hash maps, so `match_symbols` sorts its result by file
 position; the same diff prints the same bytes every run.
 
-`diff_log(range, scope, budget)` is a separate pipeline for `--log
-HEAD~5..HEAD` summaries — runs `git log`, then diffs each commit against
-its first parent (a root commit against the empty tree) and emits a
-structural change list per commit.
+`diff_log` is a separate pipeline for `Ask::Log` (`--log
+HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
+parent (a root commit against the empty tree) and emits a structural
+change list per commit, each commit's age counted to the request's `now`.
 
 ### Edit (`src/edit.rs`, `src/mcp/tools/write.rs`, `src/mcp/write.rs`)
 
@@ -1666,14 +1683,10 @@ tracking.
   through; today it's a known workaround.
 
 - **MCP per-request thread model.** Every `tools/call` spawns a fresh
-  thread; on timeout the thread is abandoned. This is correct given
-  Rust's lack of safe thread cancellation, but it means a
-  pathological query (regex on a giant log file, `tilth_deps` on a
-  symbol with thousands of usages) runs on until it ends. The
-  abandoned-thread count is capped: at 8 still running, the server
-  refuses new calls until some finish, so a stuck walk blocks the
-  server instead of piling up threads. Switching to
-  `tokio` with cooperative cancellation points inside the search
-  loop would fix this but is an invasive rewrite. Bounding the
-  walker (max files visited per call) is the lower-cost option and
-  would also prevent the underlying problem.
+  thread; on timeout the thread is abandoned and its `Cancel` set, so
+  its walks stop at their next entry. Work that is not a walk has no
+  such check and runs on until it ends: a git command, the work on the
+  one file a visitor holds, and a parse, which has no bound until #584
+  lands. The abandoned-thread count is capped: at 8 still running, the
+  server refuses new calls until some finish, so such work blocks the
+  server instead of piling up threads.
