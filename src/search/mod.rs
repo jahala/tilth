@@ -538,6 +538,19 @@ mod tests {
         }
     }
 
+    /// An expanded definition hit parses its file once.
+    #[test]
+    fn an_expanded_hit_parses_its_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = "// an expanded hit parses this once\npub fn helper() -> u32 { 1 }\npub fn start() -> u32 {\n    helper()\n}\n";
+        std::fs::write(tmp.path().join("engine.rs"), engine).unwrap();
+        std::fs::write(tmp.path().join("main.rs"), "fn main() {\n    start();\n}\n").unwrap();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let answer = answer_to(symbols("start"), walk, 2, DEFAULT_BUDGET);
+        assert!(answer.contains("helper"), "{answer}");
+        assert_eq!(tilth_core::parsed::parses::of(engine), 1);
+    }
+
     // ── end-to-end through search functions ──
 
     #[test]
