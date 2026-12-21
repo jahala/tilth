@@ -727,7 +727,7 @@ machinery:
   is labelled `outer`. A label passed back as a target is looked up by
   its bare name. Each site records the last name it is written through
   (`scope::call_qualifier`: `Engine` in `Engine::run()`, `e` in
-  `e.run()`), and `scope::matched_by_name` says whether its syntax
+  `e.run()`) and the first (`scope::call_head`), and `scope::matched_by_name` says whether its syntax
   leaves its owner open; `self`, `Self`, `this` and `cls` name the owner
   of the function the call sits in. When some site of a qualified
   target does, the header says what each call is called on is not
@@ -815,14 +815,21 @@ machinery:
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when
-  an import statement of the target names the called name or what the
-  call is written through (its `named_owner`: a name the statement
-  binds, or one of the target's own), `SamePackage` in the target's
-  package, else `ByName`. A Rust name no item declares `pub` (trait
-  members count as `pub`) is not searched in files of another Cargo
-  package. The first row of each kind in a dependent shows its mark
-  (`imports it`, `same package`, `by name`), and a file whose import
-  accounts for none of its calls keeps a bare `imports it` line. It lists the first 15 of the first kind
+  an import of the target, or of a file that re-exports it, binds the
+  called name or the first name the call is written with
+  (`CallerMatch::head`: `json` in `json.API.Marshal()`), or binds every
+  name of the target and the call is bare or written through one of the
+  target's top-level names; `SamePackage` in the target's package; else
+  `ByName`. A Rust `mod foo;` binds `foo`. A Rust name no item declares
+  `pub` (trait members, and the names a `pub use` binds, count as `pub`)
+  is not searched in files of another Cargo package, the nearest
+  directory above a file with a `Cargo.toml`. A file that a second
+  package compiles through `#[path]` or `include!` belongs to both, so
+  that package's calls of such names are lost. A file's rows follow its
+  callers in line order, one per caller and kind of tie; a row shows its
+  mark (`imports it`, `same package`, `by name`) where it differs from
+  the row above, and a file whose imports tie none of its calls keeps a
+  bare `imports it` line. It lists the first 15 of the first kind
   and 5 of the second, or all of them with `--full` (`full` on
   `tilth_deps`), and says how many of each it left out, under a budget
   too. Over a budget it leaves out the tests first, then the "Used by"

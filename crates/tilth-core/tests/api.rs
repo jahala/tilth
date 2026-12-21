@@ -441,7 +441,7 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
             line: 4,
             link: Link::Imports,
         }],
-        "the import names greet"
+        "the import binds greet"
     );
     assert_eq!(used_by[0].link(), Link::Imports);
     let uses: &Vec<LocalDep> = &result.uses_local;

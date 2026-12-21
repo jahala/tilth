@@ -9,14 +9,15 @@ use std::sync::Mutex;
 
 use crate::error::TilthError;
 use crate::imports::{
-    can_be_imported, declared_package, is_external, references, resolves_imports, CommonJsExport,
-    Reference, Unit,
+    can_be_imported, declared_package, imports_in_tree, is_external, references, resolves_imports,
+    Binding, CommonJsExport, Reference, Unit,
 };
-use crate::lang::detect_file_type_with_content;
-use crate::lang::outline::{get_outline_entries, outline_language};
+use crate::lang::outline::walk_top_level;
+use crate::lang::{detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;
 use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::{find_callers_batch, CallerMatch};
+use crate::search::scope::parse;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
 use crate::types::{is_test_file, FileType, Lang, OutlineKind};
@@ -112,8 +113,8 @@ pub struct Call {
 /// How a dependent, or one call in it, is tied to the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Link {
-    /// An import of the target names it: for a call, the statement names
-    /// the called name or the name the call is written through.
+    /// An import of the target ties it: for a call, an import binds the
+    /// called name or the first name the call is written with.
     Imports,
     /// It is in the target's package, which needs no import.
     SamePackage,
@@ -178,7 +179,11 @@ pub fn analyze_deps(
 
     // ── Phase 1: Extract exported symbols ────────────────────────────────────
 
-    let entries = get_outline_entries(&content, lang);
+    let tree = parse(&content, lang);
+    let lines: Vec<&str> = content.lines().collect();
+    let entries = tree.as_ref().map_or_else(Vec::new, |tree| {
+        walk_top_level(tree.root_node(), &lines, lang)
+    });
 
     let mut all_names: Vec<String> = Vec::new();
     // The names only declared here, without a body: an interface's or a
@@ -306,34 +311,23 @@ pub fn analyze_deps(
         &every_name,
         &mut skipped_importers,
     )?;
-    let statements: HashMap<&Path, &[u8]> = importers
+    let bindings: HashMap<&Path, &[Binding]> = importers
         .iter()
-        .map(|i| (i.path.as_path(), i.statements.as_bytes()))
+        .map(|i| (i.path.as_path(), i.bindings.as_slice()))
         .collect();
     // Rust says in the source what another crate can name. Files of the
     // target's Cargo package count as its crate, which keeps every call
     // its other crates (tests, binaries) may make.
-    let crate_private = if lang == Lang::Rust {
-        crate_private_names(&content)
-    } else {
-        HashSet::new()
+    let crate_private = match (&tree, lang) {
+        (Some(tree), Lang::Rust) => crate_private_names(tree.root_node(), &content),
+        _ => HashSet::new(),
     };
-    let own_package = cargo_package(path);
-    // The target's types and modules, through which a call into an imported
-    // module can be written: `foo::Widget::new()` after `mod foo;`.
-    let target_owners: HashSet<&str> = entries
+    let own_package = manifest_root(path, &[Lang::Rust]);
+    // The names the target declares at its top level, which an import of
+    // all of them binds: a call can be written through one, `Engine.start(e)`.
+    let top_level: HashSet<&str> = entries
         .iter()
-        .filter(|e| {
-            matches!(
-                e.kind,
-                OutlineKind::Class
-                    | OutlineKind::Struct
-                    | OutlineKind::Interface
-                    | OutlineKind::Enum
-                    | OutlineKind::TypeAlias
-                    | OutlineKind::Module
-            )
-        })
+        .filter(|e| e.kind != OutlineKind::Import)
         .map(|e| e.name.as_str())
         .collect();
 
@@ -348,24 +342,20 @@ pub fn analyze_deps(
             if dep_path == *path {
                 return None;
             }
-            let statements = statements.get(dep_path.as_path());
-            let other_crate = !crate_private.is_empty() && cargo_package(&dep_path) != own_package;
+            let bindings = bindings
+                .get(dep_path.as_path())
+                .copied()
+                .unwrap_or_default();
+            let other_crate =
+                !crate_private.is_empty() && manifest_root(&dep_path, &[Lang::Rust]) != own_package;
             let mut calls: Vec<Call> = sites
                 .into_iter()
                 .filter(|(name, _)| !(other_crate && crate_private.contains(name)))
-                .map(|(name, m)| {
-                    let imported = statements
-                        .is_some_and(|text| accounts_for(text, &name, &m, &target_owners));
-                    Call {
-                        caller: m.calling_function,
-                        name,
-                        line: m.line,
-                        link: if imported {
-                            Link::Imports
-                        } else {
-                            Link::ByName
-                        },
-                    }
+                .map(|(name, m)| Call {
+                    link: link(&name, &m, bindings, &top_level),
+                    caller: m.calling_function,
+                    name,
+                    line: m.line,
                 })
                 .collect();
             if calls.is_empty() {
@@ -408,12 +398,8 @@ pub fn analyze_deps(
                 via: None,
                 same_package: false,
             });
-        dependent.import_lines.extend(importer.lines);
-        dependent.import_lines.sort_unstable();
-        dependent.import_lines.dedup();
-        if dependent.via.is_none() {
-            dependent.via = importer.via;
-        }
+        dependent.import_lines = importer.lines;
+        dependent.via = importer.via;
     }
 
     if let Some(package) = declared_package(&content, lang) {
@@ -471,56 +457,56 @@ fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
     shares && declared_package(&content, file_lang).as_deref() == Some(package)
 }
 
-/// Whether the import statements `text` of a file account for its call `m`
-/// of the target's `name`: they name it, or what the call is written
-/// through, or the call is written through one of the target's `owners`.
-fn accounts_for(text: &[u8], name: &str, m: &CallerMatch, owners: &HashSet<&str>) -> bool {
-    mentions(text, name)
-        || m.named_owner()
-            .is_some_and(|owner| mentions(text, owner) || owners.contains(owner))
+/// How the file's imports of the target, which bind `bindings`, tie its
+/// call `m` of the target's `name`: an import binds the called name or the
+/// first name the call is written with, or binds every name of the target
+/// and the call is bare or written through one of its `top_level` names.
+fn link(name: &str, m: &CallerMatch, bindings: &[Binding], top_level: &HashSet<&str>) -> Link {
+    let binds = |local: &str| {
+        bindings.iter().any(|binding| {
+            matches!(binding, Binding::Source { name } | Binding::Member { name, .. } if name == local)
+        })
+    };
+    let every_name = bindings.contains(&Binding::Glob);
+    // A call with a first name and no last one is bare: `run()`.
+    let imported = binds(name)
+        || m.head.as_deref().is_some_and(|head| {
+            binds(head) || (every_name && (m.qualifier.is_none() || top_level.contains(head)))
+        });
+    if imported {
+        Link::Imports
+    } else {
+        Link::ByName
+    }
 }
 
-/// The names the Rust source `content` gives only to items short of `pub`,
-/// which no other crate can name. The members of a trait, and of a trait's
-/// `impl`, are as visible as the trait, and a `pub use` makes the names it
-/// brings in public, so they count as `pub`. Empty when a `pub use` brings
-/// in names it does not list (`*`).
-fn crate_private_names(content: &str) -> HashSet<String> {
-    const ITEMS: &[&str] = &[
-        "function_item",
-        "function_signature_item",
-        "struct_item",
-        "enum_item",
-        "union_item",
-        "mod_item",
-        "const_item",
-        "static_item",
-        "type_item",
-        "trait_item",
-    ];
-    let mut parser = tree_sitter::Parser::new();
-    let tree = outline_language(Lang::Rust)
-        .and_then(|language| parser.set_language(&language).ok())
-        .and_then(|()| parser.parse(content, None));
-    let Some(tree) = tree else {
-        return HashSet::new();
-    };
+/// The names the Rust syntax tree `root` of `content` gives only to items
+/// short of `pub`, which no other crate can name. The members of a trait,
+/// and of a trait's `impl`, are as visible as the trait, and a `pub use`
+/// makes the names it binds public. Empty when a `pub use` binds every
+/// name of a module (`*`).
+fn crate_private_names(root: tree_sitter::Node, content: &str) -> HashSet<String> {
     let text = |node: tree_sitter::Node| node.utf8_text(content.as_bytes()).unwrap_or_default();
     let (mut public, mut private) = (HashSet::new(), HashSet::new());
-    let mut nodes = vec![tree.root_node()];
+    let mut nodes = vec![root];
     while let Some(node) = nodes.pop() {
         nodes.extend(node.named_children(&mut node.walk()));
         let kind = node.kind();
-        if kind != "use_declaration" && !ITEMS.contains(&kind) {
+        if kind != "use_declaration" && !kind.ends_with("_item") {
             continue;
         }
         let declared_pub = node
             .named_children(&mut node.walk())
             .any(|c| c.kind() == "visibility_modifier" && text(c) == "pub");
-        if kind == "use_declaration" {
-            let argument = node.child_by_field_name("argument");
-            if declared_pub && !argument.is_some_and(|a| use_names(a, content, &mut public)) {
-                return HashSet::new();
+        if kind == "use_declaration" && declared_pub {
+            let imports = imports_in_tree(node, content, Lang::Rust);
+            for binding in imports.into_iter().flat_map(|import| import.bindings) {
+                match binding {
+                    Binding::Source { name } | Binding::Member { name, .. } => {
+                        public.insert(name);
+                    }
+                    Binding::Glob => return HashSet::new(),
+                }
             }
             continue;
         }
@@ -535,50 +521,13 @@ fn crate_private_names(content: &str) -> HashSet<String> {
                     || (owner.kind() == "impl_item" && owner.child_by_field_name("trait").is_some())
             });
         if declared_pub || in_trait {
-            public.insert(text(name));
+            public.insert(text(name).to_string());
         } else {
-            private.insert(text(name));
+            private.insert(text(name).to_string());
         }
     }
+    private.retain(|name| !public.contains(name));
     private
-        .difference(&public)
-        .map(|name| (*name).to_string())
-        .collect()
-}
-
-/// Adds to `names` the names the `use` tree `node` brings in: each path's
-/// last segment, or its alias. False for a tree whose names it cannot list:
-/// a `*`, or a `self` that brings in its path's module.
-fn use_names<'a>(node: tree_sitter::Node, content: &'a str, names: &mut HashSet<&'a str>) -> bool {
-    let leaf = match node.kind() {
-        "identifier" => Some(node),
-        "scoped_identifier" => node.child_by_field_name("name"),
-        "use_as_clause" => node.child_by_field_name("alias"),
-        "scoped_use_list" => {
-            return node
-                .child_by_field_name("list")
-                .is_some_and(|list| use_names(list, content, names));
-        }
-        "use_list" => {
-            return node
-                .named_children(&mut node.walk())
-                .all(|c| c.kind().ends_with("comment") || use_names(c, content, names));
-        }
-        _ => None,
-    };
-    let Some(name) = leaf.and_then(|n| n.utf8_text(content.as_bytes()).ok()) else {
-        return false;
-    };
-    names.insert(name);
-    true
-}
-
-/// The directory of the Cargo package `file` is in: the nearest above it
-/// that holds a `Cargo.toml`.
-fn cargo_package(file: &Path) -> Option<&Path> {
-    file.ancestors()
-        .skip(1)
-        .find(|dir| dir.join("Cargo.toml").is_file())
 }
 
 /// A file found to import one of the files it was searched for.
@@ -588,6 +537,8 @@ struct Importer {
     lines: Vec<u32>,
     /// The text of those statements, which names what the file imports.
     statements: String,
+    /// What those statements bind in the file.
+    bindings: Vec<Binding>,
     /// The re-exporting file the import goes through, `None` for the target.
     via: Option<PathBuf>,
     /// What the file passes on of what it imports to its own importers.
@@ -651,7 +602,8 @@ fn choose_names(
 /// imports one of those that pass it on, and so on up the chain. Every
 /// importer of a file whose exports are the target's (or whose exports are
 /// another such file's) is followed; an importer of a barrel is followed
-/// when its statement names one of `names`. Each file once.
+/// when its statement names one of `names`. Each file once, with what all
+/// its imports of the target and of the files that pass it on bind.
 fn with_reexport_importers(
     target: &Path,
     direct: Vec<Importer>,
@@ -660,7 +612,7 @@ fn with_reexport_importers(
     names: &[String],
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
-    let mut seen: HashSet<PathBuf> = HashSet::from([target.to_path_buf()]);
+    let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::from([(target.to_path_buf(), None)]);
     let mut out = Vec::new();
     let mut next = Barrels::default();
     next.admit(direct, true, &mut seen, &mut out);
@@ -701,14 +653,16 @@ impl Barrels {
     }
 
     /// Adds each of `found` not yet `seen` to `out`, and to the barrels
-    /// when it passes the target on. With `whole`, `found` import files
-    /// whose exports are the target's, so a file whose exports are its
-    /// import's has the target's too.
+    /// when it passes the target on; one already in `out` gains what its
+    /// newly found import binds. `seen` holds each file's place in `out`,
+    /// and `None` for the target. With `whole`, `found` import files whose
+    /// exports are the target's, so a file whose exports are its import's
+    /// has the target's too.
     fn admit(
         &mut self,
         found: Vec<Importer>,
         whole: bool,
-        seen: &mut HashSet<PathBuf>,
+        seen: &mut HashMap<PathBuf, Option<usize>>,
         out: &mut Vec<Importer>,
     ) {
         for importer in found {
@@ -716,14 +670,20 @@ impl Barrels {
                 .path
                 .canonicalize()
                 .unwrap_or_else(|_| importer.path.clone());
-            if !seen.insert(canonical.clone()) {
-                continue;
+            match seen.get(&canonical) {
+                Some(&Some(index)) => {
+                    out[index].bindings.extend(importer.bindings);
+                    continue;
+                }
+                Some(None) => continue,
+                None => {}
             }
             match importer.passes_on {
-                PassesOn::Module if whole => self.whole.push(canonical),
-                PassesOn::Module | PassesOn::Names => self.named.push(canonical),
+                PassesOn::Module if whole => self.whole.push(canonical.clone()),
+                PassesOn::Module | PassesOn::Names => self.named.push(canonical.clone()),
                 PassesOn::Nothing => {}
             }
+            seen.insert(canonical, Some(out.len()));
             out.push(importer);
         }
     }
@@ -892,6 +852,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     };
     let mut lines = Vec::new();
     let mut statements = String::new();
+    let mut bindings = Vec::new();
     let mut via = None;
     let barrel_file = is_reexporting_file(file);
     let mut passes_on = if barrel_file {
@@ -943,6 +904,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         passes_on = passes_on.max(passes);
         statements.push_str(&statement);
         statements.push('\n');
+        bindings.extend(reference.bindings());
     }
     if lines.is_empty() {
         return None;
@@ -953,6 +915,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         path: file.to_path_buf(),
         lines,
         statements,
+        bindings,
         via,
         passes_on,
     })
@@ -2654,8 +2617,9 @@ mod tests {
     }
 
     /// Each call of `target`'s names under a tree of `files`: the calling
-    /// file, the name and how the call is tied to the target, sorted.
-    fn calls_of(files: &[(&str, &str)], target: &str) -> Vec<(String, String, Link)> {
+    /// file, the line, the name and how the call is tied to the target,
+    /// sorted.
+    fn calls_of(files: &[(&str, &str)], target: &str) -> Vec<(String, u32, String, Link)> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         for (rel, content) in files {
@@ -2664,26 +2628,27 @@ mod tests {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join(target), &root, &bloom, WalkConfig::default()).unwrap();
-        let mut calls: Vec<(String, String, Link)> = result
+        let mut calls: Vec<(String, u32, String, Link)> = result
             .used_by
             .iter()
             .flat_map(|d| {
                 let file = crate::test_paths::relative(&d.path, &root);
                 d.calls
                     .iter()
-                    .map(move |c| (file.clone(), c.name.clone(), c.link))
+                    .map(move |c| (file.clone(), c.line, c.name.clone(), c.link))
             })
             .collect();
         calls.sort();
-        calls.dedup();
         calls
     }
 
-    fn owned(expected: &[(&str, &str, Link)]) -> Vec<(String, String, Link)> {
-        expected
+    fn owned(expected: &[(&str, u32, &str, Link)]) -> Vec<(String, u32, String, Link)> {
+        let mut owned: Vec<(String, u32, String, Link)> = expected
             .iter()
-            .map(|&(file, name, link)| (file.to_string(), name.to_string(), link))
-            .collect()
+            .map(|&(file, line, name, link)| (file.to_string(), line, name.to_string(), link))
+            .collect();
+        owned.sort();
+        owned
     }
 
     /// A Cargo workspace of two member crates, `grep-searcher` and
@@ -2717,8 +2682,8 @@ mod tests {
         assert_eq!(
             calls_of(&files, "crates/searcher/src/lib.rs"),
             owned(&[
-                ("crates/printer/src/standard.rs", "new", Link::Imports),
-                ("crates/printer/src/standard.rs", "sink", Link::ByName),
+                ("crates/printer/src/standard.rs", 8, "new", Link::Imports),
+                ("crates/printer/src/standard.rs", 9, "sink", Link::ByName),
             ])
         );
     }
@@ -2742,13 +2707,18 @@ mod tests {
         assert_eq!(
             calls_of(&files, "crates/searcher/src/lib.rs"),
             owned(&[
-                ("crates/printer/src/standard.rs", "hostname", Link::ByName),
-                ("crates/printer/src/standard.rs", "matched", Link::ByName),
-                ("crates/printer/src/standard.rs", "run", Link::ByName),
-                ("crates/printer/src/standard.rs", "search", Link::ByName),
-                ("crates/searcher/src/glue.rs", "helper", Link::ByName),
-                ("crates/searcher/src/glue.rs", "sink", Link::ByName),
-                ("crates/searcher/src/glue.rs", "tune", Link::ByName),
+                (
+                    "crates/printer/src/standard.rs",
+                    4,
+                    "hostname",
+                    Link::ByName
+                ),
+                ("crates/printer/src/standard.rs", 8, "matched", Link::ByName),
+                ("crates/printer/src/standard.rs", 7, "run", Link::ByName),
+                ("crates/printer/src/standard.rs", 5, "search", Link::ByName),
+                ("crates/searcher/src/glue.rs", 2, "helper", Link::ByName),
+                ("crates/searcher/src/glue.rs", 3, "sink", Link::ByName),
+                ("crates/searcher/src/glue.rs", 4, "tune", Link::ByName),
             ])
         );
     }
@@ -2773,7 +2743,7 @@ mod tests {
         ];
         assert_eq!(
             calls_of(&files, "crates/cli/src/lib.rs"),
-            owned(&[("crates/core/flags/hiargs.rs", "hostname", Link::ByName)])
+            owned(&[("crates/core/flags/hiargs.rs", 2, "hostname", Link::ByName)])
         );
     }
 
@@ -2793,7 +2763,7 @@ mod tests {
         ];
         assert_eq!(
             calls_of(&files, "Form1.Designer.cs"),
-            owned(&[("Form1.cs", "InitializeComponent", Link::ByName)])
+            owned(&[("Form1.cs", 3, "InitializeComponent", Link::ByName)])
         );
     }
 
@@ -2812,7 +2782,7 @@ mod tests {
         ];
         assert_eq!(
             calls_of(&files, "Helper.php"),
-            owned(&[("Svc.php", "assist", Link::ByName)])
+            owned(&[("Svc.php", 5, "assist", Link::ByName)])
         );
     }
 
@@ -2833,8 +2803,8 @@ mod tests {
         assert_eq!(
             calls_of(&files, "lib.ts"),
             owned(&[
-                ("obj.ts", "alpha", Link::Imports),
-                ("obj.ts", "beta", Link::Imports),
+                ("obj.ts", 3, "alpha", Link::Imports),
+                ("obj.ts", 3, "beta", Link::Imports),
             ])
         );
     }
@@ -2856,8 +2826,8 @@ mod tests {
         assert_eq!(
             calls_of(&files, "lib.js"),
             owned(&[
-                ("user.js", "helperOne", Link::Imports),
-                ("user.js", "helperTwo", Link::Imports),
+                ("user.js", 3, "helperOne", Link::Imports),
+                ("user.js", 4, "helperTwo", Link::Imports),
             ])
         );
     }
@@ -2887,12 +2857,15 @@ mod tests {
                 "from lib import make\n\ndef main():\n    make().execute()\n",
             ),
         ];
-        for (files, target, caller) in [(ts, "lib.ts", "inst.ts"), (python, "lib.py", "inst.py")] {
+        for (files, target, caller, line) in [
+            (ts, "lib.ts", "inst.ts", 3),
+            (python, "lib.py", "inst.py", 4),
+        ] {
             assert_eq!(
                 calls_of(&files, target),
                 owned(&[
-                    (caller, "execute", Link::ByName),
-                    (caller, "make", Link::Imports),
+                    (caller, line, "execute", Link::ByName),
+                    (caller, line, "make", Link::Imports),
                 ])
             );
         }
@@ -2915,8 +2888,149 @@ mod tests {
         assert_eq!(
             calls_of(&files, "lib.py"),
             owned(&[
-                ("whole.py", "_helper", Link::Imports),
-                ("whole.py", "run", Link::Imports),
+                ("whole.py", 4, "_helper", Link::Imports),
+                ("whole.py", 5, "run", Link::Imports),
+            ])
+        );
+    }
+
+    /// A file that imports the target directly and also through a file
+    /// that re-exports it: a call either import binds is the import's.
+    #[test]
+    fn a_call_bound_through_a_re_export_is_imported_beside_a_direct_import() {
+        let python = [
+            ("pkg/__init__.py", "from .mod import Route, Router, helper\n"),
+            (
+                "pkg/mod.py",
+                "class Route:\n    pass\n\nclass Router:\n    pass\n\ndef helper():\n    pass\n",
+            ),
+            (
+                "both.py",
+                "from pkg import Router, helper\nfrom pkg.mod import Route\n\ndef main():\n    Router()\n    helper()\n    Route()\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&python, "pkg/mod.py"),
+            owned(&[
+                ("both.py", 5, "Router", Link::Imports),
+                ("both.py", 6, "helper", Link::Imports),
+                ("both.py", 7, "Route", Link::Imports),
+            ])
+        );
+        let typescript = [
+            ("lib/index.ts", "export { alpha } from \"./impl\";\n"),
+            (
+                "lib/impl.ts",
+                "export function alpha() { return 1; }\nexport function open() { return 2; }\n",
+            ),
+            (
+                "app.ts",
+                "import { alpha } from \"./lib\";\nimport * as L from \"./lib/impl\";\nexport function main() {\n  alpha();\n  L.alpha();\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&typescript, "lib/impl.ts"),
+            owned(&[
+                ("app.ts", 4, "alpha", Link::Imports),
+                ("app.ts", 5, "alpha", Link::Imports),
+            ])
+        );
+    }
+
+    /// One statement can import several modules: a Go `import ( … )` block,
+    /// a Rust grouped `use`. Only a call that the target's own import binds
+    /// is the import's.
+    #[test]
+    fn only_the_calls_a_grouped_import_binds_are_imported() {
+        let go = [
+            ("go.mod", "module example.com/m\n\ngo 1.21\n"),
+            (
+                "codec/codec.go",
+                "package codec\n\nfunc Marshal(v any) ([]byte, error) { return nil, nil }\n",
+            ),
+            (
+                "proto/proto.go",
+                "package proto\n\nfunc Marshal(v any) ([]byte, error) { return nil, nil }\n",
+            ),
+            (
+                "user/user.go",
+                "package user\n\nimport (\n\t\"example.com/m/codec\"\n\t\"example.com/m/proto\"\n)\n\nfunc Go() {\n\t_, _ = codec.Marshal(1)\n\t_, _ = proto.Marshal(1)\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&go, "codec/codec.go"),
+            owned(&[
+                ("user/user.go", 9, "Marshal", Link::Imports),
+                ("user/user.go", 10, "Marshal", Link::ByName),
+            ])
+        );
+        let rust = [
+            ("Cargo.toml", "[package]\nname = \"r\"\n"),
+            ("src/lib.rs", "mod color;\nmod user;\nmod util;\n"),
+            (
+                "src/color.rs",
+                "pub struct Color;\nimpl Color {\n    pub fn new() -> Self { Color }\n}\n",
+            ),
+            (
+                "src/util.rs",
+                "pub struct Path;\nimpl Path {\n    pub fn new() -> Self { Path }\n}\n",
+            ),
+            (
+                "src/user.rs",
+                "use crate::{color::Color, util::Path};\nfn go() {\n    Color::new();\n    Path::new();\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&rust, "src/color.rs"),
+            owned(&[
+                ("src/user.rs", 3, "new", Link::Imports),
+                ("src/user.rs", 4, "new", Link::ByName),
+            ])
+        );
+    }
+
+    /// `json.API.Marshal()` is written through `json`, the name the import
+    /// of the target's package binds, and then through `API`, which the
+    /// target declares.
+    #[test]
+    fn a_call_through_the_imported_package_and_a_member_is_imported() {
+        let files = [
+            ("go.mod", "module example.com/m\n\ngo 1.21\n"),
+            (
+                "codec/json/api.go",
+                "package json\n\ntype Core struct{}\n\nfunc (Core) Marshal(v any) ([]byte, error) { return nil, nil }\n\nvar API Core\n",
+            ),
+            (
+                "render.go",
+                "package render\n\nimport \"example.com/m/codec/json\"\n\nfunc Render() {\n\t_, _ = json.API.Marshal(1)\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "codec/json/api.go"),
+            owned(&[("render.go", 6, "Marshal", Link::Imports)])
+        );
+    }
+
+    /// An import of every name (`from lib import *`) binds the target's
+    /// names and its types, and nothing a call through a value reaches.
+    #[test]
+    fn a_glob_import_binds_bare_calls_and_the_targets_own_types() {
+        let files = [
+            (
+                "lib.py",
+                "class Engine:\n    def start(self):\n        pass\n\ndef make():\n    return Engine()\n",
+            ),
+            (
+                "user.py",
+                "from lib import *\n\ndef main(e):\n    make()\n    Engine.start(e)\n    e.start()\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "lib.py"),
+            owned(&[
+                ("user.py", 4, "make", Link::Imports),
+                ("user.py", 5, "start", Link::Imports),
+                ("user.py", 6, "start", Link::ByName),
             ])
         );
     }

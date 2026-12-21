@@ -41,9 +41,8 @@ const fn unlisted(link: Link) -> &'static str {
 /// Format a `DepsResult` as a compact, readable string.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
-/// package confirms first, then those found by name only. Each row says
-/// how its calls are tied to the target, on the first row of each kind.
-/// `full` lists every dependent;
+/// package confirms first, then those found by name only, and a row says
+/// how it is tied to the target. `full` lists every dependent;
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where no
 /// import can name the target, every dependent found by name is listed:
@@ -116,11 +115,15 @@ pub fn format_deps(
     if !by_name.is_empty() {
         let _ = write!(header, ", {} of them by name only", by_name.len());
     }
-    let mut calls = result.used_by.iter().flat_map(|d| &d.calls);
-    if calls.any(|call| call.link == Link::ByName) {
+    if result
+        .used_by
+        .iter()
+        .flat_map(|d| &d.calls)
+        .any(|call| call.link == Link::ByName)
+    {
         header.push_str(
             "\n> By name: the call is of a name the target defines, but no import of the \
-             target names it or what it is called through, so it may reach another \
+             target binds it or the name it is called through, so it may reach another \
              definition of the name.",
         );
     }
@@ -259,22 +262,26 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
     let mut out = String::from(heading);
     for dep in deps {
         let file = rel(&dep.path, scope);
-        // One row per caller and link, at the caller's first line of it.
+        // One row per caller and link, at its first line, and the rows in
+        // the order of their callers' first lines.
         let mut by_caller: HashMap<(&str, Link), (u32, Vec<&str>)> = HashMap::new();
+        let mut first_line: HashMap<&str, u32> = HashMap::new();
         for call in &dep.calls {
-            let entry = by_caller
+            let row = by_caller
                 .entry((call.caller.as_str(), call.link))
                 .or_insert((call.line, Vec::new()));
-            entry.0 = entry.0.min(call.line);
-            entry.1.push(call.name.as_str());
+            row.0 = row.0.min(call.line);
+            row.1.push(call.name.as_str());
+            let first = first_line.entry(call.caller.as_str()).or_insert(call.line);
+            *first = (*first).min(call.line);
         }
-        let mut rows: Vec<(Link, u32, &str, Vec<&str>)> = by_caller
+        let mut rows: Vec<(&str, u32, Link, Vec<&str>)> = by_caller
             .into_iter()
-            .map(|((caller, link), (line, names))| (link, line, caller, names))
+            .map(|((caller, link), (line, names))| (caller, line, link, names))
             .collect();
-        rows.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-        // A file whose import of the target accounts for none of its calls.
-        if rows.first().is_none_or(|row| row.0 != Link::Imports) {
+        rows.sort_unstable_by_key(|&(caller, line, ..)| (first_line.get(caller), caller, line));
+        // A file whose imports of the target tie none of its calls.
+        if !dep.calls.iter().any(|call| call.link == Link::Imports) {
             if let Some(line) = dep.import_lines.first() {
                 let loc = format!("{file}:{line}");
                 match &dep.via {
@@ -288,9 +295,9 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
                 }
             }
         }
-        // The first row of each kind says how it is tied, and the rest follow it.
+        // A row says how it is tied where that differs from the row above.
         let mut marked = None;
-        for (link, line, caller, names) in &rows {
+        for (caller, line, link, names) in &rows {
             let loc = format!("{file}:{line}");
             let joined = names.join(", ");
             let _ = write!(out, "\n{loc:<30} {caller:<20} \u{2192} {joined}");
@@ -569,6 +576,38 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("1 dependent\n> By name:"), "{out}");
+    }
+
+    /// A file's rows follow its callers in line order, a caller's two kinds
+    /// of tie on rows next to each other, and a row names its tie only where
+    /// it differs from the row above.
+    #[test]
+    fn a_files_rows_follow_its_callers_and_name_each_change_of_tie() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let call = |caller: &str, name: &str, line, link| Call {
+            caller: caller.to_string(),
+            name: name.to_string(),
+            line,
+            link,
+        };
+        result.used_by[0].calls = vec![
+            call("late", "libFn", 9, Link::ByName),
+            call("main", "open", 7, Link::ByName),
+            call("main", "libFn", 3, Link::Imports),
+            call("next", "close", 5, Link::ByName),
+        ];
+        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        assert!(
+            out.contains(
+                "## Used by\n\
+                 user00.ts:3                    main                 \u{2192} libFn (imports it)\n\
+                 user00.ts:7                    main                 \u{2192} open (by name)\n\
+                 user00.ts:5                    next                 \u{2192} close\n\
+                 user00.ts:9                    late                 \u{2192} libFn\n"
+            ),
+            "{out}"
+        );
     }
 
     /// A dependent found only because it calls a name the target defines,

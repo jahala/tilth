@@ -387,6 +387,15 @@ impl Reference {
         }
     }
 
+    /// The names the reference binds in the file: an import's bindings, and
+    /// for `mod name;` the module's name.
+    pub(crate) fn bindings(&self) -> Vec<Binding> {
+        match self {
+            Self::Import { import, .. } => import.bindings.clone(),
+            Self::Mod(decl) => vec![Binding::source(&decl.name)],
+        }
+    }
+
     /// What the file exports of the module, when it assigns the module's
     /// `require` to `module.exports` or to a property of the exports.
     pub(crate) fn commonjs_export(&self) -> Option<CommonJsExport> {

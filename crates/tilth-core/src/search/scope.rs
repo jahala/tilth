@@ -248,27 +248,55 @@ const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", "."];
 /// `Engine::run()` and `crate::Engine::run()`, `e` in `e.run()`, `$e` in
 /// `$e->run()`, `self` in `self.run()`. `None` for a bare call (`run()`)
 /// and for one through an expression (`make().run()`, `a[0].run()`).
+pub(super) fn call_qualifier(callee: tree_sitter::Node, content: &str) -> Option<String> {
+    let last = receiver(callee, content)?
+        .rsplit(|c| !is_word_char(c))
+        .next()?;
+    (!last.is_empty()).then(|| last.to_string())
+}
+
+/// The first name a call of `callee` is written with: `json` in
+/// `json.API.Marshal()`, `Engine` in `Engine::run()`, and the called name
+/// itself in a bare call (`run()`). `None` when an expression starts the
+/// call (`make().run()`, `a[0].run()`).
+pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<String> {
+    let receiver = receiver(callee, content)?;
+    let written = match receiver {
+        "" => callee.utf8_text(content.as_bytes()).ok()?,
+        _ => receiver,
+    };
+    // Names and the separators between them, and nothing else.
+    let names_alone = written
+        .chars()
+        .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&".contains(c));
+    let head = written.split(|c| !is_word_char(c)).next()?;
+    (names_alone && !head.is_empty()).then(|| head.to_string())
+}
+
+/// What a call of `callee` is written through, up to its last separator:
+/// `crate::Engine` in `crate::Engine::run()`, `make().x` in
+/// `make().x.run()`. Empty for a bare call; `None` when no separator comes
+/// before the called name.
 ///
 /// In every grammar tilth parses, the node that holds the called name
 /// starts with what the call is written through and a separator. Where it
 /// starts at the separator (Swift's `navigation_suffix`), the node above
 /// it holds the rest.
-pub(super) fn call_qualifier(callee: tree_sitter::Node, content: &str) -> Option<String> {
+fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
     let mut holder = callee.parent()?;
     loop {
         let before = content
             .get(holder.start_byte()..callee.start_byte())?
             .trim_end();
         if before.is_empty() {
-            return None;
+            return Some(before);
         }
         let rest = MEMBER_SEPARATORS
             .iter()
             .find_map(|sep| before.strip_suffix(sep))?
             .trim_end();
         if !rest.is_empty() {
-            let last = rest.rsplit(|c| !is_word_char(c)).next()?;
-            return (!last.is_empty()).then(|| last.to_string());
+            return Some(rest);
         }
         holder = holder.parent()?;
     }
@@ -364,7 +392,8 @@ fn definition_at<'t>(
     }
 }
 
-fn parse(content: &str, lang: Lang) -> Option<tree_sitter::Tree> {
+/// `content` parsed with `lang`'s grammar. `None` for a language without one.
+pub(crate) fn parse(content: &str, lang: Lang) -> Option<tree_sitter::Tree> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&outline_language(lang)?).ok()?;
     parser.parse(content, None)
