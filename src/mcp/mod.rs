@@ -767,7 +767,7 @@ mod tests {
     /// `dir` as a client names it in a roots answer: `file:///Users/x/project`,
     /// or `file:///C:/Users/x/project` on Windows.
     fn client_uri(dir: &Path) -> String {
-        let path = dir.to_string_lossy().replace('\\', "/");
+        let path = dir.to_str().unwrap().replace('\\', "/");
         if path.starts_with('/') {
             format!("file://{path}")
         } else {

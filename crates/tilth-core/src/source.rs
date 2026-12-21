@@ -82,14 +82,14 @@ pub fn strip_bom_bytes(bytes: &[u8]) -> &[u8] {
 /// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
 /// [`is_binary`]: crate::lang::detection::is_binary
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: the home of the text rule, keeping UTF-8 without a copy"
+)]
 pub fn into_text(bytes: Vec<u8>) -> Option<String> {
     if crate::lang::detection::is_binary(&bytes) {
         return None;
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: the home of the text rule, keeping UTF-8 without a copy"
-    )]
     let text = String::from_utf8(bytes);
     Some(text.unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
@@ -477,6 +477,10 @@ fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8]) -> boo
 /// Hand one block of whole lines to `each` as text. `lines_before` is
 /// `None` before the first block, which settles whether the input is
 /// binary and drops the byte-order mark.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: the rule of `into_text`, applied block by block"
+)]
 fn hand_over(
     block: &[u8],
     lines_before: &mut Option<usize>,
@@ -800,6 +804,10 @@ mod tests {
 
     /// A file that grows while it is read is read as it was when opened.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the test grows the file it reads"
+    )]
     fn a_whole_read_stops_at_the_length_at_open() {
         use std::io::Write as _;
         let dir = tempfile::tempdir().unwrap();

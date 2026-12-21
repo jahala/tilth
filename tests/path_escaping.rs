@@ -2,6 +2,11 @@
 //! the built binary (#387). Printed raw, the name below would end the
 //! result line it sits on and forge one of its own.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test starts the binary, names paths to it and reads what it prints"
+)]
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};

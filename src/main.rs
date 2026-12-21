@@ -209,7 +209,12 @@ fn main() {
     if let Some(shell) = cli.completions {
         let mut script = Vec::new();
         clap_complete::generate(shell, &mut Cli::command(), "tilth", &mut script);
-        write_stdout(&String::from_utf8_lossy(&script));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: clap writes the completion script as UTF-8"
+        )]
+        let script = String::from_utf8_lossy(&script);
+        write_stdout(&script);
         return;
     }
 
@@ -270,14 +275,11 @@ fn main() {
                 expand,
                 budget,
             } => {
-                let a_str = a.as_ref().map(|p| p.to_string_lossy().into_owned());
-                let b_str = b.as_ref().map(|p| p.to_string_lossy().into_owned());
-                let patch_str = patch.as_ref().map(|p| p.to_string_lossy().into_owned());
                 let diff_source = match tilth::diff::resolve_source(
                     Some(&source),
-                    a_str.as_deref(),
-                    b_str.as_deref(),
-                    patch_str.as_deref(),
+                    a.as_deref(),
+                    b.as_deref(),
+                    patch.as_deref(),
                     log.as_deref(),
                 ) {
                     Ok(s) => s,
@@ -476,6 +478,10 @@ fn emit_result(
 }
 
 /// Write output to stdout. When TTY and output is long, pipe through $PAGER.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: the pager is the one program besides git that tilth starts"
+)]
 fn emit_output(output: &str, is_tty: bool) {
     let line_count = output.lines().count();
     let term_height = terminal_height();

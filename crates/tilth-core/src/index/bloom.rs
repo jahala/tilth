@@ -818,7 +818,7 @@ mod tests {
                 "# hidden\nADD http://host/kept /app/\nCOPY src/* /app/\nRUN kept\n",
             ),
         ];
-        for lang in crate::lang::mod_all_langs_for_test() {
+        for lang in Lang::ALL {
             assert!(
                 cases.iter().any(|(case, _)| case == lang),
                 "{lang:?} has no case"

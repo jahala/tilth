@@ -1119,8 +1119,9 @@ mod tests {
                     .path()
                     .file_name()
                     .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
             })
             .collect();
         local.sort();

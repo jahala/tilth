@@ -179,6 +179,10 @@ fn scope_hint(
     home: Option<&Path>,
     walk: WalkConfig,
 ) -> String {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: an edit distance needs text; the path prints through `shown::path`"
+    )]
     let Some(wanted) = resolved
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
@@ -294,6 +298,10 @@ fn close_directories_within(
             .inspect(|_| seen += 1)
             .filter(|entry| entry.depth() == depth && entry.file_type().is_some_and(|t| t.is_dir()))
             .filter_map(|entry| {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "by design: an edit distance needs text; the path prints through `shown::path`"
+                )]
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 // Optimal string alignment counts a swapped pair (`scr` for
                 // `src`) as one edit, the most common typo in a path.

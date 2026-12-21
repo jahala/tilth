@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::format::{self, noun};
@@ -492,7 +492,7 @@ struct Sample {
     /// Top-level dirs → per-language file counts
     module_lang_counts: HashMap<String, HashMap<Lang, usize>>,
     /// Code files found: (path relative to root, size in bytes)
-    code_files: Vec<(String, u64)>,
+    code_files: Vec<(PathBuf, u64)>,
     /// Whether specific test dirs exist
     has_tests_dir: bool,
     has_test_dir: bool,
@@ -538,13 +538,15 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
             };
             // Track size for hot files
             let size = entry.metadata().map_or(0, |m| m.len());
-            sample
-                .code_files
-                .push((rel.to_string_lossy().to_string(), size));
+            sample.code_files.push((rel.to_path_buf(), size));
 
             // Track module — use up to 2 path components as the key,
             // but only for files nested at least one level deep.
             // e.g. src/diff/mod.rs → key "src/diff", lib.rs → skipped
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "by design: a module's name, printed through `shown::path`"
+            )]
             let dirs: Vec<_> = rel
                 .parent()
                 .into_iter()
@@ -851,16 +853,17 @@ fn test_style(
     }
 
     // File pattern detection
-    let has_test_files = sample
-        .code_files
-        .iter()
-        .any(|(path, _)| path.contains(".test.") || path.contains(".spec."));
+    let has_test_files = sample.code_files.iter().any(|(path, _)| {
+        let holds = |marker: &[u8]| {
+            memchr::memmem::find(path.as_os_str().as_encoded_bytes(), marker).is_some()
+        };
+        holds(b".test.") || holds(b".spec.")
+    });
     let has_go_tests = sample
         .code_files
         .iter()
-        .any(|(path, _)| path.ends_with("_test.go"));
+        .any(|(path, _)| path.as_os_str().as_encoded_bytes().ends_with(b"_test.go"));
     let has_py_tests = sample.code_files.iter().any(|(path, _)| {
-        let path = Path::new(path);
         path.extension().is_some_and(|e| e == "py")
             && path
                 .file_name()
@@ -883,8 +886,7 @@ fn test_style(
             .code_files
             .iter()
             .filter(|(path, _)| {
-                Path::new(path)
-                    .extension()
+                path.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
             })
             .take(5);
@@ -932,7 +934,7 @@ fn hot_files(
     let sample = sample?;
 
     // Sort by size (smallest first) and take first 100
-    let mut files: Vec<&(String, u64)> = sample.code_files.iter().collect();
+    let mut files: Vec<&(PathBuf, u64)> = sample.code_files.iter().collect();
     files.sort_by_key(|(_, size)| *size);
     files.truncate(100);
 

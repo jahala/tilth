@@ -309,10 +309,10 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
         .filter(|e| {
             let path = e.path();
             let name = e.file_name();
-            let name_str = name.to_string_lossy();
+            let name = name.as_encoded_bytes();
             path != source_path
-                && name_str.ends_with(".go")
-                && !name_str.ends_with("_test.go")
+                && name.ends_with(b".go")
+                && !name.ends_with(b"_test.go")
                 && e.metadata().is_ok_and(|m| m.len() <= MAX_SIBLING_SIZE)
         })
         .map(|e| e.path())

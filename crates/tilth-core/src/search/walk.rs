@@ -255,7 +255,7 @@ mod tests {
         paths
             .iter()
             .filter_map(|p| p.extension())
-            .map(|e| e.to_string_lossy().to_string())
+            .map(|e| e.to_str().unwrap().to_owned())
             .collect()
     }
 
@@ -315,8 +315,7 @@ mod tests {
         let paths = walk_paths_with_gitignore(tmp.path(), false);
         let rels: HashSet<String> = paths
             .iter()
-            .filter_map(|p| p.strip_prefix(tmp.path()).ok())
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| crate::test_paths::relative(p, tmp.path()))
             .collect();
 
         assert!(
@@ -342,8 +341,7 @@ mod tests {
         let paths = walk_paths_with_gitignore(&src, false);
         let rels: HashSet<String> = paths
             .iter()
-            .filter_map(|p| p.strip_prefix(&src).ok())
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| crate::test_paths::relative(p, &src))
             .collect();
 
         assert!(

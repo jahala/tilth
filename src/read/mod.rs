@@ -323,14 +323,14 @@ pub fn read_file(
         None => file.read_all().map_err(|e| path_error(path, e))?,
     };
     let byte_len = bytes.len() as u64;
-    let buf = &bytes[..];
-
     let tokens = estimate_tokens(byte_len);
-    // The head was not binary, so the bytes are text. They decode as
-    // `tilth_core::source::into_text` decodes them, borrowed, because the
-    // line count below still reads the bytes.
-    let content = String::from_utf8_lossy(buf);
-    let line_count = count_lines(buf);
+    // The head was not binary, so the bytes are text, unless the file was
+    // rewritten since the head was read.
+    let Some(content) = tilth_core::source::into_text(bytes) else {
+        return Ok(format::binary_header(path, byte_len, mime_from_ext(path)));
+    };
+    // Decoding leaves every line break where it was.
+    let line_count = count_lines(content.as_bytes());
 
     // Guard: a full read of a very large file. Return outline + warning instead of
     // dumping megabytes that would blow up the MCP client's timeout/memory.
@@ -762,6 +762,10 @@ fn collect_blocks(
     };
     // Headings are found in the lossy text, as an outline reads them. A
     // byte that is not UTF-8 is no line break, so its lines are the file's.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: a section shows the lines asked for, binary or not"
+    )]
     let decoded = text.as_deref().map(String::from_utf8_lossy);
     let resolved: Vec<Result<(usize, usize), TilthError>> = ranges
         .iter()
@@ -797,6 +801,10 @@ fn collect_blocks(
         }
         // An end past the last line clamps to it.
         let end = end.min(total);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: a section shows the lines asked for, binary or not"
+        )]
         let text = String::from_utf8_lossy(&selected);
         total_bytes += text.len() as u64;
         let formatted = if edit_mode {
@@ -979,6 +987,10 @@ fn suggest_similar(path: &Path) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
     for entry in entries.flatten() {
         let candidate = entry.file_name();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: an edit distance needs text; the name prints through `shown::path`"
+        )]
         let candidate = candidate.to_string_lossy();
         let dist = edit_distance(name, &candidate);
         if dist <= 3 {
@@ -2061,7 +2073,7 @@ mod tests {
             std::fs::write(&path, &bytes).unwrap();
             let len = bytes.len() as u64;
             assert!(estimate_tokens(len) > TOKEN_THRESHOLD);
-            let content = String::from_utf8_lossy(&bytes);
+            let content = tilth_core::source::into_text(bytes.clone()).unwrap();
             let lines = count_lines(&bytes);
             let full_header = format::file_header(&path, len, lines, ViewMode::Full);
             let cache = OutlineCache::new();

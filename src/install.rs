@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn kilo_code_resolve_host() {
         let info = resolve_host("kilo-code").expect("kilo-code should resolve");
-        let path_str = info.path.to_string_lossy();
+        let path_str = info.path.to_str().unwrap();
         assert!(
             path_str.contains("kilocode.kilo-code") && path_str.contains("mcp_settings.json"),
             "path should contain kilocode.kilo-code and mcp_settings.json, got: {path_str}",
@@ -1021,7 +1021,7 @@ mod tests {
     #[test]
     fn cline_resolve_host() {
         let info = resolve_host("cline").expect("cline should resolve");
-        let path_str = info.path.to_string_lossy();
+        let path_str = info.path.to_str().unwrap();
         assert!(
             path_str.contains("saoudrizwan.claude-dev")
                 && path_str.contains("cline_mcp_settings.json"),
@@ -1039,7 +1039,7 @@ mod tests {
     #[test]
     fn roo_code_resolve_host() {
         let info = resolve_host("roo-code").expect("roo-code should resolve");
-        let path_str = info.path.to_string_lossy();
+        let path_str = info.path.to_str().unwrap();
         assert!(
             path_str.contains("rooveterinaryinc.roo-cline")
                 && path_str.contains("mcp_settings.json"),

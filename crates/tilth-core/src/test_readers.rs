@@ -60,6 +60,10 @@ impl Read for ThenFail {
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test helper makes its pipe with the system's own tool"
+)]
 pub fn make_pipe(path: &std::path::Path) {
     let made = std::process::Command::new("mkfifo")
         .arg(path)
@@ -105,6 +109,10 @@ pub fn unless_blocked_on<T: Send>(
         let result = got.recv_timeout(Duration::from_secs(10)).ok();
         while !done.load(Ordering::SeqCst) {
             // Opening a pipe for reading and writing never blocks.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "by design: holds the pipe open for writing to release a blocked read"
+            )]
             let writer = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)

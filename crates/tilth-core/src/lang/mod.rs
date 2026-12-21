@@ -30,42 +30,10 @@ use std::sync::LazyLock;
 
 use crate::types::{FileType, Lang};
 
-/// Every `Lang` variant. Used to scan per-language
-/// `spec(lang)` data when building extension / filename / manifest lookups.
-const ALL_LANGS: &[Lang] = &[
-    Lang::Rust,
-    Lang::TypeScript,
-    Lang::Tsx,
-    Lang::JavaScript,
-    Lang::Python,
-    Lang::Go,
-    Lang::Java,
-    Lang::Scala,
-    Lang::C,
-    Lang::Cpp,
-    Lang::Ruby,
-    Lang::Php,
-    Lang::Swift,
-    Lang::Kotlin,
-    Lang::CSharp,
-    Lang::Elixir,
-    Lang::Dockerfile,
-    Lang::Make,
-    Lang::Bash,
-];
-
-/// Test-only accessor for the full `Lang` set, so `spec`'s table-invariant
-/// tests can iterate every variant without making `ALL_LANGS` public.
-#[cfg(test)]
-pub(crate) fn mod_all_langs_for_test() -> &'static [Lang] {
-    ALL_LANGS
-}
-
 /// Extension → language lookup, built once from every `LangSpec.extensions`.
-/// Replaces a per-call linear scan over `ALL_LANGS` with an O(1) hash lookup.
 static EXT_TO_LANG: LazyLock<HashMap<&'static str, Lang>> = LazyLock::new(|| {
     let mut map = HashMap::new();
-    for &lang in ALL_LANGS {
+    for &lang in Lang::ALL {
         for &ext in spec::spec(lang).extensions {
             map.entry(ext).or_insert(lang);
         }
@@ -122,7 +90,7 @@ fn file_type_from_name(path: &Path) -> FileType {
         return FileType::Other;
     };
     // Code filenames come from each language's `spec.filenames`.
-    for &lang in ALL_LANGS {
+    for &lang in Lang::ALL {
         if spec::spec(lang).filenames.contains(&name) {
             return FileType::Code(lang);
         }
@@ -141,7 +109,7 @@ fn file_type_from_name(path: &Path) -> FileType {
 /// manifest hit.
 #[must_use]
 pub fn package_root(path: &Path) -> Option<&Path> {
-    manifest_root(path, ALL_LANGS)
+    manifest_root(path, Lang::ALL)
 }
 
 /// The nearest directory at or above `path` that holds a manifest of one of

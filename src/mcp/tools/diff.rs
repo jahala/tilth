@@ -77,9 +77,9 @@ pub(in crate::mcp) fn tool_diff(
 
     let mut diff_source = crate::diff::resolve_source(
         request.source,
-        request.a,
-        request.b,
-        request.patch,
+        request.a.map(Path::new),
+        request.b.map(Path::new),
+        request.patch.map(Path::new),
         request.log,
     )?;
     match &mut diff_source {

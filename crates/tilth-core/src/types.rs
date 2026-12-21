@@ -28,6 +28,29 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// Every language, each once.
+    pub const ALL: &'static [Self] = &[
+        Self::Rust,
+        Self::TypeScript,
+        Self::Tsx,
+        Self::JavaScript,
+        Self::Python,
+        Self::Go,
+        Self::Java,
+        Self::Scala,
+        Self::C,
+        Self::Cpp,
+        Self::Ruby,
+        Self::Php,
+        Self::Swift,
+        Self::Kotlin,
+        Self::CSharp,
+        Self::Elixir,
+        Self::Bash,
+        Self::Dockerfile,
+        Self::Make,
+    ];
+
     /// What a name is made of in this language, as its grammar reads one.
     /// A tokenizer that splits names elsewhere never holds names such as
     /// Ruby's `save!` or Python's `größe`.
@@ -90,15 +113,16 @@ pub enum OutlineKind {
 /// directory is one, whichever separator the platform writes.
 #[must_use]
 pub fn is_test_file(path: &std::path::Path) -> bool {
-    let s = path.to_string_lossy();
-    s.contains(".test.")
-        || s.contains(".spec.")
+    let holds =
+        |marker: &[u8]| memchr::memmem::find(path.as_os_str().as_encoded_bytes(), marker).is_some();
+    holds(b".test.")
+        || holds(b".spec.")
         || path
             .parent()
             .is_some_and(|dir| dir.components().any(|c| c.as_os_str() == "__tests__"))
         || path.file_name().is_some_and(|name| {
-            let name = name.to_string_lossy();
-            name.ends_with("_test.go") || (name.starts_with("test_") && name.ends_with(".py"))
+            let name = name.as_encoded_bytes();
+            name.ends_with(b"_test.go") || (name.starts_with(b"test_") && name.ends_with(b".py"))
         })
 }
 
@@ -109,5 +133,57 @@ pub fn truncate_str(s: &str, max: usize) -> &str {
         s
     } else {
         &s[..s.floor_char_boundary(max)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lang;
+
+    /// Whether `Lang::ALL` holds `lang`, decided at compile time.
+    const fn listed(lang: Lang) -> bool {
+        let mut i = 0;
+        while i < Lang::ALL.len() {
+            if Lang::ALL[i] as u8 == lang as u8 {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// `Lang::ALL` holds every language once. A new variant fails to compile
+    /// here until it has an arm, and its arm until the list holds it.
+    #[test]
+    fn all_holds_every_lang_once() {
+        for &lang in Lang::ALL {
+            match lang {
+                Lang::Rust => const { assert!(listed(Lang::Rust)) },
+                Lang::TypeScript => const { assert!(listed(Lang::TypeScript)) },
+                Lang::Tsx => const { assert!(listed(Lang::Tsx)) },
+                Lang::JavaScript => const { assert!(listed(Lang::JavaScript)) },
+                Lang::Python => const { assert!(listed(Lang::Python)) },
+                Lang::Go => const { assert!(listed(Lang::Go)) },
+                Lang::Java => const { assert!(listed(Lang::Java)) },
+                Lang::Scala => const { assert!(listed(Lang::Scala)) },
+                Lang::C => const { assert!(listed(Lang::C)) },
+                Lang::Cpp => const { assert!(listed(Lang::Cpp)) },
+                Lang::Ruby => const { assert!(listed(Lang::Ruby)) },
+                Lang::Php => const { assert!(listed(Lang::Php)) },
+                Lang::Swift => const { assert!(listed(Lang::Swift)) },
+                Lang::Kotlin => const { assert!(listed(Lang::Kotlin)) },
+                Lang::CSharp => const { assert!(listed(Lang::CSharp)) },
+                Lang::Elixir => const { assert!(listed(Lang::Elixir)) },
+                Lang::Bash => const { assert!(listed(Lang::Bash)) },
+                Lang::Dockerfile => const { assert!(listed(Lang::Dockerfile)) },
+                Lang::Make => const { assert!(listed(Lang::Make)) },
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            Lang::ALL.iter().all(|lang| seen.insert(lang)),
+            "{:?}",
+            Lang::ALL
+        );
     }
 }

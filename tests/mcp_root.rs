@@ -7,6 +7,11 @@
 //! the launch directory is a child process's and never this process's. The
 //! cases without any root are in `dropped_errors.rs`.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test starts the binary, names paths to it and reads what it prints"
+)]
+
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
