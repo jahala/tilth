@@ -116,7 +116,7 @@ crates/tilth-core/src/
 
 src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
-│                    list or search), run_deps, run_grok
+│                    list or search), run_grok
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
@@ -128,8 +128,13 @@ src/
 │   ├── tools/           One tool_* per tool; the schemas
 │   │                    (definitions.rs); argument reading (args.rs);
 │   │                    unknown argument names (unknown.rs)
-│   ├── write.rs         tilth_write overwrite/append primitives
-│   └── tree.rs          The directory tree tilth_list prints
+│   └── write.rs         tilth_write overwrite/append primitives
+├── list/            Which files are here: tilth_list's tree and the
+│   │                CLI's flat list of a glob query, from one walk
+│   ├── mod.rs           Request, Ask; list() walks once into an answer
+│   │                    (Tree or Files), prints it and cuts it
+│   └── print.rs         Writes the tree and the flat list; reads no
+│                        file (a test in it holds that)
 ├── timeout.rs       Per-request time limit: worker thread, bounded
 │                    channel, walk cancel on expiry, abandoned-thread cap
 ├── classify.rs      CLI query string → Classified (precedence ladder)
@@ -171,9 +176,7 @@ src/
 │   ├── callers.rs       Caller search (`tilth_search kind:callers`)
 │   │                    up to its answer: ranking, each expanded
 │   │                    caller's source, the 2nd hop
-│   ├── deps.rs          `tilth_deps` output: renders a DepsResult
 │   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
-│   ├── glob.rs          CLI glob query → first 20 files by path
 │   └── blast.rs         Symbol-level blast radius
 │
 ├── read/            Read engine
@@ -190,6 +193,13 @@ src/
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       ├── test_file.rs Test-suite outline, rendered over test_entries
 │       └── fallback.rs  Last-resort head/tail
+│
+├── deps/            File-level deps (`tilth_deps`, `--deps`)
+│   ├── mod.rs           Request; answer() runs analyze_deps and resolves
+│   │                    the scope into an Answer; deps() is answer()
+│   │                    then print::print()
+│   └── print.rs         Writes an Answer to its budget; reads nothing
+│                        (a test in it holds that)
 │
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
@@ -264,8 +274,9 @@ alongside the free-form path:
   `tilth_grok` returns.
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
-active flags as `lib::Flags` (or `run_deps` for `--deps` and
-`map::generate` for `--map`). The output is printed
+active flags as `lib::Flags` (or `map::generate` for `--map`). `--deps`
+builds a `deps::Request`, as `tilth_deps` does, and calls `deps::deps`
+(answer, then print). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
 `--map` ignores it.
@@ -390,7 +401,7 @@ the codebase.
         │             │           │                  │
       Read          Glob       Search(Find)          │
         │             │           │                  │
-    read_file    search_glob      └──────┬───────────┘
+    read_file    list::list       └──────┬───────────┘
         │             │                  ↓
         │             │          search::answer(&Query)
         │             │                  │
@@ -539,8 +550,9 @@ scope, is a root the caller named: no ignore file hides it and the glob
 does not apply to it. `base_walk_builder(scope, config)` builds the same walker,
 without the glob, for the sequential map, overview and scope-hint walks. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
-overview" fallback walks it in order, six levels deep, and `tilth_list`
-walks it to its `depth`. `clippy.toml` forbids
+overview" fallback walks it in order, six levels deep, and the list
+bounds it to its `depth` and runs it in parallel through
+`ParallelWalk::new`. `clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
 every walk visits files by the same policy:
 
@@ -822,7 +834,7 @@ machinery:
   lists the members of the expanded definition's parent that it uses
   through `self`, `this` or its Go receiver, methods first. Drives the
   `-- siblings --` footer.
-- **Deps** (`deps.rs`, both crates) — `analyze_deps` (`tilth-core`)
+- **Deps** (`search/deps.rs` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
   of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
@@ -874,7 +886,7 @@ machinery:
   from the syntax tree. `importable` says whether an import tilth
   resolves can name the target at all: never in Java, Kotlin or Scala,
   nor for a Go test file or a Go file outside a module, nor for a C or
-  C++ source file, since an include names a header. `format_deps` (binary)
+  C++ source file, since an include names a header. `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when
@@ -928,15 +940,22 @@ machinery:
   leaves open (see callers above) gets the same matched-by-name line
   as caller search and grok.
 
-### Glob (`glob.rs`)
+### List (`src/list/`)
 
-The CLI's glob query. It walks the scope, matches the pattern against
-each file's name and its path from the scope, and emits
-`path  (~N tokens)` lines for the first 20 files in path order, with a
-count of the rest. `tilth_list` does not use it: it walks with
-`base_walk_builder` and prints a tree (`mcp/tree.rs`). The token
-estimate comes from `estimate_tokens(byte_len)` — `bytes / 4` ceiling
-division.
+Both doors list files through `list::list` with a `list::Request`: the
+walk the door resolved and an `Ask`. `Ask::Tree` is `tilth_list`: up
+to 20 patterns, a `depth` and a budget (the door makes none
+`DEFAULT_BUDGET`). `Ask::Files` is the CLI's glob query: one pattern,
+and `--budget` if given. One parallel walk serves both: it bounds
+itself by `depth`, matches each file's name and its path from the scope
+against the patterns, and returns the matches in path order with every
+extension it saw. The tree's answer holds every match with its size;
+the flat list's holds the first 20 with their previews (size, and
+whether the file is binary by content, read while answering) and the
+count of all. The printers in `print.rs` read nothing. The cut is
+`budget::apply` by position: on the tree alone, before the line saying
+nothing matched, and on the whole flat list. The token estimate comes
+from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
 
 ## Read subsystem (`src/read/`)
 

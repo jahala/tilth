@@ -3,6 +3,7 @@
 pub(crate) mod budget;
 pub(crate) mod classify;
 pub mod config;
+pub mod deps;
 pub mod diag;
 pub mod diff;
 pub(crate) mod edit;
@@ -10,6 +11,7 @@ pub(crate) mod edit_parse_check;
 pub(crate) mod format;
 pub(crate) mod git;
 pub mod install;
+pub(crate) mod list;
 pub mod map;
 pub mod mcp;
 pub mod overview;
@@ -113,7 +115,7 @@ use classify::{classify, Classified};
 use config::Config;
 use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::Walk;
 use tilth_core::TilthError;
 
 /// Matches a callers or several-name search shows the source of when the
@@ -189,7 +191,22 @@ pub fn run(
             }
             out
         }
-        Classified::Glob(pattern) => search::search_glob(pattern, walk)?,
+        Classified::Glob(query) => {
+            let pattern = globset::Glob::new(query)
+                .map_err(|e| TilthError::InvalidQuery {
+                    query: query.to_string(),
+                    reason: e.to_string(),
+                })?
+                .compile_matcher();
+            // The query is the pattern, so the walk's own glob is not applied.
+            return list::list(list::Request {
+                ask: list::Ask::Files {
+                    pattern,
+                    budget: flags.budget,
+                },
+                walk: Walk { glob: None, ..walk },
+            });
+        }
         Classified::Search(find) => {
             let expand = flags.expand.unwrap_or(match &find {
                 Find::Callers(_) => LIST_EXPAND,
@@ -216,32 +233,12 @@ pub fn run(
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
         }
     };
-    // The only cut for a read or a glob. A search was fitted to the budget
+    // The only cut for a read. A search was fitted to the budget
     // already, so for it the cut is a no-op unless its headers alone overrun.
     Ok(match flags.budget {
         Some(b) => budget::apply(&output, b),
         None => output,
     })
-}
-
-/// Analyze blast-radius dependencies of a file.
-pub fn run_deps(
-    path: &Path,
-    scope: &Path,
-    budget_tokens: Option<u64>,
-    full: bool,
-    walk: WalkConfig,
-) -> Result<String, TilthError> {
-    let bloom = tilth_core::BloomFilterCache::new();
-    let result = tilth_core::analyze_deps(path, scope, &bloom, walk)?;
-    let budget_usize = budget_tokens.map(|b| b as usize);
-    Ok(search::deps::format_deps(
-        &result,
-        scope,
-        "",
-        budget_usize,
-        full,
-    ))
 }
 
 /// Grok a symbol: return def + doc + callees + callers + siblings + tests in one call.
@@ -268,6 +265,7 @@ pub fn run_grok(
 mod tests {
     use super::*;
     use tilth_core::canonical;
+    use tilth_core::search::walk::WalkConfig;
 
     /// 15 files, each carrying one instance of every query shape a search
     /// answers with `expand == 0`, so one fixture covers them all.

@@ -2,11 +2,9 @@ mod answer;
 pub mod blast;
 pub mod callers;
 pub mod content;
-pub mod deps;
 mod enrich;
 pub mod facets;
 mod fit;
-pub mod glob;
 pub mod grok;
 pub(crate) mod print;
 pub mod rank;
@@ -30,7 +28,6 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
-use tilth_core::shown;
 
 use crate::format::rel;
 
@@ -457,14 +454,6 @@ fn single(
     })
 }
 
-/// A glob query: the files under the walk whose path matches `pattern`.
-/// The query is the pattern, so the walk's own `glob` is not applied.
-pub(crate) fn search_glob(pattern: &str, walk: Walk<'_>) -> Result<String, TilthError> {
-    let walk = Walk { glob: None, ..walk };
-    let result = glob::search(pattern, walk)?;
-    format_glob_result(&result, walk)
-}
-
 /// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
 pub(crate) fn format_token_count(tokens: u64) -> String {
     if tokens >= 1000 {
@@ -472,49 +461,6 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
     } else {
         format!("~{tokens}")
     }
-}
-
-/// Format glob search results (file list with previews).
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn format_glob_result(result: &glob::GlobResult, walk: Walk<'_>) -> Result<String, TilthError> {
-    let header = format!(
-        "# Glob: \"{}\" in {} — {} {}",
-        result.pattern,
-        shown::path(walk.searched()),
-        result.files.len(),
-        format::noun(result.files.len(), "file", "files")
-    );
-
-    let mut out = header;
-    for file in &result.files {
-        let _ = write!(out, "\n  {}", rel(&file.path, walk.scope));
-        if let Some(ref preview) = file.preview {
-            let _ = write!(out, "  ({preview})");
-        }
-    }
-
-    if result.total_found > result.files.len() {
-        let omitted = result.total_found - result.files.len();
-        let files = format::noun(omitted, "file", "files");
-        let _ = write!(
-            out,
-            "\n\n... and {omitted} more {files}. Narrow with scope."
-        );
-    }
-
-    if result.files.is_empty() && !result.available_extensions.is_empty() {
-        const SHOWN: usize = 10;
-        let _ = write!(
-            out,
-            "\n\nNo matches. Available extensions in scope: {}",
-            format::capped_list(result.available_extensions.iter(), SHOWN)
-        );
-    }
-
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1398,14 +1344,15 @@ mod tests {
             &crate::config::Config::default(),
         )
         .unwrap();
-        let deps = crate::run_deps(
-            &tmp.path().join("lib.rs"),
-            tmp.path(),
-            None,
-            false,
-            WalkConfig::default(),
-        )
-        .unwrap();
+        let request = crate::deps::Request {
+            path: tmp.path().join("lib.rs"),
+            scope: tmp.path().to_path_buf(),
+            fallback: None,
+            full: false,
+            budget: None,
+        };
+        let deps =
+            crate::deps::deps(&request, &BloomFilterCache::new(), WalkConfig::default()).unwrap();
         for (held, out) in [
             ("`big_callee`", callers),
             ("`big_callee` or `small_caller`", multi),
@@ -1717,26 +1664,6 @@ mod tests {
             "{siblings}"
         );
         assert!(!siblings.contains("more"), "{siblings}");
-    }
-
-    /// A glob that matched nothing named the first ten extensions in scope
-    /// and said nothing of the rest (#330).
-    #[test]
-    fn a_glob_with_no_match_counts_the_extensions_it_leaves_out() {
-        let names = |n: usize| (0..n).map(|i| format!("e{i:02}")).collect::<Vec<_>>();
-        for (count, tail) in [(11, ", and 1 more"), (10, "")] {
-            let tmp = tempfile::tempdir().unwrap();
-            for ext in names(count) {
-                std::fs::write(tmp.path().join(format!("a.{ext}")), "x\n").unwrap();
-            }
-            let out =
-                search_glob("*.nomatch", Walk::new(tmp.path(), WalkConfig::default())).unwrap();
-            let shown = names(10).join(", ");
-            assert!(
-                out.ends_with(&format!("Available extensions in scope: {shown}{tail}")),
-                "{out}"
-            );
-        }
     }
 
     /// The "File overview" a search adds for a file named after the query
