@@ -7,7 +7,7 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
-use super::resolve_scope;
+use crate::scope;
 
 /// What a `tilth_deps` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -43,7 +43,7 @@ pub(in crate::mcp) fn tool_deps(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let path = super::resolve_read_path(request.path, request.root)?;
-    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
+    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
     let scope = scope.into_dir(
         Path::new(request.scope.unwrap_or_default()),
         "tilth_deps analyzes the file named by path, and scope is the directory it looks \
@@ -55,7 +55,7 @@ pub(in crate::mcp) fn tool_deps(
     Ok(crate::search::deps::format_deps(
         &deps_result,
         &scope,
-        &scope_warning.unwrap_or_default(),
+        &fallback.map(|f| f.to_string()).unwrap_or_default(),
         Some(usize::try_from(request.budget).unwrap_or(usize::MAX)),
         request.full,
     ))

@@ -8,7 +8,7 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::WalkConfig;
 
 use super::args::Args;
-use super::resolve_scope;
+use crate::scope;
 
 /// What a `tilth_grok` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -39,7 +39,7 @@ pub(in crate::mcp) fn tool_grok(
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
-    let (scope, scope_warning) = resolve_scope(request.scope, request.root, server_root, walk)?;
+    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
     let walk = scope.walk(None, walk)?;
     let caps = if request.full {
         crate::search::grok::GrokCaps::full()
@@ -52,7 +52,7 @@ pub(in crate::mcp) fn tool_grok(
     Ok(crate::search::grok::format_grok_within(
         &result,
         walk.scope,
-        &scope_warning.unwrap_or_default(),
+        &fallback.map(|f| f.to_string()).unwrap_or_default(),
         crate::budget::DEFAULT_BUDGET,
     ))
 }

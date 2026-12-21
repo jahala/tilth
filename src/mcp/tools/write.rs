@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
 use crate::mcp::write::Overwrite;
+use crate::scope::{anchor_path, require_root};
 use crate::timeout::TimeLimit;
 
 use super::args::Args;
@@ -282,12 +283,12 @@ fn path_within_scope(path: &Path, scope: &Path) -> bool {
 /// With no `base`, an absolute `scope` still sets it; otherwise there is no
 /// boundary, and the call's writes are refused with that cause ([`NO_ROOT`]).
 ///
-/// [`NO_ROOT`]: super::NO_ROOT
+/// [`NO_ROOT`]: crate::scope::NO_ROOT
 fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, String> {
     match scope {
         Some(scope) if scope.is_absolute() => Ok(scope.to_path_buf()),
-        Some(scope) => super::anchor_path(scope, Some(super::require_root(base)?), "scope"),
-        None => super::require_root(base).map(Path::to_path_buf),
+        Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
+        None => require_root(base).map(Path::to_path_buf),
     }
 }
 
@@ -298,7 +299,7 @@ fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, St
     if p.is_absolute() {
         return Ok(p);
     }
-    Ok(super::require_root(base)?.join(p))
+    Ok(require_root(base)?.join(p))
 }
 
 /// Walk up from `path` to the nearest directory containing a `.git` entry
@@ -1287,13 +1288,13 @@ mod tests {
         // a call that needs a root the server does not have.
         assert_eq!(
             write_boundary(Some(src), None),
-            Err(super::super::NO_ROOT.to_string())
+            Err(crate::scope::NO_ROOT.to_string())
         );
         // Without a scope the boundary is the base, and with no base there is none.
         assert_eq!(write_boundary(None, Some(base)), Ok(base.to_path_buf()));
         assert_eq!(
             write_boundary(None, None),
-            Err(super::super::NO_ROOT.to_string())
+            Err(crate::scope::NO_ROOT.to_string())
         );
     }
 
@@ -1684,7 +1685,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            out.contains("## tilth-no-root-probe.txt") && out.contains(super::super::NO_ROOT),
+            out.contains("## tilth-no-root-probe.txt") && out.contains(crate::scope::NO_ROOT),
             "{out}"
         );
         assert!(!Path::new("tilth-no-root-probe.txt").exists());

@@ -8,7 +8,7 @@ use tilth_core::shown;
 use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
-use super::{anchor_path, require_root};
+use crate::scope::{anchor_path, require_root};
 
 /// What a `tilth_diff` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -192,7 +192,7 @@ mod tests {
         let args = serde_json::json!({ "source": "uncommitted" });
         let err =
             tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
-        assert_eq!(err, super::super::NO_ROOT);
+        assert_eq!(err, crate::scope::NO_ROOT);
     }
 
     #[test]
