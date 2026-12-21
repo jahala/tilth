@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -258,6 +259,14 @@ fn walk_scope(
                 }
             };
 
+            display_order(&mut file_matches, wanted.name, walk.scope, context, now);
+            // Two grammar nodes can name one definition, as a C `typedef
+            // struct` does: the first in display order is its one hit.
+            let mut defined = HashSet::new();
+            file_matches.retain(|m| {
+                !m.is_definition()
+                    || defined.insert((m.line, m.range(), m.name().map(str::to_owned)))
+            });
             let count = FileCount {
                 total: file_matches.len(),
                 definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
@@ -267,7 +276,6 @@ fn walk_scope(
                 ),
                 facets: super::facets::count_file(path, walk.scope, &file_matches),
             };
-            display_order(&mut file_matches, wanted.name, walk.scope, context, now);
             file_matches.truncate(keep);
 
             let mut found = found
@@ -1675,6 +1683,32 @@ Body to end.
             assert_eq!(again.total_found, first.total_found);
             assert_eq!(shown(&again), shown(&first), "same matches every run");
         }
+    }
+
+    /// A C `typedef struct Foo { … } Foo;` on one line is two grammar nodes
+    /// of one definition, at one line and range: one hit, counted once.
+    #[test]
+    fn two_nodes_of_one_definition_are_one_hit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("a.c"),
+            "typedef struct Foo { int a; } Foo;\nint use_it(Foo *f);\n",
+        )
+        .expect("write");
+        let result = search(
+            "Foo",
+            Walk::new(dir.path(), WalkConfig::default()),
+            None,
+            false,
+        )
+        .expect("search");
+        let lines: Vec<u32> = result.matches.iter().map(|m| m.line).collect();
+        assert_eq!(lines, [1, 2]);
+        assert_eq!(
+            (result.total_found, result.definitions, result.usages),
+            (2, 1, 1)
+        );
+        assert_eq!(result.facet_totals.iter().sum::<usize>(), 2);
     }
 
     /// Search files a usage under `## Tests` by the rule grok and ranking

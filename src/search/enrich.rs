@@ -133,17 +133,12 @@ impl<'r> Reader<'r> {
     }
 
     /// `hits` in groups: consecutive usages by (path, enclosing outline
-    /// entry), and each definition on its own. A definition already seen at
-    /// the same line, range and name is dropped: two grammar nodes can name
-    /// one definition, as a C `typedef struct` does.
+    /// entry), and each definition on its own.
     fn groups<'a>(&self, hits: &[&'a Hit]) -> Vec<Vec<&'a Hit>> {
         let mut groups: Vec<Vec<&Hit>> = Vec::new();
-        let mut seen_defs = HashSet::new();
         for &hit in hits {
             if hit.is_definition() {
-                if seen_defs.insert((hit.path.as_path(), hit.line, hit.range(), hit.name())) {
-                    groups.push(vec![hit]);
-                }
+                groups.push(vec![hit]);
                 continue;
             }
             if let Some(last) = groups.last_mut() {
