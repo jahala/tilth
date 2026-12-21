@@ -302,18 +302,18 @@ pub fn read_file(
                 // than the view shows, so the count without it is the file's.
                 let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
                 let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
-                let outline = cache.get_or_compute(path, mtime, || view.generate(&ends, capped));
+                let outline = view.generate(&ends, capped);
                 if let Some(cap) = full_cap {
                     return Ok(full_skipped_view(path, byte_len, line_count, cap, &outline));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let header = format::file_header(path, byte_len, line_count, ViewMode::Outline);
-                    let outline = outline::Outline::Text(outline.to_string());
+                    let outline = outline::Outline::Text(outline);
                     return Ok(outline_view(&header, &outline, byte_len, budget));
                 }
                 // OGATE prefers the full view, which needs the lines these
-                // ends left out: the file is read whole below, and the
-                // outline comes from the cache.
+                // ends left out: the file is read whole below, and outlined
+                // again from its text.
             }
         }
     }
@@ -403,11 +403,12 @@ fn outline_of(
     text: &str,
     capped: bool,
 ) -> outline::Outline {
+    let max_lines = outline::max_lines(capped);
     if let FileType::Code(_) = file_type {
-        return outline::Outline::of(path, file_type, text, capped);
+        return outline::Outline::of(path, file_type, text, max_lines);
     }
-    let outline = cache.get_or_compute(path, mtime, || {
-        outline::generate(path, file_type, text, capped)
+    let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
+        outline::generate(path, file_type, text, max_lines)
     });
     outline::Outline::Text(outline.to_string())
 }
@@ -2034,7 +2035,7 @@ mod tests {
             assert!(matches!(View::of(file_type), View::Ends(_)), "{name}");
             let capped = full || content.len() as u64 > tilth_core::source::MAX_FILE_SIZE;
             let text = strip_bom(&content);
-            let outline = outline::generate(&path, file_type, text, capped);
+            let outline = outline::generate(&path, file_type, text, outline::max_lines(capped));
             let lines = count_lines(content.as_bytes());
             let len = content.len() as u64;
             let expected = if full {
@@ -2089,7 +2090,7 @@ mod tests {
             let out = read_file(&path, None, None, &cache, false, Some(budget)).unwrap();
             let text = strip_bom(&content);
             let file_type = detect_file_type(&path);
-            let outline = outline::generate(&path, file_type, text, false);
+            let outline = outline::generate(&path, file_type, text, usize::MAX);
             let header = format::file_header(&path, len, lines, ViewMode::Outline);
             let outline = outline::Outline::Text(outline);
             let expected = outline_view(&header, &outline, len, Some(budget));
@@ -2185,7 +2186,7 @@ mod tests {
     #[test]
     fn tabular_rows_ignore_the_final_newline() {
         let csv =
-            |text: &str| outline::generate(Path::new("t.csv"), FileType::Tabular, text, false);
+            |text: &str| outline::generate(Path::new("t.csv"), FileType::Tabular, text, usize::MAX);
         let out = csv("a,b\n1,2\n3,4\n");
         assert!(out.contains("rows: 2"), "{out}");
         let unterminated = csv("a,b\n1,2\n3,4");

@@ -1,3 +1,4 @@
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -27,9 +28,10 @@ const CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// its source, so a 235 KB Rust file holds 7 MB.
 const TREE_BYTES_PER_NODE: usize = 128;
 
-/// Cached outline entry keyed by path. `mtime` is stored in the value so a
-/// stale entry is detected and evicted in O(1) (one map lookup, no `retain`).
-struct CacheEntry {
+/// A text outline, keyed by its file's path and the most lines it lists.
+/// `mtime` is stored in the value so a stale entry is detected and replaced
+/// in O(1) (one map lookup, no `retain`).
+struct TextEntry {
     mtime: SystemTime,
     outline: Arc<str>,
 }
@@ -51,19 +53,26 @@ struct ParsedEntry {
 
 /// An entry's share of the cache's memory budget.
 trait Weigh {
-    /// The memory the entry for `path` holds: its slot in the table, its
+    /// What the entry's table keys it by.
+    type Key: Eq + Hash;
+
+    /// The memory the entry under `key` holds: its slot in the table, its
     /// path, and what it owns. The table's spare slots are not counted.
-    fn bytes(&self, path: &Path) -> usize;
+    fn bytes(&self, key: &Self::Key) -> usize;
 }
 
-impl Weigh for CacheEntry {
-    fn bytes(&self, path: &Path) -> usize {
-        std::mem::size_of::<(PathBuf, Self)>() + path.as_os_str().len() + self.outline.len()
+impl Weigh for TextEntry {
+    type Key = (PathBuf, usize);
+
+    fn bytes(&self, (path, _): &Self::Key) -> usize {
+        std::mem::size_of::<(Self::Key, Self)>() + path.as_os_str().len() + self.outline.len()
     }
 }
 
 impl Weigh for ParsedEntry {
-    fn bytes(&self, path: &Path) -> usize {
+    type Key = PathBuf;
+
+    fn bytes(&self, path: &PathBuf) -> usize {
         std::mem::size_of::<(PathBuf, Self)>()
             + path.as_os_str().len()
             + self.file.content.len()
@@ -75,9 +84,9 @@ impl Weigh for ParsedEntry {
 /// on every access the stored `mtime` is compared to the caller-supplied
 /// value; a mismatch replaces the entry without scanning the whole map.
 ///
-/// Stores two derived analyses: rendered outline strings (used by search
-/// formatting) and parsed tree-sitter trees (used by AST scope queries).
-/// Both share the same key + invalidation; nothing else is shared.
+/// Stores two derived analyses: text outlines, keyed by path and line cap
+/// (Markdown, data files and search's file overview), and parsed tree-sitter
+/// trees, keyed by path (AST scope queries). Both check the file's `mtime`.
 ///
 /// The MCP server keeps one cache for its whole life. Reads fill it with the
 /// outlines of files that are not code, and search with every file whose
@@ -87,7 +96,7 @@ impl Weigh for ParsedEntry {
 /// too, and starts again: a dropped file is outlined or parsed again on its
 /// next use, as on its first.
 pub struct OutlineCache {
-    entries: DashMap<PathBuf, CacheEntry>,
+    texts: DashMap<(PathBuf, usize), TextEntry>,
     parsed: DashMap<PathBuf, ParsedEntry>,
     /// The bytes both tables hold, by [`Weigh::bytes`]. Each change to it is
     /// made under the lock of the shard that holds the entry it counts, so
@@ -111,36 +120,40 @@ impl OutlineCache {
 
     fn with_budget(budget: usize) -> Self {
         Self {
-            entries: DashMap::new(),
+            texts: DashMap::new(),
             parsed: DashMap::new(),
             bytes: AtomicUsize::new(0),
             budget,
         }
     }
 
-    /// Get cached outline or compute and cache it. Accepts `&Path` (not `&PathBuf`).
+    /// The outline of the file at `path`, modified at `mtime`, that lists at
+    /// most `max_lines` lines: the cached one, or `render(max_lines)`, cached.
+    /// The cap is part of the key and `render` takes it from there, so an
+    /// outline is found only under the cap that shaped it.
     ///
     /// The lookup and the fill are one `entry()` operation: a get-then-insert
     /// leaves a window in which every concurrent caller also misses, so N
-    /// threads asking for the same cold file all pay for the outline. `compute`
-    /// runs while the entry is held, so it MUST NOT call back into this cache
-    /// — the shard lock is not reentrant.
-    pub fn get_or_compute(
+    /// threads asking for the same cold file all pay for the outline. `render`
+    /// runs while the entry is held, so it MUST NOT call back into this cache:
+    /// the shard lock is not reentrant.
+    pub fn text_outline(
         &self,
         path: &Path,
         mtime: SystemTime,
-        compute: impl FnOnce() -> String,
+        max_lines: usize,
+        render: impl FnOnce(usize) -> String,
     ) -> Arc<str> {
-        let slot = self.entries.entry(path.to_path_buf());
+        let slot = self.texts.entry((path.to_path_buf(), max_lines));
         if let Entry::Occupied(ref occupied) = slot {
             if occupied.get().mtime == mtime {
                 return Arc::clone(&occupied.get().outline);
             }
         }
-        let outline: Arc<str> = compute().into();
+        let outline: Arc<str> = render(max_lines).into();
         self.store(
             slot,
-            CacheEntry {
+            TextEntry {
                 mtime,
                 outline: Arc::clone(&outline),
             },
@@ -153,7 +166,7 @@ impl OutlineCache {
     /// failures.
     ///
     /// Lookup and fill share one `entry()` for the same reason as
-    /// [`Self::get_or_compute`]: concurrent callers would otherwise each parse
+    /// [`Self::text_outline`]: concurrent callers would otherwise each parse
     /// the same cold file.
     #[must_use]
     pub fn get_or_parse(&self, path: &Path) -> Option<Arc<ParsedFile>> {
@@ -199,7 +212,7 @@ impl OutlineCache {
 
     /// Put `value` in `slot`, in place of any stale value there, then keep
     /// the cache within its budget.
-    fn store<V: Weigh>(&self, slot: Entry<'_, PathBuf, V>, value: V) {
+    fn store<V: Weigh>(&self, slot: Entry<'_, V::Key, V>, value: V) {
         let added = value.bytes(slot.key());
         // The count changes while `slot` still locks its shard, so
         // `drop_all`, which needs that lock to remove the entry, cannot take
@@ -225,16 +238,16 @@ impl OutlineCache {
     /// Remove every entry of both tables, taking each one's bytes off the
     /// count.
     fn drop_all(&self) {
-        drop_entries(&self.entries, &self.bytes);
+        drop_entries(&self.texts, &self.bytes);
         drop_entries(&self.parsed, &self.bytes);
     }
 }
 
 /// Remove every entry of `table`, taking each one's bytes off `bytes`. The
 /// table locks one shard at a time, so a caller must hold none of them.
-fn drop_entries<V: Weigh>(table: &DashMap<PathBuf, V>, bytes: &AtomicUsize) {
-    table.retain(|path, entry| {
-        bytes.fetch_sub(entry.bytes(path), Ordering::Relaxed);
+fn drop_entries<V: Weigh>(table: &DashMap<V::Key, V>, bytes: &AtomicUsize) {
+    table.retain(|key, entry| {
+        bytes.fetch_sub(entry.bytes(key), Ordering::Relaxed);
         false
     });
 }
@@ -250,22 +263,25 @@ mod tests {
         /// The bytes are summed from the entries themselves, and must match
         /// the count the cache keeps.
         fn held(&self) -> (usize, usize) {
-            let bytes = weigh(&self.entries) + weigh(&self.parsed);
+            let bytes = weigh(&self.texts) + weigh(&self.parsed);
             assert_eq!(
                 self.bytes.load(Ordering::Relaxed),
                 bytes,
                 "the cache miscounts its bytes"
             );
-            (self.entries.len() + self.parsed.len(), bytes)
+            (self.texts.len() + self.parsed.len(), bytes)
         }
     }
 
-    fn weigh<V: Weigh>(table: &DashMap<PathBuf, V>) -> usize {
+    fn weigh<V: Weigh>(table: &DashMap<V::Key, V>) -> usize {
         table
             .iter()
             .map(|entry| entry.value().bytes(entry.key()))
             .sum()
     }
+
+    /// The line cap the tests cache outlines at, unless they say otherwise.
+    const CAP: usize = 100;
 
     /// The path and outline of the `i`th file of a tree.
     fn nth_outline(i: usize) -> (PathBuf, String) {
@@ -278,11 +294,11 @@ mod tests {
     /// A cache with room for about `files` outlines like those of [`nth_outline`].
     fn cache_with_room_for_outlines(files: usize) -> OutlineCache {
         let (path, outline) = nth_outline(0);
-        let one = CacheEntry {
+        let one = TextEntry {
             mtime: SystemTime::UNIX_EPOCH,
             outline: outline.into(),
         }
-        .bytes(&path);
+        .bytes(&(path, CAP));
         OutlineCache::with_budget(one * files)
     }
 
@@ -291,7 +307,7 @@ mod tests {
         let cache = cache_with_room_for_outlines(10);
         for i in 0..100 {
             let (path, outline) = nth_outline(i);
-            cache.get_or_compute(&path, SystemTime::UNIX_EPOCH, || outline);
+            cache.text_outline(&path, SystemTime::UNIX_EPOCH, CAP, |_| outline);
             let (_, bytes) = cache.held();
             assert!(
                 bytes <= cache.budget,
@@ -305,20 +321,20 @@ mod tests {
     }
 
     #[test]
-    fn dropped_outline_is_computed_again() {
+    fn dropped_outline_is_rendered_again() {
         let cache = cache_with_room_for_outlines(10);
         let mtime = SystemTime::UNIX_EPOCH;
         for i in 0..100 {
             let (path, outline) = nth_outline(i);
-            cache.get_or_compute(&path, mtime, || outline);
+            cache.text_outline(&path, mtime, CAP, |_| outline);
         }
         let (first, outline) = nth_outline(0);
-        let mut computed = false;
-        let again = cache.get_or_compute(&first, mtime, || {
-            computed = true;
+        let mut rendered = false;
+        let again = cache.text_outline(&first, mtime, CAP, |_| {
+            rendered = true;
             outline.clone()
         });
-        assert!(computed, "the first outline was not dropped");
+        assert!(rendered, "the first outline was not dropped");
         assert_eq!(&*again, outline);
     }
 
@@ -336,7 +352,8 @@ mod tests {
                     for i in 0..500 {
                         let (path, outline) = nth_outline((t * 500 + i) % 40);
                         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs((i % 3) as u64);
-                        cache.get_or_compute(&path, mtime, || outline);
+                        let max_lines = [CAP, usize::MAX][i % 2];
+                        cache.text_outline(&path, mtime, max_lines, |_| outline);
                     }
                 });
             }
@@ -387,17 +404,34 @@ mod tests {
         let t1 = t0 + Duration::from_secs(1);
 
         // Insert with t0.
-        cache.get_or_compute(path, t0, || "outline v0".to_string());
+        cache.text_outline(path, t0, CAP, |_| "outline v0".to_string());
         assert_eq!(cache.held().0, 1);
 
         // Re-insert with t1 — stale t0 entry must be evicted, and its bytes
         // with it.
-        cache.get_or_compute(path, t1, || "outline v1 is longer".to_string());
+        cache.text_outline(path, t1, CAP, |_| "outline v1 is longer".to_string());
         assert_eq!(cache.held().0, 1, "stale entry was not evicted");
 
         // Confirm only the new entry survives.
-        let hit = cache.get_or_compute(path, t1, || panic!("should hit cache"));
+        let hit = cache.text_outline(path, t1, CAP, |_| panic!("should hit cache"));
         assert_eq!(&*hit, "outline v1 is longer");
+    }
+
+    #[test]
+    fn two_caps_of_one_file_are_two_outlines() {
+        let cache = OutlineCache::new();
+        let path = Path::new("fake/guide.md");
+        let mtime = SystemTime::UNIX_EPOCH;
+        let render = |max_lines: usize| format!("outline of at most {max_lines} lines");
+
+        let capped = cache.text_outline(path, mtime, CAP, render);
+        let whole = cache.text_outline(path, mtime, usize::MAX, render);
+
+        assert_eq!(&*capped, render(CAP));
+        assert_eq!(&*whole, render(usize::MAX));
+        assert_eq!(cache.held().0, 2);
+        let hit = cache.text_outline(path, mtime, CAP, |_| panic!("should hit cache"));
+        assert!(Arc::ptr_eq(&hit, &capped));
     }
 
     /// A get-then-insert cache has a window between the miss and the insert in
@@ -405,7 +439,7 @@ mod tests {
     /// cold key all pay for the outline — the exact work the cache exists to
     /// avoid. The lookup and the fill must be one atomic operation.
     #[test]
-    fn get_or_compute_computes_once_under_concurrent_callers() {
+    fn text_outline_renders_once_under_concurrent_callers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         const THREADS: usize = 8;
@@ -413,15 +447,15 @@ mod tests {
             let cache = OutlineCache::new();
             let path = std::path::Path::new("fake/concurrent.rs");
             let mtime = SystemTime::UNIX_EPOCH;
-            let computes = AtomicUsize::new(0);
+            let renders = AtomicUsize::new(0);
             let barrier = std::sync::Barrier::new(THREADS);
 
             std::thread::scope(|s| {
                 for _ in 0..THREADS {
                     s.spawn(|| {
                         barrier.wait();
-                        cache.get_or_compute(path, mtime, || {
-                            computes.fetch_add(1, Ordering::SeqCst);
+                        cache.text_outline(path, mtime, CAP, |_| {
+                            renders.fetch_add(1, Ordering::SeqCst);
                             "outline".to_string()
                         });
                     });
@@ -429,9 +463,9 @@ mod tests {
             });
 
             assert_eq!(
-                computes.load(Ordering::SeqCst),
+                renders.load(Ordering::SeqCst),
                 1,
-                "iteration {i}: {THREADS} concurrent callers must compute the outline once"
+                "iteration {i}: {THREADS} concurrent callers must render the outline once"
             );
         }
     }

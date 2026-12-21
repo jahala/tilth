@@ -533,8 +533,8 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
     let mtime = std::fs::metadata(&path)
         .and_then(|m| m.modified())
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let outline = cache.get_or_compute(&path, mtime, || {
-        read::outline::generate(&path, file_type, &content, false)
+    let outline = cache.text_outline(&path, mtime, usize::MAX, |max_lines| {
+        read::outline::generate(&path, file_type, &content, max_lines)
     });
     if outline.trim().is_empty() {
         return None;
@@ -566,7 +566,7 @@ fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
     }
     // The cache is shared with read and map, so the language comes from the
     // content as theirs does: a `.h` holding C++ is C++.
-    Some(cache.get_or_compute(path, mtime, || {
+    Some(cache.text_outline(path, mtime, usize::MAX, |max_lines| {
         // An unreadable file gets an empty outline, so its hits show no
         // outline around them; the hits themselves are reported either way.
         let content = tilth_core::source::read_source(path)
@@ -574,7 +574,7 @@ fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
             .flatten()
             .unwrap_or_default();
         let file_type = detect_file_type_with_content(path, &content);
-        read::outline::generate(path, file_type, &content, false)
+        read::outline::generate(path, file_type, &content, max_lines)
     }))
 }
 
@@ -1025,7 +1025,7 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         let file_type = tilth_core::lang::detect_file_type_with_content(&path, &content);
         assert_eq!(file_type, FileType::Code(tilth_core::types::Lang::Cpp));
-        let expected = read::outline::generate(&path, file_type, &content, false);
+        let expected = read::outline::generate(&path, file_type, &content, usize::MAX);
         let cache = OutlineCache::new();
         assert_eq!(outline(&path, &cache).as_deref(), Some(expected.as_str()));
     }

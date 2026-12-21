@@ -1,8 +1,8 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
 //! language samples, per-module imports in Go, Rust, Python and TypeScript
-//! with what each binds, the units imports name, a two-file callers case
-//! and a two-file deps case.
+//! with what each binds, the units imports name, a two-file callers case,
+//! a two-file deps case and the outline cache.
 
 use std::collections::HashSet;
 use std::fs;
@@ -466,6 +466,25 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
     assert_eq!(used_by[0].link(), Link::Imports);
     let uses: &Vec<LocalDep> = &result.uses_local;
     assert!(uses.is_empty(), "a.rs imports nothing: {uses:?}");
+}
+
+#[test]
+fn a_text_outline_is_cached_under_the_cap_it_was_rendered_at() {
+    let cache = tilth_core::cache::OutlineCache::new();
+    let path = Path::new("guide.md");
+    let mtime = std::time::SystemTime::UNIX_EPOCH;
+    let render = |max_lines: usize| format!("at most {max_lines} lines");
+
+    assert_eq!(
+        &*cache.text_outline(path, mtime, 100, render),
+        "at most 100 lines"
+    );
+    assert_eq!(
+        &*cache.text_outline(path, mtime, 5, render),
+        "at most 5 lines"
+    );
+    let hit = cache.text_outline(path, mtime, 100, |_| unreachable!("cached"));
+    assert_eq!(&*hit, "at most 100 lines");
 }
 
 #[test]
