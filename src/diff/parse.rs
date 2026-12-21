@@ -348,6 +348,10 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 /// The path a name's bytes spell. Git on Windows names files in UTF-8, so
 /// a name that is not UTF-8 names no file there.
 #[cfg(not(unix))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: git on Windows names files in UTF-8"
+)]
 fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }

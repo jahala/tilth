@@ -95,6 +95,10 @@ impl<'a> Git<'a> {
     }
 
     /// Run git and return what it printed on stdout.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: git prints text, which every caller parses as it was printed"
+    )]
     pub(crate) fn run(&self) -> Result<String, GitError> {
         let command = self.command;
         // A deadline already past leaves no time to run anything, however
@@ -123,6 +127,10 @@ impl<'a> Git<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the one place tilth starts git"
+    )]
     fn to_command(&self) -> Command {
         let mut cmd = Command::new("git");
         // tilth only reads, so git skips the locks it takes only to write
@@ -291,7 +299,7 @@ impl std::error::Error for GitError {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "by design: tests read the files they check directly"
+    reason = "by design: tests read the files they check, and fixtures run git themselves so the runner is not testing itself"
 )]
 pub(crate) mod tests {
     use super::*;

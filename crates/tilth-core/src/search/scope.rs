@@ -689,6 +689,45 @@ mod tests {
     }
 
     #[test]
+    fn a_qualified_query_names_the_definition_its_owner_path_ends_with() {
+        // (query, defined, owner, named)
+        let cases: &[(&str, &str, Option<&str>, bool)] = &[
+            ("run", "run", None, true),
+            ("run", "run", Some("A"), true),
+            ("B::run", "run", Some("B"), true),
+            ("B.run", "run", Some("B"), true),
+            ("B::run", "run", Some("A"), false),
+            ("B::run", "run", None, false),
+            ("crate::m::A::run", "run", Some("A"), true),
+            ("crate::m::A::run", "run", Some("B"), false),
+            (
+                "Accounts.get_user",
+                "get_user",
+                Some("MyApp.Accounts"),
+                true,
+            ),
+            (
+                "Shop.Accounts.get_user",
+                "get_user",
+                Some("MyApp.Accounts"),
+                false,
+            ),
+            ("MyApp.Accounts", "MyApp.Accounts", None, true),
+            ("Self::new", "new", Some("Runner"), true),
+            ("self.run", "run", Some("Runner"), true),
+            ("this.handle", "handle", Some("S"), true),
+            ("Self::new", "new", None, false),
+        ];
+        for &(query, defined, owner, named) in cases {
+            assert_eq!(
+                names_definition(query, defined, owner),
+                named,
+                "{query} naming {defined} held by {owner:?}"
+            );
+        }
+    }
+
+    #[test]
     fn split_qualified_takes_the_last_segment_and_its_owner() {
         for (name, owner, bare) in [
             ("Type::method", Some("Type"), "method"),

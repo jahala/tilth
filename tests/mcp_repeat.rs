@@ -7,6 +7,11 @@
 //! reader still holds, and a call must not leave a body out because an
 //! earlier call showed it.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test starts the binary, names paths to it and reads what it prints"
+)]
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;

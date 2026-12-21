@@ -1,7 +1,8 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
 //! language samples, per-module imports in Go, Rust, Python and TypeScript
-//! with what each binds, a two-file callers case and a two-file deps case.
+//! with what each binds, the units imports name, a two-file callers case
+//! and a two-file deps case.
 
 use std::collections::HashSet;
 use std::fs;
@@ -10,10 +11,10 @@ use std::path::Path;
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
     extract_imports, find_callers_batch, get_outline_entries, is_external, is_import_line,
-    is_test_file, resolve_related_files_with_content, rust_mod_declarations, test_entries, Binding,
-    BloomFilterCache, Call, CallerMatch, Dependent, DepsResult, FileType, Import, Lang, Link,
-    LocalDep, ModDecl, OutlineEntry, OutlineKind, TestEntry, TestKind, TilthError, Walk,
-    WalkConfig,
+    is_test_file, resolve_related_files_with_content, resolve_units_with_content,
+    rust_mod_declarations, test_entries, Binding, BloomFilterCache, Call, CallerMatch, CallerWalk,
+    Dependent, DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, OutlineEntry,
+    OutlineKind, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -342,6 +343,26 @@ fn related_files_resolve_a_relative_typescript_import() {
     assert_eq!(related, vec![dir.path().join("util.ts")]);
 }
 
+/// A Go import names its package, the directory the go tool builds as one;
+/// any other import names files.
+#[test]
+fn imports_resolve_to_the_units_a_reader_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("go.mod"), "module example.com/shop\n").unwrap();
+    fs::create_dir(dir.path().join("cart")).unwrap();
+    fs::write(dir.path().join("cart").join("cart.go"), "package cart\n").unwrap();
+    fs::write(dir.path().join("util.ts"), "export const x = 1;\n").unwrap();
+
+    let go = "package main\n\nimport \"example.com/shop/cart\"\n";
+    let units = resolve_units_with_content(&dir.path().join("main.go"), go);
+    assert_eq!(units, [Unit::Package(dir.path().join("cart"))]);
+
+    let ts = "import { x } from \"./util\";\n";
+    let units = resolve_units_with_content(&dir.path().join("main.ts"), ts);
+    assert_eq!(units, [Unit::File(dir.path().join("util.ts"))]);
+    assert_eq!(units[0].path(), dir.path().join("util.ts"));
+}
+
 #[test]
 fn test_file_classification_is_by_path() {
     assert!(is_test_file(Path::new("src/greet.test.ts")));
@@ -387,18 +408,17 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
     .unwrap();
     let bloom = BloomFilterCache::new();
     let targets: HashSet<String> = ["greet".to_string()].into_iter().collect();
-    let found: Vec<(String, CallerMatch)> = find_callers_batch(
+    let walk: CallerWalk<Vec<(String, CallerMatch)>> = find_callers_batch(
         &targets,
         Walk::new(dir.path(), WalkConfig::default()),
         &bloom,
         None,
         |sites| sites,
     )
-    .unwrap()
-    .per_file
-    .into_iter()
-    .flatten()
-    .collect();
+    .unwrap();
+    assert!(walk.skipped_large.is_empty(), "{walk:?}");
+    assert!(walk.retired.is_empty(), "without limits nothing retires");
+    let found: Vec<(String, CallerMatch)> = walk.per_file.into_iter().flatten().collect();
     assert_eq!(found.len(), 1, "{found:?}");
     let (target, m) = &found[0];
     assert_eq!(target, "greet");
