@@ -2,6 +2,7 @@
 name = "tilth-core"
 version = "0.16.1"
 edition = "2021"
+rust-version.workspace = true
 description = "The parsing substrate under tilth: tree-sitter outlines, language detection, imports, call sites and file-level dependencies."
 license = "MIT"
 repository = "https://github.com/jahala/tilth"
