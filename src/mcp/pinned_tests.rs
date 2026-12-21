@@ -22,6 +22,7 @@ mod deps;
 mod diff;
 mod grok;
 mod list;
+mod map;
 mod read;
 mod write;
 
@@ -295,6 +296,7 @@ fn pinned_answer_files_each_have_a_pin() {
         .chain(diff::names())
         .chain(grok::names())
         .chain(list::names())
+        .chain(map::names())
         .chain(read::names())
         .chain(write::names())
         .map(|name| format!("{name}.txt"))

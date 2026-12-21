@@ -16,7 +16,7 @@ use crate::budget::largest_fitting;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
 
-pub(crate) const OUTLINE_CAP: usize = 100; // max outline lines for huge files
+const OUTLINE_CAP: usize = 100; // max outline lines for huge files
 
 pub(crate) fn max_lines(capped: bool) -> usize {
     if capped {

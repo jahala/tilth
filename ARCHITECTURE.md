@@ -1190,8 +1190,8 @@ first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with every
 file whose matches it shows (the enclosing scope and the outline context
-of each match), and the CLI's map with the outline of each code file at
-100 lines. Callers, grok, deps and
+of each match), and the CLI's map with what each code file declares
+(its `Outline`). Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each text outline's length,
@@ -1686,8 +1686,9 @@ user-facing.
   summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, and
   that `tilth overview` prints for its working directory.
 - **`map.rs`** — `tilth --map` generates a structural codebase tree:
-  per-directory token estimates, top-level symbols per file, depth
-  control. CLI-only — the MCP boundary doesn't expose it (no schema
+  per-directory token estimates, per code file the names of its
+  outline's entries (members after their holder; imports and the
+  bindings of a `require` left out), depth control. CLI-only — the MCP boundary doesn't expose it (no schema
   in `tools/list`, no dispatch arm).
 - **`install.rs`** — `tilth install <host>` writes tilth's MCP server
   entry into a host's config file. Supports 23 hosts: claude-code,
