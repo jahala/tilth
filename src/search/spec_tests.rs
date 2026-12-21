@@ -1,4 +1,4 @@
-//! What a search answer must be at every budget (#553), as five properties
+//! What a search answer must be at every budget (#553), as six properties
 //! of the printed text. Each is read from the answer alone, so it holds
 //! whatever builds the answer.
 
@@ -255,6 +255,12 @@ struct Part<'a> {
     claimed: usize,
     headings: Vec<Heading<'a>>,
     entries: Vec<Entry<'a>>,
+    /// The fences and `[shown above]` pointers the part shows.
+    bodies: usize,
+    /// The file overviews and second hops the part shows.
+    sections: usize,
+    /// The hits, bodies and sections its `... truncated:` line counts.
+    left_out: Option<[usize; 3]>,
 }
 
 /// A facet heading, with what it claims and what stands under it.
@@ -268,6 +274,9 @@ struct Heading<'a> {
 struct Entry<'a> {
     path: &'a str,
     lines: Vec<&'a str>,
+    /// How many hits the entry holds: one per line listed, or for usages
+    /// collapsed into one entry, one per line each run of `lines` spans.
+    hits: usize,
     fenced: bool,
 }
 
@@ -281,7 +290,7 @@ impl Answer<'_> {
         self.parts
             .iter()
             .flat_map(|p| &p.entries)
-            .map(|e| e.lines.len())
+            .map(|e| e.hits)
             .sum()
     }
 
@@ -311,8 +320,11 @@ fn read(answer: &str) -> Answer<'_> {
         if let Some(label) = line.strip_prefix("```") {
             if !in_fence {
                 read.bodies.push(Body::Fence(label));
-                if let Some(entry) = read.parts.last_mut().and_then(|p| p.entries.last_mut()) {
-                    entry.fenced = true;
+                if let Some(part) = read.parts.last_mut() {
+                    part.bodies += 1;
+                    if let Some(entry) = part.entries.last_mut() {
+                        entry.fenced = true;
+                    }
                 }
             }
             in_fence = !in_fence;
@@ -327,11 +339,21 @@ fn read(answer: &str) -> Answer<'_> {
                 claimed,
                 headings: Vec::new(),
                 entries: Vec::new(),
+                bodies: 0,
+                sections: 0,
+                left_out: None,
             });
         } else if let Some(target) = shown_above(line) {
             read.bodies.push(Body::Above(target));
+            if let Some(part) = read.parts.last_mut() {
+                part.bodies += 1;
+            }
         } else if let Some(part) = read.parts.last_mut() {
-            if let Some(claimed) = heading(line) {
+            if line.starts_with("## File overview: ") || line == "-- impact (2nd hop) --" {
+                part.sections += 1;
+            } else if let Some(left) = left_out(line) {
+                part.left_out = Some(left);
+            } else if let Some(claimed) = heading(line) {
                 part.headings.push(Heading {
                     line,
                     claimed,
@@ -339,7 +361,7 @@ fn read(answer: &str) -> Answer<'_> {
                 });
             } else if let Some(entry) = entry(line) {
                 if let Some(heading) = part.headings.last_mut() {
-                    heading.hits += entry.lines.len();
+                    heading.hits += entry.hits;
                 }
                 part.entries.push(entry);
             }
@@ -372,8 +394,9 @@ fn heading(line: &str) -> Option<usize> {
 }
 
 /// The line that opens a hit: `### path:12-40 [definition]`,
-/// `### path:3,9 [2 usages …]`, a call site `## path:4 [caller: f]`, or a
-/// test `  path:3 — text`.
+/// `### path:3,22-30 [10 usages …]`, a call site `## path:4 [caller: f]`,
+/// or a test `  path:3 — text`. A definition's range is one hit; a run in
+/// a group of usages is one hit per line.
 fn entry(line: &str) -> Option<Entry<'_>> {
     let (at, rest) = line
         .strip_prefix("### ")
@@ -386,11 +409,50 @@ fn entry(line: &str) -> Option<Entry<'_>> {
     let (path, lines) = at.rsplit_once(':')?;
     let lines: Vec<&str> = lines.split(',').collect();
     let numbers = |l: &&str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-    lines.iter().all(numbers).then_some(Entry {
+    if !lines.iter().all(numbers) {
+        return None;
+    }
+    let grouped = rest
+        .strip_prefix('[')
+        .and_then(|label| label.split(' ').next())
+        .is_some_and(|count| count.parse::<usize>().is_ok());
+    let hits = if grouped {
+        lines.iter().filter_map(|run| span_len(run)).sum()
+    } else {
+        lines.len()
+    };
+    Some(Entry {
         path,
         lines,
+        hits,
         fenced: false,
     })
+}
+
+/// `... truncated: 9 matches, 2 expansions and 1 section left out …`: the
+/// hits, bodies and sections it counts.
+fn left_out(line: &str) -> Option<[usize; 3]> {
+    let (what, _) = line
+        .strip_prefix("... truncated: ")?
+        .split_once(" left out")?;
+    let mut counts = [0; 3];
+    for item in what.split(", ").flat_map(|item| item.split(" and ")) {
+        let (n, noun) = item.split_once(' ')?;
+        let kind = match noun {
+            "expansion" | "expansions" => 1,
+            "section" | "sections" => 2,
+            _ => 0,
+        };
+        counts[kind] += n.parse::<usize>().ok()?;
+    }
+    Some(counts)
+}
+
+/// How many lines `a-b` or `a` spans.
+fn span_len(run: &str) -> Option<usize> {
+    let (start, end) = run.split_once('-').unwrap_or((run, run));
+    let (start, end): (usize, usize) = (start.parse().ok()?, end.parse().ok()?);
+    Some(end.checked_sub(start)? + 1)
 }
 
 /// `[shown above] path:12-40 text`: the range it points up at.
@@ -433,7 +495,7 @@ fn p1_fits(answer: &str, budget: Option<u64>) -> Vec<String> {
 fn p2_counts(answer: &str) -> Vec<String> {
     let mut found = Vec::new();
     for part in read(answer).parts {
-        let hits: usize = part.entries.iter().map(|e| e.lines.len()).sum();
+        let hits: usize = part.entries.iter().map(|e| e.hits).sum();
         if hits != part.claimed {
             found.push(format!(
                 "the header of `{}` counts {} hits over {hits}",
@@ -501,6 +563,34 @@ fn p5_points_up(answer: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// P6: each part's `... truncated:` line counts the hits, bodies and
+/// sections the whole answer's part shows and this one does not, and a part
+/// without one shows all the whole one does. An answer the door cut by
+/// position, below the floor, is not read.
+fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
+    if answer.contains("... truncated (") {
+        return Vec::new();
+    }
+    let whole = read(whole).parts;
+    let mut found = Vec::new();
+    for part in read(answer).parts {
+        let Some(all) = whole.iter().find(|w| w.name == part.name) else {
+            found.push(format!("`{}` is not in the whole answer", part.name));
+            continue;
+        };
+        let shown = |p: &Part<'_>| [p.entries.iter().map(|e| e.hits).sum(), p.bodies, p.sections];
+        let (kept, all_shown) = (shown(&part), shown(all));
+        let expected: [usize; 3] = std::array::from_fn(|i| all_shown[i] - kept[i]);
+        if part.left_out.unwrap_or_default() != expected {
+            found.push(format!(
+                "`{}` says {:?} left out of {all_shown:?}, shows {kept:?}",
+                part.name, part.left_out
+            ));
+        }
+    }
+    found
 }
 
 /// The sweep's `expand`: the MCP default, which the reproductions of #553 used.
@@ -583,19 +673,29 @@ fn each_run(property: &str, check: impl Fn(&Run) -> Vec<String>) {
     verdict(property, runs.len(), &faults);
 }
 
+/// The reader counts a group of usages by the lines its runs span, and a
+/// definition's range as one hit.
+#[test]
+fn the_reader_counts_each_line_of_a_grouped_run_as_a_hit() {
+    let hits = |line| entry(line).map(|e| e.hits);
+    let grouped = "### core/engine.rs:13,22-30 [10 usages in function Engine.run]";
+    assert_eq!(hits(grouped), Some(10));
+    assert_eq!(hits("### core/engine.rs:10-130 [definition]"), Some(1));
+    assert_eq!(hits("### a.rs:3,9 [2 usages]"), Some(2));
+    assert_eq!(hits("## a.rs:4 [caller: f]"), Some(1));
+}
+
 #[test]
 fn p1_every_answer_fits_its_budget_or_holds_no_hit() {
     each_run("P1", |run| p1_fits(&run.answer, run.budget));
 }
 
 #[test]
-#[ignore = "fails on main: #553 A2 (counts over hits the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn p2_every_count_equals_the_hits_under_it() {
     each_run("P2", |run| p2_counts(&run.answer));
 }
 
 #[test]
-#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
     let runs = sweep();
     let faults: Vec<_> = runs
@@ -610,7 +710,7 @@ fn p3_a_larger_budget_shows_every_hit_and_fence_a_smaller_one_did() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
+#[ignore = "fails on main: #553 A1 (a name is dropped below the budget its sections' headers need together); fixed by pull request 12 of #553"]
 fn p4_every_name_of_a_several_name_query_has_its_header() {
     let several: Vec<_> = sweep()
         .iter()
@@ -629,7 +729,19 @@ fn p5_every_shown_above_names_a_fence_printed_earlier() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A1 (a name is dropped); fixed by pull request 12 of docs/plans/step1 (see #553)"]
+fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
+    let runs = sweep();
+    let whole = |query: Query| {
+        runs.iter()
+            .find(|r| r.query.text == query.text && r.budget.is_none())
+            .map(|r| r.answer.as_str())
+            .unwrap()
+    };
+    assert!(QUERIES.iter().all(|q| !whole(*q).contains("... truncated")));
+    each_run("P6", |run| p6_left_out(&run.answer, whole(run.query)));
+}
+
+#[test]
 fn a_three_name_search_at_1500_keeps_every_name() {
     let query = Query::new("Router,Context,Engine", Kind::Symbol);
     let answer = cli(query, &Tree::new().scope, EXPAND, Some(1500));
@@ -638,7 +750,6 @@ fn a_three_name_search_at_1500_keeps_every_name() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A2 (the header counts matches the answer does not hold); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn a_tight_budget_header_counts_only_the_hits_shown() {
     let query = Query::new("Context", Kind::Symbol);
     let answer = cli(query, &Tree::new().scope, EXPAND, Some(150));
@@ -647,7 +758,6 @@ fn a_tight_budget_header_counts_only_the_hits_shown() {
 }
 
 #[test]
-#[ignore = "fails on main: #553 A3 (more budget shows less); fixed by pull request 11 of docs/plans/step1 (see #553)"]
 fn handle_at_850_shows_every_hit_it_showed_at_800() {
     let tree = Tree::new();
     let query = Query {

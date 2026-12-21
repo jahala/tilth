@@ -1,42 +1,19 @@
-# Search: "Router" in TREE — 9 matches (7 definitions, 2 usages)
+# Search: "Router" in TREE — 1 of 9 matches (7 definitions, 2 usages)
 
 ### core/router.rs:3-5 [definition]
+-> [3]   pub trait Router {
 
-```core/router.rs:3-5
-   3 | pub trait Router {
-   4 |     fn route(&self, ctx: &Context);
-   5 | }
-```
+... truncated: 8 matches and 3 expansions left out (budget: 300). Raise budget, or narrow with scope.
 
-### pkg_00/use_000.rs:18-22 [impl]
-... expansion omitted to fit budget (~406 tokens)
+---
+# Search: "Context" in TREE — 1 of 1496 matches (2 definitions, 1494 usages)
 
-### pkg_02/use_040.rs:18-22 [impl]
+### core/context.rs:1-3 [definition]
+-> [1]   pub struct Context {
 
-```pkg_02/use_040.rs:3-22
-   3 | pub fn use_40_0(ctx: &Context) -> u32 {
-   4 |     let local = Context::new();
-   5 |     ctx.id + local.id
-   6 | }
-   7 | 
-   8 | pub fn use_40_1(other: &Context) -> bool {
-   9 |     other.id == 0
-  10 | }
-  11 | 
-  12 | pub fn use_40_2() -> Context {
-  13 |     Context::new()
-  14 | }
-  15 | 
-  16 | pub struct Handler40;
-  17 | 
-  18 | impl Router for Handler40 {
-  19 |     fn route(&self, ctx: &Context) {
-  20 |         use_40_0(ctx);
-  21 |     }
-  22 | }
-```
+... truncated: 9 matches left out (budget: 300). Raise budget, or narrow with scope.
 
--- calls --
-  use_40_0  pkg_02/use_040.rs:3-6  pub fn use_40_0(ctx: &Context) -> u32
+---
+# Search: "Engine" in TREE — 0 of 2 matches (1 definition, 1 usage)
 
-... truncated (495 tokens omitted, budget: 300)
+... truncated: 2 matches left out (budget: 300). Raise budget, or narrow with scope.

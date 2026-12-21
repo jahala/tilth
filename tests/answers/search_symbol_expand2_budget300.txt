@@ -1,12 +1,6 @@
-# Search: "Context" in TREE — 10 of 1496 matches (2 definitions, 1494 usages)
+# Search: "Context" in TREE — 9 of 1496 matches (2 definitions, 1494 usages)
 
-## File overview: core/context.rs (9 lines)
-[1-3]        struct Context
-[5-9]        mod impl Context
-  [6-8]        fn new
-             pub fn new() -> Self
-
-## Definitions (2)
+## Definitions (1/2)
 
 ### core/context.rs:1-3 [definition]
 
@@ -31,6 +25,11 @@
   tests/context_05.rs:3 — let ctx = Context::new();
   tests/context_06.rs:3 — let ctx = Context::new();
 
-... and 33 more tests. Narrow with scope.
+## Usages — other (1/1454)
 
-... truncated (36 tokens omitted, budget: 300)
+### core/context.rs:5 [usage]
+-> [5]   impl Context {
+
+... truncated: 1 match, 1 expansion and 1 section left out (budget: 300). Raise budget, or narrow with scope.
+
+(~273 tokens)

@@ -1,10 +1,4 @@
-# Search: "Context" in TREE — 100 of 1496 matches (2 definitions, 1494 usages)
-
-## File overview: core/context.rs (9 lines)
-[1-3]        struct Context
-[5-9]        mod impl Context
-  [6-8]        fn new
-             pub fn new() -> Self
+# Search: "Context" in TREE — 8 of 1496 matches (2 definitions, 1494 usages)
 
 ## Definitions (2)
 
@@ -54,4 +48,14 @@ Line 37 of the section on the context.
 Line 38 of the section on the context.
 … (21 more lines — pass --expand to see the full section)
 
-... truncated (2061 tokens omitted, budget: 600)
+## Tests (6/40)
+  tests/context_00.rs:3 — let ctx = Context::new();
+  tests/context_01.rs:3 — let ctx = Context::new();
+  tests/context_02.rs:3 — let ctx = Context::new();
+  tests/context_03.rs:3 — let ctx = Context::new();
+  tests/context_04.rs:3 — let ctx = Context::new();
+  tests/context_05.rs:3 — let ctx = Context::new();
+
+... truncated: 92 matches and 1 section left out (budget: 600). Raise budget, or narrow with scope.
+
+(~594 tokens)

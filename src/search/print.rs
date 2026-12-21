@@ -1,6 +1,6 @@
 //! Writes a search answer as text. It takes only the answer: every read
 //! happened in `enrich`, or for callers in `callers::answer`, so printing
-//! touches no file.
+//! touches no file. Every count it writes is of what the answer holds.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -9,13 +9,13 @@ use grep_regex::RegexMatcher;
 use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::shown;
 
-use super::alloc::Block;
 use super::answer::{
-    Body, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, Outline, Overview,
-    Part, Preview, Site,
+    Body, CallSites, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut,
+    Outline, Overview, Part, Preview, Site,
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
+use crate::budget;
 use crate::format::{self, noun, rel};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
@@ -32,15 +32,15 @@ fn facet_names(kind: FacetKind) -> (&'static str, (&'static str, &'static str)) 
     }
 }
 
-/// `part`: its header, overview, entries and notes. Each entry is a block
-/// in `blocks`, which the budget fit can keep whole, keep without its
-/// source, or drop.
-pub(super) fn part(out: &mut String, part: &Part<'_>, blocks: &mut Vec<Block>) {
+/// `part`: its header, overview, entries and notes, and what the fit left
+/// out.
+pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
+    let [shown, ..] = part.counts();
     out.push_str(&format::search_header(
         &facts.query,
         &facts.searched,
-        facts.matches.len(),
+        shown,
         facts.total_found,
         facts.definitions,
         facts.usages,
@@ -49,27 +49,28 @@ pub(super) fn part(out: &mut String, part: &Part<'_>, blocks: &mut Vec<Block>) {
     if let Some(overview) = &part.overview {
         file_overview(out, overview, &facts.scope);
     }
-    let more_matches = |out: &mut String| {
-        left_out(
-            out,
-            facts.matches.len(),
-            facts.total_found,
-            ("match", "matches"),
-        );
+    // A part the fit cut ends in one line that says what it left out, in
+    // place of a line under each list.
+    let tail = |out: &mut String, shown, total, nouns| {
+        if part.left_out.is_none() {
+            and_more(out, shown, total, nouns);
+        }
     };
+    let more_matches = |out: &mut String| tail(out, shown, facts.total_found, ("match", "matches"));
     match &part.layout {
         Layout::Linear(list) => {
-            entries(out, list, facts, blocks);
+            entries(out, list, facts);
             more_matches(out);
         }
         Layout::Faceted(facets) => {
             let totals = &facts.facet_totals;
-            for facet in facets.iter().filter(|facet| facet.count > 0) {
+            for facet in facets.iter().filter(|facet| !facet.entries.is_empty()) {
                 let (title, nouns) = facet_names(facet.kind);
+                let shown = facet.entries.iter().map(Entry::hits).sum();
                 let total = totals[facet.kind as usize];
-                let _ = write!(out, "\n\n## {title} ({})", count_label(facet.count, total));
-                entries(out, &facet.entries, facts, blocks);
-                left_out(out, facet.count, total, nouns);
+                let _ = write!(out, "\n\n## {title} ({})", count_label(shown, total));
+                entries(out, &facet.entries, facts);
+                tail(out, shown, total, nouns);
             }
             // A text or regex search counts no facets, so only the line under
             // all of them can say what its cap left out.
@@ -79,6 +80,9 @@ pub(super) fn part(out: &mut String, part: &Part<'_>, blocks: &mut Vec<Block>) {
         }
     }
     out.push_str(&skipped_large_note(facts));
+    if let Some(left) = &part.left_out {
+        let _ = write!(out, "\n\n{}", left_out(left, ("match", "matches")));
+    }
 }
 
 /// The line that ends an answer: what it is worth in tokens.
@@ -99,12 +103,24 @@ fn count_label(shown: usize, total: usize) -> String {
 
 /// `... and 4 more definitions. Narrow with scope.`, when `shown` of
 /// `total` leaves some out.
-fn left_out(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
+fn and_more(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
     if shown < total {
         let hidden = total - shown;
         let kind = format::noun(hidden, one, many);
         let _ = write!(out, "\n\n... and {hidden} more {kind}. Narrow with scope.");
     }
+}
+
+/// The line that ends a part the fit cut: `... truncated: 7 matches, 2
+/// expansions and 1 section left out (budget: 1500). Raise budget, or
+/// narrow with scope.`, its hits named by `hit`.
+fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
+    let what = budget::counted([
+        (left.hits, hit),
+        (left.bodies, ("expansion", "expansions")),
+        (left.sections, ("section", "sections")),
+    ]);
+    budget::left_out(&what, left.budget, "Raise budget, or narrow with scope.")
 }
 
 /// The overview of the file the query names: its path, size and outline.
@@ -119,11 +135,9 @@ fn file_overview(out: &mut String, overview: &Overview, root: &Path) {
     );
 }
 
-/// `entries`, each as a block the budget fit can keep whole, keep without
-/// its source, or drop. A test line is no block: the fit keeps it.
-fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks: &mut Vec<Block>) {
+/// `entries`, each with its preview and the source under it.
+fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
     for entry in entries {
-        let start = out.len();
         match entry {
             Entry::One {
                 hit,
@@ -133,26 +147,12 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks
             } => {
                 let path = rel(&hit.path, &facts.scope);
                 heading(out, hit, scope.as_deref(), &path);
-                if let Some(preview) = preview {
+                if !matches!((preview, body), (Preview::Line, Some(Body::Source { .. }))) {
                     preview_lines(out, preview, hit, &facts.hits);
                 }
-                let body_start = out.len();
                 if let Some(body) = body {
                     body_lines(out, body, hit, &path, facts);
                 }
-                let shown = match (body, hit.range()) {
-                    (Some(Body::Source { .. }), Some((start, _))) => {
-                        Some((hit.path.clone(), start))
-                    }
-                    _ => None,
-                };
-                blocks.push(Block {
-                    value: i64::from(hit.weight()),
-                    start,
-                    body_start,
-                    end: out.len(),
-                    shown,
-                });
             }
             Entry::Group {
                 hits,
@@ -163,14 +163,6 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks
                 if let Some(outline) = outline {
                     outline_lines(out, outline);
                 }
-                // A group holds only usages, which weigh nothing.
-                blocks.push(Block {
-                    value: 0,
-                    start,
-                    body_start: out.len(),
-                    end: out.len(),
-                    shown: None,
-                });
             }
             Entry::Test(hit) => {
                 let _ = write!(
@@ -391,7 +383,7 @@ fn line_list(lines: &[u32]) -> String {
 pub(super) fn callers(answer: &Callers<'_>) -> String {
     let mut out = String::new();
     let held = names_phrase(answer.parts.iter().map(|part| match part {
-        CallerPart::Sites { target, .. } | CallerPart::NoSites { target, .. } => {
+        CallerPart::Sites(CallSites { target, .. }) | CallerPart::NoSites { target, .. } => {
             called_name(target)
         }
     }));
@@ -402,7 +394,7 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             if let Some(sentence) = skipped {
                 let _ = write!(out, "\n\n> {sentence}");
             }
-            if matches!(part, CallerPart::Sites { .. }) {
+            if matches!(part, CallerPart::Sites(_)) {
                 footer(&mut out);
             }
         }
@@ -410,7 +402,7 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             for part in parts {
                 caller_part(&mut out, part, answer);
                 out.push_str(match part {
-                    CallerPart::Sites { .. } => "\n",
+                    CallerPart::Sites(_) => "\n",
                     CallerPart::NoSites { .. } => "\n\n",
                 });
             }
@@ -425,7 +417,7 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
 }
 
 /// One target's part: the message for a target with no call site, or its
-/// call sites under their header.
+/// call sites.
 fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
     match part {
         CallerPart::NoSites { target, seen } => {
@@ -436,38 +428,46 @@ fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
                 answer.glob,
             ));
         }
-        CallerPart::Sites {
-            target,
-            total,
-            by_name,
-            marker,
-            sites,
-            impact,
-        } => {
-            let hidden = total.saturating_sub(sites.len());
-            let searched = shown::path(answer.searched);
-            let _ = write!(out, "# Callers of \"{target}\" in {searched} — ");
-            if hidden > 0 {
-                let _ = write!(out, "{} of ", sites.len());
-            }
-            let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
-            if *by_name {
-                let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
-            }
-            for site in sites {
-                call_site(out, site, marker, answer.root);
-            }
-            if hidden > 0 {
-                let _ = writeln!(
-                    out,
-                    "\n... and {hidden} more {}. Narrow with scope.",
-                    noun(hidden, "call site", "call sites")
-                );
-            }
-            if let Some(impact) = impact {
-                second_hop(out, impact, answer.root);
-            }
-        }
+        CallerPart::Sites(part) => sites(out, part, answer),
+    }
+}
+
+/// A target's call sites under their header, and its second hop.
+pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>) {
+    let CallSites {
+        target,
+        total,
+        by_name,
+        marker,
+        sites,
+        impact,
+        left_out: left,
+    } = part;
+    let hidden = total.saturating_sub(sites.len());
+    let searched = shown::path(answer.searched);
+    let _ = write!(out, "# Callers of \"{target}\" in {searched} — ");
+    if hidden > 0 {
+        let _ = write!(out, "{} of ", sites.len());
+    }
+    let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
+    if *by_name {
+        let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
+    }
+    for site in sites {
+        call_site(out, site, marker, answer.root);
+    }
+    if hidden > 0 && left.is_none() {
+        let _ = writeln!(
+            out,
+            "\n... and {hidden} more {}. Narrow with scope.",
+            noun(hidden, "call site", "call sites")
+        );
+    }
+    if let Some(impact) = impact {
+        second_hop(out, impact, answer.root);
+    }
+    if let Some(left) = left {
+        let _ = writeln!(out, "\n{}", left_out(left, ("call site", "call sites")));
     }
 }
 
@@ -633,23 +633,52 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn left_out_counts_only_what_is_left_out() {
+    fn and_more_counts_only_what_is_left_out() {
         let mut out = String::new();
         let definitions = ("definition", "definitions");
-        left_out(&mut out, 3, 3, definitions);
+        and_more(&mut out, 3, 3, definitions);
         assert!(out.is_empty(), "no truncation → no tail line, got {out:?}");
 
         let mut out = String::new();
-        left_out(&mut out, 10, 14, definitions);
+        and_more(&mut out, 10, 14, definitions);
         assert_eq!(out, "\n\n... and 4 more definitions. Narrow with scope.");
 
         let mut out = String::new();
-        left_out(&mut out, 3, 4, definitions);
+        and_more(&mut out, 3, 4, definitions);
         assert_eq!(out, "\n\n... and 1 more definition. Narrow with scope.");
 
         let mut out = String::new();
-        left_out(&mut out, 3, 27, ("usage", "usages"));
+        and_more(&mut out, 3, 27, ("usage", "usages"));
         assert_eq!(out, "\n\n... and 24 more usages. Narrow with scope.");
+    }
+
+    /// The line that ends a cut part names each kind it left out, and
+    /// only those.
+    #[test]
+    fn the_left_out_line_names_what_the_fit_left_out() {
+        let line = |hits, bodies, sections| {
+            let left = LeftOut {
+                hits,
+                bodies,
+                sections,
+                budget: 1500,
+            };
+            left_out(&left, ("match", "matches"))
+        };
+        assert_eq!(
+            line(7, 2, 1),
+            "... truncated: 7 matches, 2 expansions and 1 section left out (budget: 1500). \
+             Raise budget, or narrow with scope."
+        );
+        assert_eq!(
+            line(1, 0, 0),
+            "... truncated: 1 match left out (budget: 1500). Raise budget, or narrow with scope."
+        );
+        assert_eq!(
+            line(0, 1, 2),
+            "... truncated: 1 expansion and 2 sections left out (budget: 1500). \
+             Raise budget, or narrow with scope."
+        );
     }
 
     #[test]
@@ -769,10 +798,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Each entry is one block, weighed by its hit, whose offsets the fit
-    /// can slice the printed text at.
+    /// A hit's line is its preview, left out over a fence that holds it
+    /// and printed when the fit leaves the fence out.
     #[test]
-    fn each_entry_prints_as_a_block_the_fit_can_slice() {
+    fn a_line_preview_prints_only_without_its_fence() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.rs");
         std::fs::write(&p, "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n").unwrap();
@@ -792,24 +821,27 @@ pub(crate) mod tests {
                 kind,
             )
         };
-        let hits = [def(1, 30, "alpha"), def(2, 10, "beta"), def(3, 50, "gamma")];
+        let hits = [def(1, 30, "alpha")];
         let walk = Walk::new(tmp.path(), WalkConfig::default());
         let facts = content::search("fn", walk, false, None, false).unwrap();
         let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());
-        let entries = Reader::new(0, &cache, &bloom).entries(&hits.iter().collect::<Vec<_>>());
+        let mut entries = Reader::new(1, &cache, &bloom).entries(&hits.iter().collect::<Vec<_>>());
+        let print = |entries: &[Entry<'_>]| {
+            let mut out = String::new();
+            super::entries(&mut out, entries, &facts);
+            out
+        };
 
-        let mut out = String::from("HEADER");
-        let mut blocks = Vec::new();
-        super::entries(&mut out, &entries, &facts, &mut blocks);
-
-        let values: Vec<i64> = blocks.iter().map(|b| b.value).collect();
-        assert_eq!(values, [30, 10, 50]);
-        let mut cursor = "HEADER".len();
-        for b in &blocks {
-            assert!(cursor <= b.start && b.start < b.end && b.end <= out.len());
-            assert!((b.start..=b.end).contains(&b.body_start));
-            assert!(out.is_char_boundary(b.start) && out.is_char_boundary(b.end));
-            cursor = b.end;
-        }
+        let fenced = print(&entries);
+        assert!(fenced.contains("   1 | fn alpha() {}"), "{fenced}");
+        assert!(!fenced.contains("-> [1]"), "{fenced}");
+        let Entry::One { body, .. } = &mut entries[0] else {
+            panic!("a definition is one entry");
+        };
+        *body = None;
+        assert_eq!(
+            print(&entries),
+            "\n\n### a.rs:1-1 [definition]\n-> [1]   fn alpha()"
+        );
     }
 }

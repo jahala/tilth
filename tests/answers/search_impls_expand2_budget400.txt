@@ -19,7 +19,7 @@
 ## Implementations (6)
 
 ### pkg_00/use_000.rs:18-22 [impl]
-... expansion omitted to fit budget (~406 tokens)
+-> [18]   impl Router for Handler0 {
 
 ### pkg_02/use_040.rs:18-22 [impl]
 -> [18]   impl Router for Handler40 {
@@ -47,4 +47,6 @@
 ### core/engine.rs:2 [usage]
 -> [2]   use crate::core::router::Router;
 
-(~341 tokens)
+... truncated: 1 expansion left out (budget: 400). Raise budget, or narrow with scope.
+
+(~360 tokens)
