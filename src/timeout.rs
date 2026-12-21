@@ -33,7 +33,7 @@ use tilth_core::Cancel;
 const ABANDONED_THREAD_WARN: usize = 3;
 /// Hard cap: refuse new work when this many prior threads are still running
 /// after timeout. Prevents unbounded thread accumulation on stuck operations.
-const MAX_ABANDONED_THREADS: usize = 8;
+pub(crate) const MAX_ABANDONED_THREADS: usize = 8;
 
 /// Live count of threads that timed out and are still running in the background.
 /// Owned by `Services`, so tests instantiate their own instance rather than

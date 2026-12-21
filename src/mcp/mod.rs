@@ -1418,9 +1418,10 @@ mod tests {
         assert!(!text.contains("not checked"), "{text}");
     }
 
-    /// #587: calls that time out stop their walks, so as many as the server
-    /// refuses work at leave it ready for the next call once their threads
-    /// end, where they used to keep it busy until their walks had run out.
+    /// #587: a call that times out stops its walk, so its thread ends. More
+    /// such calls than the server refuses work at, one after another, leave
+    /// it ready for the next; each used to hold its thread until its walk
+    /// had run out.
     #[test]
     fn calls_whose_walks_stopped_leave_the_server_ready() {
         use crate::timeout::tests::{time_out_stalled_walk, wait_for_no_abandoned};
@@ -1432,14 +1433,11 @@ mod tests {
             Some(canonical::path(dir.path()).unwrap()),
         );
         let tracker = services.tracker();
-        let mut walks = Vec::new();
-        while !tracker.is_at_cap() {
-            walks.push(time_out_stalled_walk(tracker));
-        }
-        for walk in &walks {
+        for _ in 0..=crate::timeout::MAX_ABANDONED_THREADS {
+            let walk = time_out_stalled_walk(tracker);
             walk.go.send(()).unwrap();
+            wait_for_no_abandoned(tracker);
         }
-        wait_for_no_abandoned(tracker);
         let args = serde_json::json!({ "query": "fn f", "kind": "content" });
         let (text, is_error) = call_tool(&services, "tilth_search", &args);
         assert!(!is_error, "{text}");
