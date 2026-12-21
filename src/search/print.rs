@@ -8,19 +8,121 @@ use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCallee;
 
 use super::alloc::Block;
-use super::answer::{Body, Calls, Entry, Fence, FenceLine, Outline, Preview, Shown, Siblings};
-use super::window;
+use super::answer::{
+    Body, Calls, Entry, Fence, FenceLine, Layout, Outline, Overview, Part, Preview, Shown, Siblings,
+};
+use super::{format_token_count, skipped_large_note, window};
 use crate::format::{self, rel};
-use crate::types::{Hit, HitKind, SearchResult};
+use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
+
+/// Each facet's heading, and the nouns of the line that counts what it
+/// leaves out.
+const FACETS: [(&str, (&str, &str)); 5] = [
+    ("Definitions", ("definition", "definitions")),
+    ("Implementations", ("implementation", "implementations")),
+    ("Tests", ("test", "tests")),
+    ("Usages — same package", ("usage", "usages")),
+    ("Usages — other", ("usage", "usages")),
+];
+
+/// `part`: its header, overview, entries and notes. Each entry is a block
+/// in `blocks`, which the budget fit can keep whole, keep without its
+/// source, or drop.
+pub(super) fn part(out: &mut String, part: &Part<'_>, blocks: &mut Vec<Block>) {
+    let facts = part.facts;
+    out.push_str(&format::search_header(
+        &facts.query,
+        &facts.searched,
+        facts.matches.len(),
+        facts.total_found,
+        facts.definitions,
+        facts.usages,
+        facts.usages_by_qualified_text,
+    ));
+    if let Some(overview) = &part.overview {
+        file_overview(out, overview, &facts.scope);
+    }
+    let more_matches = |out: &mut String| {
+        left_out(
+            out,
+            facts.matches.len(),
+            facts.total_found,
+            ("match", "matches"),
+        );
+    };
+    match &part.layout {
+        Layout::Linear(list) => {
+            entries(out, list, facts, blocks);
+            more_matches(out);
+        }
+        Layout::Faceted(facets) => {
+            let t = &facts.facet_totals;
+            let totals = [
+                t.definitions,
+                t.implementations,
+                t.tests,
+                t.usages_local,
+                t.usages_cross,
+            ];
+            for ((title, nouns), (facet, total)) in FACETS.iter().zip(facets.iter().zip(totals)) {
+                if facet.hits == 0 {
+                    continue;
+                }
+                let _ = write!(out, "\n\n## {title} ({})", count_label(facet.hits, total));
+                entries(out, &facet.entries, facts, blocks);
+                left_out(out, facet.hits, total, *nouns);
+            }
+            // A text or regex search counts no facets, so only the line under
+            // all of them can say what its cap left out.
+            if totals.iter().all(|&total| total == 0) {
+                more_matches(out);
+            }
+        }
+    }
+    out.push_str(&skipped_large_note(facts));
+}
+
+/// The line that ends an answer: what it is worth in tokens.
+pub(super) fn footer(out: &mut String) {
+    let tokens = format_token_count(estimate_tokens(out.len() as u64));
+    let _ = write!(out, "\n\n({tokens} tokens)");
+}
+
+/// A facet heading's count: `3` when it shows all it holds, `10/14` when
+/// the cap left some out.
+fn count_label(shown: usize, total: usize) -> String {
+    if shown >= total {
+        format!("{shown}")
+    } else {
+        format!("{shown}/{total}")
+    }
+}
+
+/// `... and 4 more definitions. Narrow with scope.`, when `shown` of
+/// `total` leaves some out.
+fn left_out(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
+    if shown < total {
+        let hidden = total - shown;
+        let kind = format::noun(hidden, one, many);
+        let _ = write!(out, "\n\n... and {hidden} more {kind}. Narrow with scope.");
+    }
+}
+
+/// The overview of the file the query names: its path, size and outline.
+fn file_overview(out: &mut String, overview: &Overview, root: &Path) {
+    let _ = write!(
+        out,
+        "\n\n## File overview: {} ({} {})\n{}",
+        rel(&overview.path, root),
+        overview.lines,
+        format::noun(overview.lines, "line", "lines"),
+        overview.outline
+    );
+}
 
 /// `entries`, each as a block the budget fit can keep whole, keep without
-/// its source, or drop.
-pub(super) fn entries(
-    out: &mut String,
-    entries: &[Entry<'_>],
-    facts: &SearchResult,
-    blocks: &mut Vec<Block>,
-) {
+/// its source, or drop. A test line is no block: the fit keeps it.
+fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks: &mut Vec<Block>) {
     for entry in entries {
         let start = out.len();
         match &entry.shown {
@@ -70,6 +172,15 @@ pub(super) fn entries(
                     shown: None,
                 });
             }
+            Shown::Test(hit) => {
+                let _ = write!(
+                    out,
+                    "\n  {}:{} — {}",
+                    rel(&hit.path, &facts.scope),
+                    hit.line,
+                    window::line(hit.text.trim(), Some(&facts.hits))
+                );
+            }
         }
     }
 }
@@ -77,17 +188,17 @@ pub(super) fn entries(
 /// The `###` line of one hit: its place and what it is.
 fn heading(out: &mut String, hit: &Hit, scope: Option<&str>, path: &str) {
     let _ = match (&hit.kind, hit.range()) {
-        (HitKind::Usage, _) => {
-            let _ = write!(out, "\n\n### {path}:{} [usage", hit.line);
-            in_scope(out, scope);
-            write!(out, "]")
-        }
+        (HitKind::Usage, _) => write!(out, "\n\n### {path}:{} [usage", hit.line),
         (HitKind::Impl { .. }, Some((start, end))) => {
             write!(out, "\n\n### {path}:{start}-{end} [impl]")
         }
         (_, Some((start, end))) => write!(out, "\n\n### {path}:{start}-{end} [definition]"),
         (_, None) => write!(out, "\n\n### {path}:{} [definition]", hit.line),
     };
+    if matches!(hit.kind, HitKind::Usage) {
+        in_scope(out, scope);
+        out.push(']');
+    }
 }
 
 /// The `###` line of usages collapsed into one entry.
@@ -174,7 +285,7 @@ fn source(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchRe
 }
 
 /// `fence` as a code block labelled `path:start-end`, each line numbered.
-pub(super) fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
+fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
     let (start, end) = fence.range;
     let _ = write!(out, "\n```{path}:{start}-{end}");
     for line in &fence.lines {
@@ -294,6 +405,38 @@ mod tests {
         ] {
             assert!(!code.contains(name), "print.rs names `{name}`");
         }
+    }
+
+    #[test]
+    fn left_out_counts_only_what_is_left_out() {
+        let mut out = String::new();
+        let definitions = ("definition", "definitions");
+        left_out(&mut out, 3, 3, definitions);
+        assert!(out.is_empty(), "no truncation → no tail line, got {out:?}");
+
+        let mut out = String::new();
+        left_out(&mut out, 10, 14, definitions);
+        assert_eq!(out, "\n\n... and 4 more definitions. Narrow with scope.");
+
+        let mut out = String::new();
+        left_out(&mut out, 3, 4, definitions);
+        assert_eq!(out, "\n\n... and 1 more definition. Narrow with scope.");
+
+        let mut out = String::new();
+        left_out(&mut out, 3, 27, ("usage", "usages"));
+        assert_eq!(out, "\n\n... and 24 more usages. Narrow with scope.");
+    }
+
+    #[test]
+    fn count_label_renders_displayed_over_total_only_when_truncated() {
+        // No truncation — bare count.
+        assert_eq!(count_label(3, 3), "3");
+        // Defensive: shown > total (shouldn't happen in practice) — bare count.
+        assert_eq!(count_label(4, 3), "4");
+        // Truncated — displayed/total form.
+        assert_eq!(count_label(10, 14), "10/14");
+        // Zero / zero — still bare (no header is emitted at zero anyway).
+        assert_eq!(count_label(0, 0), "0");
     }
 
     #[test]

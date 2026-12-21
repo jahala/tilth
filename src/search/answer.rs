@@ -1,10 +1,46 @@
 //! A search's answer as data: what `enrich` read from the disk for the hits
 //! a search found, which `print` writes without reading anything.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use tilth_core::search::callees::ResolvedCalleeNode;
 
 use super::siblings::ResolvedSibling;
-use crate::types::Hit;
+use crate::types::{Hit, SearchResult};
+
+/// The answer to one name, text or pattern.
+pub(super) struct Part<'a> {
+    /// The search's totals and notes, and its hits.
+    pub facts: &'a SearchResult,
+    pub overview: Option<Overview>,
+    pub layout: Layout<'a>,
+}
+
+/// A file whose name, without its extension, is the query, outlined.
+pub(super) struct Overview {
+    pub path: PathBuf,
+    /// How many lines the file has.
+    pub lines: usize,
+    pub outline: Arc<str>,
+}
+
+/// How a part lists its entries.
+pub(super) enum Layout<'a> {
+    /// Five hits or fewer, and every part of a several-name answer.
+    Linear(Vec<Entry<'a>>),
+    /// Definitions, implementations, tests, usages in the definition's
+    /// package, other usages.
+    Faceted([Facet<'a>; 5]),
+}
+
+/// One facet of a part.
+pub(super) struct Facet<'a> {
+    /// How many hits the facet holds, counted before a repeated definition
+    /// is dropped and usages are grouped into entries.
+    pub hits: usize,
+    pub entries: Vec<Entry<'a>>,
+}
 
 /// One entry of an answer: what it shows of its hits, and the source under
 /// it.
@@ -27,6 +63,8 @@ pub(super) enum Shown<'a> {
         scope: Option<String>,
         outline: Option<Outline>,
     },
+    /// One line of the test facet.
+    Test(&'a Hit),
 }
 
 /// The lines under a hit's heading.

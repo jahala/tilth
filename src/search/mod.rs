@@ -26,7 +26,7 @@ use std::time::SystemTime;
 
 use crate::format;
 use crate::read;
-use crate::types::{estimate_tokens, Hit, SearchResult};
+use crate::types::SearchResult;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -47,19 +47,6 @@ fn parse_pattern(query: &str) -> (&str, bool) {
     } else {
         (query, false)
     }
-}
-
-/// A result's header, by the one rule both renderers share.
-fn result_header(result: &SearchResult) -> String {
-    format::search_header(
-        &result.query,
-        &result.searched,
-        result.matches.len(),
-        result.total_found,
-        result.definitions,
-        result.usages,
-        result.usages_by_qualified_text,
-    )
 }
 
 /// The notes under a result: where else a qualified name is defined, the
@@ -234,7 +221,7 @@ pub(crate) fn answer(
         expand,
         ..
     } = *query;
-    let show = |found: &SearchResult| format_search_result(found, query, cache, bloom);
+    let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
     match &query.find {
         Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
         Find::Symbol(names) => match names[..] {
@@ -270,11 +257,11 @@ fn guessed(
         full,
         ..
     } = *query;
-    let show = |found: &SearchResult| format_search_result(found, query, cache, bloom);
+    let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
     // A word or phrase that matched nothing is an empty result, with a
     // did-you-mean when a file in scope has a close name.
     let nothing = |found: &SearchResult, name: &str| {
-        let out = show(found)?;
+        let out = single(found, query, cache, bloom);
         Ok(match read::suggest_similar_file(walk.scope, name) {
             Some(file) => format!("{out}\n\n> A file has a similar name: {file}"),
             None => out,
@@ -415,29 +402,38 @@ fn several_symbols(
     for name in names.iter() {
         let result = symbol::search(name, walk, context, full)?;
         reader.shown.clone_from(&fitted);
-        let hits: Vec<&Hit> = result.matches.iter().collect();
-        let entries = reader.entries(&hits);
-        let mut out = result_header(&result);
-        let mut segments: Vec<alloc::Block> = Vec::new();
-        print::entries(&mut out, &entries, &result, &mut segments);
-        if result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
-        }
-        out.push_str(&skipped_large_note(&result));
-        out = alloc::fit_to_budget(&out, &mut segments, budget);
+        let (out, blocks) = fitted_part(&reader.several(&result), budget);
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
         }
-        fitted.extend(segments.into_iter().filter_map(|block| block.shown));
+        fitted.extend(blocks.into_iter().filter_map(|block| block.shown));
         combined.push_str(&out);
     }
 
     Ok(combined)
+}
+
+/// The answer to one search: its part, fitted to the budget, and the token
+/// footer.
+fn single(
+    found: &SearchResult,
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> String {
+    let (mut out, _) = fitted_part(&enrich::enrich(found, query, cache, bloom), query.budget);
+    print::footer(&mut out);
+    out
+}
+
+/// `part` printed, then fitted to `budget` by value: under it the text is
+/// untouched; over it the lowest-value entries lose their source, then go.
+/// The blocks say which bodies the fit kept.
+fn fitted_part(part: &answer::Part<'_>, budget: u64) -> (String, Vec<alloc::Block>) {
+    let mut out = String::new();
+    let mut blocks = Vec::new();
+    print::part(&mut out, part, &mut blocks);
+    (alloc::fit_to_budget(&out, &mut blocks, budget), blocks)
 }
 
 /// A glob query: the files under the walk whose path matches `pattern`.
@@ -448,89 +444,6 @@ pub(crate) fn search_glob(pattern: &str, walk: Walk<'_>) -> Result<String, Tilth
     format_glob_result(&result, walk)
 }
 
-/// Render the count for a facet section heading. Returns the bare displayed
-/// count when nothing was hidden (`shown == total`), or `displayed/total`
-/// when the cap dropped some entries — so a reader sees at a glance whether
-/// the facet was truncated.
-fn count_label(shown: usize, total: usize) -> String {
-    if shown >= total {
-        format!("{shown}")
-    } else {
-        format!("{shown}/{total}")
-    }
-}
-
-/// Emit a per-facet hidden-count tail line after a truncated facet's entries.
-/// Wording mirrors the linear-path global tail so a reader sees a single
-/// consistent shape — only the noun changes per facet kind.
-fn write_hidden_tail(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
-    if shown < total {
-        let hidden = total - shown;
-        let kind = format::noun(hidden, one, many);
-        let _ = write!(out, "\n\n... and {hidden} more {kind}. Narrow with scope.");
-    }
-}
-
-/// Prefer source languages over their compiled equivalents.
-/// Higher value = more likely to be the original source.
-fn source_priority(path: &Path) -> u8 {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "ts" | "tsx" => 10,
-        "rs" | "go" | "py" | "rb" | "java" | "kt" | "scala" | "swift" | "c" | "cpp" | "h"
-        | "cs" | "php" => 9,
-        "js" | "jsx" | "mjs" | "cjs" => 7,
-        _ => 3,
-    }
-}
-
-/// Find a basename-matching candidate among already-collected search matches.
-fn find_basename_candidate(matches: &[Hit], query_lower: &str) -> Option<PathBuf> {
-    let mut candidate: Option<&Path> = None;
-    let mut best_priority: u8 = 0;
-
-    for m in matches {
-        let Some(stem) = m.path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if stem.to_ascii_lowercase() != query_lower {
-            continue;
-        }
-        let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let is_code = matches!(
-            ext,
-            "rs" | "ts"
-                | "tsx"
-                | "js"
-                | "jsx"
-                | "go"
-                | "py"
-                | "rb"
-                | "java"
-                | "c"
-                | "cpp"
-                | "h"
-                | "cs"
-                | "swift"
-                | "kt"
-                | "scala"
-                | "php"
-        );
-        if !is_code {
-            if candidate.is_none() {
-                candidate = Some(&m.path);
-            }
-            continue;
-        }
-        let prio = source_priority(&m.path);
-        if prio > best_priority {
-            best_priority = prio;
-            candidate = Some(&m.path);
-        }
-    }
-
-    candidate.map(Path::to_path_buf)
-}
-
 /// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
 pub(crate) fn format_token_count(tokens: u64) -> String {
     if tokens >= 1000 {
@@ -538,283 +451,6 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
     } else {
         format!("~{tokens}")
     }
-}
-
-/// Fallback: lightweight directory walk to find a basename-matching file
-/// when it didn't survive ranking/truncation in the match set. It visits the
-/// files the search's own walk visits, down to six levels below the scope.
-fn find_basename_fallback(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
-    let mut candidate: Option<PathBuf> = None;
-    let mut best_priority: u8 = 0;
-
-    // The search already ran this walk, so its glob is valid.
-    let walker = tilth_core::search::walk::walk_builder(walk)
-        .ok()?
-        .max_depth(Some(6))
-        .build();
-
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if stem.to_ascii_lowercase() != *query_lower {
-            continue;
-        }
-        let prio = source_priority(path);
-        if prio > best_priority {
-            best_priority = prio;
-            candidate = Some(path.to_path_buf());
-        }
-    }
-
-    candidate
-}
-
-/// When a file's basename (without extension) matches the query exactly,
-/// return a compact outline of that file. Helps concept queries like `cli`
-/// surface the file `cli.ts` with structural context instead of scattered text matches.
-///
-/// Scans the already-collected search results first (fast path), falls back to
-/// a lightweight directory walk when the basename file didn't survive truncation.
-fn basename_file_outline(
-    query: &str,
-    matches: &[Hit],
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-) -> Option<String> {
-    let query_lower = query.to_ascii_lowercase();
-
-    // Only trigger for short single-word queries (concept/file-level intent)
-    if query_lower.is_empty() || query.contains(' ') || query.contains("::") {
-        return None;
-    }
-
-    // Find the best candidate among existing matches whose basename matches the query
-    let matched_path = find_basename_candidate(matches, &query_lower)
-        .or_else(|| find_basename_fallback(walk, &query_lower))
-        .filter(|path| enrich::within_parse_limit(path))?;
-
-    // Read file and generate outline
-    let content = tilth_core::source::read_source(&matched_path)
-        .ok()
-        .flatten()?;
-    let file_type = tilth_core::lang::detect_file_type_with_content(&matched_path, &content);
-    let mtime = std::fs::metadata(&matched_path)
-        .and_then(|m| m.modified())
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-
-    let outline = cache.get_or_compute(&matched_path, mtime, || {
-        crate::read::outline::generate(&matched_path, file_type, &content, false)
-    });
-
-    if outline.trim().is_empty() {
-        return None;
-    }
-
-    let rel_path = rel(&matched_path, walk.scope);
-    let line_count = content.lines().count();
-    Some(format!(
-        "## File overview: {rel_path} ({line_count} {})\n{outline}",
-        format::noun(line_count, "line", "lines")
-    ))
-}
-
-#[expect(
-    clippy::too_many_lines,
-    clippy::unnecessary_wraps,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn format_search_result(
-    result: &SearchResult,
-    query: &Query<'_>,
-    cache: &OutlineCache,
-    bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
-    let Query {
-        walk,
-        expand,
-        budget,
-        ..
-    } = *query;
-    let mut out = result_header(result);
-    let mut reader = enrich::Reader::new(expand, cache, bloom);
-    let mut segments: Vec<alloc::Block> = Vec::new();
-
-    // File-level retrieval: when a file basename matches the query exactly,
-    // prepend a compact outline so the agent gets file-level context first.
-    if let Some(file_outline) = basename_file_outline(&result.query, &result.matches, walk, cache) {
-        let _ = write!(out, "\n\n{file_outline}");
-    }
-
-    // Apply faceting when there are many matches (>5)
-    if result.matches.len() > 5 {
-        let faceted = facets::facet_matches(result.matches.clone(), &result.scope);
-        let totals = &result.facet_totals;
-
-        // Format each non-empty facet with section headers. After a truncated
-        // facet's entries, emit a per-facet hidden-count line (`write_hidden_tail`)
-        // so the reader sees which facet got cut. The global tail used to live
-        // at the end of `format_search_result`; on the facet path we suppress
-        // it to avoid double-counting hidden matches across two surfaces —
-        // unless there are no per-facet totals to disclose (see below).
-        if !faceted.definitions.is_empty() {
-            let _ = write!(
-                out,
-                "\n\n## Definitions ({})",
-                count_label(faceted.definitions.len(), totals.definitions)
-            );
-            print::entries(
-                &mut out,
-                &reader.entries(&faceted.definitions.iter().collect::<Vec<_>>()),
-                result,
-                &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.definitions.len(),
-                totals.definitions,
-                ("definition", "definitions"),
-            );
-        }
-
-        if !faceted.implementations.is_empty() {
-            let _ = write!(
-                out,
-                "\n\n## Implementations ({})",
-                count_label(faceted.implementations.len(), totals.implementations)
-            );
-            print::entries(
-                &mut out,
-                &reader.entries(&faceted.implementations.iter().collect::<Vec<_>>()),
-                result,
-                &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.implementations.len(),
-                totals.implementations,
-                ("implementation", "implementations"),
-            );
-        }
-
-        if !faceted.tests.is_empty() {
-            let _ = write!(
-                out,
-                "\n\n## Tests ({})",
-                count_label(faceted.tests.len(), totals.tests)
-            );
-            // Compact test format — one line per match, no expand budget consumed
-            for m in &faceted.tests {
-                let _ = write!(
-                    out,
-                    "\n  {}:{} — {}",
-                    rel(&m.path, &result.scope),
-                    m.line,
-                    window::line(m.text.trim(), Some(&result.hits))
-                );
-            }
-            write_hidden_tail(
-                &mut out,
-                faceted.tests.len(),
-                totals.tests,
-                ("test", "tests"),
-            );
-        }
-
-        if !faceted.usages_local.is_empty() {
-            let _ = write!(
-                out,
-                "\n\n## Usages — same package ({})",
-                count_label(faceted.usages_local.len(), totals.usages_local)
-            );
-            print::entries(
-                &mut out,
-                &reader.entries(&faceted.usages_local.iter().collect::<Vec<_>>()),
-                result,
-                &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.usages_local.len(),
-                totals.usages_local,
-                ("usage", "usages"),
-            );
-        }
-
-        if !faceted.usages_cross.is_empty() {
-            let _ = write!(
-                out,
-                "\n\n## Usages — other ({})",
-                count_label(faceted.usages_cross.len(), totals.usages_cross)
-            );
-            print::entries(
-                &mut out,
-                &reader.entries(&faceted.usages_cross.iter().collect::<Vec<_>>()),
-                result,
-                &mut segments,
-            );
-            write_hidden_tail(
-                &mut out,
-                faceted.usages_cross.len(),
-                totals.usages_cross,
-                ("usage", "usages"),
-            );
-        }
-
-        // Content/regex results carry no per-facet totals (all-zero), so the
-        // per-facet hidden tails above cannot disclose the display cap — emit
-        // the global tail for them. Faceted symbol results disclose per-facet.
-        let facet_totals_present = totals.definitions
-            + totals.implementations
-            + totals.tests
-            + totals.usages_local
-            + totals.usages_cross
-            > 0;
-        if !facet_totals_present && result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
-        }
-    } else {
-        // Linear display for ≤5 matches
-        print::entries(
-            &mut out,
-            &reader.entries(&result.matches.iter().collect::<Vec<_>>()),
-            result,
-            &mut segments,
-        );
-
-        // The faceted path emits a per-facet line for each truncated facet
-        // above; printing both there would double-count the same hidden
-        // matches.
-        if result.total_found > result.matches.len() {
-            let omitted = result.total_found - result.matches.len();
-            let matches = format::noun(omitted, "match", "matches");
-            let _ = write!(
-                out,
-                "\n\n... and {omitted} more {matches}. Narrow with scope."
-            );
-        }
-    }
-
-    out.push_str(&skipped_large_note(result));
-
-    // Value-based allocation before the token footer: under budget the text
-    // is untouched; over it, the lowest-value match blocks go first.
-    out = alloc::fit_to_budget(&out, &mut segments, budget);
-
-    let tokens = estimate_tokens(out.len() as u64);
-    let token_str = format_token_count(tokens);
-    let _ = write!(out, "\n\n({token_str} tokens)");
-
-    Ok(out)
 }
 
 /// Format glob search results (file list with previews).
@@ -1089,38 +725,6 @@ mod tests {
             "expected symbol found via both real and symlinked paths, got {}",
             result.total_found
         );
-    }
-
-    #[test]
-    fn write_hidden_tail_emits_only_when_truncated() {
-        let mut out = String::new();
-        let definitions = ("definition", "definitions");
-        write_hidden_tail(&mut out, 3, 3, definitions);
-        assert!(out.is_empty(), "no truncation → no tail line, got {out:?}");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 10, 14, definitions);
-        assert_eq!(out, "\n\n... and 4 more definitions. Narrow with scope.");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 3, 4, definitions);
-        assert_eq!(out, "\n\n... and 1 more definition. Narrow with scope.");
-
-        let mut out = String::new();
-        write_hidden_tail(&mut out, 3, 27, ("usage", "usages"));
-        assert_eq!(out, "\n\n... and 24 more usages. Narrow with scope.");
-    }
-
-    #[test]
-    fn count_label_renders_displayed_over_total_only_when_truncated() {
-        // No truncation — bare count.
-        assert_eq!(count_label(3, 3), "3");
-        // Defensive: shown > total (shouldn't happen in practice) — bare count.
-        assert_eq!(count_label(4, 3), "4");
-        // Truncated — displayed/total form.
-        assert_eq!(count_label(10, 14), "10/14");
-        // Zero / zero — still bare (no header is emitted at zero anyway).
-        assert_eq!(count_label(0, 0), "0");
     }
 
     /// Regression for the hardcoded-`DEFAULT_BUDGET` bug: `fit_to_budget` must

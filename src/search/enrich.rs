@@ -10,13 +10,17 @@ use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::search::callees;
+use tilth_core::search::walk::Walk;
 use tilth_core::types::{FileType, Lang};
 
 use crate::read;
-use crate::types::{estimate_tokens, Hit, HitKind};
+use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
 
-use super::answer::{Body, Calls, Entry, Fence, FenceLine, Outline, Preview, Shown, Siblings};
-use super::{siblings, strip, truncate, ShownBody};
+use super::answer::{
+    Body, Calls, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview, Shown,
+    Siblings,
+};
+use super::{facets, siblings, strip, truncate, Query, ShownBody};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
@@ -30,10 +34,49 @@ pub(super) const CHILDREN_SHOWN: usize = 15;
 pub(super) const SIBLINGS_SHOWN: usize = 6;
 /// How many lines of a Markdown heading's section show under it. A longer
 /// section counts the rest.
-pub(super) const MARKDOWN_PREVIEW_MAX_LINES: usize = 40;
+const MARKDOWN_PREVIEW_MAX_LINES: usize = 40;
 /// Below this many lines a file shows a hit's own line, not the outline
 /// around it.
 const OUTLINE_MIN_LINES: u32 = 50;
+
+/// The answer to one search: the overview of a file its query names, then
+/// its hits, faceted when there are more than five.
+pub(super) fn enrich<'a>(
+    found: &'a SearchResult,
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> Part<'a> {
+    let mut reader = Reader::new(query.expand, cache, bloom);
+    let overview = overview(&found.query, &found.matches, query.walk, cache);
+    let layout = if found.matches.len() > 5 {
+        let [definitions, implementations, tests, local, cross] = facets::facet(&found.matches);
+        let tests = Facet {
+            hits: tests.len(),
+            entries: tests
+                .into_iter()
+                .map(|hit| Entry {
+                    shown: Shown::Test(hit),
+                    body: None,
+                })
+                .collect(),
+        };
+        Layout::Faceted([
+            reader.facet(&definitions),
+            reader.facet(&implementations),
+            tests,
+            reader.facet(&local),
+            reader.facet(&cross),
+        ])
+    } else {
+        Layout::Linear(reader.entries(&found.matches.iter().collect::<Vec<_>>()))
+    };
+    Part {
+        facts: found,
+        overview,
+        layout,
+    }
+}
 
 /// Reads what the entries of one answer show. The expansion slots and the
 /// bodies shown are the answer's, shared by all its entries. Nothing here
@@ -61,6 +104,24 @@ impl<'r> Reader<'r> {
             left: expand,
             files: HashSet::new(),
             shown: HashSet::new(),
+        }
+    }
+
+    /// One name's part of a several-name answer: its hits in rank order,
+    /// with no overview and no facets.
+    pub(super) fn several<'a>(&mut self, found: &'a SearchResult) -> Part<'a> {
+        Part {
+            facts: found,
+            overview: None,
+            layout: Layout::Linear(self.entries(&found.matches.iter().collect::<Vec<_>>())),
+        }
+    }
+
+    /// The facet of `hits`: its entries, and how many hits it holds.
+    fn facet<'a>(&mut self, hits: &[&'a Hit]) -> Facet<'a> {
+        Facet {
+            hits: hits.len(),
+            entries: self.entries(hits),
         }
     }
 
@@ -271,7 +332,7 @@ fn section(hit: &Hit) -> Option<Preview> {
 /// near the top skips its file's imports. Repeated blank lines collapse to
 /// one, and noise (comments, debug lines, the less telling lines of a long
 /// definition) is left out, a run of more than three as a gap.
-pub(super) fn fence(hit: &Hit, content: &str, file_type: FileType) -> Fence {
+fn fence(hit: &Hit, content: &str, file_type: FileType) -> Fence {
     let lines: Vec<&str> = content.lines().collect();
     let (start, end) = shown_range(hit, content, &lines);
 
@@ -353,18 +414,143 @@ fn is_import(line: &str) -> bool {
 /// For an impl the user searched for the trait or interface: its label
 /// (`"impl Trait for Type"` / `"Type implements Trait"`) never appears
 /// verbatim in the body, so boosting on it would be a no-op.
-pub(super) fn boost_query(m: &Hit) -> Option<&str> {
+fn boost_query(m: &Hit) -> Option<&str> {
     match &m.kind {
         HitKind::Impl { target, .. } => Some(target),
         _ => m.name(),
     }
 }
 
+/// Prefer source languages over their compiled equivalents.
+/// Higher value = more likely to be the original source.
+fn source_priority(path: &Path) -> u8 {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "ts" | "tsx" => 10,
+        "rs" | "go" | "py" | "rb" | "java" | "kt" | "scala" | "swift" | "c" | "cpp" | "h"
+        | "cs" | "php" => 9,
+        "js" | "jsx" | "mjs" | "cjs" => 7,
+        _ => 3,
+    }
+}
+
+/// Find a basename-matching candidate among already-collected search matches.
+fn find_basename_candidate(matches: &[Hit], query_lower: &str) -> Option<PathBuf> {
+    let mut candidate: Option<&Path> = None;
+    let mut best_priority: u8 = 0;
+
+    for m in matches {
+        let Some(stem) = m.path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.to_ascii_lowercase() != query_lower {
+            continue;
+        }
+        let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let is_code = matches!(
+            ext,
+            "rs" | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "go"
+                | "py"
+                | "rb"
+                | "java"
+                | "c"
+                | "cpp"
+                | "h"
+                | "cs"
+                | "swift"
+                | "kt"
+                | "scala"
+                | "php"
+        );
+        if !is_code {
+            if candidate.is_none() {
+                candidate = Some(&m.path);
+            }
+            continue;
+        }
+        let prio = source_priority(&m.path);
+        if prio > best_priority {
+            best_priority = prio;
+            candidate = Some(&m.path);
+        }
+    }
+
+    candidate.map(Path::to_path_buf)
+}
+
+/// Fallback: lightweight directory walk to find a basename-matching file
+/// when it didn't survive ranking/truncation in the match set. It visits the
+/// files the search's own walk visits, down to six levels below the scope.
+fn find_basename_fallback(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
+    let mut candidate: Option<PathBuf> = None;
+    let mut best_priority: u8 = 0;
+
+    // The search already ran this walk, so its glob is valid.
+    let walker = tilth_core::search::walk::walk_builder(walk)
+        .ok()?
+        .max_depth(Some(6))
+        .build();
+
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.to_ascii_lowercase() != *query_lower {
+            continue;
+        }
+        let prio = source_priority(path);
+        if prio > best_priority {
+            best_priority = prio;
+            candidate = Some(path.to_path_buf());
+        }
+    }
+
+    candidate
+}
+
+/// The file whose name, without its extension, is the query, outlined: a
+/// concept query such as `cli` shows `cli.ts` whole before the scattered
+/// hits. It is looked for among the hits first, then by a short walk.
+fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> Option<Overview> {
+    let query_lower = query.to_ascii_lowercase();
+    // Only a single word names a file.
+    if query_lower.is_empty() || query.contains(' ') || query.contains("::") {
+        return None;
+    }
+    let path = find_basename_candidate(hits, &query_lower)
+        .or_else(|| find_basename_fallback(walk, &query_lower))
+        .filter(|path| within_parse_limit(path))?;
+
+    let content = tilth_core::source::read_source(&path).ok().flatten()?;
+    let file_type = detect_file_type_with_content(&path, &content);
+    let mtime = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let outline = cache.get_or_compute(&path, mtime, || {
+        read::outline::generate(&path, file_type, &content, false)
+    });
+    if outline.trim().is_empty() {
+        return None;
+    }
+    Some(Overview {
+        lines: content.lines().count(),
+        path,
+        outline,
+    })
+}
+
 /// Whether the file at `path` is within the parse limit, so a search may
 /// read and parse it whole: to expand a hit, label the Markdown section
 /// around it, or outline the file. Text search also finds hits in bigger
 /// files, and those show only their line.
-pub(super) fn within_parse_limit(path: &Path) -> bool {
+fn within_parse_limit(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
 }
 
@@ -418,7 +604,7 @@ fn holds(entry: &str, line: u32) -> bool {
 
 /// The scope around a usage: `"function foo"` or `"class Bar"` in code,
 /// `"§Heading"` in Markdown. `None` at the top level and in other files.
-pub(super) fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
+fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
     match tilth_core::lang::detect_file_type(path) {
         FileType::Code(_) => {
             let s = tilth_core::search::scope::enclosing_definition_at(path, line, cache)?;
@@ -433,7 +619,7 @@ pub(super) fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Optio
 /// the heading text prefixed with `§`. A `# foo` line inside a fenced or
 /// indented code block is NOT a heading — the tree-sitter-md block grammar
 /// owns that distinction, so we don't need our own fence pre-pass.
-pub(super) fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
+fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
     if match_line == 0 || !within_parse_limit(path) {
         return None;
     }

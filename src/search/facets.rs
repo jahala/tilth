@@ -3,15 +3,6 @@ use std::path::{Path, PathBuf};
 
 use crate::types::{FacetTotals, Hit, HitKind};
 
-/// Faceted search results grouped by match type and location.
-pub struct FacetedResult {
-    pub definitions: Vec<Hit>,
-    pub implementations: Vec<Hit>,
-    pub tests: Vec<Hit>,
-    pub usages_local: Vec<Hit>,
-    pub usages_cross: Vec<Hit>,
-}
-
 /// The facet a match falls in, short of the local/cross split of usages,
 /// which needs the primary definition's package.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,34 +31,22 @@ fn primary_package(primary_def: Option<&Hit>) -> Option<PathBuf> {
         .map(std::path::Path::to_path_buf)
 }
 
-/// Group matches into facets when there are many results (>5).
-/// Partitions by definition type, test status, and package locality.
-pub fn facet_matches(matches: Vec<Hit>, _scope: &Path) -> FacetedResult {
-    let primary_pkg = primary_package(matches.iter().find(|m| m.is_definition()));
-
-    let mut definitions = Vec::new();
-    let mut implementations = Vec::new();
-    let mut tests = Vec::new();
-    let mut usages_local = Vec::new();
-    let mut usages_cross = Vec::new();
-
-    for m in matches {
-        match kind(&m) {
-            Kind::Implementation => implementations.push(m),
-            Kind::Definition => definitions.push(m),
-            Kind::Test => tests.push(m),
-            Kind::Usage if is_same_package(&m.path, primary_pkg.as_ref()) => usages_local.push(m),
-            Kind::Usage => usages_cross.push(m),
-        }
+/// `hits` by facet, each in the order given: definitions, implementations,
+/// tests, usages in the primary definition's package, other usages.
+pub fn facet(hits: &[Hit]) -> [Vec<&Hit>; 5] {
+    let primary_pkg = primary_package(hits.iter().find(|m| m.is_definition()));
+    let mut facets: [Vec<&Hit>; 5] = Default::default();
+    for m in hits {
+        let at = match kind(m) {
+            Kind::Definition => 0,
+            Kind::Implementation => 1,
+            Kind::Test => 2,
+            Kind::Usage if is_same_package(&m.path, primary_pkg.as_ref()) => 3,
+            Kind::Usage => 4,
+        };
+        facets[at].push(m);
     }
-
-    FacetedResult {
-        definitions,
-        implementations,
-        tests,
-        usages_local,
-        usages_cross,
-    }
+    facets
 }
 
 /// One file's matches counted by facet. A search keeps only its best matches
@@ -100,7 +79,7 @@ pub fn count_file(path: &Path, matches: &[Hit]) -> FileFacets {
     counts
 }
 
-/// Sum per-file counts into the totals `facet_matches` would give for every
+/// Sum per-file counts into the totals `facet` would give for every
 /// match at once. `primary_def` is the first definition in ranked order.
 pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
     let primary_pkg = primary_package(primary_def);
