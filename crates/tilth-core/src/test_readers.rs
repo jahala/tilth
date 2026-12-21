@@ -1,5 +1,6 @@
 //! Readers that misbehave in controlled ways, for tests of streamed reads,
-//! and a named pipe, for tests that a read never blocks on one.
+//! a named pipe, for tests that a read never blocks on one, and a set
+//! modification time, for tests of what a cache keeps.
 //! Shared by this crate's tests and, through the `test-fixtures` feature,
 //! by the `tilth` binary's.
 
@@ -51,6 +52,24 @@ impl Read for ThenFail {
         out[..len].copy_from_slice(&self.chunk[..len]);
         Ok(len)
     }
+}
+
+/// Set the modification time of the file at `path` to `time`, as a copy
+/// that keeps times does.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: a test helper opens a file it wrote to set its time"
+)]
+pub fn set_modified(path: &std::path::Path, time: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(time))
+        .expect("the file's time is set");
 }
 
 /// Make a named pipe at `path`. Nothing writes to it, so opening it for

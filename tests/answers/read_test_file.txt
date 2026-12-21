@@ -1,0 +1,17 @@
+# TREE/web/greet.test.ts (754 lines, ~8.0k tokens) [outline]
+
+[3] suite: describe("suite 0")
+  [4] test: it("greets case 0")
+  [66] test: it("greets case 1")
+  [128] test: it("greets case 2")
+  [190] test: it("greets case 3")
+[254] suite: describe("suite 1")
+  [255] test: it("greets case 0")
+  [317] test: it("greets case 1")
+  [379] test: it("greets case 2")
+  [441] test: it("greets case 3")
+[505] suite: describe("suite 2")
+  [506] test: it("greets case 0")
+  [568] test: it("greets case 1")
+  [630] test: it("greets case 2")
+  [692] test: it("greets case 3")
