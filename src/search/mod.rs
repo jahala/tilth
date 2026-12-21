@@ -180,7 +180,8 @@ pub(crate) struct Query<'a> {
     pub full: bool,
     /// How many hits may show their source.
     pub expand: usize,
-    /// Tokens the answer may take. Each door supplies its default.
+    /// Tokens the answer may take. Each door supplies its default, and
+    /// `u64::MAX` sets no cap.
     pub budget: u64,
 }
 
@@ -848,6 +849,39 @@ mod tests {
             run(Some(DEFAULT_BUDGET)),
             "omitting budget must be identical to explicitly passing DEFAULT_BUDGET"
         );
+    }
+
+    /// The CLI caps no caller search it was given no `--budget` for; an
+    /// explicit one is fitted.
+    #[test]
+    fn a_cli_caller_search_is_cut_only_to_a_budget_it_was_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut code = String::from("pub fn callee_probe() {}\n");
+        for i in 0..100 {
+            let _ = write!(code, "\nfn caller_{i}() {{\n    callee_probe();\n");
+            for j in 0..40 {
+                let _ = writeln!(code, "    let caller_{i}_line_{j} = {j};");
+            }
+            code.push_str("}\n");
+        }
+        std::fs::write(tmp.path().join("calls.rs"), code).unwrap();
+        let run = |budget| {
+            let flags = crate::Flags {
+                callers: true,
+                expand: Some(100),
+                full: true,
+                budget,
+                ..crate::Flags::default()
+            };
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            crate::run("callee_probe", walk, flags, &OutlineCache::new()).unwrap()
+        };
+
+        let whole = run(None);
+        assert!(!crate::budget::fits(&whole, DEFAULT_BUDGET));
+        assert!(whole.contains("caller_99_line_39"));
+        assert!(!whole.contains("... truncated"));
+        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted

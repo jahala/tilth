@@ -441,13 +441,18 @@ pub fn run(
                 Find::Symbol(names) if names.len() > 1 => LIST_EXPAND,
                 _ => 0,
             });
+            // A caller search has no default cap on the CLI.
+            let budget = flags.budget.unwrap_or(match &find {
+                Find::Callers(_) => u64::MAX,
+                _ => budget::DEFAULT_BUDGET,
+            });
             let query = Query {
                 find,
                 walk,
                 context: None,
                 full: flags.full,
                 expand,
-                budget: flags.budget.unwrap_or(budget::DEFAULT_BUDGET),
+                budget,
             };
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
         }
