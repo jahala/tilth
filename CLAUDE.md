@@ -75,7 +75,7 @@ src/
     mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
-    callers.rs         Caller search output: ranks tilth_core's call sites, renders buckets and the 2nd-hop impact block.
+    callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     siblings.rs        Sibling symbol surfacing in search results.
     grok.rs            One-call symbol bundle (def + body + callers + callees + siblings + tests).
     deps.rs            tilth_deps output: renders tilth_core's DepsResult with budget truncation.
@@ -84,9 +84,9 @@ src/
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
-    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence.
+    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
-    print.rs           Writes a search answer from its data and reads no file; a test in it fails if it names one.
+    print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
     glob.rs            File glob search.
     blast.rs           Blast radius — find callers of definitions touched by edits.

@@ -1,19 +1,23 @@
 //! Writes a search answer as text. It takes only the answer: every read
-//! happened in `enrich`, so printing touches no file.
+//! happened in `enrich`, or for callers in `callers::answer`, so printing
+//! touches no file.
 
 use std::fmt::Write;
 use std::path::Path;
 
 use grep_regex::RegexMatcher;
 use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
+use tilth_core::shown;
 
 use super::alloc::Block;
 use super::answer::{
-    Body, Capped, Entry, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
+    Body, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, Outline, Overview,
+    Part, Preview, Site,
 };
+use super::callers::{called_name, matched_by_name_note};
 use super::siblings::ResolvedSibling;
-use super::{format_token_count, skipped_large_note, window};
-use crate::format::{self, rel};
+use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
+use crate::format::{self, noun, rel};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 
 /// A facet's heading, and the nouns of the line that counts what it leaves
@@ -284,15 +288,26 @@ fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &Sear
 fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
     let (start, end) = fence.range;
     let _ = write!(out, "\n```{path}:{start}-{end}");
+    fence_lines(out, fence, hits, None);
+    out.push_str("\n```");
+}
+
+/// `fence`'s lines, each numbered. With `call`, the line it names is
+/// marked `>` and the others are indented to match.
+fn fence_lines(out: &mut String, fence: &Fence, hits: &RegexMatcher, call: Option<u32>) {
     for line in &fence.lines {
+        let mark = match (call, line) {
+            (None, _) => "",
+            (Some(call), FenceLine::Code(n, _)) if *n == call => "> ",
+            (Some(_), _) => "  ",
+        };
         let _ = match line {
             FenceLine::Code(n, text) => {
-                write!(out, "\n{n:>4} | {}", window::line(text, Some(hits)))
+                write!(out, "\n{mark}{n:>4} | {}", window::line(text, Some(hits)))
             }
-            FenceLine::Gap(skipped) => write!(out, "\n       ... ({skipped} lines omitted)"),
+            FenceLine::Gap(skipped) => write!(out, "\n{mark}       ... ({skipped} lines omitted)"),
         };
     }
-    out.push_str("\n```");
 }
 
 /// The `-- calls --` footer: each callee, and under it the ones it calls.
@@ -368,6 +383,189 @@ fn line_list(lines: &[u32]) -> String {
         })
         .collect();
     parts.join(",")
+}
+
+/// A caller search's answer. A lone target ends with the token count when
+/// it has call sites; several targets each end with a blank line and share
+/// one count.
+pub(super) fn callers(answer: &Callers<'_>) -> String {
+    let mut out = String::new();
+    let held = names_phrase(answer.parts.iter().map(|part| match part {
+        CallerPart::Sites { target, .. } | CallerPart::NoSites { target, .. } => {
+            called_name(target)
+        }
+    }));
+    let skipped = skipped_files_note(&answer.skipped, &held, answer.root);
+    match &answer.parts[..] {
+        [part] => {
+            caller_part(&mut out, part, answer);
+            if let Some(sentence) = skipped {
+                let _ = write!(out, "\n\n> {sentence}");
+            }
+            if matches!(part, CallerPart::Sites { .. }) {
+                footer(&mut out);
+            }
+        }
+        parts => {
+            for part in parts {
+                caller_part(&mut out, part, answer);
+                out.push_str(match part {
+                    CallerPart::Sites { .. } => "\n",
+                    CallerPart::NoSites { .. } => "\n\n",
+                });
+            }
+            if let Some(sentence) = skipped {
+                let _ = writeln!(out, "> {sentence}");
+            }
+            let tokens = format_token_count(estimate_tokens(out.len() as u64));
+            let _ = write!(out, "\n({tokens} tokens)");
+        }
+    }
+    out
+}
+
+/// One target's part: the message for a target with no call site, or its
+/// call sites under their header.
+fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
+    match part {
+        CallerPart::NoSites { target, seen } => {
+            out.push_str(&no_callers_message(
+                target,
+                answer.searched,
+                *seen,
+                answer.glob,
+            ));
+        }
+        CallerPart::Sites {
+            target,
+            total,
+            by_name,
+            marker,
+            sites,
+            impact,
+        } => {
+            let hidden = total.saturating_sub(sites.len());
+            let kept = if hidden > 0 {
+                format!("{} of ", sites.len())
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "# Callers of \"{target}\" in {} — {kept}{total} {}",
+                shown::path(answer.searched),
+                noun(*total, "call site", "call sites")
+            );
+            if *by_name {
+                let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
+            }
+            for site in sites {
+                call_site(out, site, marker, answer.root);
+            }
+            if hidden > 0 {
+                let _ = writeln!(
+                    out,
+                    "\n... and {hidden} more {}. Narrow with scope.",
+                    noun(hidden, "call site", "call sites")
+                );
+            }
+            if let Some(impact) = impact {
+                second_hop(out, impact, answer.root);
+            }
+        }
+    }
+}
+
+/// One call site: where it is, in which function, its line, and the
+/// function's source when it expands, the call's line marked.
+fn call_site(out: &mut String, site: &Site, marker: &RegexMatcher, root: &Path) {
+    let _ = write!(
+        out,
+        "\n## {}:{} [caller: {}]\n-> {}\n",
+        rel(&site.path, root),
+        site.line,
+        site.caller,
+        window::line(&site.text, Some(marker))
+    );
+    if let Some(code) = &site.fence {
+        out.push_str("\n```");
+        fence_lines(out, code, marker, Some(site.line));
+        out.push_str("\n```\n");
+    }
+}
+
+/// The `-- impact (2nd hop) --` block: the functions that call the
+/// target's callers, the method names it could not attribute, and the
+/// functions affected over both hops.
+fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
+    out.push_str("\n-- impact (2nd hop) --\n");
+    let functions = &impact.functions;
+    for reached in &functions.rows {
+        let _ = writeln!(
+            out,
+            "  {:<20} {}:{}  -> {}",
+            reached.function,
+            rel(&reached.path, root),
+            reached.line,
+            reached.via
+        );
+    }
+    if let Some(more) = format::and_more(functions.found, functions.rows.len()) {
+        let _ = writeln!(out, "  ... {more}");
+    }
+    for name in &impact.unattributed {
+        let _ = writeln!(
+            out,
+            "  {}: {} {}, not attributed ({} types define it)",
+            name.name,
+            name.sites,
+            noun(name.sites, "call site", "call sites"),
+            name.types
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n{} {} affected across 2 hops{}.",
+        impact.affected,
+        noun(impact.affected, "function", "functions"),
+        if impact.by_name {
+            " (method calls matched by name)"
+        } else {
+            ""
+        }
+    );
+}
+
+/// The answer for a target with no call site. A name that appears in
+/// scope (`seen`) is likely reached indirectly, so the message lists the
+/// ways; one that does not is likely a typo or the wrong scope, and the
+/// list would mislead.
+fn no_callers_message(target: &str, scope: &Path, seen: bool, glob: bool) -> String {
+    if !seen {
+        return format!(
+            "# Callers of \"{target}\" in {scope_disp} — no call sites found\n\n\
+             The name \"{target}\" does not appear anywhere in scope. \
+             Check the spelling, or widen scope if you expected hits outside this directory.",
+            scope_disp = shown::path(scope)
+        );
+    }
+    // Only a glob can have left test files out.
+    let glob_hint = if glob {
+        "\n  • test files (if `glob` excluded them)"
+    } else {
+        ""
+    };
+    format!(
+        "# Callers of \"{target}\" in {scope_disp} — no direct call sites found\n\n\
+         \"{target}\" appears in the codebase but has no syntactic call sites. \
+         tilth detects only direct, by-name calls; this symbol may still be reachable via:\n\
+         \n  • interface / trait dispatch (Rust `dyn Trait`, Go interface, Java/Kotlin abstract method)\
+         \n  • reflection or dynamic dispatch (`getattr`, `Method::invoke`, `eval`)\
+         \n  • framework registration (HTTP routes, JSON-RPC, plugin systems, decorators)\
+         \n  • function values stored in maps, structs, or passed as callbacks{glob_hint}\n\
+         \nVerify with `tilth_search \"{target}\"` to see how it's referenced before assuming dead code.",
+        scope_disp = shown::path(scope)
+    )
 }
 
 #[cfg(test)]
@@ -529,6 +727,49 @@ mod tests {
             Path::new("/r"),
         );
         assert_eq!(out, "\n\n### a.ts:2-4,9 [4 usages in function host]");
+    }
+
+    #[test]
+    fn no_callers_message_for_unseen_symbol_says_typo_or_scope() {
+        let msg = no_callers_message("doesNotExist", Path::new("/repo"), false, false);
+        assert!(msg.contains("does not appear anywhere in scope"));
+        assert!(msg.contains("Check the spelling"));
+        // Must NOT include the indirect-dispatch hint — that would mislead.
+        assert!(!msg.contains("interface"));
+        assert!(!msg.contains("reflection"));
+    }
+
+    #[test]
+    fn no_callers_message_for_seen_symbol_lists_indirection_modes() {
+        let msg = no_callers_message("Foo", Path::new("/repo"), true, false);
+        assert!(msg.contains("appears in the codebase"));
+        assert!(msg.contains("interface"));
+        assert!(msg.contains("reflection"));
+        assert!(msg.contains("framework registration"));
+        assert!(msg.contains("Verify with `tilth_search"));
+        // Must NOT pretend the symbol is missing — different signal than typo case.
+        assert!(!msg.contains("does not appear"));
+    }
+
+    /// The "test files (if glob excluded them)" hint is only meaningful when
+    /// the caller actually used a glob. Without a glob it would mislead an
+    /// agent into thinking tilth filtered something it did not.
+    #[test]
+    fn no_callers_message_omits_glob_hint_when_no_glob() {
+        let msg = no_callers_message("Foo", Path::new("/repo"), true, false);
+        assert!(
+            !msg.contains("test files"),
+            "glob-driven hint must not appear when no glob: {msg}"
+        );
+    }
+
+    #[test]
+    fn no_callers_message_includes_glob_hint_when_glob_set() {
+        let msg = no_callers_message("Foo", Path::new("/repo"), true, true);
+        assert!(
+            msg.contains("test files"),
+            "glob-driven hint should appear when a glob is set: {msg}"
+        );
     }
 
     /// Each entry is one block, weighed by its hit, whose offsets the fit

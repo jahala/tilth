@@ -134,12 +134,13 @@ src/
 │   ├── mod.rs           Query, Find and answer(): dispatch, the
 │   │                    per-name value fit, the token footer
 │   ├── answer.rs        The answer as data: Part, Layout, Facet,
-│   │                    Entry, Preview, Body, Fence
+│   │                    Entry, Preview, Body, Fence; Callers,
+│   │                    CallerPart, Site, Impact
 │   ├── enrich.rs        Every read an answer needs past the search:
 │   │                    outlines, bodies, callees, siblings, sections,
 │   │                    the file overview
-│   ├── print.rs         Writes an answer; reads no file (a test in it
-│   │                    holds that)
+│   ├── print.rs         Writes an answer, callers included; reads no
+│   │                    file (a test in it holds that)
 │   ├── alloc.rs         Value fit: keeps the highest-value entry blocks
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
@@ -153,8 +154,9 @@ src/
 │   ├── strip.rs         Cognitive-load stripping in expanded source
 │   ├── siblings.rs      Tree-sitter sibling extraction (with cached
 │   │                    Query objects)
-│   ├── callers.rs       Caller search output (`tilth_search
-│   │                    kind:callers`): ranking, buckets, 2nd hop
+│   ├── callers.rs       Caller search (`tilth_search kind:callers`)
+│   │                    up to its answer: ranking, each expanded
+│   │                    caller's source, the 2nd hop
 │   ├── deps.rs          `tilth_deps` output: renders a DepsResult
 │   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
 │   ├── glob.rs          CLI glob query → first 20 files by path
@@ -411,8 +413,10 @@ caller knows truncation happened. A search's answer is data
 before it is text: `enrich` reads what the hits show (outlines, bodies,
 callees, siblings, Markdown sections, the file overview) into a `Part`,
 and `print` writes it without touching the disk, recording each
-entry's byte offsets. Search output then goes through
-`alloc::fit_to_budget`, which cuts by value instead of position:
+entry's byte offsets. A caller search does the same: `callers::answer`
+reads each expanded caller's source and walks the 2nd hop into
+`Callers`, and `print::callers` writes it. Symbol, text and regex
+output then goes through `alloc::fit_to_budget`, which cuts by value instead of position:
 the lowest-value match blocks lose their expanded source first and are
 dropped only after that, so a definition whose body alone overruns the
 budget still shows where it is.
@@ -707,9 +711,9 @@ machinery:
 
 - **Callers** (`callers.rs`, both crates). `find_callers_batch`
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
-  symbols (1 to N) — `callers::one_target` calls it with a
-  one-element set; `callers::several_targets` and the deps / blast /
-  2nd-hop paths call it with the full set. The walk runs to the end
+  symbols (1 to N) — `callers::answer` calls it once with every
+  target of the query, and the deps / blast / 2nd-hop paths with
+  their own set. The walk runs to the end
   unless the caller passes `limits`, a number of call sites per target;
   only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
   looking for it, goes on for the others, and ends once every target is

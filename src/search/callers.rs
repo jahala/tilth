@@ -1,22 +1,21 @@
-//! Caller search output: ranks the call sites `tilth_core` finds, renders one
-//! bucket per target, and adds the second-hop impact block.
+//! Caller search up to its answer: finds each target's call sites, ranks
+//! them, and reads what the answer shows, the source of each expanded
+//! caller and the second hop. `print::callers` writes it.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use crate::format::{noun, rel};
+use super::answer::{
+    CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site, Unattributed,
+};
 use crate::search::symbol::word_matcher;
-use crate::search::window;
-use crate::search::{Names, Query};
-use grep_regex::RegexMatcher;
+use crate::search::Query;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
 use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
-use tilth_core::shown;
 use tilth_core::TilthError;
 
 const MAX_MATCHES: usize = 10;
@@ -153,13 +152,15 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     seen.load(Ordering::Relaxed)
 }
 
-/// The call sites of one target, ranked, the first `query.expand` with their
-/// source.
-pub(super) fn one_target(
-    target: &str,
-    query: &Query<'_>,
+/// The call sites of each of `targets`, ranked, the first `query.expand`
+/// of each with their caller's source, and each target's second hop. One
+/// walk finds them all and counts each target on its own, so a hit-rich
+/// target cannot starve a rarer one.
+pub(super) fn answer<'a>(
+    targets: &[&'a str],
+    query: &Query<'a>,
     bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
+) -> Result<Callers<'a>, TilthError> {
     let Query {
         walk,
         context,
@@ -167,44 +168,84 @@ pub(super) fn one_target(
         expand,
         ..
     } = *query;
-    let scope = walk.scope;
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
-    let name = called_name(target);
-    let single: HashSet<String> = std::iter::once(name.to_string()).collect();
-    let (mut by_target, skipped_large) = collect_sites(&single, walk, bloom, context, max_matches)?;
-    let sites = by_target.remove(name).unwrap_or_default();
-    let held = crate::search::names_phrase([name]);
-    let skipped_note = crate::search::skipped_files_note(&skipped_large, &held, scope)
-        .map(|sentence| format!("\n\n> {sentence}"))
-        .unwrap_or_default();
+    let keep = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let names: HashSet<String> = targets.iter().map(|t| called_name(t).to_string()).collect();
+    let (by_target, skipped) = collect_sites(&names, walk, bloom, context, keep)?;
+    // Two targets can share a name (`A.run,B.run`), so each reads its sites.
+    let parts = targets
+        .iter()
+        .map(|&target| {
+            by_target.get(called_name(target)).map_or_else(
+                || {
+                    let seen = target_seen_in_scope(called_name(target), walk);
+                    Ok(CallerPart::NoSites { target, seen })
+                },
+                |sites| part(target, sites, walk, bloom, expand),
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Callers {
+        searched: walk.searched(),
+        root: walk.scope,
+        glob: walk.glob.is_some(),
+        parts,
+        skipped,
+    })
+}
 
-    if sites.total == 0 {
-        let target_seen = target_seen_in_scope(name, walk);
-        let mut message = no_callers_message(target, walk.searched(), target_seen, walk.glob);
-        message.push_str(&skipped_note);
-        return Ok(message);
-    }
+/// `target`'s part: its kept sites, the first `expand` with their caller's
+/// source, and the second hop.
+fn part<'a>(
+    target: &'a str,
+    found: &TargetSites,
+    walk: Walk<'_>,
+    bloom: &BloomFilterCache,
+    expand: usize,
+) -> Result<CallerPart<'a>, TilthError> {
+    let sites = found
+        .kept
+        .iter()
+        .enumerate()
+        .map(|(i, call)| Site {
+            path: call.path.clone(),
+            line: call.line,
+            caller: call.calling_function.clone(),
+            text: call.call_text.clone(),
+            fence: if i < expand { fence(call) } else { None },
+        })
+        .collect();
+    Ok(CallerPart::Sites {
+        target,
+        total: found.total,
+        by_name: found.matched_by_name(target),
+        marker: word_matcher(target, called_name(target))?,
+        sites,
+        impact: impact(&found.caller_names, &found.kept, walk, bloom),
+    })
+}
 
-    let hits = word_matcher(target, name)?;
-    let mut output = String::new();
-    write_caller_bucket(&mut output, target, &sites, &hits, walk, expand);
-    write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
-
-    output.push_str(&skipped_note);
-
-    let tokens = crate::types::estimate_tokens(output.len() as u64);
-    let _ = write!(
-        output,
-        "\n\n({} tokens)",
-        crate::search::format_token_count(tokens)
-    );
-    Ok(output)
+/// The source of the function that makes `call`, from the file text the
+/// walk read. `None` when the call sits in no function.
+fn fence(call: &CallerMatch) -> Option<Fence> {
+    let (start, end) = call.caller_range?;
+    let lines = call
+        .content
+        .lines()
+        .zip(1..)
+        .take(end as usize)
+        .skip(start.saturating_sub(1) as usize)
+        .map(|(text, n)| FenceLine::Code(n, text.to_string()))
+        .collect();
+    Some(Fence {
+        range: (start, end),
+        lines,
+    })
 }
 
 /// The name a call site of `target` is written with. A caller label names
 /// its owner (`Engine.handle`), but a call names the method alone
 /// (`e.handle()`), so a qualified target is looked up by its name.
-fn called_name(target: &str) -> &str {
+pub(super) fn called_name(target: &str) -> &str {
     scope::split_qualified(target).1
 }
 
@@ -213,94 +254,6 @@ fn called_name(target: &str) -> &str {
 /// `scope::matched_by_name`). Caller search and grok print it the same way.
 pub(crate) fn matched_by_name_note(name: &str) -> String {
     format!("> Calls are matched by the name `{name}`; what each is called on is not checked.")
-}
-
-/// Render one target's caller bucket in the canonical shape shared by both
-/// the single-target and multi-target callers search: a
-/// `# Callers of "<target>" in <scope> — N call site(s)` header, then one
-/// `## <path>:<line> [caller: <fn>]` block per call site (with an optional
-/// expanded source excerpt). Multi-target search calls this once per target
-/// so a bucket inside a comma query renders byte-identically to what a lone
-/// single-target search of the same symbol, scope, and hits would produce.
-/// `hits` is the called name as a word, which places the window of a call
-/// line longer than the line width.
-fn write_caller_bucket(
-    output: &mut String,
-    target: &str,
-    sites: &TargetSites,
-    hits: &RegexMatcher,
-    walk: Walk<'_>,
-    expand: usize,
-) {
-    let (total, sorted_callers) = (sites.total, &sites.kept);
-    let shown = if sorted_callers.len() < total {
-        format!("{} of ", sorted_callers.len())
-    } else {
-        String::new()
-    };
-    let _ = writeln!(
-        output,
-        "# Callers of \"{}\" in {} — {shown}{} {}",
-        target,
-        shown::path(walk.searched()),
-        total,
-        noun(total, "call site", "call sites")
-    );
-    if sites.matched_by_name(target) {
-        let _ = writeln!(output, "{}", matched_by_name_note(called_name(target)));
-    }
-
-    for (i, caller) in sorted_callers.iter().enumerate() {
-        // Header: file:line [caller: calling_function]
-        let _ = write!(
-            output,
-            "\n## {}:{} [caller: {}]\n",
-            rel(&caller.path, walk.scope),
-            caller.line,
-            caller.calling_function
-        );
-
-        // Show the call text
-        let _ = writeln!(output, "-> {}", window::line(&caller.call_text, Some(hits)));
-
-        // Expand if requested and we have the range
-        if i < expand {
-            if let Some((start, end)) = caller.caller_range {
-                // Use cached content — no re-read needed
-                let lines: Vec<&str> = caller.content.lines().collect();
-                let start_idx = (start as usize).saturating_sub(1);
-                let end_idx = (end as usize).min(lines.len());
-
-                output.push('\n');
-                output.push_str("```\n");
-
-                for (idx, line) in lines[start_idx..end_idx].iter().enumerate() {
-                    let line_num = start_idx + idx + 1;
-                    let prefix = if line_num == caller.line as usize {
-                        "> "
-                    } else {
-                        "  "
-                    };
-                    let _ = writeln!(
-                        output,
-                        "{prefix}{line_num:4} | {}",
-                        window::line(line, Some(hits))
-                    );
-                }
-
-                output.push_str("```\n");
-            }
-        }
-    }
-
-    let hidden = total.saturating_sub(sorted_callers.len());
-    if hidden > 0 {
-        let _ = writeln!(
-            output,
-            "\n... and {hidden} more {}. Narrow with scope.",
-            noun(hidden, "call site", "call sites")
-        );
-    }
 }
 
 /// One file's part of the second hop. Which method names several types
@@ -318,43 +271,25 @@ struct Hop2File {
     owners: Vec<(String, String)>,
 }
 
-/// A function the second hop lists: where it first calls a name, and the
-/// name.
-struct Hop2Site {
-    via: String,
-    function: String,
-    path: PathBuf,
-    line: u32,
-}
-
-/// Adaptive 2nd-hop impact analysis, shared by single- and multi-target
-/// callers search (extracted so multi-target reuses this exact block per
-/// target bucket instead of re-implementing it — PR #138 review HIGH
-/// finding: the multi-target path originally omitted this entirely).
+/// The second hop: the functions that call the target's callers, found by
+/// their bare names. `None` when the callers fan out past
+/// `IMPACT_FANOUT_THRESHOLD`, or when none is called.
 ///
-/// `all_caller_names` must be the target's unique direct-caller names
-/// collected BEFORE `sorted_callers` truncation, so the fan-out threshold
-/// check reflects the true hop-1 breadth rather than the display-capped one.
-#[expect(
-    clippy::too_many_lines,
-    reason = "renderers become functions of a result model in #311"
-)]
-fn write_second_hop_impact(
-    output: &mut String,
-    all_caller_names: &HashSet<String>,
-    sorted_callers: &[CallerMatch],
+/// `caller_names` holds every caller of the target, not only the kept
+/// sites', so the fan-out check and the affected total count them all.
+fn impact(
+    caller_names: &HashSet<String>,
+    kept: &[CallerMatch],
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
-) {
-    if all_caller_names.is_empty() || all_caller_names.len() > IMPACT_FANOUT_THRESHOLD {
-        return;
+) -> Option<Impact> {
+    if caller_names.is_empty() || caller_names.len() > IMPACT_FANOUT_THRESHOLD {
+        return None;
     }
 
     // Filter out hop-1 matches (same file+line = same call site)
-    let hop1_locations: HashSet<(PathBuf, u32)> = sorted_callers
-        .iter()
-        .map(|c| (c.path.clone(), c.line))
-        .collect();
+    let hop1_locations: HashSet<(PathBuf, u32)> =
+        kept.iter().map(|c| (c.path.clone(), c.line)).collect();
 
     // A label names its owner (`Service.run`); a call site names the method
     // alone (`s.run()`), so the second hop looks for the bare names. A site
@@ -364,8 +299,8 @@ fn write_second_hop_impact(
     // method name, from the same parse.
     let mut hop2_targets: HashSet<String> = HashSet::new();
     let mut method_names: HashSet<String> = HashSet::new();
-    for label in all_caller_names {
-        let (owner, name) = tilth_core::search::scope::split_qualified(label);
+    for label in caller_names {
+        let (owner, name) = scope::split_qualified(label);
         hop2_targets.insert(name.to_string());
         if owner.is_some() {
             method_names.insert(name.to_string());
@@ -399,27 +334,17 @@ fn write_second_hop_impact(
             }
             file
         },
-    );
-    let Ok(walked) = walked else {
-        return;
-    };
+    )
+    .ok()?;
 
-    let mut types: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for (name, owner) in walked.per_file.iter().flat_map(|f| &f.owners) {
-        types.entry(name).or_default().insert(owner);
-    }
-    let ambiguous: HashMap<&str, usize> = types
-        .into_iter()
-        .filter(|(_, types)| types.len() > 1)
-        .map(|(name, types)| (name, types.len()))
-        .collect();
+    let ambiguous = ambiguous(&walked.per_file);
 
     // Per file: each calling function once, at its first call by line of a
     // name not ambiguous. The listing is the first `IMPACT_MAX_RESULTS` of
     // those by depth, path and line; the count of distinct functions is kept
     // in full for the "... and N more" line and the affected total.
     let mut unique_total = 0;
-    let mut listed: Vec<Hop2Site> = Vec::new();
+    let mut listed: Vec<Reached> = Vec::new();
     let mut unattributed: HashMap<&str, usize> = HashMap::new();
     let mut by_method_name = false;
     for file in &walked.per_file {
@@ -433,15 +358,18 @@ fn write_second_hop_impact(
         let mut functions: HashSet<&str> = HashSet::new();
         for (via, function, line) in &file.firsts {
             if !ambiguous.contains_key(via.as_str()) && functions.insert(function) {
-                listed.push(Hop2Site {
-                    via: via.clone(),
+                listed.push(Reached {
                     function: function.clone(),
                     path: file.path.clone(),
                     line: *line,
+                    via: via.clone(),
                 });
             }
         }
         unique_total += functions.len();
+    }
+    if unique_total == 0 && unattributed.is_empty() {
+        return None;
     }
     listed.sort_by(|a, b| {
         path_depth(&a.path, walk.scope)
@@ -450,173 +378,38 @@ fn write_second_hop_impact(
             .then_with(|| a.line.cmp(&b.line))
     });
     listed.truncate(IMPACT_MAX_RESULTS);
-    if unique_total == 0 && unattributed.is_empty() {
-        return;
-    }
-
-    output.push_str("\n-- impact (2nd hop) --\n");
-
-    for site in &listed {
-        let rel_path = rel(&site.path, walk.scope);
-        let _ = writeln!(
-            output,
-            "  {:<20} {}:{}  -> {}",
-            site.function, rel_path, site.line, site.via
-        );
-    }
-
-    if unique_total > IMPACT_MAX_RESULTS {
-        let _ = writeln!(
-            output,
-            "  ... and {} more",
-            unique_total - IMPACT_MAX_RESULTS
-        );
-    }
-
-    let mut unattributed: Vec<(&str, usize, usize)> = unattributed
+    let mut unattributed: Vec<Unattributed> = unattributed
         .into_iter()
-        .map(|(name, sites)| (name, sites, ambiguous[name]))
+        .map(|(name, sites)| Unattributed {
+            name: name.to_string(),
+            sites,
+            types: ambiguous[name],
+        })
         .collect();
-    unattributed.sort_unstable();
-    for (name, sites, types) in unattributed {
-        let _ = writeln!(
-            output,
-            "  {name}: {sites} {}, not attributed ({types} types define it)",
-            noun(sites, "call site", "call sites"),
-        );
-    }
-
-    // Affected-count formula matches main's evolution: pre-truncation
-    // hop-1 caller-name count + deduplicated hop-2 unique_total (NOT the
-    // post-truncation display count, which under-reports once the
-    // `IMPACT_MAX_RESULTS` cap stops the listing while more unique callers
-    // still exist beyond the cap).
-    let affected = all_caller_names.len() + unique_total;
-    let _ = writeln!(
-        output,
-        "\n{affected} {} affected across 2 hops{}.",
-        noun(affected, "function", "functions"),
-        if by_method_name {
-            " (method calls matched by name)"
-        } else {
-            ""
-        }
-    );
+    unattributed.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Some(Impact {
+        functions: Capped {
+            rows: listed,
+            found: unique_total,
+        },
+        unattributed,
+        affected: caller_names.len() + unique_total,
+        by_name: by_method_name,
+    })
 }
 
-/// The call sites of 2..=5 targets, found in a single walk via
-/// `find_callers_batch`, then rendered one labeled section per target.
-///
-/// Each target's bucket renders via the same `write_caller_bucket` +
-/// `write_second_hop_impact` helpers as [`one_target`], so a bucket here is
-/// byte-identical to what [`one_target`] gives for that target alone. The
-/// walk runs to the end and counts each target on its own, so a hit-rich
-/// target cannot starve a rarer one.
-pub(super) fn several_targets(
-    targets: &Names<'_>,
-    query: &Query<'_>,
-    bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
-    let Query {
-        walk,
-        context,
-        full,
-        expand,
-        ..
-    } = *query;
-    let scope = walk.scope;
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
-
-    // The bare names the walk looks for, in target order, each once.
-    let mut names: Vec<&str> = Vec::new();
-    for target in targets.iter() {
-        let name = called_name(target);
-        if !names.contains(&name) {
-            names.push(name);
-        }
+/// The method names that more than one type defines in `files`, each
+/// with how many do.
+fn ambiguous(files: &[Hop2File]) -> HashMap<&str, usize> {
+    let mut types: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (name, owner) in files.iter().flat_map(|f| &f.owners) {
+        types.entry(name).or_default().insert(owner);
     }
-    let target_set: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
-    let (by_target, skipped_large) = collect_sites(&target_set, walk, bloom, context, max_matches)?;
-
-    // Render in the caller-supplied target order so output is deterministic.
-    // Two targets can share a name (`A.run,B.run`), so each reads its sites.
-    let none = TargetSites::default();
-    let mut output = String::new();
-    for target in targets.iter() {
-        let name = called_name(target);
-        let sites = by_target.get(name).unwrap_or(&none);
-
-        if sites.total == 0 {
-            let target_seen = target_seen_in_scope(name, walk);
-            output.push_str(&no_callers_message(
-                target,
-                walk.searched(),
-                target_seen,
-                walk.glob,
-            ));
-            output.push_str("\n\n");
-            continue;
-        }
-
-        let hits = word_matcher(target, name)?;
-        write_caller_bucket(&mut output, target, sites, &hits, walk, expand);
-        write_second_hop_impact(&mut output, &sites.caller_names, &sites.kept, walk, bloom);
-        output.push('\n');
-    }
-
-    let held = crate::search::names_phrase(names.iter().copied());
-    if let Some(sentence) = crate::search::skipped_files_note(&skipped_large, &held, scope) {
-        let _ = writeln!(output, "> {sentence}");
-    }
-
-    let tokens = crate::types::estimate_tokens(output.len() as u64);
-    // Single leading '\n' (not single-target's '\n\n'): the per-bucket loop
-    // above already ends each target's section with its own `output.push('\n')`,
-    // so a second blank line here would double up before the token count.
-    let _ = write!(
-        output,
-        "\n({} tokens)",
-        crate::search::format_token_count(tokens)
-    );
-    Ok(output)
-}
-
-/// Build the user-facing message when callers search returns no hits.
-/// Splits two cases that mean very different things to an agent:
-/// `target_seen = true` means the symbol exists somewhere but has no direct
-/// call sites — probable indirect dispatch, so we show a richer hint
-/// listing the common indirection mechanisms. `target_seen = false` means
-/// the literal name never appears in scope — most often a typo or wrong
-/// scope, so we suppress the indirect-dispatch hint to avoid misleading
-/// the agent.
-fn no_callers_message(target: &str, scope: &Path, target_seen: bool, glob: Option<&str>) -> String {
-    if !target_seen {
-        return format!(
-            "# Callers of \"{target}\" in {scope_disp} — no call sites found\n\n\
-             The name \"{target}\" does not appear anywhere in scope. \
-             Check the spelling, or widen scope if you expected hits outside this directory.",
-            scope_disp = shown::path(scope)
-        );
-    }
-    // Only mention glob-driven test exclusion when a glob was actually used.
-    // Otherwise the line implies a filter that the caller didn't apply, which
-    // would mislead an agent reasoning about what tilth searched.
-    let glob_hint = if glob.is_some() {
-        "\n  • test files (if `glob` excluded them)"
-    } else {
-        ""
-    };
-    format!(
-        "# Callers of \"{target}\" in {scope_disp} — no direct call sites found\n\n\
-         \"{target}\" appears in the codebase but has no syntactic call sites. \
-         tilth detects only direct, by-name calls; this symbol may still be reachable via:\n\
-         \n  • interface / trait dispatch (Rust `dyn Trait`, Go interface, Java/Kotlin abstract method)\
-         \n  • reflection or dynamic dispatch (`getattr`, `Method::invoke`, `eval`)\
-         \n  • framework registration (HTTP routes, JSON-RPC, plugin systems, decorators)\
-         \n  • function values stored in maps, structs, or passed as callbacks{glob_hint}\n\
-         \nVerify with `tilth_search \"{target}\"` to see how it's referenced before assuming dead code.",
-        scope_disp = shown::path(scope)
-    )
+    types
+        .into_iter()
+        .filter(|(_, types)| types.len() > 1)
+        .map(|(name, types)| (name, types.len()))
+        .collect()
 }
 
 /// Simple ranking: context file first, then by path length (proximity
@@ -653,7 +446,8 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
-    use crate::search::Find;
+    use crate::search::{window, Find, Names};
+    use std::fmt::Write as _;
     use tilth_core::cache::OutlineCache;
     use tilth_core::search::walk::WalkConfig;
 
@@ -669,6 +463,62 @@ mod tests {
             budget: DEFAULT_BUDGET,
         };
         crate::search::answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
+    }
+
+    /// The answer holds what it shows as data: each site, the source of its
+    /// caller when it expands, the second hop's rows and totals, and for a
+    /// name with no call site, whether it appears at all.
+    #[test]
+    fn the_answer_holds_sites_their_source_and_the_second_hop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn target() {}\nfn mid() {\n    target();\n}\nfn top() { mid(); }\n",
+        )
+        .unwrap();
+        let query = Query {
+            find: Find::Callers(Names::parse("target").unwrap()),
+            walk: Walk::new(dir.path(), WalkConfig::default()),
+            context: None,
+            full: false,
+            expand: 1,
+            budget: DEFAULT_BUDGET,
+        };
+        let targets = ["target", "top", "absent"];
+        let answer = answer(&targets, &query, &BloomFilterCache::new()).unwrap();
+
+        let [CallerPart::Sites {
+            total,
+            sites,
+            impact: Some(impact),
+            ..
+        }, CallerPart::NoSites { seen: true, .. }, CallerPart::NoSites { seen: false, .. }] =
+            &answer.parts[..]
+        else {
+            panic!("parts: target with sites, top seen, absent unseen");
+        };
+        assert_eq!((*total, sites.len()), (1, 1));
+        let site = &sites[0];
+        assert_eq!((site.line, site.caller.as_str()), (3, "mid"));
+        let fence = site.fence.as_ref().unwrap();
+        assert_eq!(fence.range, (2, 4));
+        let lines: Vec<u32> = fence
+            .lines
+            .iter()
+            .map(|line| match line {
+                FenceLine::Code(n, _) => *n,
+                FenceLine::Gap(_) => 0,
+            })
+            .collect();
+        assert_eq!(lines, [2, 3, 4]);
+        let rows: Vec<(&str, u32, &str)> = impact
+            .functions
+            .rows
+            .iter()
+            .map(|r| (r.function.as_str(), r.line, r.via.as_str()))
+            .collect();
+        assert_eq!(rows, [("top", 5, "mid")]);
+        assert_eq!((impact.functions.found, impact.affected), (1, 2));
     }
 
     /// The caller walk quit on a shared counter at 50 sites, so the header
@@ -757,48 +607,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn no_callers_message_for_unseen_symbol_says_typo_or_scope() {
-        let msg = no_callers_message("doesNotExist", Path::new("/repo"), false, None);
-        assert!(msg.contains("does not appear anywhere in scope"));
-        assert!(msg.contains("Check the spelling"));
-        // Must NOT include the indirect-dispatch hint — that would mislead.
-        assert!(!msg.contains("interface"));
-        assert!(!msg.contains("reflection"));
-    }
-
-    #[test]
-    fn no_callers_message_for_seen_symbol_lists_indirection_modes() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, None);
-        assert!(msg.contains("appears in the codebase"));
-        assert!(msg.contains("interface"));
-        assert!(msg.contains("reflection"));
-        assert!(msg.contains("framework registration"));
-        assert!(msg.contains("Verify with `tilth_search"));
-        // Must NOT pretend the symbol is missing — different signal than typo case.
-        assert!(!msg.contains("does not appear"));
-    }
-
-    /// The "test files (if glob excluded them)" hint is only meaningful when
-    /// the caller actually used a glob. Without a glob it would mislead an
-    /// agent into thinking tilth filtered something it did not.
-    #[test]
-    fn no_callers_message_omits_glob_hint_when_no_glob() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, None);
-        assert!(
-            !msg.contains("test files"),
-            "glob-driven hint must not appear when glob is None: {msg}"
-        );
-    }
-
-    #[test]
-    fn no_callers_message_includes_glob_hint_when_glob_set() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, Some("*.rs"));
-        assert!(
-            msg.contains("test files"),
-            "glob-driven hint should appear when glob is Some: {msg}"
-        );
-    }
     /// A call inside a macro's arguments is parsed as raw tokens in a
     /// `token_tree`, not a `call_expression`, so the call-expression patterns
     /// alone never saw it — `write!(out, "{}", alpha(1))` reported no caller at
