@@ -25,6 +25,9 @@ jobs:
       # The panic-probe feature adds code only, so linting with it on covers
       # the build without it too.
       - run: cargo clippy --locked --workspace --all-targets --features tilth/panic-probe -- -D warnings
+      # The fuzz crate is outside the workspace, so the lines above skip it.
+      # A check, not a fuzz run: it builds the targets against this change.
+      - run: cargo check --locked --manifest-path fuzz/Cargo.toml
       # The test suite runs in test.yml, on Linux, macOS and Windows.
       # tilth-core must package on its own: tilth depends on it by version, so
       # a release publishes it to crates.io first.
