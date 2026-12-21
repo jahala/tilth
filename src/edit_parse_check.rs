@@ -106,10 +106,7 @@ pub(crate) fn format_report(report: &ParseReport) -> String {
 }
 
 fn parse_errors(grammar: &tree_sitter::Language, source: &str) -> Option<Vec<ParseError>> {
-    #[expect(clippy::disallowed_methods, reason = "moves into the library in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(grammar).ok()?;
-    let tree = parser.parse(source, None)?;
+    let tree = tilth_core::parsed::tree(grammar, source)?;
     let mut errors = Vec::new();
     collect_errors(tree.root_node(), source.as_bytes(), &mut errors);
     errors.sort_by_key(|e| (e.line, e.col));
