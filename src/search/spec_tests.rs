@@ -52,7 +52,8 @@ impl Tree {
     /// 30-line `Handle`. 40 tests, and a guide with a 60-line `## Context`.
     /// A C `typedef struct` names one body twice, and a Python function
     /// ends in lines a fence leaves out. A Python `enqueue` has one caller,
-    /// which 17 functions call: more than a second hop lists.
+    /// which 17 functions call: more than a second hop lists. A report too
+    /// long to read whole imports the queue.
     fn write_files(&self) {
         self.write("lib.rs", "pub mod core;\n");
         self.write(
@@ -129,6 +130,14 @@ impl Tree {
                 "def enqueue(job):\n    return [job]\n\n\n\
                  def submit(job):\n    return enqueue(job)\n{jobs}"
             ),
+        );
+        let report = lines(12, |k| {
+            let parts = lines(130, |j| format!("    part_{j} = submit\n"));
+            format!("\n\ndef report_{k:02}():\n{parts}    return part_0\n")
+        });
+        self.write(
+            "jobs/report.py",
+            &format!("from .queue import submit\n{report}"),
         );
     }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{json, Value};
 use tilth_core::{canonical, shown};
 
-use super::{assert_pinned, pinned_text};
+use super::{assert_pinned, pinned_text, write_files};
 use crate::config::Config;
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
@@ -158,15 +158,6 @@ diff --git a/src/draw.rs b/src/draw.rs
  }
 ";
 
-/// Writes each `(path, text)` under `root`.
-fn write(root: &Path, files: &[(&str, &[u8])]) {
-    for (path, text) in files {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-}
-
 /// Commits every change under `message`.
 fn commit(root: &Path, message: &str) {
     git(root, &["add", "-A"]);
@@ -186,7 +177,7 @@ fn build(root: &Path) {
         .replace("area(w: u32, h: u32) -> u32", "area(w: u64, h: u64) -> u64")
         .replace("2 * (w + h)", "(w + h) * 2")
         + "\npub fn diagonal(w: u32, h: u32) -> u32 {\n    w + h\n}\n";
-    write(
+    write_files(
         root,
         &[
             ("src/shapes.rs", SHAPES.as_bytes()),
@@ -210,7 +201,7 @@ fn build(root: &Path) {
     );
     commit(root, "add the shapes");
     git(root, &["tag", "one"]);
-    write(
+    write_files(
         root,
         &[
             ("src/shapes.rs", shapes_two.as_bytes()),
@@ -231,17 +222,17 @@ fn build(root: &Path) {
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_bytes()))
         .collect();
-    write(root, &parts);
+    write_files(root, &parts);
     commit(root, "add the parts");
     git(root, &["tag", "wide"]);
 
     git(root, &["checkout", "-q", "-b", "topic"]);
     let topic = shapes_two.replace("(w + h) * 2", "2 * w + 2 * h");
-    write(root, &[("src/shapes.rs", topic.as_bytes())]);
+    write_files(root, &[("src/shapes.rs", topic.as_bytes())]);
     commit(root, "spell out the perimeter");
     git(root, &["checkout", "-q", "main"]);
     let main = shapes_two.replace("(w + h) * 2", "w + w + h + h");
-    write(root, &[("src/shapes.rs", main.as_bytes())]);
+    write_files(root, &[("src/shapes.rs", main.as_bytes())]);
     commit(root, "add up the perimeter");
     git_stderr(root, &["merge", "-q", "topic"]);
 
@@ -249,7 +240,7 @@ fn build(root: &Path) {
     let mut untracked: Vec<(&str, &[u8])> =
         untracked.iter().map(|p| (p.as_str(), &b""[..])).collect();
     untracked[0].1 = b"first\n";
-    write(root, &untracked);
+    write_files(root, &untracked);
 }
 
 /// An answer that names the repository's path counts that path in its

@@ -1,0 +1,5 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [signature]
+
+1:173|use crate::core::context::Context;
+
+... truncated (33 tokens omitted, budget: 85)

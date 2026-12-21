@@ -1,0 +1,11 @@
+# TREE/jobs/report.py (1609 lines, ~8.3k tokens) [outline]
+
+[1-]   imports: .queue
+[4-135]      fn report_00
+[138-269]    fn report_01
+[272-403]    fn report_02
+[406-537]    fn report_03
+
+> Outline shortened: signatures and docs left out; 5 of 13 entries shown. Read lines with section: "4-135".
+
+> Related: TREE/jobs/queue.py
