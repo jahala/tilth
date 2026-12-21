@@ -16,6 +16,10 @@ Thanks for your interest. tilth is small and intentionally so — clean, focused
    ```bash
    rustup component add rust-src rust-analyzer
    ```
+   A change to what a tool prints fails `pinned_answers_match_their_files`, which shows the lines that changed. If the change is meant, pin the new text and commit `tests/answers/` with it:
+   ```bash
+   TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned
+   ```
 3. Open a PR. Describe what changed and how to test it.
 
 CI runs the same three checks on every push, the tests on Linux, macOS and Windows, plus a publish dry-run of `tilth-core` and `tests/mcp_panic.rs` in the release profile (`cargo test --release --features panic-probe --test mcp_panic`). Another job lints `prompts/` and `AGENTS.md`, and fails if `scripts/regen-agents-md.sh` would change `AGENTS.md`: after editing `prompts/`, run the script and commit its output.

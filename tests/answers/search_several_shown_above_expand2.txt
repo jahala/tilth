@@ -1,0 +1,65 @@
+# Search: "run" in TREE — 1 match (1 definition, 0 usages)
+
+### core/engine.rs:10-130 [definition]
+  [1-]   imports: crate::core::context::Context, crate::core::router::Router
+  [4-6]        struct Engine
+-> [8-131]      mod impl Engine
+    [10-130]     fn run
+               pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+
+```core/engine.rs:10-130
+  10 |     pub fn run(&self, ctx: &Context) {
+  11 |         self.router.route(ctx);
+  12 |         let step_0 = ctx.id + 0;
+  13 |         let step_1 = ctx.id + 1;
+  14 |         let step_2 = ctx.id + 2;
+  15 |         let step_3 = ctx.id + 3;
+  16 |         let step_4 = ctx.id + 4;
+  17 |         let step_5 = ctx.id + 5;
+  18 |         let step_6 = ctx.id + 6;
+  19 |         let step_7 = ctx.id + 7;
+  20 |         let step_8 = ctx.id + 8;
+  21 |         let step_9 = ctx.id + 9;
+  22 |         let step_10 = ctx.id + 10;
+  23 |         let step_11 = ctx.id + 11;
+  24 |         let step_12 = ctx.id + 12;
+  25 |         let step_13 = ctx.id + 13;
+  26 |         let step_14 = ctx.id + 14;
+  27 |         let step_15 = ctx.id + 15;
+  28 |         let step_16 = ctx.id + 16;
+  29 |         let step_17 = ctx.id + 17;
+  30 |         let step_18 = ctx.id + 18;
+  31 |         let step_19 = ctx.id + 19;
+  32 |         let step_20 = ctx.id + 20;
+  33 |         let step_21 = ctx.id + 21;
+  34 |         let step_22 = ctx.id + 22;
+  35 |         let step_23 = ctx.id + 23;
+  36 |         let step_24 = ctx.id + 24;
+  37 |         let step_25 = ctx.id + 25;
+  38 |         let step_26 = ctx.id + 26;
+  39 |         let step_27 = ctx.id + 27;
+  40 |         let step_28 = ctx.id + 28;
+  41 |         let step_29 = ctx.id + 29;
+  42 |         let step_30 = ctx.id + 30;
+  43 |         let step_31 = ctx.id + 31;
+  44 |         let step_32 = ctx.id + 32;
+  45 |         let step_33 = ctx.id + 33;
+  46 |         let step_34 = ctx.id + 34;
+  47 |         let step_35 = ctx.id + 35;
+  48 |         let step_36 = ctx.id + 36;
+       ... (81 lines omitted)
+ 130 |     }
+```
+
+---
+# Search: "Engine::run" in TREE — 1 match (1 definition, 0 usages)
+> Usages match the text `Engine::run`, not calls through a receiver; callers finds those by the name `run`.
+
+### core/engine.rs:10-130 [definition]
+  [1-]   imports: crate::core::context::Context, crate::core::router::Router
+  [4-6]        struct Engine
+-> [8-131]      mod impl Engine
+    [10-130]     fn run
+               pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+
+[shown above] core/engine.rs:10-130     pub fn run(&self, ctx: &Context) {

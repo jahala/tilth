@@ -1,0 +1,11 @@
+# Search: "settle" in TREE — 1 match (1 definition, 0 usages)
+
+### tools/ledger.py:1-6 [definition]
+
+```tools/ledger.py:1-6
+   1 | def settle(ledger):
+   2 |     total = sum(ledger)
+       ... (4 lines omitted)
+```
+
+(~93 tokens)

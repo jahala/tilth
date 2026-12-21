@@ -1,0 +1,60 @@
+# Search: "Handle" in TREE — 3 matches (3 definitions, 0 usages)
+
+### pkg_00/use_000.rs:24-54 [definition]
+
+```pkg_00/use_000.rs:3-54
+   3 | pub fn use_0_0(ctx: &Context) -> u32 {
+   4 |     let local = Context::new();
+   5 |     ctx.id + local.id
+   6 | }
+   7 | 
+   8 | pub fn use_0_1(other: &Context) -> bool {
+   9 |     other.id == 0
+  10 | }
+  11 | 
+  12 | pub fn use_0_2() -> Context {
+  13 |     Context::new()
+  14 | }
+  15 | 
+  16 | pub struct Handler0;
+  17 | 
+  18 | impl Router for Handler0 {
+  19 |     fn route(&self, ctx: &Context) {
+  20 |         use_0_0(ctx);
+  21 |     }
+  22 | }
+  23 | 
+  24 | pub fn Handle(ctx: &Context) -> u32 {
+  25 |     let n_0 = ctx.id + 0;
+  26 |     let n_1 = ctx.id + 1;
+  27 |     let n_2 = ctx.id + 2;
+  28 |     let n_3 = ctx.id + 3;
+  29 |     let n_4 = ctx.id + 4;
+  30 |     let n_5 = ctx.id + 5;
+  31 |     let n_6 = ctx.id + 6;
+  32 |     let n_7 = ctx.id + 7;
+  33 |     let n_8 = ctx.id + 8;
+  34 |     let n_9 = ctx.id + 9;
+  35 |     let n_10 = ctx.id + 10;
+  36 |     let n_11 = ctx.id + 11;
+  37 |     let n_12 = ctx.id + 12;
+  38 |     let n_13 = ctx.id + 13;
+  39 |     let n_14 = ctx.id + 14;
+  40 |     let n_15 = ctx.id + 15;
+  41 |     let n_16 = ctx.id + 16;
+  42 |     let n_17 = ctx.id + 17;
+  43 |     let n_18 = ctx.id + 18;
+  44 |     let n_19 = ctx.id + 19;
+  45 |     let n_20 = ctx.id + 20;
+  46 |     let n_21 = ctx.id + 21;
+  47 |     let n_22 = ctx.id + 22;
+  48 |     let n_23 = ctx.id + 23;
+  49 |     let n_24 = ctx.id + 24;
+  50 |     let n_25 = ctx.id + 25;
+  51 |     let n_26 = ctx.id + 26;
+  52 |     let n_27 = ctx.id + 27;
+  53 |     ctx.id
+  54 | }
+```
+
+... truncated (413 tokens omitted, budget: 850)

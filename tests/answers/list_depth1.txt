@@ -1,0 +1,2 @@
+and_a_project_directory_with_another_long_name/      ~4 tokens   1 file
+└── lib.rs      ~4 tokens

@@ -1,0 +1,24 @@
+# grok: use_0_0 [pkg_00/use_000.rs:3]
+
+## signature
+pub fn use_0_0(ctx: &Context) -> u32
+
+## body
+pub fn use_0_0(ctx: &Context) -> u32 {
+    let local = Context::new();
+    ctx.id + local.id
+}
+
+## callees (0 internal, 1 extern)
+new                  extern
+
+## callers (1)
+  pkg_00/use_000.rs
+    [20]   in Handler0.route()
+
+## siblings (pkg_00/use_000.rs)
+Handle                   [24-54]   pub fn Handle(ctx: &Context) -> u32
+use_0_1                  [8-10]   pub fn use_0_1(other: &Context) -> bool
+use_0_2                  [12-14]   pub fn use_0_2() -> Context
+Handler0                 [16-16]   struct
+impl Handler0            [18-22]   
