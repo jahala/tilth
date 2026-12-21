@@ -528,13 +528,13 @@ fn answer_file(
                 let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
                 let outline = view.generate(&ends, capped);
                 if let Some(cap) = full_cap {
-                    let outline = FileOutline::Text(outline);
+                    let outline = FileOutline::Text(outline.into());
                     let body = Body::OverCap { cap, outline };
                     return Ok(in_room(byte_len, line_count, body));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let outline = Outlined {
-                        outline: FileOutline::Text(outline),
+                        outline: FileOutline::Text(outline.into()),
                         mode: ViewMode::Outline,
                     };
                     let body = Body::Large {
@@ -671,7 +671,7 @@ fn outline_of(
     let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
         outline::generate(path, file_type, text, max_lines)
     });
-    FileOutline::Text(outline.to_string())
+    FileOutline::Text(outline)
 }
 
 /// The local imports of `path` that the "Related:" hint names, when it is

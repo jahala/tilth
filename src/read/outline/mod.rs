@@ -110,8 +110,8 @@ pub enum FileOutline {
         outline: Arc<tilth_core::Outline>,
         max_lines: usize,
     },
-    /// Any other outline.
-    Text(String),
+    /// Any other outline, shared with the cache where it came from there.
+    Text(Arc<str>),
 }
 
 impl FileOutline {
@@ -138,7 +138,7 @@ impl FileOutline {
             View::Structured => structured::outline(path, content, max_lines),
             View::Ends(view) => view.outline_of_text(content),
         };
-        Self::Text(with_omission_note(text, max_lines))
+        Self::Text(with_omission_note(text, max_lines).into())
     }
 
     /// The outline as [`shown`] takes it.
