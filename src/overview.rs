@@ -1,7 +1,7 @@
 //! Project fingerprint for MCP initialization.
 //! Gives agents instant orientation without a tool call.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use crate::git::{Git, GitError};
 use tilth_core::lang::detect_file_type;
 use tilth_core::search::walk::{base_walk_builder, WalkConfig};
 use tilth_core::shown;
-use tilth_core::types::{FileType, Lang};
+use tilth_core::types::{test_convention, test_dir, FileType, Lang};
 use tilth_core::Unit;
 
 /// How many directories the `dirs:` line lists before it counts the rest.
@@ -483,21 +483,14 @@ fn count_sources(
     Ok(SourceCount { by_lang, end })
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "by design: one flag per test-directory convention, read by test_style"
-)]
 #[derive(Default)]
 struct Sample {
     /// Top-level dirs → per-language file counts
     module_lang_counts: HashMap<String, HashMap<Lang, usize>>,
     /// Code files found: (path relative to root, size in bytes)
     code_files: Vec<(PathBuf, u64)>,
-    /// Whether specific test dirs exist
-    has_tests_dir: bool,
-    has_test_dir: bool,
-    has_dunder_tests: bool,
-    has_spec_dir: bool,
+    /// The test conventions of the test directories and test files found.
+    test_conventions: BTreeSet<&'static str>,
 }
 
 /// The top of the tree the `dirs`, `hot` and `tests` lines describe: files
@@ -521,18 +514,15 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
             if entry.depth() == 0 {
                 continue;
             }
-            match entry.file_name().to_str() {
-                Some("tests") => sample.has_tests_dir = true,
-                Some("test") => sample.has_test_dir = true,
-                Some("__tests__") => sample.has_dunder_tests = true,
-                Some("spec") => sample.has_spec_dir = true,
-                _ => {}
-            }
+            sample.test_conventions.extend(test_dir(entry.file_name()));
         } else if ft.is_file() {
             let path = entry.path();
             let FileType::Code(lang) = detect_file_type(path) else {
                 continue;
             };
+            sample
+                .test_conventions
+                .extend(test_convention(path, root));
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };
@@ -836,49 +826,7 @@ fn test_style(
     if deadline.passed() {
         return Err(OutOfTime);
     }
-    let mut styles: Vec<String> = Vec::new();
-
-    // Directory-based test detection
-    if sample.has_tests_dir {
-        styles.push("tests/".to_string());
-    }
-    if sample.has_test_dir {
-        styles.push("test/".to_string());
-    }
-    if sample.has_dunder_tests {
-        styles.push("__tests__/".to_string());
-    }
-    if sample.has_spec_dir {
-        styles.push("spec/".to_string());
-    }
-
-    // File pattern detection
-    let has_test_files = sample.code_files.iter().any(|(path, _)| {
-        let holds = |marker: &[u8]| {
-            memchr::memmem::find(path.as_os_str().as_encoded_bytes(), marker).is_some()
-        };
-        holds(b".test.") || holds(b".spec.")
-    });
-    let has_go_tests = sample
-        .code_files
-        .iter()
-        .any(|(path, _)| path.as_os_str().as_encoded_bytes().ends_with(b"_test.go"));
-    let has_py_tests = sample.code_files.iter().any(|(path, _)| {
-        path.extension().is_some_and(|e| e == "py")
-            && path
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"test_"))
-    });
-
-    if has_test_files && !sample.has_dunder_tests {
-        styles.push("*.test/spec files".to_string());
-    }
-    if has_go_tests {
-        styles.push("_test.go".to_string());
-    }
-    if has_py_tests {
-        styles.push("test_*.py".to_string());
-    }
+    let mut styles: Vec<&str> = sample.test_conventions.iter().copied().collect();
 
     // Rust in-source test detection
     if primary_lang == Some(Lang::Rust) {
@@ -904,7 +852,7 @@ fn test_style(
             }
         }
         if has_cfg_test {
-            styles.push("in-source #[cfg(test)]".to_string());
+            styles.push("in-source #[cfg(test)]");
         }
     }
 

@@ -50,7 +50,7 @@ pub(super) fn enrich<'a>(
     let mut reader = Reader::new(query.expand, cache, bloom);
     let overview = overview(&found.query, &found.matches, query.walk, cache);
     let layout = if found.matches.len() > 5 {
-        Layout::Faceted(facets::facet(&found.matches).map(|(kind, hits)| Facet {
+        Layout::Faceted(facets::facet(&found.matches, query.walk.scope).map(|(kind, hits)| Facet {
             kind,
             count: hits.len(),
             entries: match kind {

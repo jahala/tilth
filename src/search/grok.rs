@@ -539,7 +539,7 @@ pub fn grok(
             if is_recursive_call_site(&m, &canonical_target, &target) {
                 continue;
             }
-            if !is_test_file(&m.path) && !m.in_test {
+            if !is_test_file(&m.path, walk.scope) && !m.in_test {
                 file.callers_matched_by_name |= matched_by_name(&m);
                 if file.callers.len() < caps.max_callers {
                     file.callers.push((file.total_callers, m));
@@ -3089,6 +3089,17 @@ impl OutlineCache {
             ("main.py", "def target():\n    pass\n"),
             ("test_support/worker.py", "def caller():\n    target()\n"),
             ("test_main.py", "def test_target():\n    target()\n"),
+        ]);
+    }
+
+    /// A file under a `tests` directory is a test, whatever its name, as
+    /// it is to search, which lists it under `## Tests`.
+    #[test]
+    fn grok_files_a_caller_under_a_tests_directory_as_a_test() {
+        assert_test_callers([
+            ("pkg/core.py", "def target():\n    pass\n"),
+            ("pkg/app.py", "def run():\n    target()\n"),
+            ("tests/helpers.py", "def helper():\n    target()\n"),
         ]);
     }
 

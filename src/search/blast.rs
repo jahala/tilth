@@ -151,7 +151,7 @@ impl BlastQuery {
                     if m.path == *canonical {
                         continue;
                     }
-                    if is_test_file(&m.path) {
+                    if is_test_file(&m.path, scope) {
                         file.test_path.get_or_insert_with(|| m.path.clone());
                         file.tests += 1;
                         continue;
