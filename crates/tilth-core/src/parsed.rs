@@ -18,7 +18,7 @@ const fn work_bound(len: usize) -> usize {
 }
 
 /// `text` parsed with `grammar`. `None` for a parse that fails or takes
-/// more work than [`work_bound`] allows, as a grammar's error recovery can
+/// more work than `work_bound` allows, as a grammar's error recovery can
 /// on broken input.
 #[must_use]
 pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::Tree> {
