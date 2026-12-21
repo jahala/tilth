@@ -2,7 +2,7 @@
 //! every definition is a `call` node whose `target` identifier is the keyword
 //! (`def`, `defmodule`, …), so the default field-name extractor does not apply.
 //! The definition detection + name extraction + weight live here and are wired
-//! into [`SPEC`] via its `definition_kinds` / `definitions` fields. The same
+//! into `SPEC` via its `definition_kinds` / `definitions` fields. The same
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 

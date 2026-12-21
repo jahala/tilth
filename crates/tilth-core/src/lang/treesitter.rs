@@ -420,7 +420,7 @@ pub(crate) const BODILESS_MEMBER_KINDS: &[&str] = &[
     "method_elem",
 ];
 
-/// A member declared without a body: one of [`BODILESS_MEMBER_KINDS`], a
+/// A member declared without a body: one of `BODILESS_MEMBER_KINDS`, a
 /// bodiless Java or C# `method_declaration`, or a C or C++ declaration of a
 /// function (`int run();` in a class, a prototype outside one).
 #[must_use]

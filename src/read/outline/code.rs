@@ -20,7 +20,7 @@ pub enum Detail {
 }
 
 /// The outline of `content`, a text in `lang` that is no file's, at
-/// [`Detail::Full`].
+/// `Detail::Full`.
 #[must_use]
 pub fn outline(content: &str, lang: Lang, max_lines: usize) -> String {
     let Some(parsed) = Parsed::new(content.to_owned(), lang) else {

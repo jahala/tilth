@@ -33,6 +33,11 @@ jobs:
       # tilth-core must package on its own: tilth depends on it by version, so
       # a release publishes it to crates.io first.
       - run: cargo publish --dry-run --locked -p tilth-core
+      # The documentation of both crates builds with no warning: a link to
+      # an item that moved, or to a private one, fails here.
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # The release profile ships, and its panic strategy decides whether the
   # MCP server survives a panic in a tool call. Only this job builds that
