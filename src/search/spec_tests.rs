@@ -259,6 +259,9 @@ struct Heading<'a> {
 struct Entry<'a> {
     path: &'a str,
     lines: Vec<&'a str>,
+    /// How many hits the entry holds: one per line listed, or for usages
+    /// collapsed into one entry, one per line each run of `lines` spans.
+    hits: usize,
     fenced: bool,
 }
 
@@ -272,7 +275,7 @@ impl Answer<'_> {
         self.parts
             .iter()
             .flat_map(|p| &p.entries)
-            .map(|e| e.lines.len())
+            .map(|e| e.hits)
             .sum()
     }
 
@@ -330,7 +333,7 @@ fn read(answer: &str) -> Answer<'_> {
                 });
             } else if let Some(entry) = entry(line) {
                 if let Some(heading) = part.headings.last_mut() {
-                    heading.hits += entry.lines.len();
+                    heading.hits += entry.hits;
                 }
                 part.entries.push(entry);
             }
@@ -363,8 +366,9 @@ fn heading(line: &str) -> Option<usize> {
 }
 
 /// The line that opens a hit: `### path:12-40 [definition]`,
-/// `### path:3,9 [2 usages …]`, a call site `## path:4 [caller: f]`, or a
-/// test `  path:3 — text`.
+/// `### path:3,22-30 [10 usages …]`, a call site `## path:4 [caller: f]`,
+/// or a test `  path:3 — text`. A definition's range is one hit; a run in
+/// a group of usages is one hit per line.
 fn entry(line: &str) -> Option<Entry<'_>> {
     let (at, rest) = line
         .strip_prefix("### ")
@@ -377,11 +381,31 @@ fn entry(line: &str) -> Option<Entry<'_>> {
     let (path, lines) = at.rsplit_once(':')?;
     let lines: Vec<&str> = lines.split(',').collect();
     let numbers = |l: &&str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-    lines.iter().all(numbers).then_some(Entry {
+    if !lines.iter().all(numbers) {
+        return None;
+    }
+    let grouped = rest
+        .strip_prefix('[')
+        .and_then(|label| label.split(' ').next())
+        .is_some_and(|count| count.parse::<usize>().is_ok());
+    let hits = if grouped {
+        lines.iter().filter_map(|run| span_len(run)).sum()
+    } else {
+        lines.len()
+    };
+    Some(Entry {
         path,
         lines,
+        hits,
         fenced: false,
     })
+}
+
+/// How many lines `a-b` or `a` spans.
+fn span_len(run: &str) -> Option<usize> {
+    let (start, end) = run.split_once('-').unwrap_or((run, run));
+    let (start, end): (usize, usize) = (start.parse().ok()?, end.parse().ok()?);
+    Some(end.checked_sub(start)? + 1)
 }
 
 /// `[shown above] path:12-40 text`: the range it points up at.
@@ -424,7 +448,7 @@ fn p1_fits(answer: &str, budget: Option<u64>) -> Vec<String> {
 fn p2_counts(answer: &str) -> Vec<String> {
     let mut found = Vec::new();
     for part in read(answer).parts {
-        let hits: usize = part.entries.iter().map(|e| e.lines.len()).sum();
+        let hits: usize = part.entries.iter().map(|e| e.hits).sum();
         if hits != part.claimed {
             found.push(format!(
                 "the header of `{}` counts {} hits over {hits}",
@@ -572,6 +596,18 @@ fn each_run(property: &str, check: impl Fn(&Run) -> Vec<String>) {
     let runs = sweep();
     let faults: Vec<_> = runs.iter().map(|run| (run.at(), check(run))).collect();
     verdict(property, runs.len(), &faults);
+}
+
+/// The reader counts a group of usages by the lines its runs span, and a
+/// definition's range as one hit.
+#[test]
+fn the_reader_counts_each_line_of_a_grouped_run_as_a_hit() {
+    let hits = |line| entry(line).map(|e| e.hits);
+    let grouped = "### core/engine.rs:13,22-30 [10 usages in function Engine.run]";
+    assert_eq!(hits(grouped), Some(10));
+    assert_eq!(hits("### core/engine.rs:10-130 [definition]"), Some(1));
+    assert_eq!(hits("### a.rs:3,9 [2 usages]"), Some(2));
+    assert_eq!(hits("## a.rs:4 [caller: f]"), Some(1));
 }
 
 #[test]
