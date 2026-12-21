@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use crate::format::{noun, rel};
 use crate::search::symbol::word_matcher;
 use crate::search::window;
-use crate::search::Names;
+use crate::search::{Names, Query};
 use grep_regex::RegexMatcher;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
@@ -106,10 +106,9 @@ fn collect_sites(
 }
 
 /// Scan the files `walk` visits for the literal `target` byte sequence.
-/// Used by the single-symbol `search_callers_expanded` path to distinguish
-/// "typo, doesn't exist" from "real symbol with no direct callers" (indirect
-/// dispatch, dead code, framework registration, …) when the caller walk
-/// returned zero matches.
+/// Used to distinguish "typo, doesn't exist" from "real symbol with no
+/// direct callers" (indirect dispatch, dead code, framework registration, …)
+/// when the caller walk returned zero matches.
 fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     let Ok(walker) = tilth_core::search::walk::walker(walk) else {
         return false;
@@ -154,15 +153,20 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     seen.load(Ordering::Relaxed)
 }
 
-/// Format and rank caller search results with optional expand.
-pub fn search_callers_expanded(
+/// The call sites of one target, ranked, the first `query.expand` with their
+/// source.
+pub(super) fn one_target(
     target: &str,
-    walk: Walk<'_>,
+    query: &Query<'_>,
     bloom: &BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
 ) -> Result<String, TilthError> {
+    let Query {
+        walk,
+        context,
+        full,
+        expand,
+        ..
+    } = *query;
     let scope = walk.scope;
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
     let name = called_name(target);
@@ -500,24 +504,26 @@ fn write_second_hop_impact(
     );
 }
 
-/// Multi-target caller search: find call sites of 2..=5 symbols in a single
-/// walk via `find_callers_batch`, then render one labeled section per target.
-/// Mirrors `search_multi_symbol_expanded` for the `kind=callers` comma path.
+/// The call sites of 2..=5 targets, found in a single walk via
+/// `find_callers_batch`, then rendered one labeled section per target.
 ///
 /// Each target's bucket renders via the same `write_caller_bucket` +
-/// `write_second_hop_impact` helpers the single-target path uses, so a
-/// bucket here is byte-identical to what a lone `search_callers_expanded`
-/// call for that target would produce (PR #138 review: HIGH — 2nd-hop parity;
-/// MED — header shape parity). The walk runs to the end and counts each
-/// target on its own, so a hit-rich target cannot starve a rarer one.
-pub fn search_callers_multi_expanded(
+/// `write_second_hop_impact` helpers as [`one_target`], so a bucket here is
+/// byte-identical to what [`one_target`] gives for that target alone. The
+/// walk runs to the end and counts each target on its own, so a hit-rich
+/// target cannot starve a rarer one.
+pub(super) fn several_targets(
     targets: &Names<'_>,
-    walk: Walk<'_>,
+    query: &Query<'_>,
     bloom: &BloomFilterCache,
-    expand: usize,
-    context: Option<&Path>,
-    full: bool,
 ) -> Result<String, TilthError> {
+    let Query {
+        walk,
+        context,
+        full,
+        expand,
+        ..
+    } = *query;
     let scope = walk.scope;
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
 
@@ -646,7 +652,24 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::DEFAULT_BUDGET;
+    use crate::search::Find;
+    use tilth_core::cache::OutlineCache;
     use tilth_core::search::walk::WalkConfig;
+
+    /// The callers answer for the targets `query` lists, over `walk`, the
+    /// first `expand` sites with their source.
+    fn callers_of(query: &str, walk: Walk<'_>, expand: usize, full: bool) -> String {
+        let query = Query {
+            find: Find::Callers(Names::parse(query).unwrap()),
+            walk,
+            context: None,
+            full,
+            expand,
+            budget: DEFAULT_BUDGET,
+        };
+        crate::search::answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
+    }
 
     /// The caller walk quit on a shared counter at 50 sites, so the header
     /// total was wherever the threads stopped: "175 call sites" for 625, and
@@ -654,7 +677,6 @@ mod tests {
     #[test]
     fn caller_totals_are_exact_and_identical_across_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(dir.path().join("def.rs"), "pub fn hot() {}\n").unwrap();
         for f in 0..25 {
             let mut body = String::new();
@@ -663,40 +685,26 @@ mod tests {
             }
             std::fs::write(dir.path().join(format!("f{f:02}.rs")), body).unwrap();
         }
-        let first = search_callers_expanded(
-            "hot",
-            Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
-            0,
-            None,
-            false,
-        )
-        .unwrap();
+        let query = Query {
+            find: Find::Callers(Names::parse("hot").unwrap()),
+            walk: Walk::new(dir.path(), WalkConfig::default()),
+            context: None,
+            full: false,
+            expand: 0,
+            budget: DEFAULT_BUDGET,
+        };
+        // One bloom cache for every run, so the later runs meet it warm.
+        let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());
+        let run = || crate::search::answer(&query, &cache, &bloom).unwrap();
+        let first = run();
         assert!(
             first.contains("— 10 of 625 call sites"),
             "header must give the exact total:\n{first}"
         );
         for _ in 0..4 {
-            let again = search_callers_expanded(
-                "hot",
-                Walk::new(dir.path(), WalkConfig::default()),
-                &bloom,
-                0,
-                None,
-                false,
-            )
-            .unwrap();
-            assert_eq!(again, first, "same output every run");
+            assert_eq!(run(), first, "same output every run");
         }
-        let full = search_callers_expanded(
-            "hot",
-            Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
-            0,
-            None,
-            true,
-        )
-        .unwrap();
+        let full = callers_of("hot", Walk::new(dir.path(), WalkConfig::default()), 0, true);
         assert!(full.contains("— 100 of 625 call sites"), "{full}");
     }
 
@@ -705,21 +713,17 @@ mod tests {
     #[test]
     fn a_capped_caller_list_says_how_many_are_not_shown() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         let mut body = String::from("pub fn target_fn() {}\n");
         for i in 0..12 {
             let _ = writeln!(body, "fn c{i}() {{ target_fn(); }}");
         }
         std::fs::write(dir.path().join("lib.rs"), body).unwrap();
-        let out = search_callers_expanded(
+        let out = callers_of(
             "target_fn",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         assert!(out.contains("— 10 of 12 call sites"), "{out}");
         assert!(out.contains("... and 2 more call sites."), "{out}");
         assert_eq!(out.matches("\n## ").count(), 10);
@@ -739,15 +743,12 @@ mod tests {
             format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{ {pad} + target_fn() + {pad} }}\n"),
         )
         .unwrap();
-        let out = search_callers_expanded(
+        let out = callers_of(
             "target_fn",
             Walk::new(dir.path(), WalkConfig::default()),
-            &BloomFilterCache::new(),
             1,
-            None,
             false,
-        )
-        .unwrap();
+        );
         let cut: Vec<&str> = out.lines().filter(|l| l.ends_with(" chars]")).collect();
         assert_eq!(cut.len(), 2, "{out}");
         for line in cut {
@@ -806,7 +807,6 @@ mod tests {
     #[test]
     fn callers_sees_calls_inside_macro_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
 
         std::fs::write(
             dir.path().join("a.rs"),
@@ -820,15 +820,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_callers_expanded(
+        let result = callers_of(
             "alpha",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(
             result.contains("[caller: macro_arg_caller]"),
@@ -848,7 +845,6 @@ mod tests {
     #[test]
     fn call_text_falls_back_to_the_callee_line_across_languages() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
 
         std::fs::write(
             dir.path().join("wrapped.py"),
@@ -868,15 +864,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_callers_expanded(
+        let result = callers_of(
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(
             result.contains("-> return target("),
@@ -901,7 +894,6 @@ mod tests {
     #[test]
     fn footer_count_uses_pre_truncation_caller_set() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
 
         // 8 files: each declares one function that calls `target_fn` twice.
         // Total: 16 call sites from 8 unique caller names.
@@ -920,15 +912,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_callers_expanded(
+        let result = callers_of(
             "target_fn",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
 
         let footer_line = result
             .lines()
@@ -956,7 +945,6 @@ mod tests {
     #[test]
     fn second_hop_reaches_the_callers_of_a_method() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(
             dir.path().join("service.ts"),
             "function target() { return 1; }\n\
@@ -970,15 +958,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_callers_expanded(
+        let result = callers_of(
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(result.contains("[caller: Service.run]"), "{result}");
         assert!(result.contains("[caller: outer]"), "{result}");
@@ -997,7 +982,6 @@ mod tests {
     #[test]
     fn second_hop_counts_a_method_several_types_define_apart() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(
             dir.path().join("routes.py"),
             "def target():\n    return 1\n\n\
@@ -1014,15 +998,12 @@ mod tests {
         )
         .unwrap();
 
-        let result = search_callers_expanded(
+        let result = callers_of(
             "target",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
 
         assert!(result.contains("[caller: Route.__init__]"), "{result}");
         let impact = result
@@ -1049,33 +1030,26 @@ mod tests {
     #[test]
     fn a_qualified_target_finds_the_calls_of_its_name() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(
             dir.path().join("engine.go"),
             "package gin\n\ntype Engine struct{}\n\nfunc (e *Engine) handle() {}\n\n\
              func (e *Engine) ServeHTTP() {\n\te.handle()\n}\n",
         )
         .unwrap();
-        let bare = search_callers_expanded(
+        let bare = callers_of(
             "handle",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         assert!(bare.contains("[caller: Engine.ServeHTTP]"), "{bare}");
         for target in ["Engine.handle", "Engine::handle"] {
-            let out = search_callers_expanded(
+            let out = callers_of(
                 target,
                 Walk::new(dir.path(), WalkConfig::default()),
-                &bloom,
                 0,
-                None,
                 false,
-            )
-            .unwrap();
+            );
             assert!(out.contains(&format!("# Callers of \"{target}\"")), "{out}");
             assert!(out.contains("— 1 call site"), "{out}");
             assert!(
@@ -1084,15 +1058,12 @@ mod tests {
             );
             assert!(out.contains("matched by the name `handle`"), "{out}");
         }
-        let multi = search_callers_multi_expanded(
-            &Names::parse("Engine.handle,ServeHTTP").unwrap(),
+        let multi = callers_of(
+            "Engine.handle,ServeHTTP",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         assert!(
             multi.contains("# Callers of \"Engine.handle\" in"),
             "{multi}"
@@ -1109,7 +1080,6 @@ mod tests {
     #[test]
     fn a_qualified_target_says_it_matched_by_name_only_when_a_call_may_be_another_owners() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(
             dir.path().join("engine.rs"),
             "pub struct Engine;\npub struct Other;\n\
@@ -1120,27 +1090,21 @@ mod tests {
         .unwrap();
         let note = matched_by_name_note("helper");
         for (target, by_name) in [("Engine::helper", false), ("Other.helper", true)] {
-            let out = search_callers_expanded(
+            let out = callers_of(
                 target,
                 Walk::new(dir.path(), WalkConfig::default()),
-                &bloom,
                 0,
-                None,
                 false,
-            )
-            .unwrap();
+            );
             assert!(out.contains("— 2 call sites"), "{out}");
             assert_eq!(out.contains(&note), by_name, "{out}");
         }
-        let multi = search_callers_multi_expanded(
-            &Names::parse("Engine::helper,Other.helper").unwrap(),
+        let multi = callers_of(
+            "Engine::helper,Other.helper",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         let other = multi.find("# Callers of \"Other.helper\"").unwrap();
         assert!(!multi[..other].contains(&note), "{multi}");
         assert!(multi[other..].contains(&note), "{multi}");
@@ -1153,22 +1117,18 @@ mod tests {
     #[test]
     fn a_second_hop_through_a_method_says_it_matched_by_name() {
         let dir = tempfile::tempdir().unwrap();
-        let bloom = BloomFilterCache::new();
         std::fs::write(
             dir.path().join("cache.py"),
             "def fetch(key):\n    return key\n\n\nclass Cache:\n    def get(self, key):\n        return fetch(key)\n\n\n\
              def lookup(d):\n    return d.get(\"k\")\n",
         )
         .unwrap();
-        let out = search_callers_expanded(
+        let out = callers_of(
             "fetch",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         assert!(out.contains("[caller: Cache.get]"), "{out}");
         assert!(out.contains("lookup"), "{out}");
         assert!(
@@ -1182,15 +1142,12 @@ mod tests {
             "def leaf():\n    return 1\n\n\ndef mid():\n    return leaf()\n\n\ndef top():\n    return mid()\n",
         )
         .unwrap();
-        let out = search_callers_expanded(
+        let out = callers_of(
             "leaf",
             Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
             false,
-        )
-        .unwrap();
+        );
         assert!(
             out.contains("2 functions affected across 2 hops.\n"),
             "{out}"

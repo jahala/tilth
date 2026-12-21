@@ -1,22 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// What kind of query the user issued.
-#[derive(Debug)]
-pub enum QueryType {
-    FilePath(PathBuf),
-    Glob(String),
-    Symbol(String),
-    /// Broad concept query — single lowercase word or multi-word phrase
-    /// that likely refers to a feature/module/flow rather than an exact symbol.
-    Concept(String),
-    Content(String),
-    /// Slash-wrapped regex: `/pattern/` → regex content search.
-    Regex(String),
-    /// Path-like query that didn't resolve — try symbol, then content.
-    Fallthrough(String),
-}
-
 /// What the output contains — shown in the header bracket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {

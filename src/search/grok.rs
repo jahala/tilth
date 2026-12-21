@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use crate::budget::{Section, Sections};
 use crate::config::Config;
 use crate::format::{noun, rel};
-use crate::search::search_symbol_raw;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
@@ -103,7 +102,7 @@ fn resolve_by_name(
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
-    let result = search_symbol_raw(name, walk, false)?;
+    let result = crate::search::symbol::search(name, walk, None, false)?;
     let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
@@ -2559,19 +2558,15 @@ fn h() {}
             let bloom = BloomFilterCache::default();
             let cache = tilth_core::cache::OutlineCache::new();
             let search = || {
-                crate::search::search_symbol_expanded(
-                    query,
-                    Walk::new(tmp.path(), Config::default().walk),
-                    &cache,
-                    &bloom,
-                    crate::search::Options {
-                        expand: 1,
-                        context: None,
-                        full: false,
-                        budget: None,
-                    },
-                )
-                .unwrap()
+                let query = crate::search::Query {
+                    find: crate::search::Find::Symbol(crate::search::Names::parse(query).unwrap()),
+                    walk: Walk::new(tmp.path(), Config::default().walk),
+                    context: None,
+                    full: false,
+                    expand: 1,
+                    budget: crate::budget::DEFAULT_BUDGET,
+                };
+                crate::search::answer(&query, &cache, &bloom).unwrap()
             };
             let grok_it = || {
                 grok(

@@ -15,6 +15,7 @@ pub mod symbol;
 pub mod truncate;
 mod window;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
 use grep_regex::RegexMatcher;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
+use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
 use tilth_core::shown;
 use tilth_core::types::FileType;
@@ -218,36 +220,163 @@ pub(crate) fn file_metadata(path: &Path) -> (u32, SystemTime) {
     })
 }
 
-/// Dispatch search by query type. `full` is the caller's `--full`, with the
-/// same meaning here and in the five siblings below: it raises the match cap.
-/// The totals are exact either way. `budget` is [`Options::budget`].
-pub fn search_symbol(
-    query: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    full: bool,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let result = symbol::search(query, walk, None, full)?;
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, budget)
+/// One search, as either door asks for it.
+pub(crate) struct Query<'a> {
+    pub find: Find<'a>,
+    pub walk: Walk<'a>,
+    /// The file the caller works in: hits near it rank first.
+    pub context: Option<&'a Path>,
+    /// Raise the match cap from 10 to 100. The totals are exact either way.
+    pub full: bool,
+    /// How many hits may show their source.
+    pub expand: usize,
+    /// Tokens the answer may take. Each door supplies its default.
+    pub budget: u64,
 }
 
-/// How one expanded search shows its matches. The options travel together
-/// from the caller to the renderer.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Options<'a> {
-    /// How many of the top matches show their source.
-    pub expand: usize,
-    /// The file the caller works in: matches near it rank first.
-    pub context: Option<&'a Path>,
-    /// Raise the match cap from 10 to 100.
-    pub full: bool,
-    /// The response's token budget. `None` fits it to `DEFAULT_BUDGET`.
-    pub budget: Option<u64>,
+/// What a search looks for.
+#[derive(Debug)]
+pub(crate) enum Find<'a> {
+    Symbol(Names<'a>),
+    Text(&'a str),
+    /// Owned when the CLI writes a `/pattern/flags` query's flags into it.
+    Regex(Cow<'a, str>),
+    Callers(Names<'a>),
+    /// A CLI query of no declared kind. MCP never builds one.
+    Guess(Guess<'a>),
+}
+
+/// A CLI query of no declared kind, by its shape.
+#[derive(Debug)]
+pub(crate) enum Guess<'a> {
+    /// A word: a symbol with a definition, else text, else any symbol hit.
+    Word(&'a str),
+    /// A phrase: the phrase, else its words near each other.
+    Phrase(&'a str),
+    /// A path that names no file: any symbol hit, else text, else not found.
+    Path(&'a str),
+}
+
+/// The answer to `query`, as both doors print it.
+pub(crate) fn answer(
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> Result<String, TilthError> {
+    let Query {
+        walk,
+        context,
+        full,
+        expand,
+        ..
+    } = *query;
+    let show = |found: &SearchResult| format_search_result(found, query, cache, bloom);
+    match &query.find {
+        Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
+        Find::Symbol(names) => match names[..] {
+            [name] => show(&symbol::search(name, walk, context, full)?),
+            _ => several_symbols(names, query, cache, bloom),
+        },
+        // A guess that shows source is searched as what it most likely is.
+        Find::Text(text) | Find::Guess(Guess::Phrase(text)) => {
+            show(&content::search(text, walk, false, context, full)?)
+        }
+        Find::Guess(Guess::Word(name) | Guess::Path(name)) => {
+            show(&symbol::search(name, walk, context, full)?)
+        }
+        Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
+        Find::Callers(names) => match names[..] {
+            [target] => callers::one_target(target, query, bloom),
+            _ => callers::several_targets(names, query, bloom),
+        },
+    }
+}
+
+/// The CLI's cascade for a guess that shows no source: each stage searches
+/// only when the one before found nothing it takes.
+fn guessed(
+    guess: &Guess<'_>,
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> Result<String, TilthError> {
+    let Query {
+        walk,
+        context,
+        full,
+        ..
+    } = *query;
+    let show = |found: &SearchResult| format_search_result(found, query, cache, bloom);
+    // A word or phrase that matched nothing is an empty result, with a
+    // did-you-mean when a file in scope has a close name.
+    let nothing = |found: &SearchResult, name: &str| {
+        let out = show(found)?;
+        Ok(match read::suggest_similar_file(walk.scope, name) {
+            Some(file) => format!("{out}\n\n> A file has a similar name: {file}"),
+            None => out,
+        })
+    };
+    match *guess {
+        Guess::Word(word) => {
+            let symbols = symbol::search(word, walk, context, full)?;
+            if symbols.definitions > 0 {
+                return show(&symbols);
+            }
+            let text = content::search(word, walk, false, context, full)?;
+            if text.total_found > 0 {
+                return show(&text);
+            }
+            if symbols.total_found > 0 {
+                return show(&symbols);
+            }
+            nothing(&text, word)
+        }
+        Guess::Path(path) => {
+            let symbols = symbol::search(path, walk, context, full)?;
+            if symbols.total_found > 0 {
+                return show(&symbols);
+            }
+            let (pattern, is_regex) = parse_pattern(path);
+            let text = content::search(pattern, walk, is_regex, context, full)?;
+            if text.total_found > 0 {
+                return show(&text);
+            }
+            Err(TilthError::NotFound {
+                path: walk.scope.join(path),
+                suggestion: read::suggest_similar_file(walk.scope, path),
+            })
+        }
+        Guess::Phrase(phrase) => {
+            let exact = content::search(phrase, walk, false, context, full)?;
+            if exact.total_found > 0 {
+                return show(&exact);
+            }
+            // Two words in either order; past two, any word, which ranking
+            // orders by how many of them a line holds.
+            let words: Vec<&str> = phrase.split_whitespace().collect();
+            let near = match words[..] {
+                [a, b] => {
+                    let (a, b) = (regex_syntax::escape(a), regex_syntax::escape(b));
+                    format!("{a}.*{b}|{b}.*{a}")
+                }
+                _ => words
+                    .iter()
+                    .map(|w| regex_syntax::escape(w))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            };
+            let mut relaxed = content::search(&near, walk, true, context, full)?;
+            phrase.clone_into(&mut relaxed.query);
+            if relaxed.total_found > 0 {
+                return show(&relaxed);
+            }
+            nothing(&exact, words.first().copied().unwrap_or(phrase))
+        }
+    }
 }
 
 /// One to five distinct names, trimmed, in the order given.
+#[derive(Debug)]
 pub(crate) struct Names<'a>(Vec<&'a str>);
 
 impl<'a> Names<'a> {
@@ -290,43 +419,34 @@ impl<'a> std::ops::Deref for Names<'a> {
     }
 }
 
-pub fn search_symbol_expanded(
-    query: &str,
-    walk: Walk<'_>,
+/// Several names, each in a section of its own under its own header, fitted
+/// to the budget on its own. The names share the `expand` slots, at least
+/// one each, and a body shown in one section points the later ones up at it.
+fn several_symbols(
+    names: &Names<'_>,
+    query: &Query<'_>,
     cache: &OutlineCache,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    options: Options<'_>,
+    bloom: &BloomFilterCache,
 ) -> Result<String, TilthError> {
-    let result = symbol::search(query, walk, options.context, options.full)?;
-    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
-}
-
-pub fn search_multi_symbol_expanded(
-    queries: &Names<'_>,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    options: Options<'_>,
-) -> Result<String, TilthError> {
-    let Options {
-        expand,
+    let Query {
+        walk,
         context,
         full,
+        expand,
         budget,
-    } = options;
-    // Shared expand budget: at least 1 slot per query, or explicit expand if higher.
-    // expand=0 means no expansion at all.
+        ..
+    } = *query;
     let mut expand_remaining = if expand == 0 {
         0
     } else {
-        expand.max(queries.len())
+        expand.max(names.len())
     };
     let mut expanded_files = HashSet::new();
     let mut shown = ShownBodies::default();
     let mut combined = String::new();
 
-    for query in queries.iter() {
-        let result = symbol::search(query, walk, context, full)?;
+    for name in names.iter() {
+        let result = symbol::search(name, walk, context, full)?;
         let mut out = result_header(&result);
         let mut segments: Vec<alloc::Block> = Vec::new();
         format_matches(
@@ -350,10 +470,7 @@ pub fn search_multi_symbol_expanded(
             );
         }
         out.push_str(&skipped_large_note(&result));
-        // budget.unwrap_or(DEFAULT_BUDGET): keeps the no-budget path byte-
-        // identical to before this fix (see format_search_result's own comment).
-        let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-        out = alloc::fit_to_budget(&out, &mut segments, budget_tokens);
+        out = alloc::fit_to_budget(&out, &mut segments, budget);
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");
         }
@@ -370,96 +487,9 @@ pub fn search_multi_symbol_expanded(
     Ok(combined)
 }
 
-pub fn search_content(
-    query: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    full: bool,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let result = content::search(query, walk, false, None, full)?;
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, budget)
-}
-
-pub fn search_regex(
-    pattern: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    full: bool,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let result = content::search(pattern, walk, true, None, full)?;
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, 0, budget)
-}
-
-pub fn search_content_expanded(
-    query: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    options: Options<'_>,
-) -> Result<String, TilthError> {
-    let result = content::search(query, walk, false, options.context, options.full)?;
-    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
-}
-
-/// Expanded regex search — takes raw pattern, no slash wrapping needed.
-pub fn search_regex_expanded(
-    pattern: &str,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    options: Options<'_>,
-) -> Result<String, TilthError> {
-    let result = content::search(pattern, walk, true, options.context, options.full)?;
-    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
-}
-
-/// Raw symbol search — returns structured result for programmatic inspection.
-pub fn search_symbol_raw(
-    query: &str,
-    walk: Walk<'_>,
-    full: bool,
-) -> Result<SearchResult, TilthError> {
-    symbol::search(query, walk, None, full)
-}
-
-/// Raw content search — returns structured result for programmatic inspection.
-pub fn search_content_raw(
-    query: &str,
-    walk: Walk<'_>,
-    full: bool,
-) -> Result<SearchResult, TilthError> {
-    let (pattern, is_regex) = parse_pattern(query);
-    content::search(pattern, walk, is_regex, None, full)
-}
-
-/// Raw regex search — returns structured result for programmatic inspection.
-pub fn search_regex_raw(
-    pattern: &str,
-    walk: Walk<'_>,
-    full: bool,
-) -> Result<SearchResult, TilthError> {
-    content::search(pattern, walk, true, None, full)
-}
-
-/// Format a raw search result (symbol or content — both use the same pipeline).
-/// `walk` is the walk that found it.
-pub fn format_raw_result(
-    result: &SearchResult,
-    walk: Walk<'_>,
-    cache: &OutlineCache,
-    budget: Option<u64>,
-) -> Result<String, TilthError> {
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(result, walk, cache, &bloom, 0, budget)
-}
-
 /// A glob query: the files under the walk whose path matches `pattern`.
 /// The query is the pattern, so the walk's own `glob` is not applied.
-pub fn search_glob(pattern: &str, walk: Walk<'_>) -> Result<String, TilthError> {
+pub(crate) fn search_glob(pattern: &str, walk: Walk<'_>) -> Result<String, TilthError> {
     let walk = Walk { glob: None, ..walk };
     let result = glob::search(pattern, walk)?;
     format_glob_result(&result, walk)
@@ -1111,12 +1141,16 @@ fn basename_file_outline(
 )]
 fn format_search_result(
     result: &SearchResult,
-    walk: Walk<'_>,
+    query: &Query<'_>,
     cache: &OutlineCache,
-    bloom: &tilth_core::index::bloom::BloomFilterCache,
-    expand: usize,
-    budget: Option<u64>,
+    bloom: &BloomFilterCache,
 ) -> Result<String, TilthError> {
+    let Query {
+        walk,
+        expand,
+        budget,
+        ..
+    } = *query;
     let mut out = result_header(result);
     let mut shown = ShownBodies::default();
     let mut expand_remaining = expand;
@@ -1315,13 +1349,9 @@ fn format_search_result(
 
     out.push_str(&skipped_large_note(result));
 
-    // Apply value-based budget allocation before appending the token footer.
-    // Under-budget: byte-identical. Over-budget: drops lowest-value match blocks.
-    // budget.unwrap_or(DEFAULT_BUDGET) keeps the no-budget path byte-identical
-    // to before this fix — DEFAULT_BUDGET remains the default, it is simply no
-    // longer a hardcode that shadows a real caller-supplied budget.
-    let budget_tokens = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-    out = alloc::fit_to_budget(&out, &mut segments, budget_tokens);
+    // Value-based allocation before the token footer: under budget the text
+    // is untouched; over it, the lowest-value match blocks go first.
+    out = alloc::fit_to_budget(&out, &mut segments, budget);
 
     let tokens = estimate_tokens(out.len() as u64);
     let token_str = format_token_count(tokens);
@@ -1679,8 +1709,28 @@ fn format_glob_result(result: &glob::GlobResult, walk: Walk<'_>) -> Result<Strin
 )]
 mod tests {
     use super::*;
+    use crate::budget::DEFAULT_BUDGET;
     use std::collections::HashSet;
     use tilth_core::search::walk::WalkConfig;
+
+    /// The answer to `find` over `walk`, the first `expand` hits with their
+    /// source, at `budget`, with no context and the default match cap.
+    fn answer_to(find: Find<'_>, walk: Walk<'_>, expand: usize, budget: u64) -> String {
+        let query = Query {
+            find,
+            walk,
+            context: None,
+            full: false,
+            expand,
+            budget,
+        };
+        answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
+    }
+
+    /// A symbol search for the names `query` lists.
+    fn symbols(query: &str) -> Find<'_> {
+        Find::Symbol(Names::parse(query).unwrap())
+    }
 
     /// What a symbol search for `name` counts as a hit on a line.
     fn hits(name: &str) -> RegexMatcher {
@@ -2494,7 +2544,7 @@ mod tests {
     /// definition; value-based selection (`fit_to_budget`) keeps the
     /// definition (highest value) and cuts the usage's expansion instead.
     #[test]
-    fn search_symbol_expanded_threads_real_budget_into_value_selection() {
+    fn a_symbol_search_threads_the_real_budget_into_value_selection() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("definition.rs"),
@@ -2515,22 +2565,12 @@ mod tests {
         usage_body.push_str("}\n");
         std::fs::write(tmp.path().join("budget_probe_target.rs"), &usage_body).unwrap();
 
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-
-        let out = search_symbol_expanded(
-            "budget_probe_target",
+        let out = answer_to(
+            symbols("budget_probe_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 2,
-                context: None,
-                full: false,
-                budget: Some(400),
-            },
-        )
-        .unwrap();
+            2,
+            400,
+        );
 
         assert!(
             out.contains("fn budget_probe_target"),
@@ -2565,21 +2605,12 @@ mod tests {
         body.push_str("}\n\nfn user() {\n    big_target();\n}\n");
         std::fs::write(tmp.path().join("big.rs"), body).unwrap();
 
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let out = search_symbol_expanded(
-            "big_target",
+        let out = answer_to(
+            symbols("big_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 1,
-                context: None,
-                full: false,
-                budget: Some(300),
-            },
-        )
-        .unwrap();
+            1,
+            300,
+        );
 
         assert!(out.contains("### big.rs:1-402 [definition]"), "{out}");
         assert!(out.contains("expansion omitted to fit budget"), "{out}");
@@ -2588,12 +2619,11 @@ mod tests {
         assert!(!out.contains("let v399"), "{out}");
     }
 
-    /// Regression guard: omitting the budget (`None`) must produce byte-
-    /// identical output to before this fix — `DEFAULT_BUDGET` remains the
-    /// default, it is simply no longer a hardcode that shadows a real
-    /// caller-supplied budget.
+    /// Regression guard: a CLI search given no `--budget` must produce
+    /// byte-identical output to one given `DEFAULT_BUDGET`, the default
+    /// both doors pass.
     #[test]
-    fn search_symbol_expanded_no_budget_matches_default_budget_output() {
+    fn a_cli_search_without_a_budget_matches_the_default_budget() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("definition.rs"),
@@ -2606,39 +2636,19 @@ mod tests {
         )
         .unwrap();
 
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-
-        let with_none = search_symbol_expanded(
-            "budget_probe_target",
-            Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 2,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
-
-        let with_explicit_default = search_symbol_expanded(
-            "budget_probe_target",
-            Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 2,
-                context: None,
-                full: false,
-                budget: Some(crate::budget::DEFAULT_BUDGET),
-            },
-        )
-        .unwrap();
+        let run = |budget| {
+            let flags = crate::Flags {
+                expand: Some(2),
+                budget,
+                ..crate::Flags::default()
+            };
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            crate::run("budget_probe_target", walk, flags, &OutlineCache::new()).unwrap()
+        };
 
         assert_eq!(
-            with_none, with_explicit_default,
+            run(None),
+            run(Some(DEFAULT_BUDGET)),
             "omitting budget must be identical to explicitly passing DEFAULT_BUDGET"
         );
     }
@@ -2659,19 +2669,12 @@ mod tests {
             std::fs::write(tmp.path().join(name), body).unwrap();
         }
 
-        let out = search_content_expanded(
-            "needle_alpha",
+        let out = answer_to(
+            Find::Text("needle_alpha"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &tilth_core::index::bloom::BloomFilterCache::new(),
-            Options {
-                expand: 0,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
 
         assert!(
             out.contains("10 of 15 matches"),
@@ -2697,19 +2700,12 @@ mod tests {
         )
         .unwrap();
 
-        let out = search_content_expanded(
-            "needle_qq",
+        let out = answer_to(
+            Find::Text("needle_qq"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &tilth_core::index::bloom::BloomFilterCache::new(),
-            Options {
-                expand: 2,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+            2,
+            DEFAULT_BUDGET,
+        );
 
         let shown: Vec<&str> = out.lines().filter(|l| l.contains("[6011 chars]")).collect();
         assert_eq!(shown.len(), 2, "the long line is cut in both blocks: {out}");
@@ -2735,30 +2731,25 @@ mod tests {
     #[test]
     fn capped_symbol_results_disclose_in_the_header_and_never_globally() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("def.rs"), "pub fn alpha_target() {}\n").unwrap();
+        std::fs::write(
+            tmp.path().join("def.rs"),
+            "pub fn alpha_target() {}\npub fn beta_target() {}\n",
+        )
+        .unwrap();
         for i in 0..14 {
             std::fs::write(
                 tmp.path().join(format!("c{i:02}.rs")),
-                format!("fn caller{i}() {{\n    alpha_target();\n}}\n"),
+                format!("fn caller{i}() {{\n    alpha_target();\n    beta_target();\n}}\n"),
             )
             .unwrap();
         }
 
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let single = search_symbol_expanded(
-            "alpha_target",
+        let single = answer_to(
+            symbols("alpha_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 0,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
 
         assert!(
             single.contains("10 of 15 matches"),
@@ -2773,23 +2764,23 @@ mod tests {
             "the global tail belongs to content/regex results only: {single}"
         );
 
-        let multi = search_multi_symbol_expanded(
-            &Names::parse("alpha_target").unwrap(),
+        let multi = answer_to(
+            symbols("alpha_target,beta_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            &bloom,
-            Options {
-                expand: 0,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
-        assert!(
-            multi.contains("10 of 15 matches"),
-            "each multi-symbol section header must disclose its own cap: {multi}"
+            0,
+            DEFAULT_BUDGET,
         );
+        let headers: Vec<&str> = multi
+            .split("\n\n---\n")
+            .map(|section| section.lines().next().unwrap_or_default())
+            .collect();
+        assert_eq!(headers.len(), 2, "one section per name: {multi}");
+        for (header, name) in headers.into_iter().zip(["alpha_target", "beta_target"]) {
+            assert!(
+                header.contains(name) && header.contains("10 of 15 matches"),
+                "each section header must disclose its own cap: {multi}"
+            );
+        }
     }
 
     /// A byte-order mark must not reach search output: a match on line 1
@@ -2803,32 +2794,25 @@ mod tests {
             "\u{feff}def bom_func():\n    return 1\n\nbom_func()\n",
         )
         .unwrap();
-        let cache = OutlineCache::new();
         for out in [
-            search_symbol(
-                "bom_func",
+            answer_to(
+                symbols("bom_func"),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
-            search_content(
-                "bom_func",
+                0,
+                DEFAULT_BUDGET,
+            ),
+            answer_to(
+                Find::Text("bom_func"),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
-            search_regex(
-                "bom_f.nc",
+                0,
+                DEFAULT_BUDGET,
+            ),
+            answer_to(
+                Find::Regex("bom_f.nc".into()),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
+                0,
+                DEFAULT_BUDGET,
+            ),
         ] {
             assert!(out.contains("bom_func"), "{out}");
             assert!(!out.contains('\u{feff}'), "stray BOM in: {out}");
@@ -2888,19 +2872,12 @@ mod tests {
         )
         .unwrap();
         let line = pad.lines().count() + 3;
-        let out = search_content_expanded(
-            "needle_target",
+        let out = answer_to(
+            Find::Text("needle_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &tilth_core::index::bloom::BloomFilterCache::new(),
-            Options {
-                expand: 2,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+            2,
+            DEFAULT_BUDGET,
+        );
         assert!(
             out.contains(&format!(
                 "### needle_target.md:{line} [usage]\n-> [{line}]   needle_target here"
@@ -2928,15 +2905,12 @@ mod tests {
         .unwrap();
         std::fs::write(tmp.path().join("other_big.rs"), &pad).unwrap();
         std::fs::write(tmp.path().join("small.rs"), "fn unrelated() {}\n").unwrap();
-        let cache = OutlineCache::new();
-        let symbol = search_symbol(
-            "needle_target_fn",
+        let symbol = answer_to(
+            symbols("needle_target_fn"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         let note =
             "\n> 1 file over 500 KB contains `needle_target_fn` and was not searched: big.rs";
         assert!(
@@ -2945,34 +2919,28 @@ mod tests {
         );
         assert!(!symbol.contains("other_big.rs"), "{symbol}");
         for out in [
-            search_content(
-                "needle_target_fn",
+            answer_to(
+                Find::Text("needle_target_fn"),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
-            search_regex(
-                "needle_t.rget_fn",
+                0,
+                DEFAULT_BUDGET,
+            ),
+            answer_to(
+                Find::Regex("needle_t.rget_fn".into()),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
+                0,
+                DEFAULT_BUDGET,
+            ),
         ] {
             assert!(out.contains("pub fn needle_target_fn() {}"), "{out}");
             assert!(!out.contains("not searched"), "{out}");
         }
-        let quiet = search_symbol(
-            "unrelated",
+        let quiet = answer_to(
+            symbols("unrelated"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         assert!(!quiet.contains("not searched"), "{quiet}");
     }
 
@@ -2988,24 +2956,19 @@ mod tests {
         bytes.resize(limit + 1, 0);
         bytes.extend_from_slice(b"\nneedle_target_fn\n");
         std::fs::write(tmp.path().join("data.db"), bytes).unwrap();
-        let cache = OutlineCache::new();
         for out in [
-            search_symbol(
-                "needle_target_fn",
+            answer_to(
+                symbols("needle_target_fn"),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
-            search_content(
-                "needle_target_fn",
+                0,
+                DEFAULT_BUDGET,
+            ),
+            answer_to(
+                Find::Text("needle_target_fn"),
                 Walk::new(tmp.path(), WalkConfig::default()),
-                &cache,
-                false,
-                None,
-            )
-            .unwrap(),
+                0,
+                DEFAULT_BUDGET,
+            ),
         ] {
             assert!(!out.contains("not searched"), "{out}");
         }
@@ -3022,15 +2985,12 @@ mod tests {
         let mut bytes = b"var a=1;function needle_target_fn(){return a};".to_vec();
         bytes.resize(2_000_000, b'a');
         std::fs::write(tmp.path().join("bundle.js"), bytes).unwrap();
-        let cache = OutlineCache::new();
-        let symbol = search_symbol(
-            "needle_target_fn",
+        let symbol = answer_to(
+            symbols("needle_target_fn"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         assert!(symbol.contains("not searched: bundle.js"), "{symbol}");
         for (pattern, is_regex) in [("needle_target_fn", false), ("needle_t.rget_fn", true)] {
             let walk = Walk::new(tmp.path(), WalkConfig::default());
@@ -3049,16 +3009,15 @@ mod tests {
     fn a_long_line_prints_one_window_and_a_hit_past_its_bound_is_named() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("big.js"), "var a=1;".repeat(500_000)).unwrap();
-        let cache = OutlineCache::new();
         let walk = || Walk::new(tmp.path(), WalkConfig::default());
-        let out = search_content("var a=1", walk(), &cache, false, None).unwrap();
+        let out = answer_to(Find::Text("var a=1"), walk(), 0, DEFAULT_BUDGET);
         assert_eq!(out.matches("### big.js:1 ").count(), 1, "{out}");
         assert!(out.contains(" more matches]"), "{out}");
         assert!(out.len() < 1000, "{} bytes: {out}", out.len());
 
         let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
         std::fs::write(tmp.path().join("past.js"), format!("{pad}needle_past")).unwrap();
-        let out = search_content("needle_past", walk(), &cache, false, None).unwrap();
+        let out = answer_to(Find::Text("needle_past"), walk(), 0, DEFAULT_BUDGET);
         assert!(
             out.contains(
                 "\n> 1 file holds `needle_past` past the first 500 KB of a line, \
@@ -3083,15 +3042,12 @@ mod tests {
             format!("{pad}\0stray\n{pad}needle_target_fn failed\n"),
         )
         .unwrap();
-        let cache = OutlineCache::new();
-        let symbol = search_symbol(
-            "needle_target_fn",
+        let symbol = answer_to(
+            symbols("needle_target_fn"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         assert!(symbol.contains("not searched: app.log"), "{symbol}");
         let walk = Walk::new(tmp.path(), WalkConfig::default());
         let content = content::search("needle_target_fn", walk, false, None, false).unwrap();
@@ -3119,26 +3075,19 @@ mod tests {
         )
         .unwrap();
         std::fs::write(tmp.path().join("other_big.rs"), &pad).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
 
-        let callers = callers::search_callers_expanded(
-            "big_callee",
+        let callers = answer_to(
+            Find::Callers(Names::parse("big_callee").unwrap()),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
-            false,
-        )
-        .unwrap();
-        let multi = callers::search_callers_multi_expanded(
-            &Names::parse("big_callee,small_caller").unwrap(),
+            DEFAULT_BUDGET,
+        );
+        let multi = answer_to(
+            Find::Callers(Names::parse("big_callee,small_caller").unwrap()),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
-            false,
-        )
-        .unwrap();
+            DEFAULT_BUDGET,
+        );
         let grok = crate::run_grok(
             "big_callee",
             Walk::new(tmp.path(), WalkConfig::default()),
@@ -3231,42 +3180,33 @@ mod tests {
             "var send = require('send');\nfunction reply(res) {\n  res.send('ok');\n}\n",
         )
         .unwrap();
-        let cache = OutlineCache::new();
 
-        let out = search_symbol(
-            "B::run",
+        let out = answer_to(
+            symbols("B::run"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         assert!(out.contains("not searched: big.rs"), "{out}");
         assert!(out.contains("contains `run` and was"), "{out}");
         assert!(out.contains("No `run` is defined in `B`"), "{out}");
 
-        let out = search_symbol(
-            "res.send",
+        let out = answer_to(
+            symbols("res.send"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &cache,
-            false,
-            None,
-        )
-        .unwrap();
+            0,
+            DEFAULT_BUDGET,
+        );
         assert!(out.contains("response.js:3"), "{out}");
         assert!(!out.contains("is defined in"), "{out}");
 
         // A multi-target walk looks for each target's bare name, once.
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let out = callers::search_callers_multi_expanded(
-            &Names::parse("A.run,start,B::run").unwrap(),
+        let out = answer_to(
+            Find::Callers(Names::parse("A.run,start,B::run").unwrap()),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &bloom,
             0,
-            None,
-            false,
-        )
-        .unwrap();
+            DEFAULT_BUDGET,
+        );
         assert!(out.contains("not searched: big.rs"), "{out}");
         assert!(out.contains("contains `run` or `start` and was"), "{out}");
     }
@@ -3291,8 +3231,6 @@ mod tests {
         )
         .unwrap();
         let walk = Walk::new(tmp.path(), WalkConfig::default());
-        let cache = OutlineCache::new();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
         let note = |query: &str, name: &str| {
             format!(
                 "> Usages match the text `{query}`, not calls through a receiver; callers \
@@ -3302,39 +3240,12 @@ mod tests {
         let second_line = |out: &str| out.lines().nth(1).unwrap_or_default().to_string();
 
         for (query, name) in [("Engine::run", "run"), ("Cache.get", "get")] {
-            let cli = search_symbol(query, walk, &cache, false, None).unwrap();
-            assert!(cli.contains("(1 definition, 0 usages)"), "{cli}");
-            assert_eq!(second_line(&cli), note(query, name), "{cli}");
-
-            let mcp = search_symbol_expanded(
-                query,
-                walk,
-                &cache,
-                &bloom,
-                Options {
-                    expand: 0,
-                    context: None,
-                    full: false,
-                    budget: None,
-                },
-            )
-            .unwrap();
-            assert_eq!(second_line(&mcp), note(query, name), "{mcp}");
+            let out = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
+            assert!(out.contains("(1 definition, 0 usages)"), "{out}");
+            assert_eq!(second_line(&out), note(query, name), "{out}");
         }
 
-        let multi = search_multi_symbol_expanded(
-            &Names::parse("Engine::run,Cache.get").unwrap(),
-            walk,
-            &cache,
-            &bloom,
-            Options {
-                expand: 0,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+        let multi = answer_to(symbols("Engine::run,Cache.get"), walk, 0, DEFAULT_BUDGET);
         for (section, (query, name)) in multi
             .split("\n\n---\n")
             .zip([("Engine::run", "run"), ("Cache.get", "get")])
@@ -3345,12 +3256,12 @@ mod tests {
         // What counts its own claim carries no such line: a bare query, a
         // content search, and a header with no definition, which states no
         // usage count.
-        let no_owner = search_symbol("Gamma::run", walk, &cache, false, None).unwrap();
+        let no_owner = answer_to(symbols("Gamma::run"), walk, 0, DEFAULT_BUDGET);
         assert!(no_owner.contains("0 matches"), "{no_owner}");
         assert_eq!(second_line(&no_owner), "", "{no_owner}");
-        let bare = search_symbol("run", walk, &cache, false, None).unwrap();
+        let bare = answer_to(symbols("run"), walk, 0, DEFAULT_BUDGET);
         assert_eq!(second_line(&bare), "", "{bare}");
-        let content = search_content("Engine::run", walk, &cache, false, None).unwrap();
+        let content = answer_to(Find::Text("Engine::run"), walk, 0, DEFAULT_BUDGET);
         assert!(!content.contains("Usages match"), "{content}");
     }
 
@@ -3384,20 +3295,12 @@ mod tests {
         }
         src.push_str("    }\n}\n");
         std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        search_symbol_expanded(
-            "target",
+        answer_to(
+            symbols("target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &bloom,
-            Options {
-                expand: 1,
-                context: None,
-                full: false,
-                budget: None,
-            },
+            1,
+            DEFAULT_BUDGET,
         )
-        .unwrap()
     }
 
     /// The `-- calls --` footer stopped at eight callees and said nothing
@@ -3436,20 +3339,12 @@ mod tests {
         }
         src.push_str("}\n");
         std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        search_symbol_expanded(
-            "target",
+        answer_to(
+            symbols("target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &bloom,
-            Options {
-                expand: 1,
-                context: None,
-                full: false,
-                budget: None,
-            },
+            1,
+            DEFAULT_BUDGET,
         )
-        .unwrap()
     }
 
     /// The second-hop `->` lines share one budget, and a callee it cut
@@ -3501,20 +3396,12 @@ mod tests {
             let _ = writeln!(a, "    {f}()");
         }
         std::fs::write(tmp.path().join("a.py"), a).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-        let out = search_symbol_expanded(
-            "target",
+        let out = answer_to(
+            symbols("target"),
             Walk::new(tmp.path(), WalkConfig::default()),
-            &OutlineCache::new(),
-            &bloom,
-            Options {
-                expand: 1,
-                context: None,
-                full: false,
-                budget: None,
-            },
-        )
-        .unwrap();
+            1,
+            DEFAULT_BUDGET,
+        );
         let calls = footer_block(&out, "-- calls --");
         for i in 0..CALLS_SHOWN {
             assert!(calls.contains(&format!("\n    -> g{i}  b.py:")), "{calls}");
@@ -3603,7 +3490,6 @@ mod tests {
             ),
             ("visible", Some("*.py"), gitignore(false), None),
         ];
-        let cache = OutlineCache::new();
         for (query, glob, config, want) in cases {
             let walk = Walk {
                 scope: root,
@@ -3611,7 +3497,7 @@ mod tests {
                 glob,
                 config,
             };
-            let out = search_symbol(query, walk, &cache, false, None).unwrap();
+            let out = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
             let shown = out
                 .lines()
                 .find_map(|line| line.strip_prefix("## File overview: "))

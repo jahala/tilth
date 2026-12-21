@@ -1,10 +1,23 @@
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
-use crate::types::QueryType;
+use crate::search::{Find, Guess, Names};
+use tilth_core::TilthError;
 
-/// Classify a query string into a `QueryType` by byte-pattern matching.
-/// No regex engine — `matches!` compiles to a jump table.
-pub fn classify(query: &str, scope: &Path) -> QueryType {
+/// What a CLI query asks for. Only `Read` holds a resolved path.
+#[derive(Debug)]
+pub(crate) enum Classified<'a> {
+    /// A file to read.
+    Read(PathBuf),
+    /// A glob: the files whose path matches it.
+    Glob(&'a str),
+    Search(Find<'a>),
+}
+
+/// Classify a CLI query by byte-pattern matching.
+/// No regex engine — `matches!` compiles to a jump table. A list of more
+/// names than a search takes is refused.
+pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a>, TilthError> {
     // 0. Slash-wrapped regex — /pattern/ or /pattern/flags → regex content search.
     //    Must come before glob check: regex metacharacters ([, {, *) overlap with glob syntax.
     //    Bare /pattern/ counts only if the pattern contains regex metacharacters or a space —
@@ -20,14 +33,15 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
             if !pattern.is_empty() {
                 if flags.is_empty() {
                     if has_regex_metachar(pattern) || pattern.contains(' ') {
-                        return QueryType::Regex(pattern.into());
+                        return Ok(Classified::Search(Find::Regex(pattern.into())));
                     }
                 } else if flags
                     .bytes()
                     .all(|b| matches!(b, b'i' | b'm' | b's' | b'x' | b'U'))
                     && !scope.join(query).try_exists().unwrap_or(false)
                 {
-                    return QueryType::Regex(format!("(?{flags}){pattern}"));
+                    let pattern = format!("(?{flags}){pattern}");
+                    return Ok(Classified::Search(Find::Regex(Cow::Owned(pattern))));
                 }
             }
         }
@@ -43,9 +57,9 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
             .any(|b| matches!(b, b'*' | b'?' | b'{' | b'['))
     {
         if is_regex_shaped(query) {
-            return QueryType::Regex(query.into());
+            return Ok(Classified::Search(Find::Regex(query.into())));
         }
-        return QueryType::Glob(query.into());
+        return Ok(Classified::Glob(query));
     }
 
     // 2. File path — contains separator or starts with ./ ../
@@ -54,23 +68,23 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
         || (query.contains('/') && !query.contains(' '))
     {
         let resolved = scope.join(query);
-        return match resolved.try_exists() {
-            Ok(true) => QueryType::FilePath(resolved),
-            _ => QueryType::Fallthrough(query.into()),
-        };
+        return Ok(match resolved.try_exists() {
+            Ok(true) => Classified::Read(resolved),
+            _ => Classified::Search(Find::Guess(Guess::Path(query))),
+        });
     }
 
     // 3. Starts with . — could be dotfile (.gitignore) or relative path
     if query.starts_with('.') {
         let resolved = scope.join(query);
         if resolved.try_exists().unwrap_or(false) {
-            return QueryType::FilePath(resolved);
+            return Ok(Classified::Read(resolved));
         }
     }
 
     // 4. Pure numeric — always content search (HTTP codes, error numbers)
     if query.bytes().all(|b| b.is_ascii_digit()) {
-        return QueryType::Content(query.into());
+        return Ok(Classified::Search(Find::Text(query)));
     }
 
     // 5. Bare filename — only check filesystem for queries that look like filenames
@@ -78,7 +92,7 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
     if looks_like_filename(query) {
         let resolved = scope.join(query);
         if resolved.try_exists().unwrap_or(false) {
-            return QueryType::FilePath(resolved);
+            return Ok(Classified::Read(resolved));
         }
     }
 
@@ -87,9 +101,9 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
     if is_symbol_name(query) {
         // Sub-classify: exact symbol vs concept
         if looks_like_exact_symbol(query) {
-            return QueryType::Symbol(query.into());
+            return Ok(Classified::Search(Find::Symbol(Names::parse(query)?)));
         }
-        return QueryType::Concept(query.into());
+        return Ok(Classified::Search(Find::Guess(Guess::Word(query))));
     }
 
     // 7. Multi-word — could be concept phrase ("cli mode", "search flow")
@@ -101,12 +115,23 @@ pub fn classify(query: &str, scope: &Path) -> QueryType {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         });
         if all_simple {
-            return QueryType::Concept(query.into());
+            return Ok(Classified::Search(Find::Guess(Guess::Phrase(query))));
         }
     }
 
-    // 8. Everything else
-    QueryType::Content(query.into())
+    // 8. A list of symbol names. Text, a regex (/foo,bar/) or a glob
+    //    (*.{rs,ts}) may hold a comma too, so every part must be a name. A
+    //    list of one distinct name is that name's query.
+    if Names::split(query).nth(1).is_some() && Names::split(query).all(is_symbol_name) {
+        let names = Names::parse(query)?;
+        return match names[..] {
+            [name] => classify(name, scope),
+            _ => Ok(Classified::Search(Find::Symbol(names))),
+        };
+    }
+
+    // 9. Everything else
+    Ok(Classified::Search(Find::Text(query)))
 }
 
 /// Does this single-token query look like an exact symbol name?
@@ -318,35 +343,40 @@ pub fn is_identifier(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn regex_patterns() {
         let scope = PathBuf::from(".");
         assert!(matches!(
             classify("/render(Call|Result)/", &scope),
-            QueryType::Regex(_)
+            Ok(Classified::Search(Find::Regex(_)))
         ));
         assert!(matches!(
             classify("/renderC[a-z]+/", &scope),
-            QueryType::Regex(_)
+            Ok(Classified::Search(Find::Regex(_)))
         ));
         assert!(matches!(
             classify("/renderC[a-z]{3}/", &scope),
-            QueryType::Regex(_)
+            Ok(Classified::Search(Find::Regex(_)))
         ));
         assert!(matches!(
             classify("/renderC.*/", &scope),
-            QueryType::Regex(_)
+            Ok(Classified::Search(Find::Regex(_)))
         ));
         // Single slash or empty pattern should not be regex
-        assert!(!matches!(classify("//", &scope), QueryType::Regex(_)));
+        assert!(!matches!(
+            classify("//", &scope),
+            Ok(Classified::Search(Find::Regex(_)))
+        ));
         // Inner slashes = path, not regex
         assert!(!matches!(
             classify("/src/lib.rs/", &scope),
-            QueryType::Regex(_)
+            Ok(Classified::Search(Find::Regex(_)))
         ));
-        assert!(!matches!(classify("/src/", &scope), QueryType::Regex(_)));
+        assert!(!matches!(
+            classify("/src/", &scope),
+            Ok(Classified::Search(Find::Regex(_)))
+        ));
     }
 
     /// `/pattern/flags` is a regex with inline flags. `/week/i` used to fall
@@ -356,21 +386,27 @@ mod tests {
         let scope = PathBuf::from(".");
         assert!(matches!(
             classify("/week/i", &scope),
-            QueryType::Regex(p) if p == "(?i)week"
+            Ok(Classified::Search(Find::Regex(p))) if p == "(?i)week"
         ));
         assert!(matches!(
             classify("/a.b/im", &scope),
-            QueryType::Regex(p) if p == "(?im)a.b"
+            Ok(Classified::Search(Find::Regex(p))) if p == "(?im)a.b"
         ));
         // Letters that are not regex flags are not flags.
-        assert!(!matches!(classify("/week/z", &scope), QueryType::Regex(_)));
-        assert!(!matches!(classify("/usr/bin", &scope), QueryType::Regex(_)));
+        assert!(!matches!(
+            classify("/week/z", &scope),
+            Ok(Classified::Search(Find::Regex(_)))
+        ));
+        assert!(!matches!(
+            classify("/usr/bin", &scope),
+            Ok(Classified::Search(Find::Regex(_)))
+        ));
         // An existing path whose last component looks like a flag stays a path.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("i")).unwrap();
         let existing = format!("{}/i", tmp.path().to_str().unwrap());
         assert!(
-            matches!(classify(&existing, &scope), QueryType::FilePath(_)),
+            matches!(classify(&existing, &scope), Ok(Classified::Read(_))),
             "an existing path must not become a regex"
         );
     }
@@ -382,19 +418,25 @@ mod tests {
         let scope = PathBuf::from(".");
         assert!(matches!(
             classify("/user id/", &scope),
-            QueryType::Regex(p) if p == "user id"
+            Ok(Classified::Search(Find::Regex(p))) if p == "user id"
         ));
     }
 
     #[test]
     fn glob_patterns() {
         let scope = PathBuf::from(".");
-        assert!(matches!(classify("*.test.ts", &scope), QueryType::Glob(_)));
+        assert!(matches!(
+            classify("*.test.ts", &scope),
+            Ok(Classified::Glob(_))
+        ));
         assert!(matches!(
             classify("src/**/*.rs", &scope),
-            QueryType::Glob(_)
+            Ok(Classified::Glob(_))
         ));
-        assert!(matches!(classify("{a,b}.js", &scope), QueryType::Glob(_)));
+        assert!(matches!(
+            classify("{a,b}.js", &scope),
+            Ok(Classified::Glob(_))
+        ));
     }
 
     /// A query with glob characters that no file name would carry is a
@@ -433,7 +475,7 @@ mod tests {
             "\\*[a-z]*",
         ] {
             assert!(
-                matches!(classify(query, &scope), QueryType::Regex(ref p) if p == query),
+                matches!(classify(query, &scope), Ok(Classified::Search(Find::Regex(ref p))) if p == query),
                 "{query:?} should be a regex, got {:?}",
                 classify(query, &scope)
             );
@@ -472,7 +514,7 @@ mod tests {
             "app/\\[slug\\]/*.tsx",
         ] {
             assert!(
-                matches!(classify(query, &scope), QueryType::Glob(_)),
+                matches!(classify(query, &scope), Ok(Classified::Glob(_))),
                 "{query:?} should stay a glob, got {:?}",
                 classify(query, &scope)
             );
@@ -484,35 +526,44 @@ mod tests {
         let scope = PathBuf::from(".");
         assert!(matches!(
             classify("handleAuth", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         assert!(matches!(
             classify("handle_auth", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         assert!(matches!(
             classify("my-component", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         assert!(matches!(
             classify("AuthService.validate", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
-        assert!(matches!(classify("$ref", &scope), QueryType::Symbol(_)));
-        assert!(matches!(classify("@types", &scope), QueryType::Symbol(_)));
+        assert!(matches!(
+            classify("$ref", &scope),
+            Ok(Classified::Search(Find::Symbol(_)))
+        ));
+        assert!(matches!(
+            classify("@types", &scope),
+            Ok(Classified::Search(Find::Symbol(_)))
+        ));
     }
 
     #[test]
     fn content_queries() {
         let scope = PathBuf::from(".");
-        assert!(matches!(classify("404", &scope), QueryType::Content(_)));
+        assert!(matches!(
+            classify("404", &scope),
+            Ok(Classified::Search(Find::Text(_)))
+        ));
         assert!(matches!(
             classify("TODO: fix this", &scope),
-            QueryType::Content(_)
+            Ok(Classified::Search(Find::Text(_)))
         ));
         assert!(matches!(
             classify("import { X }", &scope),
-            QueryType::Content(_)
+            Ok(Classified::Search(Find::Text(_)))
         ));
     }
 
@@ -522,25 +573,40 @@ mod tests {
         // Single lowercase words → concept, not symbol
         assert!(matches!(
             classify("thinking", &scope),
-            QueryType::Concept(_)
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
         ));
-        assert!(matches!(classify("alias", &scope), QueryType::Concept(_)));
-        assert!(matches!(classify("cli", &scope), QueryType::Concept(_)));
-        assert!(matches!(classify("mode", &scope), QueryType::Concept(_)));
-        assert!(matches!(classify("config", &scope), QueryType::Concept(_)));
-        assert!(matches!(classify("server", &scope), QueryType::Concept(_)));
+        assert!(matches!(
+            classify("alias", &scope),
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
+        ));
+        assert!(matches!(
+            classify("cli", &scope),
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
+        ));
+        assert!(matches!(
+            classify("mode", &scope),
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
+        ));
+        assert!(matches!(
+            classify("config", &scope),
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
+        ));
+        assert!(matches!(
+            classify("server", &scope),
+            Ok(Classified::Search(Find::Guess(Guess::Word(_))))
+        ));
         // Multi-word phrases → concept
         assert!(matches!(
             classify("cli mode", &scope),
-            QueryType::Concept(_)
+            Ok(Classified::Search(Find::Guess(Guess::Phrase(_))))
         ));
         assert!(matches!(
             classify("search flow", &scope),
-            QueryType::Concept(_)
+            Ok(Classified::Search(Find::Guess(Guess::Phrase(_))))
         ));
         assert!(matches!(
             classify("model mapping", &scope),
-            QueryType::Concept(_)
+            Ok(Classified::Search(Find::Guess(Guess::Phrase(_))))
         ));
     }
 
@@ -550,31 +616,34 @@ mod tests {
         // PascalCase → symbol
         assert!(matches!(
             classify("SearchResult", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
-        assert!(matches!(classify("MapModel", &scope), QueryType::Symbol(_)));
+        assert!(matches!(
+            classify("MapModel", &scope),
+            Ok(Classified::Search(Find::Symbol(_)))
+        ));
         // camelCase → symbol
         assert!(matches!(
             classify("handleAuth", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         assert!(matches!(
             classify("thinkingBudget", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         // snake_case → symbol
         assert!(matches!(
             classify("is_test_file", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         assert!(matches!(
             classify("handle_auth", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
         // dotted → symbol
         assert!(matches!(
             classify("Auth.validate", &scope),
-            QueryType::Symbol(_)
+            Ok(Classified::Search(Find::Symbol(_)))
         ));
     }
 
@@ -585,14 +654,17 @@ mod tests {
         let scope = PathBuf::from(".");
         for query in ["B::run", "std::path::Path", "a::b.c", "Vec::new"] {
             assert!(
-                matches!(classify(query, &scope), QueryType::Symbol(ref q) if q == query),
+                matches!(classify(query, &scope), Ok(Classified::Search(Find::Symbol(ref q))) if q[..] == [query]),
                 "{query}"
             );
         }
         // A lone colon or an empty segment is not a path.
         for query in ["TODO:", "a:b", "::run", "B::", "a::::b"] {
             assert!(
-                !matches!(classify(query, &scope), QueryType::Symbol(_)),
+                !matches!(
+                    classify(query, &scope),
+                    Ok(Classified::Search(Find::Symbol(_)))
+                ),
                 "{query}"
             );
         }
