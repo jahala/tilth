@@ -49,7 +49,7 @@ crates/tilth-core/src/
 │                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: rendered outlines + parsed
 │                    tree_sitter::Tree, both keyed by (path, mtime)
-├── imports.rs       Imports as data (one per module named), import lines, related-file resolution
+├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
 │                    per value

@@ -177,12 +177,20 @@ fn resolve_import_within(
         _ if is_external(&import.source, lang) => return Vec::new(),
         _ => {}
     }
-    if import.names.is_empty() {
+    let members: Vec<&str> = import
+        .bindings
+        .iter()
+        .filter_map(|binding| match binding {
+            Binding::Member { member, .. } if lang == Lang::Python => Some(member.as_str()),
+            _ => None,
+        })
+        .collect();
+    if members.is_empty() {
         return resolve(dir, &import.source, lang).into_iter().collect();
     }
     let mut files = Vec::new();
     let mut names_the_module = false;
-    for name in &import.names {
+    for name in members {
         // `from . import x` names `.x`; `from pkg import x` names `pkg.x`.
         let submodule = if import.source.ends_with('.') {
             format!("{}{name}", import.source)
@@ -223,10 +231,42 @@ pub struct Import {
     pub start_line: u32,
     /// The 1-based last line of the statement, inclusive.
     pub end_line: u32,
-    /// What a Python `from m import a, b` takes from `m`: `a` and `b`, each
-    /// a name in `m` or a submodule of it. Empty for every other import, and
-    /// for `from m import *`.
-    pub names: Vec<String>,
+    /// The names the import binds in the file, in source order. Empty for an
+    /// import that binds none: a side-effect `import "./x"`, Go's
+    /// `import _ "m"`, a re-export `export { a } from "m"`.
+    pub bindings: Vec<Binding>,
+}
+
+/// A name an import binds in the importing file, and what it stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binding {
+    /// `name` stands for what the import's source names: a module
+    /// (`import json`, Go's `import "a/b"`, `import * as m from "m"`), or
+    /// the item a path ends in (Rust's `use a::B as C` binds `C`). Python's
+    /// `import a.b` binds `a`, the package the file reaches `a.b` through.
+    Source { name: String },
+    /// `name` stands for `member`, a name the source module exports:
+    /// `from m import a as b`, `import { a as b } from "m"`. A default
+    /// import binds the member `default`.
+    Member { name: String, member: String },
+    /// Every public name of what the source names: `from m import *`,
+    /// `use m::*`, Go's `import . "m"`, a C `#include`.
+    Glob,
+}
+
+impl Binding {
+    fn source(name: &str) -> Self {
+        Self::Source {
+            name: name.to_string(),
+        }
+    }
+
+    fn member(name: &str, member: &str) -> Self {
+        Self::Member {
+            name: name.to_string(),
+            member: member.to_string(),
+        }
+    }
 }
 
 /// A Rust `mod name;`: a module whose code is in a file of its own, which
@@ -449,21 +489,18 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
             } else {
                 (node, None)
             };
-            for (source, line) in statement_modules(node, content, lang).into_iter().flatten() {
+            for (source, line, bindings) in
+                statement_modules(node, content, lang).into_iter().flatten()
+            {
                 if source.is_empty() {
                     continue;
                 }
-                let names = if lang == Lang::Python && node.kind() == "import_from_statement" {
-                    python_from_names(node, content)
-                } else {
-                    Vec::new()
-                };
                 let import = Import {
                     source,
                     line,
                     start_line: line_of(statement),
                     end_line: last_line_of(statement),
-                    names,
+                    bindings,
                 };
                 out.push(Reference::Import {
                     import,
@@ -558,15 +595,21 @@ fn line_imports(content: &str, lang: Lang) -> Vec<Import> {
             line,
             start_line: line,
             end_line: line,
-            names: Vec::new(),
+            // An include, and a sourced script, make every name the file
+            // declares visible.
+            bindings: vec![Binding::Glob],
         });
     }
     out
 }
 
-/// The modules an import statement names, each with the line it is named on.
-/// `None` when `node` is not an import statement.
-fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<Vec<(String, u32)>> {
+/// One module an import statement names: its source, the line that names
+/// it, and what it binds.
+type Named = (String, u32, Vec<Binding>);
+
+/// The modules an import statement names. `None` when `node` is not an
+/// import statement.
+fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<Vec<Named>> {
     let mut out = Vec::new();
     match (lang, node.kind()) {
         (Lang::Go, "import_declaration") => go_specs(node, src, &mut out),
@@ -575,27 +618,27 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
                 rust_use_tree(tree, "", src, &mut out);
             }
         }
-        (Lang::Python, "import_statement") => {
-            let mut cursor = node.walk();
-            for name in node.children_by_field_name("name", &mut cursor) {
-                // `import a.b as c` names `a.b`.
-                let module = name.child_by_field_name("name").unwrap_or(name);
-                out.push((compact(module, src), line_of(module)));
-            }
-        }
+        (Lang::Python, "import_statement") => python_import(node, src, &mut out),
         (Lang::Python, "import_from_statement") => {
             if let Some(module) = node.child_by_field_name("module_name") {
-                out.push((compact(module, src), line_of(module)));
+                out.push((
+                    compact(module, src),
+                    line_of(module),
+                    python_from_bindings(node, src),
+                ));
             }
         }
-        (Lang::Python, "future_import_statement") => {
-            out.push(("__future__".to_string(), line_of(node)));
-        }
+        (Lang::Python, "future_import_statement") => out.push((
+            "__future__".to_string(),
+            line_of(node),
+            python_from_bindings(node, src),
+        )),
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "export_statement") => {
             // Only a re-export names a module: `export { x } from "m"`,
-            // `export * from "m"`, `export * as ns from "m"`.
+            // `export * from "m"`, `export * as ns from "m"`. It binds no
+            // name in the file.
             if let Some(source) = node.child_by_field_name("source") {
-                out.push((unquote(source, src), line_of(source)));
+                out.push((unquote(source, src), line_of(source), Vec::new()));
             }
         }
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "import_statement") => {
@@ -609,12 +652,20 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
                 clause.and_then(|c| c.child_by_field_name("source"))
             });
             if let Some(source) = source {
-                out.push((unquote(source, src), line_of(source)));
+                out.push((
+                    unquote(source, src),
+                    line_of(source),
+                    es_import_bindings(node, src),
+                ));
             }
         }
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "call_expression") => {
             let source = required_module(node, src)?;
-            out.push((unquote(source, src), line_of(source)));
+            out.push((
+                unquote(source, src),
+                line_of(source),
+                required_bindings(node, src),
+            ));
         }
         (Lang::Scala, "import_declaration") => scala_paths(node, src, &mut out),
         (Lang::Java, "import_declaration") | (Lang::Kotlin, "import") => {
@@ -623,15 +674,7 @@ fn statement_modules(node: tree_sitter::Node, src: &str, lang: Lang) -> Option<V
         (Lang::Elixir, "call") => elixir_directive(node, src, &mut out)?,
         (Lang::Php, "namespace_use_declaration") => php_use(node, src, &mut out),
         (Lang::CSharp, "using_directive") => csharp_using(node, src, &mut out),
-        (Lang::Swift, "import_declaration") => {
-            let mut cursor = node.walk();
-            let path = node
-                .named_children(&mut cursor)
-                .find(|c| c.kind() == "identifier");
-            if let Some(path) = path {
-                out.push((compact(path, src), line_of(path)));
-            }
-        }
+        (Lang::Swift, "import_declaration") => swift_import(node, src, &mut out),
         _ => return None,
     }
     Some(out)
@@ -824,22 +867,184 @@ fn is_exports_property(node: tree_sitter::Node, src: &str) -> bool {
         })
 }
 
-/// The names a Python `from m import a, b as c` takes from `m`: `a`, `b`.
-fn python_from_names(node: tree_sitter::Node, src: &str) -> Vec<String> {
+/// Python: `import a.b, c as d` names `a.b` and `c`, and binds `a`, the
+/// package the file reaches `a.b` through, and `d`.
+fn python_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     let mut cursor = node.walk();
-    node.children_by_field_name("name", &mut cursor)
-        .map(|name| compact(name.child_by_field_name("name").unwrap_or(name), src))
-        .collect()
+    for name in node.children_by_field_name("name", &mut cursor) {
+        let module = name.child_by_field_name("name").unwrap_or(name);
+        let source = compact(module, src);
+        let bound = name.child_by_field_name("alias").map_or_else(
+            || source.split('.').next().unwrap_or_default(),
+            |alias| text(alias, src),
+        );
+        let bindings = vec![Binding::source(bound)];
+        out.push((source, line_of(module), bindings));
+    }
+}
+
+/// The names a Python `from m import a, b as c` binds: `a` and `c`, for
+/// the members `a` and `b` of `m`. `from m import *` binds every name.
+fn python_from_bindings(node: tree_sitter::Node, src: &str) -> Vec<Binding> {
+    let mut cursor = node.walk();
+    let mut bindings: Vec<Binding> = node
+        .children_by_field_name("name", &mut cursor)
+        .map(|name| {
+            let member = compact(name.child_by_field_name("name").unwrap_or(name), src);
+            let alias = name
+                .child_by_field_name("alias")
+                .map(|alias| text(alias, src));
+            Binding::member(alias.unwrap_or(&member), &member)
+        })
+        .collect();
+    let mut cursor = node.walk();
+    if node
+        .children(&mut cursor)
+        .any(|c| c.kind() == "wildcard_import")
+    {
+        bindings.push(Binding::Glob);
+    }
+    bindings
+}
+
+/// JavaScript and TypeScript: the names an `import` statement binds.
+/// `import d from "m"` binds the member `default`, `import { a as b }` the
+/// member `a`, and `import * as ns` and `import x = require("m")` the
+/// module.
+fn es_import_bindings(statement: tree_sitter::Node, src: &str) -> Vec<Binding> {
+    let mut bindings = Vec::new();
+    let mut cursor = statement.walk();
+    for clause in statement.named_children(&mut cursor) {
+        let mut parts = clause.walk();
+        for part in clause.named_children(&mut parts) {
+            match (clause.kind(), part.kind()) {
+                ("import_clause", "identifier") => {
+                    bindings.push(Binding::member(text(part, src), "default"));
+                }
+                ("import_clause", "namespace_import") => {
+                    bindings.extend(
+                        part.named_child(0)
+                            .map(|name| Binding::source(text(name, src))),
+                    );
+                }
+                ("import_clause", "named_imports") => {
+                    let mut specifiers = part.walk();
+                    for specifier in part.named_children(&mut specifiers) {
+                        let Some(name) = specifier
+                            .child_by_field_name("name")
+                            .filter(|_| specifier.kind() == "import_specifier")
+                        else {
+                            continue;
+                        };
+                        // `import { "a-b" as c }` names its member by a string.
+                        let member = if name.kind() == "string" {
+                            unquote(name, src)
+                        } else {
+                            text(name, src).to_string()
+                        };
+                        let alias = specifier.child_by_field_name("alias");
+                        let local = alias.map_or(member.as_str(), |alias| text(alias, src));
+                        bindings.push(Binding::member(local, &member));
+                    }
+                }
+                ("import_require_clause", "identifier") => {
+                    bindings.push(Binding::source(text(part, src)));
+                }
+                _ => {}
+            }
+        }
+    }
+    bindings
+}
+
+/// JavaScript and TypeScript: the names a `require("m")` call's value is
+/// declared under. `const m = require("m")` binds the module;
+/// `const { a, b: c } = require("m")` and `const a = require("m").a` bind
+/// members of it. A value put anywhere else binds no name.
+fn required_bindings(call: tree_sitter::Node, src: &str) -> Vec<Binding> {
+    let read = call.parent().filter(|p| {
+        p.kind() == "member_expression" && p.child_by_field_name("object") == Some(call)
+    });
+    let value = read.unwrap_or(call);
+    let Some(pattern) = value
+        .parent()
+        .filter(|d| {
+            d.kind() == "variable_declarator" && d.child_by_field_name("value") == Some(value)
+        })
+        .and_then(|declarator| declarator.child_by_field_name("name"))
+    else {
+        return Vec::new();
+    };
+    let member = read.and_then(|r| r.child_by_field_name("property"));
+    match (pattern.kind(), member) {
+        ("identifier", None) => vec![Binding::source(text(pattern, src))],
+        ("identifier", Some(member)) => {
+            vec![Binding::member(text(pattern, src), text(member, src))]
+        }
+        ("object_pattern", None) => {
+            let mut cursor = pattern.walk();
+            pattern
+                .named_children(&mut cursor)
+                .filter_map(|property| match property.kind() {
+                    "shorthand_property_identifier_pattern" => {
+                        Some(Binding::member(text(property, src), text(property, src)))
+                    }
+                    "pair_pattern" => {
+                        let key = property.child_by_field_name("key")?;
+                        let local = property
+                            .child_by_field_name("value")
+                            .filter(|v| v.kind() == "identifier")?;
+                        Some(Binding::member(text(local, src), text(key, src)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Swift: `import A` binds the module and every public name in it;
+/// `import struct A.B` binds `B` alone.
+fn swift_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
+    let mut cursor = node.walk();
+    let Some(path) = node
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "identifier")
+    else {
+        return;
+    };
+    let source = compact(path, src);
+    let mut cursor = node.walk();
+    let one_symbol = node
+        .children(&mut cursor)
+        .any(|c| !c.is_named() && c.kind() != "import");
+    let bindings = if one_symbol {
+        vec![last_name(&source, ".")]
+    } else {
+        let module = source.split('.').next().unwrap_or_default();
+        vec![Binding::source(module), Binding::Glob]
+    };
+    out.push((source, line_of(path), bindings));
 }
 
 /// Go: `import "m"` and `import ( "a"; x "b" )`, one module per spec.
-fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
             "import_spec" => {
                 if let Some(path) = child.child_by_field_name("path") {
-                    out.push((unquote(path, src), line_of(path)));
+                    let source = unquote(path, src);
+                    let bindings = child.child_by_field_name("name").map_or_else(
+                        || vec![Binding::source(go_package_name(&source))],
+                        |name| match name.kind() {
+                            "dot" => vec![Binding::Glob],
+                            "blank_identifier" => Vec::new(),
+                            _ => vec![Binding::source(text(name, src))],
+                        },
+                    );
+                    out.push((source, line_of(path), bindings));
                 }
             }
             "import_spec_list" => go_specs(child, src, out),
@@ -848,10 +1053,37 @@ fn go_specs(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
     }
 }
 
+/// Go: the name an import without an alias binds, by the rule `goimports`
+/// writes an alias by: the path's last element, or the one before it when
+/// that is a major version (`v2`), without a `go-` prefix and cut at the
+/// first character no identifier holds (`yaml.v3`). Where the package
+/// declares another name, `goimports` has written the alias.
+fn go_package_name(path: &str) -> &str {
+    let mut elements = path.rsplit('/');
+    let last = elements.next().unwrap_or(path);
+    let is_version = last
+        .strip_prefix('v')
+        .is_some_and(|number| number.parse::<u32>().is_ok());
+    let base = match elements.next() {
+        Some(parent) if is_version => parent,
+        _ => last,
+    };
+    let base = base.strip_prefix("go-").unwrap_or(base);
+    base.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(base, |end| &base[..end])
+}
+
+/// The binding of the last name of a `separator`-joined path, which an
+/// import of the path binds without an alias.
+fn last_name(path: &str, separator: &str) -> Binding {
+    Binding::source(path.rsplit(separator).next().unwrap_or(path))
+}
+
 /// Rust: expand a use tree into one path per leaf. `crate::{core, seams::git}`
 /// gives `crate::core` and `crate::seams::git`; `foo::{self, bar as baz}`
-/// gives `foo` and `foo::bar`; a glob keeps its `*`.
-fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec<(String, u32)>) {
+/// gives `foo` and `foo::bar`; a glob keeps its `*`. A leaf binds its last
+/// name or its alias, a glob every public name, and `as _` none.
+fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec<Named>) {
     match node.kind() {
         "scoped_use_list" => {
             let path = node
@@ -870,12 +1102,34 @@ fn rust_use_tree(node: tree_sitter::Node, prefix: &str, src: &str, out: &mut Vec
         }
         "use_as_clause" => {
             if let Some(path) = node.child_by_field_name("path") {
-                out.push((join_path(prefix, &compact(path, src), "::"), line_of(node)));
+                let bindings = node
+                    .child_by_field_name("alias")
+                    .map(|alias| text(alias, src))
+                    .filter(|&alias| alias != "_")
+                    .map(Binding::source)
+                    .into_iter()
+                    .collect();
+                out.push((
+                    join_path(prefix, &compact(path, src), "::"),
+                    line_of(node),
+                    bindings,
+                ));
             }
         }
-        "self" if !prefix.is_empty() => out.push((prefix.to_string(), line_of(node))),
         kind if kind.ends_with("comment") => {}
-        _ => out.push((join_path(prefix, &compact(node, src), "::"), line_of(node))),
+        kind => {
+            let source = if kind == "self" && !prefix.is_empty() {
+                prefix.to_string()
+            } else {
+                join_path(prefix, &compact(node, src), "::")
+            };
+            let binding = if kind == "use_wildcard" {
+                Binding::Glob
+            } else {
+                last_name(&source, "::")
+            };
+            out.push((source, line_of(node), vec![binding]));
+        }
     }
 }
 
@@ -941,13 +1195,13 @@ fn rust_inline_modules(node: tree_sitter::Node, src: &str) -> Vec<String> {
 
 /// Scala: `import a.b, c.d` gives two paths; `import a.{b, c => d}` gives
 /// `a.b` and `a.c`; a wildcard keeps its `_`.
-fn scala_paths(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+fn scala_paths(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     /// Close the path read so far; a path that ended in selectors or a
     /// wildcard has already given its imports.
-    fn flush(path: &mut String, line: u32, selected: &mut bool, out: &mut Vec<(String, u32)>) {
+    fn flush(path: &mut String, line: u32, selected: &mut bool, out: &mut Vec<Named>) {
         let stem = path.trim_end_matches('.');
         if !*selected && !stem.is_empty() {
-            out.push((stem.to_string(), line));
+            out.push((stem.to_string(), line, vec![last_name(stem, ".")]));
         }
         path.clear();
         *selected = false;
@@ -962,26 +1216,17 @@ fn scala_paths(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>)
             "import" => {}
             "," => flush(&mut path, path_line, &mut selected, out),
             "namespace_selectors" => {
-                let stem = path.trim_end_matches('.').to_string();
+                let stem = path.trim_end_matches('.');
                 let mut members = child.walk();
                 for member in child.named_children(&mut members) {
-                    if member.kind().ends_with("comment") {
-                        continue;
+                    if !member.kind().ends_with("comment") {
+                        out.push(scala_selector(stem, member, src));
                     }
-                    let name = if member.kind() == "namespace_wildcard" {
-                        "_".to_string()
-                    } else {
-                        compact(member.child_by_field_name("name").unwrap_or(member), src)
-                    };
-                    out.push((join_path(&stem, &name, "."), line_of(member)));
                 }
                 selected = true;
             }
-            "namespace_wildcard" => {
-                out.push((
-                    join_path(path.trim_end_matches('.'), "_", "."),
-                    line_of(child),
-                ));
+            "namespace_wildcard" | "as_renamed_identifier" => {
+                out.push(scala_selector(path.trim_end_matches('.'), child, src));
                 selected = true;
             }
             kind if kind.ends_with("comment") => {}
@@ -996,9 +1241,38 @@ fn scala_paths(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>)
     flush(&mut path, path_line, &mut selected, out);
 }
 
+/// Scala: the import of one selector under `stem`: `b` binds `b`, a rename
+/// `b => c` or `b as c` binds `c` and a hiding `b => _` nothing, and a
+/// wildcard (`_`, `*`, `given`) every name.
+fn scala_selector(stem: &str, member: tree_sitter::Node, src: &str) -> Named {
+    let (name, bindings) = match member.kind() {
+        "namespace_wildcard" => ("_".to_string(), vec![Binding::Glob]),
+        "arrow_renamed_identifier" | "as_renamed_identifier" => {
+            let name = member
+                .child_by_field_name("name")
+                .map(|name| compact(name, src))
+                .unwrap_or_default();
+            let bindings = member
+                .child_by_field_name("alias")
+                .filter(|alias| alias.kind() != "wildcard")
+                .map(|alias| Binding::source(text(alias, src)))
+                .into_iter()
+                .collect();
+            (name, bindings)
+        }
+        _ => {
+            let name = compact(member, src);
+            let bindings = vec![last_name(&name, ".")];
+            (name, bindings)
+        }
+    };
+    (join_path(stem, &name, "."), line_of(member), bindings)
+}
+
 /// Java and Kotlin: one dotted path per statement, a wildcard kept as `.*`.
-/// `static` and an `as` alias are not part of the module.
-fn dotted_import(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+/// `static` and an `as` alias are not part of the module. The import binds
+/// the path's last name or Kotlin's alias, and a wildcard every name.
+fn dotted_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     let mut cursor = node.walk();
     let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
     let Some(path) = children.iter().find(|c| {
@@ -1010,26 +1284,31 @@ fn dotted_import(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)
         return;
     };
     let mut source = compact(*path, src);
-    if children
+    let binding = if children
         .iter()
         .any(|c| matches!(c.kind(), "asterisk" | "*"))
     {
         source.push_str(".*");
-    }
-    out.push((source, line_of(*path)));
+        Binding::Glob
+    } else {
+        let alias = children.iter().skip_while(|c| c.kind() != "as").nth(1);
+        alias.map_or_else(
+            || last_name(&source, "."),
+            |alias| Binding::source(text(*alias, src)),
+        )
+    };
+    out.push((source, line_of(*path), vec![binding]));
 }
 
 /// Elixir: `alias`, `import`, `use` and `require` name the module in their
 /// first argument; `alias A.{B, C}` names `A.B` and `A.C`. `None` when the
-/// call is none of the four.
-fn elixir_directive(
-    node: tree_sitter::Node,
-    src: &str,
-    out: &mut Vec<(String, u32)>,
-) -> Option<()> {
+/// call is none of the four. An `alias` binds the module's last name or its
+/// `as:`, and an `import` every public function, unless `only:` or
+/// `except:` picks some; `require` and `use` bind no name.
+fn elixir_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) -> Option<()> {
     let target = node.child_by_field_name("target")?;
-    if target.kind() != "identifier"
-        || !matches!(text(target, src), "alias" | "import" | "use" | "require")
+    let directive = text(target, src);
+    if target.kind() != "identifier" || !matches!(directive, "alias" | "import" | "use" | "require")
     {
         return None;
     }
@@ -1044,33 +1323,62 @@ fn elixir_directive(
     else {
         return Some(());
     };
+    let option = |key: &str| {
+        let mut args = arguments.walk();
+        let keywords = arguments
+            .named_children(&mut args)
+            .find(|c| c.kind() == "keywords")?;
+        let mut pairs = keywords.walk();
+        let pair = keywords.named_children(&mut pairs).find(|pair| {
+            pair.child_by_field_name("key")
+                .is_some_and(|k| text(k, src).trim_end().trim_end_matches(':') == key)
+        })?;
+        pair.child_by_field_name("value")
+    };
+    let bindings = |module: &str| match directive {
+        "alias" => vec![option("as").map_or_else(
+            || last_name(module, "."),
+            |alias| Binding::source(text(alias, src)),
+        )],
+        "import" if option("only").is_none() && option("except").is_none() => {
+            vec![Binding::Glob]
+        }
+        _ => Vec::new(),
+    };
     let group = (first.kind() == "dot")
         .then(|| first.child_by_field_name("right"))
         .flatten()
         .filter(|right| right.kind() == "tuple");
-    match (group, first.child_by_field_name("left")) {
-        (Some(tuple), Some(left)) => {
+    let modules: Vec<(String, u32)> =
+        if let (Some(tuple), Some(left)) = (group, first.child_by_field_name("left")) {
             let stem = compact(left, src);
             let mut members = tuple.walk();
-            for member in tuple.named_children(&mut members) {
-                if !member.kind().ends_with("comment") {
-                    out.push((
+            tuple
+                .named_children(&mut members)
+                .filter(|member| !member.kind().ends_with("comment"))
+                .map(|member| {
+                    (
                         join_path(&stem, &compact(member, src), "."),
                         line_of(member),
-                    ));
-                }
-            }
-        }
-        _ => out.push((compact(first, src), line_of(first))),
-    }
+                    )
+                })
+                .collect()
+        } else {
+            vec![(compact(first, src), line_of(first))]
+        };
+    out.extend(modules.into_iter().map(|(source, line)| {
+        let bound = bindings(&source);
+        (source, line, bound)
+    }));
     Some(())
 }
 
 /// PHP: `use A\B;`, `use A\B as C, D\E;` and the group `use A\{B, C as D};`,
 /// one module per clause, its alias left out. A group's members sit under
 /// its prefix. `use function` and `use const` import a function or a
-/// constant by its qualified name, which is read the same way.
-fn php_use(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+/// constant by its qualified name, which is read the same way. A clause
+/// binds its alias or the name's last segment.
+fn php_use(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     fn clause_name(clause: tree_sitter::Node) -> Option<tree_sitter::Node> {
         let mut cursor = clause.walk();
         let found = clause
@@ -1104,20 +1412,29 @@ fn php_use(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
             || name.to_string(),
             |prefix| join_path(prefix.trim_start_matches('\\'), name, "\\"),
         );
-        out.push((source, line_of(clause)));
+        let binding = clause.child_by_field_name("alias").map_or_else(
+            || last_name(&source, "\\"),
+            |alias| Binding::source(text(alias, src)),
+        );
+        out.push((source, line_of(clause), vec![binding]));
     }
 }
 
 /// C#: `using A.B;`, `using static A.B;` and the alias `using X = A.B;`
-/// name the namespace or type `A.B`.
-fn csharp_using(node: tree_sitter::Node, src: &str, out: &mut Vec<(String, u32)>) {
+/// name the namespace or type `A.B`. The alias binds `X`; the others make
+/// every type, or every static member, of `A.B` visible.
+fn csharp_using(node: tree_sitter::Node, src: &str, out: &mut Vec<Named>) {
     let alias = node.child_by_field_name("name");
     let mut cursor = node.walk();
     let target = node
         .named_children(&mut cursor)
         .find(|c| Some(*c) != alias && !c.kind().ends_with("comment"));
     if let Some(target) = target {
-        out.push((compact(target, src), line_of(target)));
+        out.push((
+            compact(target, src),
+            line_of(target),
+            vec![alias.map_or(Binding::Glob, |alias| Binding::source(text(alias, src)))],
+        ));
     }
 }
 
@@ -2419,5 +2736,294 @@ use crate::engine::Engine as E;
             ],
         );
         assert_eq!(related(tmp.path(), "app.js"), ["ledger.js", "lib/index.js"]);
+    }
+
+    /// `name` stands for what the import's source names.
+    fn whole(name: &str) -> Binding {
+        Binding::Source {
+            name: name.to_string(),
+        }
+    }
+
+    /// `name` stands for `member` of the source module.
+    fn member(name: &str, member: &str) -> Binding {
+        Binding::Member {
+            name: name.to_string(),
+            member: member.to_string(),
+        }
+    }
+
+    /// Each import `content` gives, as its source and its bindings, against
+    /// `expected`.
+    fn assert_binds(content: &str, lang: Lang, expected: &[(&str, Vec<Binding>)]) {
+        let found: Vec<(String, Vec<Binding>)> = extract_imports(content, lang)
+            .into_iter()
+            .map(|import| (import.source, import.bindings))
+            .collect();
+        let expected: Vec<(String, Vec<Binding>)> = expected
+            .iter()
+            .map(|(source, bindings)| ((*source).to_string(), bindings.clone()))
+            .collect();
+        assert_eq!(found, expected, "{lang:?}");
+    }
+
+    #[test]
+    fn rust_use_binds_the_last_name_of_each_path() {
+        let rust = "use crate::{color::ColorSpecs, util::PrinterPath};\n\
+                    use std::fmt::{self, Display as Show};\n\
+                    use std::io::*;\n\
+                    pub use crate::a::b;\n\
+                    use std::fmt::Write as _;\n";
+        assert_binds(
+            rust,
+            Lang::Rust,
+            &[
+                ("crate::color::ColorSpecs", vec![whole("ColorSpecs")]),
+                ("crate::util::PrinterPath", vec![whole("PrinterPath")]),
+                ("std::fmt", vec![whole("fmt")]),
+                ("std::fmt::Display", vec![whole("Show")]),
+                ("std::io::*", vec![Binding::Glob]),
+                ("crate::a::b", vec![whole("b")]),
+                ("std::fmt::Write", vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn python_import_binds_its_top_package_and_from_import_its_members() {
+        let python = "import os.path, json as j\n\
+                      from . import util\n\
+                      from m import (a, b as c)\n\
+                      from n import *\n\
+                      from __future__ import annotations\n";
+        assert_binds(
+            python,
+            Lang::Python,
+            &[
+                ("os.path", vec![whole("os")]),
+                ("json", vec![whole("j")]),
+                (".", vec![member("util", "util")]),
+                ("m", vec![member("a", "a"), member("c", "b")]),
+                ("n", vec![Binding::Glob]),
+                ("__future__", vec![member("annotations", "annotations")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn es_imports_bind_members_defaults_and_namespaces_and_re_exports_bind_nothing() {
+        let js = "import React, { useState, useEffect as effect } from \"react\";\n\
+                  import * as path from \"path\";\n\
+                  import \"./side.css\";\n\
+                  import { default as d, \"a-b\" as ab } from \"./d\";\n\
+                  export { x } from \"./x\";\n\
+                  export * from \"./y\";\n\
+                  export * as z from \"./z\";\n";
+        let expected = [
+            (
+                "react",
+                vec![
+                    member("React", "default"),
+                    member("useState", "useState"),
+                    member("effect", "useEffect"),
+                ],
+            ),
+            ("path", vec![whole("path")]),
+            ("./side.css", vec![]),
+            ("./d", vec![member("d", "default"), member("ab", "a-b")]),
+            ("./x", vec![]),
+            ("./y", vec![]),
+            ("./z", vec![]),
+        ];
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_binds(js, lang, &expected);
+        }
+    }
+
+    #[test]
+    fn a_require_binds_the_names_it_is_declared_under() {
+        let js = "const fs = require(\"fs\");\n\
+                  const { join, resolve: r } = require(\"path\");\n\
+                  const g = require(\"./g\").g;\n\
+                  require(\"./effect\");\n\
+                  exports.h = require(\"./h\");\n";
+        assert_binds(
+            js,
+            Lang::JavaScript,
+            &[
+                ("fs", vec![whole("fs")]),
+                ("path", vec![member("join", "join"), member("r", "resolve")]),
+                ("./g", vec![member("g", "g")]),
+                ("./effect", vec![]),
+                ("./h", vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn typescript_type_imports_and_import_require_bind_their_names() {
+        let ts = "import type { T } from \"./t\";\nimport x = require(\"./x\");\n";
+        assert_binds(
+            ts,
+            Lang::TypeScript,
+            &[("./t", vec![member("T", "T")]), ("./x", vec![whole("x")])],
+        );
+    }
+
+    #[test]
+    fn go_import_binds_its_package_name_its_alias_or_everything() {
+        let go = "package m\n\nimport \"errors\"\n\nimport (\n\
+                  \t\"fmt\"\n\
+                  \tx \"example.com/m/core\"\n\
+                  \t. \"example.com/m/dot\"\n\
+                  \t_ \"example.com/m/seams\"\n\
+                  \t\"gopkg.in/yaml.v3\"\n\
+                  \t\"github.com/a/b/v2\"\n\
+                  \t\"github.com/mattn/go-isatty\"\n\
+                  )\n";
+        assert_binds(
+            go,
+            Lang::Go,
+            &[
+                ("errors", vec![whole("errors")]),
+                ("fmt", vec![whole("fmt")]),
+                ("example.com/m/core", vec![whole("x")]),
+                ("example.com/m/dot", vec![Binding::Glob]),
+                ("example.com/m/seams", vec![]),
+                ("gopkg.in/yaml.v3", vec![whole("yaml")]),
+                ("github.com/a/b/v2", vec![whole("b")]),
+                ("github.com/mattn/go-isatty", vec![whole("isatty")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn java_and_kotlin_imports_bind_the_last_name_or_everything() {
+        assert_binds(
+            "import a.b.C;\nimport static a.b.C.m;\nimport a.b.*;\n",
+            Lang::Java,
+            &[
+                ("a.b.C", vec![whole("C")]),
+                ("a.b.C.m", vec![whole("m")]),
+                ("a.b.*", vec![Binding::Glob]),
+            ],
+        );
+        assert_binds(
+            "import a.b.C\nimport a.b.D as E\nimport a.b.*\n",
+            Lang::Kotlin,
+            &[
+                ("a.b.C", vec![whole("C")]),
+                ("a.b.D", vec![whole("E")]),
+                ("a.b.*", vec![Binding::Glob]),
+            ],
+        );
+    }
+
+    #[test]
+    fn scala_imports_bind_selectors_renames_and_wildcards() {
+        let scala = "import a.b, c.d\n\
+                     import e.{f, g => h, i => _, _}\n\
+                     import j.*\n\
+                     import k.l as m\n";
+        assert_binds(
+            scala,
+            Lang::Scala,
+            &[
+                ("a.b", vec![whole("b")]),
+                ("c.d", vec![whole("d")]),
+                ("e.f", vec![whole("f")]),
+                ("e.g", vec![whole("h")]),
+                ("e.i", vec![]),
+                ("e._", vec![Binding::Glob]),
+                ("j._", vec![Binding::Glob]),
+                ("k.l", vec![whole("m")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn elixir_alias_binds_its_last_name_and_import_everything() {
+        let elixir = "alias A.B\nalias A.C, as: D\nalias A.{E, F}\nimport G\n\
+                      import H, only: [f: 1]\nrequire I\nuse J\n";
+        assert_binds(
+            elixir,
+            Lang::Elixir,
+            &[
+                ("A.B", vec![whole("B")]),
+                ("A.C", vec![whole("D")]),
+                ("A.E", vec![whole("E")]),
+                ("A.F", vec![whole("F")]),
+                ("G", vec![Binding::Glob]),
+                ("H", vec![]),
+                ("I", vec![]),
+                ("J", vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn php_use_binds_its_last_name_or_alias() {
+        let php =
+            "<?php\nuse A\\B;\nuse A\\C as D, E\\F;\nuse G\\{H, I as J};\nuse function K\\f;\n";
+        assert_binds(
+            php,
+            Lang::Php,
+            &[
+                ("A\\B", vec![whole("B")]),
+                ("A\\C", vec![whole("D")]),
+                ("E\\F", vec![whole("F")]),
+                ("G\\H", vec![whole("H")]),
+                ("G\\I", vec![whole("J")]),
+                ("K\\f", vec![whole("f")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn csharp_using_binds_everything_or_its_alias() {
+        let csharp = "using A.B;\nusing static A.C;\nusing D = A.E;\nglobal using F;\n";
+        assert_binds(
+            csharp,
+            Lang::CSharp,
+            &[
+                ("A.B", vec![Binding::Glob]),
+                ("A.C", vec![Binding::Glob]),
+                ("A.E", vec![whole("D")]),
+                ("F", vec![Binding::Glob]),
+            ],
+        );
+    }
+
+    #[test]
+    fn swift_import_binds_its_module_and_everything_in_it() {
+        let swift = "import Foo\nimport struct Bar.Baz\n@testable import Qux\n";
+        assert_binds(
+            swift,
+            Lang::Swift,
+            &[
+                ("Foo", vec![whole("Foo"), Binding::Glob]),
+                ("Bar.Baz", vec![whole("Baz")]),
+                ("Qux", vec![whole("Qux"), Binding::Glob]),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_include_or_a_sourced_script_binds_everything_it_declares() {
+        for lang in [Lang::C, Lang::Cpp] {
+            assert_binds(
+                "#include \"util.h\"\n#include <stdio.h>\n",
+                lang,
+                &[
+                    ("\"util.h\"", vec![Binding::Glob]),
+                    ("<stdio.h>", vec![Binding::Glob]),
+                ],
+            );
+        }
+        assert_binds(
+            "source ./lib.sh\n",
+            Lang::Bash,
+            &[("./lib.sh", vec![Binding::Glob])],
+        );
     }
 }
