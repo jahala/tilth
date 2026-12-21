@@ -401,7 +401,7 @@ fn several_symbols(
 
     for name in names.iter() {
         let result = symbol::search(name, walk, context, full)?;
-        reader.shown.clone_from(&fitted);
+        reader.keep_only(&fitted);
         let (out, blocks) = fitted_part(&reader.several(&result), budget);
         if !combined.is_empty() {
             combined.push_str("\n\n---\n");

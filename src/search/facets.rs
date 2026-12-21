@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::types::{FacetTotals, Hit, HitKind};
+use crate::types::{FacetKind, FacetTotals, Hit, HitKind};
 
 /// The facet a match falls in, short of the local/cross split of usages,
 /// which needs the primary definition's package.
@@ -31,20 +31,19 @@ fn primary_package(primary_def: Option<&Hit>) -> Option<PathBuf> {
         .map(std::path::Path::to_path_buf)
 }
 
-/// `hits` by facet, each in the order given: definitions, implementations,
-/// tests, usages in the primary definition's package, other usages.
-pub fn facet(hits: &[Hit]) -> [Vec<&Hit>; 5] {
+/// `hits` by facet, in `FacetKind::ALL` order, each in the order given.
+pub fn facet(hits: &[Hit]) -> [(FacetKind, Vec<&Hit>); FacetKind::ALL.len()] {
     let primary_pkg = primary_package(hits.iter().find(|m| m.is_definition()));
-    let mut facets: [Vec<&Hit>; 5] = Default::default();
+    let mut facets = FacetKind::ALL.map(|facet| (facet, Vec::new()));
     for m in hits {
-        let at = match kind(m) {
-            Kind::Definition => 0,
-            Kind::Implementation => 1,
-            Kind::Test => 2,
-            Kind::Usage if is_same_package(&m.path, primary_pkg.as_ref()) => 3,
-            Kind::Usage => 4,
+        let facet = match kind(m) {
+            Kind::Definition => FacetKind::Definitions,
+            Kind::Implementation => FacetKind::Implementations,
+            Kind::Test => FacetKind::Tests,
+            Kind::Usage if is_same_package(&m.path, primary_pkg.as_ref()) => FacetKind::UsagesLocal,
+            Kind::Usage => FacetKind::UsagesCross,
         };
-        facets[at].push(m);
+        facets[facet as usize].1.push(m);
     }
     facets
 }
@@ -87,9 +86,9 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
     let mut local_dirs: HashMap<&Path, bool> = HashMap::new();
     let mut totals = FacetTotals::default();
     for f in files {
-        totals.implementations += f.implementations;
-        totals.definitions += f.definitions;
-        totals.tests += f.tests;
+        totals[FacetKind::Implementations as usize] += f.implementations;
+        totals[FacetKind::Definitions as usize] += f.definitions;
+        totals[FacetKind::Tests as usize] += f.tests;
         if f.usages == 0 {
             continue;
         }
@@ -98,11 +97,12 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
                 .entry(dir)
                 .or_insert_with(|| is_same_package(&f.path, primary_pkg.as_ref()))
         });
-        if local {
-            totals.usages_local += f.usages;
+        let facet = if local {
+            FacetKind::UsagesLocal
         } else {
-            totals.usages_cross += f.usages;
-        }
+            FacetKind::UsagesCross
+        };
+        totals[facet as usize] += f.usages;
     }
     totals
 }

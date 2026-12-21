@@ -9,18 +9,18 @@ use std::sync::Arc;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::search::callees;
+use tilth_core::search::callees::{self, ResolvedCalleeNode};
 use tilth_core::search::walk::Walk;
 use tilth_core::types::{FileType, Lang};
 
 use crate::read;
-use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
+use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 
 use super::answer::{
-    Body, Calls, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview, Shown,
-    Siblings,
+    Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
 };
-use super::{facets, siblings, strip, truncate, Query, ShownBody};
+use super::siblings::{self, ResolvedSibling};
+use super::{facets, strip, truncate, Query, ShownBody};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
@@ -50,24 +50,14 @@ pub(super) fn enrich<'a>(
     let mut reader = Reader::new(query.expand, cache, bloom);
     let overview = overview(&found.query, &found.matches, query.walk, cache);
     let layout = if found.matches.len() > 5 {
-        let [definitions, implementations, tests, local, cross] = facets::facet(&found.matches);
-        let tests = Facet {
-            hits: tests.len(),
-            entries: tests
-                .into_iter()
-                .map(|hit| Entry {
-                    shown: Shown::Test(hit),
-                    body: None,
-                })
-                .collect(),
-        };
-        Layout::Faceted([
-            reader.facet(&definitions),
-            reader.facet(&implementations),
-            tests,
-            reader.facet(&local),
-            reader.facet(&cross),
-        ])
+        Layout::Faceted(facets::facet(&found.matches).map(|(kind, hits)| Facet {
+            kind,
+            count: hits.len(),
+            entries: match kind {
+                FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
+                _ => reader.entries(&hits),
+            },
+        }))
     } else {
         Layout::Linear(reader.entries(&found.matches.iter().collect::<Vec<_>>()))
     };
@@ -92,7 +82,7 @@ pub(super) struct Reader<'r> {
     files: HashSet<PathBuf>,
     /// The definitions whose body the answer shows above the next entry. A
     /// later hit of one points up at it instead of repeating it.
-    pub(super) shown: HashSet<ShownBody>,
+    shown: HashSet<ShownBody>,
 }
 
 impl<'r> Reader<'r> {
@@ -117,12 +107,10 @@ impl<'r> Reader<'r> {
         }
     }
 
-    /// The facet of `hits`: its entries, and how many hits it holds.
-    fn facet<'a>(&mut self, hits: &[&'a Hit]) -> Facet<'a> {
-        Facet {
-            hits: hits.len(),
-            entries: self.entries(hits),
-        }
+    /// Forgets the bodies shown that are not in `fitted`, so that a later
+    /// hit points up only at a body the budget fit kept.
+    pub(super) fn keep_only(&mut self, fitted: &HashSet<ShownBody>) {
+        self.shown.retain(|body| fitted.contains(body));
     }
 
     /// The entries of `hits`, in their order: each definition alone, and
@@ -178,12 +166,11 @@ impl<'r> Reader<'r> {
     /// first.
     fn group<'a>(&self, hits: Vec<&'a Hit>) -> Entry<'a> {
         let first = hits[0];
-        let shown = Shown::Group {
+        Entry::Group {
             scope: scope_label(&first.path, first.line, self.cache),
             outline: outline_around(&first.path, first.line, self.cache),
             hits,
-        };
-        Entry { shown, body: None }
+        }
     }
 
     /// One hit: its scope, its preview and, while slots are left, its source.
@@ -195,22 +182,22 @@ impl<'r> Reader<'r> {
         // A heading's line is just the query, so its section shows instead,
         // at a fixed cost that spends no slot.
         if let Some(section) = section(hit) {
-            let shown = Shown::One {
+            return Entry::One {
                 hit,
                 scope,
                 preview: Some(section),
+                body: None,
             };
-            return Entry { shown, body: None };
         }
 
-        let above = hit
-            .range()
-            .filter(|&(start, _)| self.left > 0 && self.shown.contains(&(hit.path.clone(), start)));
+        let above = hit.range().is_some_and(|(start, _)| {
+            self.left > 0 && self.shown.contains(&(hit.path.clone(), start))
+        });
         let read_whole = within_parse_limit(&hit.path);
         let file_shown = several_files && self.files.contains(&hit.path);
         let source = self.left > 0 && read_whole && !file_shown;
         // A fence holds the hit's line, so the line is not printed above it.
-        let line = (above.is_some() || !source).then_some(Preview::Line);
+        let line = (above || !source).then_some(Preview::Line);
         let preview = if hit.file_lines < OUTLINE_MIN_LINES {
             line
         } else {
@@ -218,17 +205,17 @@ impl<'r> Reader<'r> {
                 .map(Preview::Outline)
                 .or(line)
         };
-        let body = match above {
-            Some(range) => Some(Body::Above { range }),
-            None if source => self.source(hit),
-            None => None,
+        let body = if above {
+            Some(Body::Above)
+        } else if source {
+            self.source(hit)
+        } else {
+            None
         };
-        Entry {
-            shown: Shown::One {
-                hit,
-                scope,
-                preview,
-            },
+        Entry::One {
+            hit,
+            scope,
+            preview,
             body,
         }
     }
@@ -261,10 +248,10 @@ impl<'r> Reader<'r> {
 
     /// The functions the definition `hit` calls, other files' first, each
     /// with the ones it calls in turn.
-    fn calls(&self, hit: &Hit, content: &str, lang: Lang) -> Calls {
+    fn calls(&self, hit: &Hit, content: &str, lang: Lang) -> Capped<ResolvedCalleeNode> {
         let names = callees::extract_callee_names(content, lang, hit.range());
         if names.is_empty() {
-            return Calls::default();
+            return Capped::default();
         }
         let first_hop = callees::resolve_callees(&names, &hit.path, content, self.bloom);
         let mut shown: Vec<_> = first_hop
@@ -279,17 +266,17 @@ impl<'r> Reader<'r> {
         }
         // The second hop only under the callees shown, so a hidden one
         // spends none of the budget.
-        let nodes = callees::resolve_second_hops(shown, &first_hop, self.bloom, CHILDREN_SHOWN);
-        Calls { nodes, found }
+        let rows = callees::resolve_second_hops(shown, &first_hop, self.bloom, CHILDREN_SHOWN);
+        Capped { rows, found }
     }
 }
 
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
-fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Siblings {
+fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Capped<ResolvedSibling> {
     let entries = tilth_core::lang::outline::get_outline_entries(content, lang);
     let Some(parent) = siblings::find_parent_entry(&entries, hit.line) else {
-        return Siblings::default();
+        return Capped::default();
     };
     let refs: Vec<String> = siblings::extract_sibling_references(content, lang, range)
         .into_iter()
@@ -298,7 +285,7 @@ fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Siblings
     let mut rows = siblings::resolve_siblings(&refs, &parent.children);
     let found = rows.len();
     rows.truncate(SIBLINGS_SHOWN);
-    Siblings { rows, found }
+    Capped { rows, found }
 }
 
 /// The first lines of the section a Markdown heading `hit` opens. `None`
@@ -768,7 +755,7 @@ mod tests {
         );
 
         let (entry, _) = read_one(&hit, 0);
-        let Shown::One { scope, .. } = entry.shown else {
+        let Entry::One { scope, .. } = entry else {
             panic!("one hit reads as one entry");
         };
         assert_eq!(scope.as_deref(), Some("function Foo.bar"));
@@ -791,9 +778,13 @@ mod tests {
         let hit = Hit::new(&p, 4, line, true, 7, SystemTime::now(), kind);
 
         let (entry, left) = read_one(&hit, 1);
-        assert!(matches!(entry.shown, Shown::One { preview: None, .. }));
-        let Some(Body::Source { fence, .. }) = entry.body else {
-            panic!("the one slot shows the source");
+        let Entry::One {
+            preview: None,
+            body: Some(Body::Source { fence, .. }),
+            ..
+        } = entry
+        else {
+            panic!("the one slot shows the source, and no line above it");
         };
         let shown = fence
             .lines
@@ -815,10 +806,10 @@ mod tests {
 
         let hit = heading(&p, "Session 50", (3, 7));
         let (entry, _) = read_one(&hit, 0);
-        let Shown::One {
+        let Entry::One {
             preview: Some(Preview::Section { lines, more }),
             ..
-        } = entry.shown
+        } = entry
         else {
             panic!("a heading previews its section");
         };
@@ -835,12 +826,13 @@ mod tests {
         for expand in [0, 5] {
             let hit = heading(&p, "Big Section", (1, 61));
             let (entry, left) = read_one(&hit, expand);
-            let Shown::One {
+            let Entry::One {
                 preview: Some(Preview::Section { lines, more }),
+                body: None,
                 ..
-            } = entry.shown
+            } = entry
             else {
-                panic!("a heading previews its section");
+                panic!("a heading previews its section, and shows no source");
             };
             assert_eq!(lines.len(), MARKDOWN_PREVIEW_MAX_LINES);
             assert_eq!(
@@ -848,7 +840,6 @@ mod tests {
                 ("body line 0", "body line 39")
             );
             assert_eq!((more, left), (20, expand));
-            assert!(entry.body.is_none());
         }
     }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tilth_core::search::callees::ResolvedCalleeNode;
 
 use super::siblings::ResolvedSibling;
-use crate::types::{Hit, SearchResult};
+use crate::types::{FacetKind, Hit, SearchResult};
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {
@@ -29,33 +29,28 @@ pub(super) struct Overview {
 pub(super) enum Layout<'a> {
     /// Five hits or fewer, and every part of a several-name answer.
     Linear(Vec<Entry<'a>>),
-    /// Definitions, implementations, tests, usages in the definition's
-    /// package, other usages.
-    Faceted([Facet<'a>; 5]),
+    /// One facet per kind, in `FacetKind::ALL` order.
+    Faceted([Facet<'a>; FacetKind::ALL.len()]),
 }
 
 /// One facet of a part.
 pub(super) struct Facet<'a> {
+    pub kind: FacetKind,
     /// How many hits the facet holds, counted before a repeated definition
     /// is dropped and usages are grouped into entries.
-    pub hits: usize,
+    pub count: usize,
     pub entries: Vec<Entry<'a>>,
 }
 
-/// One entry of an answer: what it shows of its hits, and the source under
-/// it.
-pub(super) struct Entry<'a> {
-    pub shown: Shown<'a>,
-    pub body: Option<Body>,
-}
-
-/// What an entry shows above its source.
-pub(super) enum Shown<'a> {
-    /// One hit. `scope` names the definition or section around a usage.
+/// One entry of an answer: what it shows of its hits.
+pub(super) enum Entry<'a> {
+    /// One hit, and the source under it. `scope` names the definition or
+    /// section around a usage.
     One {
         hit: &'a Hit,
         scope: Option<String>,
         preview: Option<Preview>,
+        body: Option<Body>,
     },
     /// Usages in one file and one outline entry, collapsed into one entry.
     Group {
@@ -84,15 +79,18 @@ pub(super) struct Outline {
     pub at: usize,
 }
 
-/// The source under an entry.
+/// The source under a hit.
 pub(super) enum Body {
     Source {
         fence: Fence,
-        calls: Calls,
-        siblings: Siblings,
+        /// The functions the definition calls, each with the ones it calls
+        /// in turn. Empty when it calls none that resolve.
+        calls: Capped<ResolvedCalleeNode>,
+        /// The members of the definition's parent that it refers to.
+        siblings: Capped<ResolvedSibling>,
     },
-    /// The definition's body is shown higher up in the answer.
-    Above { range: (u32, u32) },
+    /// The body at the hit's range is shown higher up in the answer.
+    Above,
 }
 
 /// The source lines a hit shows, between the fence's opening and closing
@@ -110,19 +108,17 @@ pub(super) enum FenceLine {
     Gap(u32),
 }
 
-/// The functions a definition calls, each with the ones it calls in turn.
-/// Empty when the definition calls none that resolve.
-#[derive(Default)]
-pub(super) struct Calls {
-    pub nodes: Vec<ResolvedCalleeNode>,
-    /// How many callees resolved, of which `nodes` holds the first.
+/// The first rows of a list, up to a cap, and how many the list held.
+pub(super) struct Capped<T> {
+    pub rows: Vec<T>,
     pub found: usize,
 }
 
-/// The members of the definition's parent that it refers to.
-#[derive(Default)]
-pub(super) struct Siblings {
-    pub rows: Vec<ResolvedSibling>,
-    /// How many resolved, of which `rows` holds the first.
-    pub found: usize,
+impl<T> Default for Capped<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            found: 0,
+        }
+    }
 }

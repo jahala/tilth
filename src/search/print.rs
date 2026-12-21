@@ -5,25 +5,28 @@ use std::fmt::Write;
 use std::path::Path;
 
 use grep_regex::RegexMatcher;
-use tilth_core::search::callees::ResolvedCallee;
+use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
 
 use super::alloc::Block;
 use super::answer::{
-    Body, Calls, Entry, Fence, FenceLine, Layout, Outline, Overview, Part, Preview, Shown, Siblings,
+    Body, Capped, Entry, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
 };
+use super::siblings::ResolvedSibling;
 use super::{format_token_count, skipped_large_note, window};
 use crate::format::{self, rel};
-use crate::types::{estimate_tokens, Hit, HitKind, SearchResult};
+use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 
-/// Each facet's heading, and the nouns of the line that counts what it
-/// leaves out.
-const FACETS: [(&str, (&str, &str)); 5] = [
-    ("Definitions", ("definition", "definitions")),
-    ("Implementations", ("implementation", "implementations")),
-    ("Tests", ("test", "tests")),
-    ("Usages — same package", ("usage", "usages")),
-    ("Usages — other", ("usage", "usages")),
-];
+/// A facet's heading, and the nouns of the line that counts what it leaves
+/// out.
+fn facet_names(kind: FacetKind) -> (&'static str, (&'static str, &'static str)) {
+    match kind {
+        FacetKind::Definitions => ("Definitions", ("definition", "definitions")),
+        FacetKind::Implementations => ("Implementations", ("implementation", "implementations")),
+        FacetKind::Tests => ("Tests", ("test", "tests")),
+        FacetKind::UsagesLocal => ("Usages — same package", ("usage", "usages")),
+        FacetKind::UsagesCross => ("Usages — other", ("usage", "usages")),
+    }
+}
 
 /// `part`: its header, overview, entries and notes. Each entry is a block
 /// in `blocks`, which the budget fit can keep whole, keep without its
@@ -56,21 +59,13 @@ pub(super) fn part(out: &mut String, part: &Part<'_>, blocks: &mut Vec<Block>) {
             more_matches(out);
         }
         Layout::Faceted(facets) => {
-            let t = &facts.facet_totals;
-            let totals = [
-                t.definitions,
-                t.implementations,
-                t.tests,
-                t.usages_local,
-                t.usages_cross,
-            ];
-            for ((title, nouns), (facet, total)) in FACETS.iter().zip(facets.iter().zip(totals)) {
-                if facet.hits == 0 {
-                    continue;
-                }
-                let _ = write!(out, "\n\n## {title} ({})", count_label(facet.hits, total));
+            let totals = &facts.facet_totals;
+            for facet in facets.iter().filter(|facet| facet.count > 0) {
+                let (title, nouns) = facet_names(facet.kind);
+                let total = totals[facet.kind as usize];
+                let _ = write!(out, "\n\n## {title} ({})", count_label(facet.count, total));
                 entries(out, &facet.entries, facts, blocks);
-                left_out(out, facet.hits, total, *nouns);
+                left_out(out, facet.count, total, nouns);
             }
             // A text or regex search counts no facets, so only the line under
             // all of them can say what its cap left out.
@@ -125,11 +120,12 @@ fn file_overview(out: &mut String, overview: &Overview, root: &Path) {
 fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks: &mut Vec<Block>) {
     for entry in entries {
         let start = out.len();
-        match &entry.shown {
-            Shown::One {
+        match entry {
+            Entry::One {
                 hit,
                 scope,
                 preview,
+                body,
             } => {
                 let path = rel(&hit.path, &facts.scope);
                 heading(out, hit, scope.as_deref(), &path);
@@ -137,10 +133,10 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks
                     preview_lines(out, preview, hit, &facts.hits);
                 }
                 let body_start = out.len();
-                if let Some(body) = &entry.body {
-                    source(out, body, hit, &path, facts);
+                if let Some(body) = body {
+                    body_lines(out, body, hit, &path, facts);
                 }
-                let shown = match (&entry.body, hit.range()) {
+                let shown = match (body, hit.range()) {
                     (Some(Body::Source { .. }), Some((start, _))) => {
                         Some((hit.path.clone(), start))
                     }
@@ -154,7 +150,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks
                     shown,
                 });
             }
-            Shown::Group {
+            Entry::Group {
                 hits,
                 scope,
                 outline,
@@ -172,7 +168,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult, blocks
                     shown: None,
                 });
             }
-            Shown::Test(hit) => {
+            Entry::Test(hit) => {
                 let _ = write!(
                     out,
                     "\n  {}:{} — {}",
@@ -260,16 +256,16 @@ fn outline_lines(out: &mut String, outline: &Outline) {
 }
 
 /// The source under `hit`, or the pointer to where it is shown above.
-fn source(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchResult) {
+fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchResult) {
     match body {
-        Body::Above {
-            range: (start, end),
-        } => {
-            let _ = write!(
-                out,
-                "\n\n[shown above] {path}:{start}-{end} {}",
-                window::line(&hit.text, Some(&facts.hits))
-            );
+        Body::Above => {
+            if let Some((start, end)) = hit.range() {
+                let _ = write!(
+                    out,
+                    "\n\n[shown above] {path}:{start}-{end} {}",
+                    window::line(&hit.text, Some(&facts.hits))
+                );
+            }
         }
         Body::Source {
             fence: code,
@@ -300,12 +296,12 @@ fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
 }
 
 /// The `-- calls --` footer: each callee, and under it the ones it calls.
-fn calls(out: &mut String, calls: &Calls, root: &Path) {
-    if calls.nodes.is_empty() {
+fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, root: &Path) {
+    if calls.rows.is_empty() {
         return;
     }
     out.push_str("\n\n-- calls --");
-    for node in &calls.nodes {
+    for node in &calls.rows {
         callee(out, "\n  ", &node.callee, root);
         for child in &node.children {
             callee(out, "\n    -> ", child, root);
@@ -314,7 +310,7 @@ fn calls(out: &mut String, calls: &Calls, root: &Path) {
             let _ = write!(out, "\n    ... {more}");
         }
     }
-    if let Some(more) = format::and_more(calls.found, calls.nodes.len()) {
+    if let Some(more) = format::and_more(calls.found, calls.rows.len()) {
         let _ = write!(out, "\n  ... {more}");
     }
 }
@@ -336,7 +332,7 @@ fn callee(out: &mut String, lead: &str, callee: &ResolvedCallee, root: &Path) {
 
 /// The `-- siblings --` footer: the members of the parent the definition
 /// at `path` uses.
-fn siblings(out: &mut String, siblings: &Siblings, path: &str) {
+fn siblings(out: &mut String, siblings: &Capped<ResolvedSibling>, path: &str) {
     if siblings.rows.is_empty() {
         return;
     }
@@ -380,31 +376,65 @@ fn line_list(lines: &[u32]) -> String {
     reason = "by design: tests read the files they check directly"
 )]
 mod tests {
+    use std::collections::HashSet;
     use std::time::SystemTime;
 
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
+    use tilth_core::lang::outline::outline_language;
     use tilth_core::search::walk::{Walk, WalkConfig};
+    use tilth_core::types::Lang;
 
     use super::*;
     use crate::search::{content, enrich::Reader};
 
-    /// The printer takes only the answer: its source names no file read, no
-    /// cache, no index and no walk.
+    /// What a printer that reads nothing never names: the file system,
+    /// tilth's reads, caches and walk, and the `Path` methods that touch the
+    /// disk.
+    const READS: [&str; 15] = [
+        "fs",
+        "source",
+        "OutlineCache",
+        "BloomFilterCache",
+        "walk",
+        "exists",
+        "try_exists",
+        "metadata",
+        "symlink_metadata",
+        "is_file",
+        "is_dir",
+        "is_symlink",
+        "read_dir",
+        "read_link",
+        "canonicalize",
+    ];
+
+    /// Every identifier in the Rust `code`, comments and strings left out,
+    /// so a grouped import or a method call names its parts.
+    fn identifiers(code: &str) -> HashSet<&str> {
+        let mut parser = tree_sitter::Parser::new();
+        let rust = outline_language(Lang::Rust).unwrap();
+        parser.set_language(&rust).unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let mut names = HashSet::new();
+        let mut nodes = vec![tree.root_node()];
+        while let Some(node) = nodes.pop() {
+            if node.child_count() == 0 && node.kind().ends_with("identifier") {
+                names.insert(&code[node.byte_range()]);
+            }
+            nodes.extend(node.children(&mut node.walk()));
+        }
+        names
+    }
+
+    /// The printer takes only the answer: its code names no read.
     #[test]
     fn the_printer_reads_nothing() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/search/print.rs");
         let source = std::fs::read_to_string(path).unwrap();
-        let code = &source[..source.find("#[cfg(test)]").unwrap()];
-        for name in [
-            "std::fs",
-            "tilth_core::source",
-            "OutlineCache",
-            "BloomFilterCache",
-            "walk",
-        ] {
-            assert!(!code.contains(name), "print.rs names `{name}`");
-        }
+        let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
+        let reads: Vec<&str> = READS.into_iter().filter(|r| names.contains(r)).collect();
+        assert!(reads.is_empty(), "print.rs names {reads:?}");
     }
 
     #[test]
@@ -437,6 +467,44 @@ mod tests {
         assert_eq!(count_label(10, 14), "10/14");
         // Zero / zero — still bare (no header is emitted at zero anyway).
         assert_eq!(count_label(0, 0), "0");
+    }
+
+    /// A section longer than its preview ends with how many lines it left
+    /// out and how to see them; one that fits ends with its last line.
+    #[test]
+    fn a_long_section_ends_with_the_lines_it_left_out() {
+        let kind = HitKind::Heading {
+            name: "Big".to_string(),
+            section: (1, 3),
+        };
+        let hit = Hit::new(
+            Path::new("/r/a.md"),
+            1,
+            "## Big",
+            true,
+            3,
+            SystemTime::now(),
+            kind,
+        );
+        let hits = RegexMatcher::new("Big").unwrap();
+        let print = |more| {
+            let section = Preview::Section {
+                lines: vec!["first".to_string(), "second".to_string()],
+                more,
+            };
+            let mut out = String::new();
+            preview_lines(&mut out, &section, &hit, &hits);
+            out
+        };
+        assert_eq!(
+            print(20),
+            "\nfirst\nsecond\n… (20 more lines — pass --expand to see the full section)"
+        );
+        assert_eq!(
+            print(1),
+            "\nfirst\nsecond\n… (1 more line — pass --expand to see the full section)"
+        );
+        assert_eq!(print(0), "\nfirst\nsecond\n");
     }
 
     #[test]

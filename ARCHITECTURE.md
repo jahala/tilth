@@ -119,7 +119,7 @@ src/
 │                    channel, abandoned-thread cap
 ├── classify.rs      CLI query string → Classified (precedence ladder)
 ├── types.rs         Binary types: ViewMode, Hit, HitKind,
-│                    SearchResult, FacetTotals
+│                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
 ├── budget.rs        Token cap (fit or truncate output to a token budget)
@@ -133,8 +133,8 @@ src/
 ├── search/          Search engine
 │   ├── mod.rs           Query, Find and answer(): dispatch, the
 │   │                    per-name value fit, the token footer
-│   ├── answer.rs        The answer as data: Part, Layout, Entry,
-│   │                    Shown, Preview, Body, Fence
+│   ├── answer.rs        The answer as data: Part, Layout, Facet,
+│   │                    Entry, Preview, Body, Fence
 │   ├── enrich.rs        Every read an answer needs past the search:
 │   │                    outlines, bodies, callees, siblings, sections,
 │   │                    the file overview
@@ -665,13 +665,13 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `strip.rs`)
 
-`facet` partitions the hits into five groups: definitions,
+`facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
 other usages. "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
 It partitions the matches the search kept, so the display cap is the
 search's match cap (10, or 100 with `full`), not a limit per facet.
-`print::part` renders the facets from one table of headings. Two
+`print::part` renders each facet under its kind's heading. Two
 display behaviors worth knowing:
 
 - `FacetTotals` on `SearchResult` lets the renderer print
@@ -1587,10 +1587,10 @@ Concrete "if you wanted to change X, edit Y":
   arguments into a `Request` through `tools/args.rs` → a row in the
   `requests()` table of the schema test. If the tool needs cross-call state, take it from
   `Services` as an argument and propagate.
-- **Add a new search facet.** `FacetTotals` field in `types.rs` →
-  partition rule in `search/facets.rs::facet` → its slot in
-  `Layout::Faceted` (`search/answer.rs`) and `enrich::enrich` → its
-  heading and nouns in `FACETS` in `search/print.rs`.
+- **Add a new search facet.** `FacetKind` variant and `ALL` entry in
+  `types.rs` → partition rule in `search/facets.rs::facet` (and
+  `totals`) → its heading and nouns in `facet_names` in
+  `search/print.rs`.
 - **Add a new outline strategy** (e.g. for a non-code structured
   format). `FileType` arm in `tilth-core`'s `types.rs` → extension match in
   `lang::detect_file_type` → outline file in `read/outline/` →
