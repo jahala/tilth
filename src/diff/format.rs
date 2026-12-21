@@ -1,6 +1,5 @@
 use std::fmt::Write;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::budget::{Section, Sections};
 use crate::format::{noun, rel};
@@ -8,13 +7,69 @@ use crate::types::estimate_tokens;
 use tilth_core::shown;
 
 use super::{
-    ChangeType, CommitSummary, Conflict, DiffLine, DiffLineKind, FileOverlay, MatchConfidence,
-    SymbolChange,
+    Answer, ChangeType, CommitSummary, Conflict, DiffLine, DiffLineKind, FileOverlay, Function,
+    MatchConfidence, Nothing, SymbolChange, Warning,
 };
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/// The text of `answer`, fitted to `budget`. It reads nothing: no file, no
+/// git, no clock.
+pub(crate) fn print(answer: &Answer, budget: Option<u64>) -> String {
+    let (text, files) = match answer {
+        Answer::Nothing(nothing) => return nothing_line(nothing),
+        Answer::Overview {
+            label,
+            files,
+            warnings,
+            expanded,
+        } => (
+            format_overview(files, warnings, label, expanded, budget),
+            files.as_slice(),
+        ),
+        Answer::File { file, warnings } => (
+            format_file_detail(file, warnings, budget),
+            std::slice::from_ref(file),
+        ),
+        Answer::Function { file, function } => (
+            format_function_detail(file, function, budget),
+            std::slice::from_ref(file),
+        ),
+        Answer::Log {
+            range,
+            commits,
+            now,
+        } => return format_log(commits, range, *now, budget),
+    };
+    with_conflicts(text, files, budget)
+}
+
+fn nothing_line(nothing: &Nothing) -> String {
+    match nothing {
+        Nothing::Changes => "No changes.".to_string(),
+        Nothing::InScope(scope) => format!("No changes in {scope}."),
+        Nothing::Matching(term) => format!("No changes matching '{term}'."),
+        Nothing::Commits => "No commits found.".to_string(),
+    }
+}
+
+/// `text` and the conflict blocks of `files` after it. Those blocks join
+/// after the fit, so with any of them the whole text is cut again to
+/// `budget` by position.
+fn with_conflicts(mut text: String, files: &[FileOverlay], budget: Option<u64>) -> String {
+    let mut any = false;
+    for file in files.iter().filter(|f| !f.conflicts.is_empty()) {
+        text.push('\n');
+        text.push_str(&format_conflicts(&file.conflicts, &file.path));
+        any = true;
+    }
+    match budget {
+        Some(budget) if any => crate::budget::apply(&text, budget),
+        _ => text,
+    }
+}
 
 /// Format a high-level overview of all changed files with per-symbol markers.
 ///
@@ -36,18 +91,18 @@ use super::{
 ///   +  90| added line
 /// ```
 ///
-/// The sections at the end belong to the first `expand` changed symbols, as
-/// [`expanded_sections`] picks them, after the warnings.
+/// The sections at the end belong to the `expanded` symbols, after the
+/// warnings.
 ///
 /// Over `budget`, each section shows the same number of its first lines
 /// (symbols, warnings or patch lines), as many as fit, under its heading, so
 /// every file is still named while the headings alone fit
 /// ([`Sections::fit`]).
-pub(crate) fn format_overview(
+fn format_overview(
     overlays: &[FileOverlay],
-    warnings: &[String],
+    warnings: &[Warning],
     source_label: &str,
-    expand: usize,
+    expanded: &[(usize, usize)],
     budget: Option<u64>,
 ) -> String {
     let scope = Path::new(".");
@@ -131,7 +186,7 @@ pub(crate) fn format_overview(
     // Warnings at the bottom, then the expanded symbols.
     doc.sections.extend(warnings_section(warnings));
     doc.sections
-        .extend(expanded_sections(overlays, scope, expand));
+        .extend(expanded_sections(overlays, scope, expanded));
 
     // The header counts the tokens of the whole diff, whatever a budget keeps.
     let tokens = estimate_tokens(doc.render().len() as u64);
@@ -161,11 +216,7 @@ pub(crate) fn format_overview(
 /// ## outside symbols
 ///   +   3| use std::io;
 /// ```
-pub(crate) fn format_file_detail(
-    overlay: &FileOverlay,
-    warnings: &[String],
-    budget: Option<u64>,
-) -> String {
+fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Option<u64>) -> String {
     let scope = Path::new(".");
     let rel_path = rel(&overlay.path, scope);
 
@@ -224,40 +275,15 @@ pub(crate) fn format_file_detail(
     fit(&doc, budget, &how)
 }
 
-/// Format detailed view of a single named function within a file's diff.
-///
-/// `fn_name` is a qualified name (`Type::method`, or `Type.method`) or a bare
-/// one. A bare name that several changed symbols share is ambiguous. An
-/// unchanged symbol of the name is shown only when no changed one has it.
-pub(crate) fn format_function_detail(
+/// Format detailed view of the one function of a file's diff that `function`
+/// found, or why it found none.
+fn format_function_detail(
     overlay: &FileOverlay,
-    fn_name: &str,
+    function: &Function,
     budget: Option<u64>,
 ) -> String {
-    let wanted = fn_name.replace('.', "::");
-    let qualified: Vec<&SymbolChange> = overlay
-        .symbol_changes
-        .iter()
-        .filter(|c| c.qualified_name() == wanted)
-        .collect();
-    let mut candidates: Vec<&SymbolChange> = if qualified.is_empty() {
-        overlay
-            .symbol_changes
-            .iter()
-            .filter(|c| c.name == fn_name)
-            .collect()
-    } else {
-        qualified
-    };
-    if candidates
-        .iter()
-        .any(|c| !matches!(c.change, ChangeType::Unchanged))
-    {
-        candidates.retain(|c| !matches!(c.change, ChangeType::Unchanged));
-    }
-
-    let change = match candidates.as_slice() {
-        [] => {
+    let change = match function {
+        Function::NotFound(fn_name) => {
             let why = overlay
                 .read_error
                 .as_ref()
@@ -269,9 +295,15 @@ pub(crate) fn format_function_detail(
                 shown::path(&overlay.path)
             );
         }
-        [one] => *one,
-        many => {
-            let names: Vec<String> = many.iter().map(|c| c.qualified_name()).collect();
+        Function::Found(i) => &overlay.symbol_changes[*i],
+        Function::Ambiguous {
+            name: fn_name,
+            matches,
+        } => {
+            let names: Vec<String> = matches
+                .iter()
+                .map(|&i| overlay.symbol_changes[i].qualified_name())
+                .collect();
             return format!(
                 "# Diff: {} — `{fn_name}` is ambiguous: {}. Name one as path:Type::{fn_name}",
                 shown::path(&overlay.path),
@@ -312,7 +344,7 @@ pub(crate) fn format_function_detail(
 ///   THEIRS:
 ///     ...
 /// ```
-pub(crate) fn format_conflicts(conflicts: &[Conflict], path: &Path) -> String {
+fn format_conflicts(conflicts: &[Conflict], path: &Path) -> String {
     let scope = Path::new(".");
     let rel_path = rel(path, scope);
 
@@ -346,13 +378,8 @@ pub(crate) fn format_conflicts(conflicts: &[Conflict], path: &Path) -> String {
 ///   path:  [~:sig] name, [+] name
 /// ```
 ///
-/// Each commit's age counts to `now`.
-pub(crate) fn format_log(
-    summaries: &[CommitSummary],
-    scope: &str,
-    now: SystemTime,
-    budget: Option<u64>,
-) -> String {
+/// Each commit's age counts to `now`, in seconds since the Unix epoch.
+fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option<u64>) -> String {
     let path_scope = Path::new(".");
 
     let total_files: usize = summaries.iter().map(|s| s.overlays.len()).sum();
@@ -373,8 +400,6 @@ pub(crate) fn format_log(
         ),
         sections: Vec::new(),
     };
-
-    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
 
     for summary in summaries {
         let short_hash = &summary.hash[..summary.hash.len().min(7)];
@@ -526,17 +551,18 @@ fn change_section(name: &str, change: &SymbolChange) -> Section {
     section
 }
 
-/// The sections of the first `n` changed symbols in overview order, each
-/// named `path:symbol` as a scope names it. A symbol whose changed lines all
-/// sit in smaller changed symbols, such as an `impl` around changed methods,
-/// has nothing of its own to show and is passed over.
-fn expanded_sections(overlays: &[FileOverlay], scope: &Path, n: usize) -> Vec<Section> {
-    overlays
+/// The sections of the `expanded` symbols, each named `path:symbol` as a
+/// scope names it.
+fn expanded_sections(
+    overlays: &[FileOverlay],
+    scope: &Path,
+    expanded: &[(usize, usize)],
+) -> Vec<Section> {
+    expanded
         .iter()
-        .flat_map(|o| o.symbol_changes.iter().map(move |c| (o, c)))
-        .filter(|(_, c)| !matches!(c.change, ChangeType::Unchanged) && !c.lines.is_empty())
-        .take(n)
-        .map(|(overlay, change)| {
+        .map(|&(file, symbol)| {
+            let overlay = &overlays[file];
+            let change = &overlay.symbol_changes[symbol];
             let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
             change_section(&name, change)
         })
@@ -567,11 +593,46 @@ fn diff_entries(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The warnings, after a blank line, or no section when there are none.
-fn warnings_section(warnings: &[String]) -> Option<Section> {
+fn warnings_section(warnings: &[Warning]) -> Option<Section> {
     (!warnings.is_empty()).then(|| {
         let mut section = Section::new("\n", "");
-        section.entries = warnings.iter().map(|w| format!("⚠ {w}")).collect();
+        section.entries = warnings
+            .iter()
+            .filter_map(warning_line)
+            .map(|w| format!("⚠ {w}"))
+            .collect();
         section
+    })
+}
+
+/// One warning's line; none for a skip note with no file to name.
+fn warning_line(warning: &Warning) -> Option<String> {
+    Some(match warning {
+        Warning::SignatureInMany { name, count } => {
+            format!("warning: `{name}` signature changed in {count} locations — check callers")
+        }
+        Warning::Blast {
+            name,
+            callers,
+            at_least,
+        } => format!(
+            "blast: `{name}` signature changed — {}{callers} {} may need updating",
+            if *at_least { "at least " } else { "" },
+            noun(*callers, "caller", "callers")
+        ),
+        Warning::BlastSkipped {
+            files,
+            names,
+            under,
+        } => {
+            let held = crate::search::names_phrase(names.iter().map(String::as_str));
+            let note = crate::search::skipped_files_note(files, &held, under)?;
+            format!("blast: {note}")
+        }
+        Warning::UntrackedLeftOut(n) => format!(
+            "{n} more untracked {} not shown; narrow with scope",
+            noun(*n, "file", "files")
+        ),
     })
 }
 
@@ -679,7 +740,7 @@ mod tests {
             ),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("[+]"), "missing [+]:\n{out}");
         assert!(out.contains("[-]"), "missing [-]:\n{out}");
         assert!(out.contains("[~]"), "missing [~]:\n{out}");
@@ -694,7 +755,7 @@ mod tests {
         let mut change = make_change("fn_ambig", ChangeType::Added);
         change.match_confidence = MatchConfidence::Ambiguous(3);
         let overlay = make_overlay("src/lib.rs", vec![change]);
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("[?→]"), "expected [?→]:\n{out}");
     }
 
@@ -702,13 +763,16 @@ mod tests {
     #[test]
     fn test_overview_warnings() {
         let overlay = make_overlay("src/lib.rs", vec![]);
-        let warnings = vec!["warning: foo changed in 2 locations".to_string()];
-        let out = format_overview(&[overlay], &warnings, "HEAD", 0, None);
+        let warnings = vec![Warning::SignatureInMany {
+            name: "foo".to_string(),
+            count: 2,
+        }];
+        let out = format_overview(&[overlay], &warnings, "HEAD", &[], None);
         assert!(
-            out.contains("warning: foo changed"),
+            out.contains("⚠ warning: `foo` signature changed in 2 locations — check callers"),
             "warnings not appended:\n{out}"
         );
-        let warn_pos = out.find("warning: foo").unwrap();
+        let warn_pos = out.find("warning: `foo`").unwrap();
         let file_pos = out.find("## src/lib.rs").unwrap();
         assert!(warn_pos > file_pos, "warning before file section:\n{out}");
     }
@@ -721,7 +785,7 @@ mod tests {
         overlay.added = 1;
         overlay.removed = 1;
         overlay.is_generated = true;
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("generated"), "missing 'generated':\n{out}");
         assert!(
             out.contains("lines changed"),
@@ -738,7 +802,7 @@ mod tests {
     fn test_overview_binary() {
         let mut overlay = make_overlay("image.png", vec![]);
         overlay.is_binary = true;
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("(binary)"), "missing (binary):\n{out}");
     }
 
@@ -751,7 +815,7 @@ mod tests {
             make_change("fn_c", ChangeType::Deleted),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
-        let out = format_overview(&[overlay], &[], "HEAD", 0, Some(5));
+        let out = format_overview(&[overlay], &[], "HEAD", &[], Some(5));
         assert!(out.contains("truncated"), "expected truncation:\n{out}");
     }
 
@@ -763,7 +827,7 @@ mod tests {
             make_change("fn_unchanged", ChangeType::Unchanged),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("fn_changed"), "changed fn missing:\n{out}");
         assert!(
             !out.contains("fn_unchanged"),
@@ -779,7 +843,7 @@ mod tests {
             "src/b.rs",
             vec![make_change("fn_b", ChangeType::BodyChanged)],
         );
-        let out = format_overview(&[overlay_a, overlay_b], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay_a, overlay_b], &[], "HEAD", &[], None);
         assert!(out.contains("2 files"), "wrong file count:\n{out}");
         assert!(out.contains("src/a.rs"), "missing a.rs:\n{out}");
         assert!(out.contains("src/b.rs"), "missing b.rs:\n{out}");
@@ -790,7 +854,7 @@ mod tests {
     fn test_overview_signature_annotation() {
         let change = make_sig_change("process", "fn process(x: i32)", "fn process(x: i64)");
         let overlay = make_overlay("src/lib.rs", vec![change]);
-        let out = format_overview(&[overlay], &[], "HEAD", 0, None);
+        let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("[~:sig]"), "missing sig marker:\n{out}");
         assert!(
             out.contains("fn process(x: i32)"),
@@ -801,6 +865,11 @@ mod tests {
             "missing new sig:\n{out}"
         );
         assert!(out.contains('→'), "missing arrow:\n{out}");
+    }
+
+    /// The function view of the symbol `name` names in `overlay`.
+    fn function_detail(overlay: &FileOverlay, name: &str, budget: Option<u64>) -> String {
+        format_function_detail(overlay, &crate::diff::function(overlay, name), budget)
     }
 
     fn line(kind: DiffLineKind, line: u32, content: &str) -> DiffLine {
@@ -881,7 +950,7 @@ mod tests {
         let mut change = make_change("my_fn", ChangeType::BodyChanged);
         change.lines = vec![line(DiffLineKind::Added, 43, "new code")];
         let overlay = make_overlay("src/lib.rs", vec![change]);
-        let out = format_function_detail(&overlay, "my_fn", None);
+        let out = function_detail(&overlay, "my_fn", None);
         assert!(out.contains("my_fn"), "missing fn name:\n{out}");
         assert!(out.contains("new code"), "missing diff content:\n{out}");
         assert!(!out.contains("not found"), "unexpected 'not found':\n{out}");
@@ -898,13 +967,13 @@ mod tests {
         b.parent = "B".to_string();
         b.lines = vec![line(DiffLineKind::Added, 9, "in B")];
         let overlay = make_overlay("src/s.ts", vec![a, b]);
-        let out = format_function_detail(&overlay, "run", None);
+        let out = function_detail(&overlay, "run", None);
         assert!(
             out.contains("ambiguous") && out.contains("A::run, B::run"),
             "{out}"
         );
         for name in ["B::run", "B.run"] {
-            let out = format_function_detail(&overlay, name, None);
+            let out = function_detail(&overlay, name, None);
             assert!(
                 out.contains("in B") && !out.contains("in A"),
                 "{name}:\n{out}"
@@ -920,7 +989,7 @@ mod tests {
             .map(|i| line(DiffLineKind::Added, i, "let value = compute(i);"))
             .collect();
         let overlay = make_overlay("src/lib.rs", vec![change]);
-        let out = format_function_detail(&overlay, "big", Some(500));
+        let out = function_detail(&overlay, "big", Some(500));
         assert!(crate::budget::fits(&out, 500), "{out}");
         assert!(out.contains("  +   1| let value"), "{out}");
         assert!(
@@ -933,7 +1002,7 @@ mod tests {
     #[test]
     fn test_function_detail_not_found() {
         let overlay = make_overlay("src/lib.rs", vec![]);
-        let out = format_function_detail(&overlay, "nonexistent", None);
+        let out = function_detail(&overlay, "nonexistent", None);
         assert!(out.contains("not found"), "expected 'not found':\n{out}");
         assert!(out.contains("nonexistent"), "missing fn name:\n{out}");
     }
@@ -970,8 +1039,7 @@ mod tests {
             author: "alice".to_string(),
             overlays: vec![overlay],
         };
-        let now = UNIX_EPOCH + std::time::Duration::from_hours(3 * 24);
-        let out = format_log(&[summary], "HEAD~1..HEAD", now, None);
+        let out = format_log(&[summary], "HEAD~1..HEAD", 3 * 24 * 3600, None);
         assert!(out.starts_with("# Log:"), "bad header:\n{out}");
         assert!(out.contains("abc1234"), "missing short hash:\n{out}");
         assert!(out.contains("add foo"), "missing commit message:\n{out}");
@@ -981,5 +1049,25 @@ mod tests {
         );
         assert!(out.contains("[+]"), "missing marker:\n{out}");
         assert!(out.contains("foo"), "missing fn name:\n{out}");
+    }
+
+    /// The printer takes only the answer: its code names no read of the
+    /// disk, git or the clock.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the test reads the source it checks"
+    )]
+    fn the_printer_reads_nothing() {
+        use crate::search::print::tests::{identifiers, READS};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/diff/format.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
+        let reads: Vec<&str> = READS
+            .into_iter()
+            .chain(["git", "Git", "SystemTime", "Instant"])
+            .filter(|r| names.contains(r))
+            .collect();
+        assert!(reads.is_empty(), "format.rs names {reads:?}");
     }
 }
