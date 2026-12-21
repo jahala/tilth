@@ -3,8 +3,10 @@
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 
 use crate::error::TilthError;
 
@@ -47,17 +49,50 @@ pub const SKIP_DIRS: &[&str] = &[
     ".metals",
 ];
 
+/// The flag that stops a walk: once it is set, the walker hands out no
+/// further entry below the walk's root. Clones share the flag.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    /// Stop every walk that carries this flag.
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Two flags are equal when they are the same flag.
+impl PartialEq for Cancel {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Cancel {}
+
+/// The flag of every walk that nothing stops: the CLI's, and the MCP
+/// server's outside a call's time limit.
+static NEVER: LazyLock<Cancel> = LazyLock::new(Cancel::default);
+
 /// How walks run. The binary builds it once at startup and passes it to
-/// every walk; an MCP call may set its own `respect_gitignore`.
+/// every walk; an MCP call may set its own `respect_gitignore`, and a call
+/// within a time limit its own `cancel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WalkConfig {
+pub struct WalkConfig<'a> {
     /// Worker threads for a parallel walk. `None` lets the walker choose.
     pub threads: Option<NonZeroUsize>,
     /// Whether walks honor `.gitignore`, `.ignore` and Git exclude rules.
     pub respect_gitignore: bool,
+    /// Stops the walk when set.
+    pub cancel: &'a Cancel,
 }
 
-impl WalkConfig {
+impl WalkConfig<'_> {
     /// Half the available cores, kept between 2 and 6, or 4 when the core
     /// count is unknown.
     #[must_use]
@@ -71,12 +106,14 @@ impl WalkConfig {
     }
 }
 
-impl Default for WalkConfig {
-    /// [`default_threads`](Self::default_threads) workers, gitignore off.
+impl Default for WalkConfig<'static> {
+    /// [`default_threads`](Self::default_threads) workers, gitignore off,
+    /// and a flag nothing sets.
     fn default() -> Self {
         Self {
             threads: Some(Self::default_threads()),
             respect_gitignore: false,
+            cancel: &NEVER,
         }
     }
 }
@@ -95,14 +132,14 @@ pub struct Walk<'a> {
     /// a negation such as `!*.md`. `None`, or an empty pattern, visits every
     /// file.
     pub glob: Option<&'a str>,
-    /// Threads, and whether gitignore-style files apply.
-    pub config: WalkConfig,
+    /// Threads, whether gitignore-style files apply, and what stops it.
+    pub config: WalkConfig<'a>,
 }
 
 impl<'a> Walk<'a> {
     /// A walk of every file under `scope`.
     #[must_use]
-    pub const fn new(scope: &'a Path, config: WalkConfig) -> Self {
+    pub const fn new(scope: &'a Path, config: WalkConfig<'a>) -> Self {
         Self {
             scope,
             file: None,
@@ -149,12 +186,17 @@ pub fn base_walk_builder(scope: &Path, config: WalkConfig) -> WalkBuilder {
         .ignore(respect_gitignore)
         .require_git(!respect_gitignore)
         .parents(true)
-        .add_custom_ignore_filename(".tilthignore")
-        .filter_entry(include_entry);
+        .add_custom_ignore_filename(".tilthignore");
+    let cancel = config.cancel.clone();
+    builder.filter_entry(move |entry| include_entry(entry, &cancel));
     builder
 }
 
-fn include_entry(entry: &ignore::DirEntry) -> bool {
+/// Whether a walk visits `entry`: none once `cancel` is set.
+fn include_entry(entry: &ignore::DirEntry, cancel: &Cancel) -> bool {
+    if cancel.is_set() {
+        return false;
+    }
     if entry.file_type().is_some_and(|ft| ft.is_dir()) {
         if let Some(name) = entry.file_name().to_str() {
             return !SKIP_DIRS.contains(&name);
@@ -168,11 +210,46 @@ fn include_entry(entry: &ignore::DirEntry) -> bool {
 /// A `walk.glob` applies a file-pattern filter (whitelist or negation).
 /// The glob only narrows the walk: it never brings back an entry that an
 /// ignore file or `SKIP_DIRS` hides.
-pub fn walker(walk: Walk<'_>) -> Result<ignore::WalkParallel, TilthError> {
+pub fn walker(walk: Walk<'_>) -> Result<ParallelWalk, TilthError> {
     let mut builder = walk_builder(walk)?;
     // The walker reads 0 as "choose for me".
     builder.threads(walk.config.threads.map_or(0, NonZeroUsize::get));
-    Ok(builder.build_parallel())
+    Ok(ParallelWalk {
+        walk: builder.build_parallel(),
+        cancel: walk.config.cancel.clone(),
+    })
+}
+
+/// A parallel walk that stops once its [`Cancel`] is set.
+pub struct ParallelWalk {
+    walk: ignore::WalkParallel,
+    cancel: Cancel,
+}
+
+impl ParallelWalk {
+    /// Hand every entry to a visitor `visitors` builds, one per thread, as
+    /// [`ignore::WalkParallel::run`] does. Once the flag is set, every
+    /// visitor quits at its next entry: the filter cannot stop the files
+    /// the walk has already queued.
+    pub fn run<'s, F>(self, mut visitors: F)
+    where
+        F: FnMut() -> Box<
+            dyn FnMut(Result<ignore::DirEntry, ignore::Error>) -> WalkState + Send + 's,
+        >,
+    {
+        let Self { walk, cancel } = self;
+        let cancel = &cancel;
+        walk.run(|| {
+            let mut visit = visitors();
+            Box::new(move |entry| {
+                if cancel.is_set() {
+                    WalkState::Quit
+                } else {
+                    visit(entry)
+                }
+            })
+        });
+    }
 }
 
 /// The builder [`walker`] runs, for a caller that needs a sequential walk
@@ -195,8 +272,9 @@ pub fn walk_builder(walk: Walk<'_>) -> Result<WalkBuilder, TilthError> {
             })?;
             // A filter, not the builder's overrides: an override whitelist
             // outranks every ignore file and would bring ignored entries back.
+            let cancel = walk.config.cancel.clone();
             builder.filter_entry(move |entry| {
-                include_entry(entry)
+                include_entry(entry, &cancel)
                     && !overrides
                         .matched(
                             entry.path(),
@@ -233,7 +311,7 @@ mod tests {
         collect_walk_paths(walker(Walk::new(scope, config)).expect("walker failed"))
     }
 
-    fn collect_walk_paths(w: ignore::WalkParallel) -> Vec<PathBuf> {
+    fn collect_walk_paths(w: ParallelWalk) -> Vec<PathBuf> {
         let paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
         w.run(|| {
             let paths = &paths;
@@ -511,6 +589,47 @@ mod tests {
                     "glob {glob:?}, respect_gitignore={respect_gitignore}"
                 );
             }
+        }
+    }
+
+    /// Every kind of walk: in parallel or in sequence, with a glob or
+    /// without, of a directory or of one file in parallel.
+    #[test]
+    fn a_walk_cancelled_before_it_starts_visits_no_file() {
+        let tmp = glob_fixture();
+        let cancel = Cancel::default();
+        cancel.set();
+        let dir = Walk::new(
+            tmp.path(),
+            WalkConfig {
+                cancel: &cancel,
+                ..WalkConfig::default()
+            },
+        );
+        let globbed = Walk {
+            glob: Some("*.rs"),
+            ..dir
+        };
+        let file = tmp.path().join("src/visible.rs");
+        for walk in [dir, globbed] {
+            let files = walk_builder(walk)
+                .unwrap()
+                .build()
+                .flatten()
+                .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+                .count();
+            assert_eq!(files, 0, "{walk:?} in sequence");
+        }
+        for walk in [
+            dir,
+            globbed,
+            Walk {
+                file: Some(&file),
+                ..dir
+            },
+        ] {
+            let files = collect_walk_paths(walker(walk).unwrap());
+            assert_eq!(files, Vec::<PathBuf>::new(), "{walk:?} in parallel");
         }
     }
 
