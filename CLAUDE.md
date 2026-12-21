@@ -22,7 +22,7 @@ crates/tilth-core/src/
     callees.rs         Callee extraction and resolution for expanded definitions.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
     siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
-    scope.rs           Enclosing-scope lookup: nearest definition at a line, qualified by containing type/module.
+    scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart).
     deps.rs            File-level dependency analysis: analyze_deps() → DepsResult.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/

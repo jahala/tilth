@@ -4,6 +4,7 @@
 //! function/class/module, and internally by `callers::find_enclosing_function`
 //! when reporting the calling-function context of a call site.
 
+use std::fmt;
 use std::path::Path;
 
 use crate::cache::OutlineCache;
@@ -13,6 +14,7 @@ use crate::lang::treesitter::{
     TYPE_KINDS,
 };
 use crate::parsed::Parsed;
+use crate::search::callers::Caller;
 use crate::types::Lang;
 
 /// Resolved enclosing-definition context for a (file, line). Used by the
@@ -21,14 +23,30 @@ use crate::types::Lang;
 pub struct EnclosingScope {
     /// Normalized kind label (e.g. `"function"`, `"class"`, `"struct"`).
     pub kind: &'static str,
-    /// Identifier of the definition. Qualified with its enclosing type or
-    /// module when one wraps it (e.g. `"Class.method"`, `"Module.func"`).
+    pub path: SymbolPath,
+}
+
+/// A definition's path: the type or module that holds it (see
+/// [`definition_owner`]), and its own name. It prints as `Owner.name`, or
+/// as the name alone when nothing holds it, and pads like a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SymbolPath {
+    /// The owner as its source writes it: `Engine`, or `MyApp.Accounts`.
+    pub owner: Option<String>,
     pub name: String,
 }
 
-/// Walk up the AST from `node` to the nearest definition, qualified with the
-/// type that owns it (see [`definition_owner`]). Returns the AST node so the
-/// caller can read its kind, plus the rendered name and line range.
+impl fmt::Display for SymbolPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.owner {
+            Some(owner) => f.pad(&format!("{owner}.{}", self.name)),
+            None => f.pad(&self.name),
+        }
+    }
+}
+
+/// Walk up the AST from `node` to the nearest definition. Returns the AST
+/// node so the caller can read its kind, plus its path and line range.
 ///
 /// A variable declared in a function is not a definition here (see
 /// [`binds_in_function`]), so a node in its initializer belongs to the
@@ -40,7 +58,7 @@ pub(super) fn walk_to_enclosing_definition<'a>(
     node: tree_sitter::Node<'a>,
     lines: &[&str],
     lang: Lang,
-) -> Option<(tree_sitter::Node<'a>, String, (u32, u32))> {
+) -> Option<(tree_sitter::Node<'a>, SymbolPath, (u32, u32))> {
     let mut current = Some(node);
     while let Some(n) = current {
         if let Some(name) = definition_name(n, lines, lang) {
@@ -48,21 +66,20 @@ pub(super) fn walk_to_enclosing_definition<'a>(
                 n.start_position().row as u32 + 1,
                 n.end_position().row as u32 + 1,
             );
-            let name = match definition_owner(n, lines, lang) {
-                Some(owner) => format!("{owner}.{name}"),
-                None => name,
+            let path = SymbolPath {
+                owner: definition_owner(n, lines, lang),
+                name,
             };
-            return Some((n, name, range));
+            return Some((n, path, range));
         }
         current = n.parent();
     }
     None
 }
 
-/// The name `node` defines, if it is a definition a caller label can name:
-/// a definition that is not a local binding, a named or bound JavaScript
-/// function value, or an Elixir `def`. The label is this name, qualified
-/// with the [`definition_owner`].
+/// The name `node` defines, if it is a definition a [`SymbolPath`] can
+/// name: a definition that is not a local binding, a named or bound
+/// JavaScript function value, or an Elixir `def`.
 pub(super) fn definition_name(
     node: tree_sitter::Node,
     lines: &[&str],
@@ -161,8 +178,7 @@ pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> 
 /// `crate::m::B::run` gives `(Some("B"), "run")` too, since the owner is the
 /// type that holds the name. A name without a qualifier, or with an empty
 /// segment on either side of the last separator, is returned whole with no
-/// owner. Labels from [`walk_to_enclosing_definition`] use `.`, so this also
-/// splits them.
+/// owner.
 #[must_use]
 pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
     let Some(cut) = name.rfind(['.', ':']) else {
@@ -329,15 +345,16 @@ fn token_receiver(tokens: &str) -> &str {
 
 /// The owner a call's own syntax names for the definition it calls: its
 /// `qualifier` (see [`call_qualifier`]), or, when that is `self`, `Self`,
-/// `this` or `cls`, the owner in `calling_function`, the label of the
-/// function the call sits in.
+/// `this` or `cls`, the last segment of the owner of its `caller`.
 #[must_use]
-pub fn named_owner<'a>(qualifier: Option<&'a str>, calling_function: &'a str) -> Option<&'a str> {
+pub fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option<&'a str> {
     let qualifier = qualifier?;
-    if SELF_QUALIFIERS.contains(&qualifier) {
-        split_qualified(calling_function).0
-    } else {
-        Some(qualifier)
+    if !SELF_QUALIFIERS.contains(&qualifier) {
+        return Some(qualifier);
+    }
+    match caller {
+        Caller::Definition(path) => path.owner.as_deref().map(|owner| split_qualified(owner).1),
+        Caller::TopLevel => None,
     }
 }
 
@@ -580,10 +597,10 @@ pub fn enclosing_definition_at(
     let point = tree_sitter::Point { row, column: 0 };
     let target = parsed.root().descendant_for_point_range(point, point)?;
 
-    let (def_node, name, _range) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
+    let (def_node, path, _range) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
     Some(EnclosingScope {
         kind: kind_label(def_node, &lines, parsed.lang()),
-        name,
+        path,
     })
 }
 
@@ -673,6 +690,13 @@ mod tests {
         p
     }
 
+    fn path(owner: Option<&str>, name: &str) -> SymbolPath {
+        SymbolPath {
+            owner: owner.map(str::to_string),
+            name: name.to_string(),
+        }
+    }
+
     #[test]
     fn a_qualified_query_names_the_definition_its_owner_path_ends_with() {
         // (query, defined, owner, named)
@@ -742,7 +766,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 2, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "foo");
+        assert_eq!(scope.path, path(None, "foo"));
     }
 
     #[test]
@@ -758,7 +782,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "outer.helper");
+        assert_eq!(scope.path, path(Some("outer"), "helper"));
     }
 
     #[test]
@@ -772,7 +796,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "Foo.bar");
+        assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
@@ -786,7 +810,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "Foo.bar");
+        assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
@@ -800,7 +824,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "Foo.bar");
+        assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
@@ -814,7 +838,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 2, &cache).unwrap();
         assert_eq!(scope.kind, "module");
-        assert_eq!(scope.name, "Foo");
+        assert_eq!(scope.path, path(None, "Foo"));
     }
 
     #[test]
@@ -853,7 +877,7 @@ mod tests {
         let cache = OutlineCache::new();
         let a = enclosing_definition_at(&p, 1, &cache).unwrap();
         let b = enclosing_definition_at(&p, 1, &cache).unwrap();
-        assert_eq!(a.name, b.name);
+        assert_eq!(a.path, b.path);
         assert_eq!(a.kind, b.kind);
     }
 
@@ -888,7 +912,7 @@ mod tests {
             let scope = enclosing_definition_at(&p, *line, &cache)
                 .unwrap_or_else(|| panic!("no scope returned for {filename}"));
             assert_eq!(scope.kind, *kind, "kind mismatch for {filename}");
-            assert_eq!(scope.name, *name, "name mismatch for {filename}");
+            assert_eq!(scope.path, path(None, name), "name mismatch for {filename}");
         }
     }
 
@@ -907,7 +931,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 4, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "Foo.bar");
+        assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
@@ -918,7 +942,7 @@ mod tests {
         let cache = OutlineCache::new();
         let scope = enclosing_definition_at(&p, 12, &cache).unwrap();
         assert_eq!(scope.kind, "function");
-        assert_eq!(scope.name, "add");
+        assert_eq!(scope.path, path(None, "add"));
     }
 
     #[test]
@@ -932,10 +956,10 @@ mod tests {
             "class Shape {\n  int area() {\n    return 0;\n  }\n};\nnamespace geo {\nstruct Box {\n  int volume() {\n    return 1;\n  }\n};\n}\n",
         );
         let cache = OutlineCache::new();
-        for (line, name) in [(3, "Shape.area"), (9, "Box.volume")] {
+        for (line, owner, name) in [(3, "Shape", "area"), (9, "Box", "volume")] {
             let scope = enclosing_definition_at(&p, line, &cache).unwrap();
             assert_eq!(scope.kind, "function", "line {line}");
-            assert_eq!(scope.name, name, "line {line}");
+            assert_eq!(scope.path, path(Some(owner), name), "line {line}");
         }
     }
 
@@ -950,9 +974,9 @@ mod tests {
             "const std::string& B::name() {\n  return s;\n}\nint* B::ptr() {\n  return 0;\n}\n",
         );
         let cache = OutlineCache::new();
-        for (line, name) in [(2, "B.name"), (5, "B.ptr")] {
+        for (line, name) in [(2, "name"), (5, "ptr")] {
             let scope = enclosing_definition_at(&p, line, &cache).unwrap();
-            assert_eq!(scope.name, name, "line {line}");
+            assert_eq!(scope.path, path(Some("B"), name), "line {line}");
         }
     }
 

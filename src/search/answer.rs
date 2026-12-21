@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCalleeNode;
+use tilth_core::search::callers::Caller;
 
 use crate::types::{FacetKind, Hit, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
@@ -164,8 +165,8 @@ pub(super) enum CallerPart<'a> {
 pub(super) struct Site {
     pub path: PathBuf,
     pub line: u32,
-    /// The function the call sits in, qualified by its owner.
-    pub caller: String,
+    /// Where the call sits.
+    pub caller: Caller,
     /// The call's line.
     pub text: String,
     /// The caller's lines. Its fence opens bare, so no range is kept.
@@ -187,7 +188,7 @@ pub(super) struct Impact {
 
 /// A function the second hop reaches, and where it calls `via`.
 pub(super) struct Reached {
-    pub function: String,
+    pub function: Caller,
     pub path: PathBuf,
     pub line: u32,
     pub via: String,

@@ -599,7 +599,7 @@ fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
     match tilth_core::lang::detect_file_type(path) {
         FileType::Code(_) => {
             let s = tilth_core::search::scope::enclosing_definition_at(path, line, cache)?;
-            Some(format!("{} {}", s.kind, s.name))
+            Some(format!("{} {}", s.kind, s.path))
         }
         FileType::Markdown => markdown_enclosing_scope(path, line),
         _ => None,
