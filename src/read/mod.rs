@@ -175,10 +175,9 @@ struct Outlined {
 /// What a batch read found, file by file, in the order asked.
 pub(crate) struct Batch {
     files: Vec<Result<FileAnswer, (PathBuf, TilthError)>>,
-    /// How many files were asked for.
+    /// How many files were asked for: more than `files` holds when the
+    /// deadline stopped the batch.
     asked: usize,
-    /// Whether the deadline stopped the batch before its last file.
-    stopped: bool,
 }
 
 /// What a read found, before it is printed, with how its request asks it
@@ -303,13 +302,11 @@ fn answer_batch(
         .filter(|_| view.is_fitted())
         .map(|b| (b / paths.len().max(1) as u64).saturating_sub(1));
     let mut files = Vec::with_capacity(paths.len());
-    let mut stopped = false;
     for path in paths {
         // The deadline is checked between files, so a single massive file can
         // still exceed it. The per-request timeout (handle_tool_call) catches
         // that case.
         if deadline.is_some_and(|end| Instant::now() > end) {
-            stopped = true;
             break;
         }
         files.push(answer_view(path, view, anchors, room, cache).map_err(|e| (path.clone(), e)));
@@ -317,7 +314,6 @@ fn answer_batch(
     Batch {
         files,
         asked: paths.len(),
-        stopped,
     }
 }
 
@@ -338,16 +334,23 @@ fn answer_view(
     }
 }
 
-fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
-    FileAnswer {
-        head: Head {
-            path: path.to_path_buf(),
-            bytes,
-            lines,
-        },
-        body,
-        related: Vec::new(),
+impl FileAnswer {
+    const fn new(head: Head, body: Body) -> Self {
+        Self {
+            head,
+            body,
+            related: Vec::new(),
+        }
     }
+}
+
+fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
+    let head = Head {
+        path: path.to_path_buf(),
+        bytes,
+        lines,
+    };
+    FileAnswer::new(head, body)
 }
 
 /// The answer of an empty file, and of a pipe, socket or device.
@@ -560,9 +563,11 @@ fn answer_file(
         return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     };
     // Decoding leaves every line break where it was.
-    let line_count = count_lines(content.as_bytes());
-    let mut answer = answered(path, byte_len, line_count, Body::Empty);
-
+    let head = Head {
+        path: path.to_path_buf(),
+        bytes: byte_len,
+        lines: count_lines(content.as_bytes()),
+    };
     let over_cap = full_cap.filter(|&cap| byte_len > cap);
     let small = tokens <= TOKEN_THRESHOLD;
     let whole = Whole {
@@ -573,16 +578,19 @@ fn answer_file(
     // a small file's full view overflows the room: cut there, it showed the
     // first functions and hid the rest.
     if over_cap.is_none() && full {
-        answer.body = Body::Whole(whole);
-        return Ok(answer);
+        return Ok(FileAnswer::new(head, Body::Whole(whole)));
     }
-    let fits = |room| crate::fit::fits(&print::full_view(&answer.head, &whole), room);
-    if over_cap.is_none() && small && room.is_none_or(fits) {
-        answer.body = Body::Small {
-            whole,
-            outline: None,
-        };
-        return Ok(answer);
+    if over_cap.is_none()
+        && small
+        && room.is_none_or(|room| crate::fit::fits(&print::full_view(&head, &whole), room))
+    {
+        return Ok(FileAnswer::new(
+            head,
+            Body::Small {
+                whole,
+                outline: None,
+            },
+        ));
     }
 
     // Large file → smart view by file type
@@ -605,8 +613,7 @@ fn answer_file(
     // Guard: a full read of a very large file. Its outline + warning instead
     // of dumping megabytes that would blow up the MCP client's timeout/memory.
     if let Some(cap) = over_cap {
-        answer.body = Body::OverCap { cap, outline };
-        return Ok(answer);
+        return Ok(FileAnswer::new(head, Body::OverCap { cap, outline }));
     }
     let outline = Outlined {
         outline,
@@ -615,7 +622,7 @@ fn answer_file(
             _ => ViewMode::Outline,
         },
     };
-    answer.body = if small {
+    let body = if small {
         Body::Small {
             whole,
             outline: Some(outline),
@@ -626,7 +633,7 @@ fn answer_file(
             whole: Some(whole),
         }
     };
-    Ok(answer)
+    Ok(FileAnswer::new(head, body))
 }
 
 /// One file as a read shows it before the final cut: `section`, else the

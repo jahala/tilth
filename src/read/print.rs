@@ -58,8 +58,8 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
             Err((path, e)) => format!("# {} — error: {}", shown::path(path), e),
         })
         .collect();
-    if answer.stopped {
-        let read = answer.files.len();
+    let read = answer.files.len();
+    if read < answer.asked {
         results.push(format!(
             "# batch read stopped — deadline exceeded after {read}/{} {}. \
              Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
