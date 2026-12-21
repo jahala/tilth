@@ -18,7 +18,7 @@ use tilth_core::lang::detect_file_type;
 use tilth_core::lang::outline::outline_entries;
 use tilth_core::lang::treesitter::decorated_definition_line;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
-use tilth_core::search::callers::{find_callers_batch, CallerMatch};
+use tilth_core::search::callers::{find_callers_batch, Caller, CallerMatch};
 use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
@@ -397,7 +397,7 @@ pub struct SiblingEntry {
 pub struct TestMatch {
     pub path: PathBuf,
     pub line: u32,
-    pub test_name: String,
+    pub test_name: Caller,
 }
 
 /// The assembled grok bundle. `total_*` fields are pre-truncation counts so the
@@ -606,7 +606,7 @@ pub fn grok(
         .map(|(_, m)| TestMatch {
             path: m.path,
             line: m.line,
-            test_name: m.calling_function,
+            test_name: m.caller,
         })
         .collect();
     tests.truncate(caps.max_tests);
@@ -901,7 +901,7 @@ fn grok_sections(result: &GrokResult, scope: &Path) -> Sections {
             callers.sort_by_key(|m| m.line);
             entries.push(format!("  {}", rel(file, scope)));
             for m in callers {
-                entries.push(format!("    [{}]   in {}()", m.line, m.calling_function));
+                entries.push(format!("    [{}]   in {}()", m.line, m.caller));
             }
         }
         if result.callers.len() < result.total_callers {
@@ -1047,12 +1047,11 @@ fn is_recursive_call_site(
     // target body (e.g. a recursive closure with the same name) would also be
     // filtered here. Acceptable tradeoff — true self-recursion is the common case.
     // The walker's paths keep the scope's spelling, which is the target's
-    // own path when the scope sits behind a symlink. The label carries the
-    // owner (`Walker.walk`); the target's name does not.
+    // own path when the scope sits behind a symlink.
     (m.path == canonical_target || m.path == target.path)
         && m.line >= target.start_line
         && m.line <= target.end_line
-        && scope::split_qualified(&m.calling_function).1 == target.name
+        && matches!(&m.caller, Caller::Definition(path) if path.name == target.name)
 }
 
 /// Collect siblings of the target: peer methods if the target is a method,
@@ -1394,10 +1393,10 @@ mod tests {
             &Config::default(),
         )
         .unwrap();
-        let callers: Vec<&str> = result
+        let callers: Vec<String> = result
             .callers
             .iter()
-            .map(|c| c.calling_function.as_str())
+            .map(|c| c.caller.to_string())
             .collect();
         assert_eq!(callers, ["start"]);
         assert_eq!(result.total_callers, 1);
@@ -2028,13 +2027,13 @@ fn test_calls_target() {
             "expected helper in callees, got {callee_names:?}"
         );
 
-        let caller_names: Vec<&str> = result
+        let caller_names: Vec<String> = result
             .callers
             .iter()
-            .map(|c| c.calling_function.as_str())
+            .map(|c| c.caller.to_string())
             .collect();
         assert!(
-            caller_names.contains(&"caller_fn"),
+            caller_names.iter().any(|n| n == "caller_fn"),
             "expected caller_fn in callers, got {caller_names:?}"
         );
 
@@ -2048,9 +2047,13 @@ fn test_calls_target() {
             "target should not list itself as a sibling"
         );
 
-        let test_names: Vec<&str> = result.tests.iter().map(|t| t.test_name.as_str()).collect();
+        let test_names: Vec<String> = result
+            .tests
+            .iter()
+            .map(|t| t.test_name.to_string())
+            .collect();
         assert!(
-            test_names.contains(&"test_calls_target"),
+            test_names.iter().any(|n| n == "test_calls_target"),
             "expected test_calls_target in tests, got {test_names:?}"
         );
 
@@ -2095,10 +2098,10 @@ pub fn caller_fn() {
         )
         .unwrap();
 
-        let caller_names: Vec<&str> = result
+        let caller_names: Vec<String> = result
             .callers
             .iter()
-            .map(|c| c.calling_function.as_str())
+            .map(|c| c.caller.to_string())
             .collect();
         assert_eq!(caller_names, ["caller_fn"]);
     }
@@ -2132,10 +2135,7 @@ pub fn caller_fn() {
         let first = run();
         assert_eq!(first.total_callers, 120);
         let shown = |r: &GrokResult| -> Vec<String> {
-            r.callers
-                .iter()
-                .map(|c| c.calling_function.clone())
-                .collect()
+            r.callers.iter().map(|c| c.caller.to_string()).collect()
         };
         assert_eq!(shown(&first), ["a0", "a1", "a2", "a3", "a4"]);
         for _ in 0..3 {
@@ -2185,18 +2185,20 @@ fn integration_calls_target() {
         )
         .unwrap();
 
-        let mut test_names: Vec<&str> = result.tests.iter().map(|t| t.test_name.as_str()).collect();
-        test_names.sort_unstable();
-        let caller_names: Vec<&str> = result
-            .callers
+        let mut test_names: Vec<String> = result
+            .tests
             .iter()
-            .map(|c| c.calling_function.as_str())
+            .map(|t| t.test_name.to_string())
             .collect();
+        test_names.sort_unstable();
         assert_eq!(
-            (test_names, caller_names),
+            (test_names, result.callers.len()),
             (
-                vec!["integration_calls_target", "tests.unit_calls_target"],
-                vec![]
+                vec![
+                    "integration_calls_target".to_string(),
+                    "tests.unit_calls_target".to_string()
+                ],
+                0
             )
         );
     }

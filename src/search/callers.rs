@@ -13,8 +13,10 @@ use super::answer::{
 use crate::search::symbol::word_matcher;
 use crate::search::Query;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
-use tilth_core::search::scope;
+use tilth_core::search::callers::{
+    find_callers_and_owners, find_callers_batch, Caller, CallerMatch,
+};
+use tilth_core::search::scope::{self, SymbolPath};
 use tilth_core::search::walk::Walk;
 use tilth_core::TilthError;
 
@@ -31,8 +33,8 @@ const FULL_MAX_MATCHES: usize = 100;
 struct TargetSites {
     /// Every call site, counted.
     total: usize,
-    /// Every distinct calling function, `<top-level>` left out.
-    caller_names: HashSet<String>,
+    /// Every distinct definition a site sits in.
+    caller_names: HashSet<SymbolPath>,
     /// Every distinct owner a site's syntax names (see
     /// `CallerMatch::named_owner`), `None` for a site that names none.
     named_owners: HashSet<Option<String>>,
@@ -75,8 +77,8 @@ fn collect_sites(
         for (target, m) in sites {
             let entry = by_target.entry(target).or_default();
             entry.total += 1;
-            if m.calling_function != "<top-level>" {
-                entry.caller_names.insert(m.calling_function.clone());
+            if let Caller::Definition(path) = &m.caller {
+                entry.caller_names.insert(path.clone());
             }
             entry
                 .named_owners
@@ -208,7 +210,7 @@ fn part<'a>(
         .map(|(i, call)| Site {
             path: call.path.clone(),
             line: call.line,
-            caller: call.calling_function.clone(),
+            caller: call.caller.clone(),
             text: call.call_text.clone(),
             fence: if i < expand { fence(call) } else { None },
         })
@@ -259,9 +261,9 @@ pub(crate) fn matched_by_name_note(name: &str) -> String {
 /// call sites per name.
 struct Hop2File {
     path: PathBuf,
-    /// (name called, calling function, line) for the first call of each
-    /// name by each function, in line order.
-    firsts: Vec<(String, String, u32)>,
+    /// (name called, caller, line) for the first call of each name by each
+    /// caller, in line order.
+    firsts: Vec<(String, Caller, u32)>,
     /// Call sites of each name.
     sites: HashMap<String, usize>,
     /// (name, owner) for each owned definition of a method name.
@@ -275,7 +277,7 @@ struct Hop2File {
 /// `caller_names` holds every caller of the target, not only the kept
 /// sites', so the fan-out check and the affected total count them all.
 fn impact(
-    caller_names: &HashSet<String>,
+    caller_names: &HashSet<SymbolPath>,
     kept: &[CallerMatch],
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
@@ -288,7 +290,7 @@ fn impact(
     let hop1_locations: HashSet<(PathBuf, u32)> =
         kept.iter().map(|c| (c.path.clone(), c.line)).collect();
 
-    // A label names its owner (`Service.run`); a call site names the method
+    // A caller has its owner (`Service.run`); a call site names the method
     // alone (`s.run()`), so the second hop looks for the bare names. A site
     // of a method name that several types define could reach any of them,
     // so those sites are counted apart instead of listed as affected. The
@@ -296,11 +298,10 @@ fn impact(
     // method name, from the same parse.
     let mut hop2_targets: HashSet<String> = HashSet::new();
     let mut method_names: HashSet<String> = HashSet::new();
-    for label in caller_names {
-        let (owner, name) = scope::split_qualified(label);
-        hop2_targets.insert(name.to_string());
-        if owner.is_some() {
-            method_names.insert(name.to_string());
+    for path in caller_names {
+        hop2_targets.insert(path.name.clone());
+        if path.owner.is_some() {
+            method_names.insert(path.name.clone());
         }
     }
 
@@ -319,14 +320,14 @@ fn impact(
                 sites: HashMap::new(),
                 owners,
             };
-            let mut seen: HashSet<(String, String)> = HashSet::new();
+            let mut seen: HashSet<(String, Caller)> = HashSet::new();
             for (via, m) in sites {
                 if hop1_locations.contains(&(m.path.clone(), m.line)) {
                     continue;
                 }
                 *file.sites.entry(via.clone()).or_default() += 1;
-                if seen.insert((via.clone(), m.calling_function.clone())) {
-                    file.firsts.push((via, m.calling_function, m.line));
+                if seen.insert((via.clone(), m.caller.clone())) {
+                    file.firsts.push((via, m.caller, m.line));
                 }
             }
             file
@@ -352,7 +353,7 @@ fn impact(
                 method_calls_by_name |= method_names.contains(via);
             }
         }
-        let mut functions: HashSet<&str> = HashSet::new();
+        let mut functions: HashSet<&Caller> = HashSet::new();
         for (via, function, line) in &file.firsts {
             if !ambiguous.contains_key(via.as_str()) && functions.insert(function) {
                 listed.push(Reached {
@@ -496,7 +497,7 @@ mod tests {
         };
         assert_eq!((*total, sites.len()), (1, 1));
         let site = &sites[0];
-        assert_eq!((site.line, site.caller.as_str()), (3, "mid"));
+        assert_eq!((site.line, site.caller.to_string()), (3, "mid".to_string()));
         let fence = site.fence.as_ref().unwrap();
         let lines: Vec<u32> = fence
             .iter()
@@ -506,13 +507,13 @@ mod tests {
             })
             .collect();
         assert_eq!(lines, [2, 3, 4]);
-        let rows: Vec<(&str, u32, &str)> = impact
+        let rows: Vec<(String, u32, &str)> = impact
             .functions
             .rows
             .iter()
-            .map(|r| (r.function.as_str(), r.line, r.via.as_str()))
+            .map(|r| (r.function.to_string(), r.line, r.via.as_str()))
             .collect();
-        assert_eq!(rows, [("top", 5, "mid")]);
+        assert_eq!(rows, [("top".to_string(), 5, "mid")]);
         assert_eq!((impact.functions.found, impact.affected), (1, 2));
     }
 

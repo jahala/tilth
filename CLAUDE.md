@@ -12,7 +12,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
     spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
-    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries().
+    outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
     <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
@@ -22,7 +22,7 @@ crates/tilth-core/src/
     callees.rs         Callee extraction and resolution for expanded definitions.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
     siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
-    scope.rs           Enclosing-scope lookup: nearest definition at a line, qualified by containing type/module.
+    scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart).
     deps.rs            File-level dependency analysis: analyze_deps() → DepsResult.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
@@ -31,7 +31,7 @@ crates/tilth-core/src/
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through parsed::tree(), which gives no tree past a bound of work (#584); clippy.toml forbids tree_sitter::Parser::new elsewhere.
-  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime. Shared across tools.
+  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
@@ -72,12 +72,12 @@ src/
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit.
-      code.rs          Outline string formatting for code files. Uses lang/outline for extraction.
+      code.rs          Rows: a code file's tilth_core::Outline as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       structured.rs    JSON/YAML/TOML structured outlines.
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
-      test_file.rs     Test-suite outline, rendered over tilth_core::test_entries().
+      test_file.rs     Test-suite outline, rendered from an Outline's test entries.
   search/
     mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).
@@ -135,7 +135,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 118 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, and 9 deps and 8 grok answers on small checkouts. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 119 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, and 9 deps, 8 grok and 1 test-file read answers on small checkouts. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`. `rust-version` in `[workspace.package]` of the root `Cargo.toml` is the oldest Rust both crates build on, and CI's `rust-version` job checks both on exactly that version: a change that needs a newer Rust raises the field in the same PR, or that job fails.
 

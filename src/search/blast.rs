@@ -12,7 +12,7 @@ use crate::format::{noun, rel};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::search::callers::find_callers_batch;
+use tilth_core::search::callers::{find_callers_batch, Caller};
 use tilth_core::search::scope::{self, Holder};
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineKind};
@@ -167,7 +167,7 @@ impl BlastQuery {
                     entry.total += 1;
                     entry.matched_by_name |= by_name;
                     if entry.first.len() < PROD_CALLERS_LISTED {
-                        entry.first.push((m.path, m.line, m.calling_function));
+                        entry.first.push((m.path, m.line, m.caller));
                     }
                 }
                 file
@@ -288,8 +288,8 @@ struct SymbolCallers {
     total: usize,
     /// Some call's syntax does not name the definition's holder.
     matched_by_name: bool,
-    /// (path, line, calling function) of the first calls, by line.
-    first: Vec<(PathBuf, u32, String)>,
+    /// (path, line, caller) of the first calls, by line.
+    first: Vec<(PathBuf, u32, Caller)>,
 }
 
 /// `files` come in path order, so a symbol's listed callers are its first
@@ -349,8 +349,8 @@ fn format_blast_radius(
             .filter_map(|f| f.by_symbol.get(&ts.name))
             .flat_map(|c| c.first.iter())
             .take(PROD_CALLERS_LISTED);
-        for (path, line, calling_function) in listed {
-            let _ = writeln!(out, "  {}:{}  {}", rel(path, scope), line, calling_function);
+        for (path, line, caller) in listed {
+            let _ = writeln!(out, "  {}:{}  {}", rel(path, scope), line, caller);
         }
 
         if total > PROD_CALLERS_LISTED {

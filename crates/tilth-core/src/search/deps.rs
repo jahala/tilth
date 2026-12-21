@@ -18,7 +18,7 @@ use crate::lang::{detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
-use crate::search::callers::{find_callers_batch, CallerMatch};
+use crate::search::callers::{find_callers_batch, Caller, CallerMatch};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
 use crate::types::{is_test_file, FileType, Lang, OutlineKind};
@@ -103,8 +103,8 @@ impl Dependent {
 /// One call of a target's name in a dependent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Call {
-    /// The function the call sits in, as a caller label names it.
-    pub caller: String,
+    /// Where the call sits.
+    pub caller: Caller,
     /// The target's name the call is of.
     pub name: String,
     pub line: u32,
@@ -352,7 +352,7 @@ pub fn analyze_deps(
                 .filter(|(name, _)| !(other_crate && crate_private.contains(name)))
                 .map(|(name, m)| Call {
                     link: link(&m, importer, &top_level),
-                    caller: m.calling_function,
+                    caller: m.caller,
                     name,
                     line: m.line,
                 })
