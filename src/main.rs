@@ -50,9 +50,8 @@ struct Cli {
     /// Symbol / text / regex: raise the match cap from 10 to 100 and inline
     /// source for the top 50 matches. Explicit `--expand=N` sets the
     /// inline-source count only and leaves the raised cap in place, so
-    /// `--full --expand=0` lists up to 100 matches with no source — except
-    /// on comma-separated multi-symbol queries, which always expand at
-    /// least one match per symbol. Output stays bounded by `--budget`.
+    /// `--full --expand=0` lists up to 100 matches with no source. Output
+    /// stays bounded by `--budget`.
     ///
     /// `--callers`: raise the call-site cap from 10 to 100.
     ///
@@ -87,10 +86,12 @@ struct Cli {
     /// Inline source for top N search matches (default 2 when flag bare).
     ///
     /// Applies to symbol / text / regex queries. Without the flag the
-    /// result is just the outline summary. `--full` upgrades this to the
-    /// top 50 matches (subject to `--budget`); explicit `--expand=N` wins
-    /// over `--full`, but only for the inline source — `--full`'s raised
-    /// match cap still stands. No effect on file-path or glob queries.
+    /// result is just the outline summary, except that `--callers` and a
+    /// comma-separated list of names show the source of 2. `--full`
+    /// upgrades this to the top 50 matches (subject to `--budget`);
+    /// explicit `--expand=N` wins over `--full`, but only for the inline
+    /// source — `--full`'s raised match cap still stands. No effect on
+    /// file-path or glob queries.
     #[arg(long, num_args = 0..=1, default_missing_value = "2", require_equals = true)]
     expand: Option<usize>,
 
@@ -368,11 +369,10 @@ fn main() {
     // `cli.full` (NOT the piped-derived `full` above) so that subprocess /
     // pipeline callers (Claude Code's Bash tool, CI scripts, `tilth foo | rg`)
     // still receive the concise outline they want. They opt into expand-all by
-    // adding `--full` themselves. Explicit `--expand=N` still wins because it
-    // produces `expand != 0`. We over-apply to all query types — `run_inner`
-    // only forwards `expand` to search dispatches, so the value is silently
-    // ignored for FilePath and Glob.
-    //
+    // adding `--full` themselves. Explicit `--expand=N` still wins, 0 included.
+    // We over-apply to all query types — `run_inner` only forwards `expand`
+    // to search dispatches, so the value is silently ignored for FilePath
+    // and Glob.
     let expand = compute_expand(cli.expand, cli.full);
 
     // Deps mode
@@ -415,36 +415,32 @@ fn main() {
         return;
     }
 
-    let result = if expand > 0 {
-        let options = tilth::SearchOptions {
-            expand,
-            context: None,
-            full: cli.full,
-            budget: cli.budget,
-        };
-        tilth::run_expanded(
-            &query,
-            walk,
-            cli.section.as_deref(),
-            full.then_some(config.full_size_cap),
-            options,
-            &cache,
-        )
-    } else if full {
-        // `cli_full` must stay `cli.full`, never the `full` above: a piped
-        // invocation reaches this branch with `full = !is_tty` and must not
-        // have its search match cap raised.
-        tilth::run_full(
+    let result = match expand {
+        Some(expand) => {
+            let options = tilth::SearchOptions {
+                expand,
+                context: None,
+                full: cli.full,
+                budget: cli.budget,
+            };
+            tilth::run_expanded(
+                &query,
+                walk,
+                cli.section.as_deref(),
+                full.then_some(config.full_size_cap),
+                options,
+                &cache,
+            )
+        }
+        None if full => tilth::run_full(
             &query,
             walk,
             cli.section.as_deref(),
             cli.budget,
             &cache,
-            cli.full,
             config.full_size_cap,
-        )
-    } else {
-        tilth::run(&query, walk, cli.section.as_deref(), cli.budget, &cache)
+        ),
+        None => tilth::run(&query, walk, cli.section.as_deref(), cli.budget, &cache),
     };
 
     emit_result(result, &query, cli.json, is_tty);
@@ -609,13 +605,13 @@ fn configure_thread_pools(threads: Option<NonZeroUsize>) {
 /// Precedence:
 /// - Explicit `--expand=N` always wins (`cli_expand = Some(n)`), even alongside `--full`.
 /// - Bare `--full` with no `--expand` → `FULL_EXPAND_CAP` (50).
-/// - Neither flag → 0 (no expansion).
+/// - Neither flag → `None`: each search keeps its own default.
 ///
 /// Critically, `cli_full` is the *parsed* `--full` flag, NOT the piped-derived
 /// `full = cli.full || !is_tty` in `main`. Subprocess / pipeline callers
 /// (Claude Code's Bash tool, CI scripts, `tilth foo | rg`) must keep the
 /// concise outline by default; expand-all is opt-in via explicit `--full`.
-fn compute_expand(cli_expand: Option<usize>, cli_full: bool) -> usize {
+fn compute_expand(cli_expand: Option<usize>, cli_full: bool) -> Option<usize> {
     /// `--budget` already bounds output, but `expand=usize::MAX` makes tilth
     /// compute the expanded source for every match before truncating —
     /// wasted parsing + rendering on pathological queries. 50 is well above
@@ -623,9 +619,9 @@ fn compute_expand(cli_expand: Option<usize>, cli_full: bool) -> usize {
     /// 10 for symbol search anyway).
     const FULL_EXPAND_CAP: usize = 50;
     match (cli_expand, cli_full) {
-        (Some(n), _) => n,
-        (None, true) => FULL_EXPAND_CAP,
-        (None, false) => 0,
+        (Some(n), _) => Some(n),
+        (None, true) => Some(FULL_EXPAND_CAP),
+        (None, false) => None,
     }
 }
 
@@ -637,28 +633,28 @@ mod tests {
     /// when combined with `--full`.
     #[test]
     fn explicit_expand_wins_over_full() {
-        assert_eq!(compute_expand(Some(2), false), 2);
-        assert_eq!(compute_expand(Some(2), true), 2);
-        assert_eq!(compute_expand(Some(0), false), 0);
-        assert_eq!(compute_expand(Some(0), true), 0);
-        assert_eq!(compute_expand(Some(99), true), 99);
+        assert_eq!(compute_expand(Some(2), false), Some(2));
+        assert_eq!(compute_expand(Some(2), true), Some(2));
+        assert_eq!(compute_expand(Some(0), false), Some(0));
+        assert_eq!(compute_expand(Some(0), true), Some(0));
+        assert_eq!(compute_expand(Some(99), true), Some(99));
     }
 
     /// Pin `--full` → expand=50 when no explicit `--expand`.
     #[test]
     fn bare_full_promotes_to_full_expand_cap() {
-        assert_eq!(compute_expand(None, true), 50);
+        assert_eq!(compute_expand(None, true), Some(50));
     }
 
-    /// Pin the default — neither flag means no expansion.
+    /// Pin the default — neither flag leaves `expand` unset.
     #[test]
-    fn neither_flag_means_zero_expand() {
-        assert_eq!(compute_expand(None, false), 0);
+    fn neither_flag_leaves_expand_unset() {
+        assert_eq!(compute_expand(None, false), None);
     }
 
     /// Pin the regression that 16212fc was authored to prevent: a piped
     /// invocation (where `main` sets `full = !is_tty = true` for `FilePath`
-    /// queries) must still receive `expand=0` here. `compute_expand` only
+    /// queries) must still leave `expand` unset here. `compute_expand` only
     /// sees the parsed `cli.full`, never the piped-derived bool — so a
     /// future refactor that conflates the two would have to change this
     /// function's signature, making the violation visible.
@@ -666,9 +662,9 @@ mod tests {
     fn piped_invocation_does_not_auto_expand() {
         // Simulating: user ran `tilth foo` (no --full) but stdout is piped.
         // `main` will set `full = !is_tty = true` for downstream FilePath
-        // handling, but cli.full stays false. compute_expand must return 0.
+        // handling, but cli.full stays false. compute_expand must return None.
         let cli_full = false; // user did NOT pass --full
-        assert_eq!(compute_expand(None, cli_full), 0);
+        assert_eq!(compute_expand(None, cli_full), None);
     }
 
     /// A sink that fails after `room` bytes, or on flush.
