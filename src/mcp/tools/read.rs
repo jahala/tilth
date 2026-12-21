@@ -63,11 +63,13 @@ impl<'a> Request<'a> {
             Mode::Stripped => View::Stripped,
             Mode::Full => View::Full {
                 cap: config.full_size_cap,
+                anchors: edit_mode,
             },
             Mode::Auto if self.full => View::Full {
                 cap: config.full_size_cap,
+                anchors: edit_mode,
             },
-            Mode::Auto => View::Auto,
+            Mode::Auto => View::Auto { anchors: edit_mode },
         };
 
         // Multi-file batch read (capped at 20 to bound I/O)
@@ -112,7 +114,6 @@ impl<'a> Request<'a> {
                 paths,
                 view,
                 budget,
-                anchors: edit_mode,
                 deadline,
             });
         }
@@ -149,24 +150,22 @@ impl<'a> Request<'a> {
                     ranges.len()
                 ));
             }
-            Show::Sections(ranges.into_iter().map(str::to_owned).collect())
+            Show::Sections {
+                ranges: ranges.into_iter().map(str::to_owned).collect(),
+                anchors: edit_mode,
+            }
         } else if let Some(range) = self.section {
-            Show::Section(range.to_owned())
+            Show::Section {
+                range: range.to_owned(),
+                anchors: edit_mode,
+            }
         } else {
-            Show::View(view)
+            Show::View {
+                view,
+                related: Related::Fitted,
+            }
         };
-        // The related-file hint goes under a whole-file read only.
-        let related = match show {
-            Show::View(_) => Related::Fitted,
-            Show::Section(_) | Show::Sections(_) => Related::Off,
-        };
-        Ok(crate::read::Request::One {
-            path,
-            show,
-            budget,
-            anchors: edit_mode,
-            related,
-        })
+        Ok(crate::read::Request::One { path, show, budget })
     }
 }
 

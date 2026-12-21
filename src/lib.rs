@@ -174,23 +174,27 @@ pub fn run(
     };
     match classified {
         Classified::Read(path) => {
-            let (show, related) = match (flags.section, flags.full_cap) {
-                (Some(range), _) => (read::Show::Section(range.to_owned()), read::Related::Off),
-                (None, Some(cap)) => (
-                    read::Show::View(read::View::Full { cap }),
-                    read::Related::Off,
-                ),
-                (None, None) => (
-                    read::Show::View(read::View::Auto),
-                    read::Related::Appended(walk.scope.to_path_buf()),
-                ),
+            let show = match (flags.section, flags.full_cap) {
+                (Some(range), _) => read::Show::Section {
+                    range: range.to_owned(),
+                    anchors: false,
+                },
+                (None, Some(cap)) => read::Show::View {
+                    view: read::View::Full {
+                        cap,
+                        anchors: false,
+                    },
+                    related: read::Related::Off,
+                },
+                (None, None) => read::Show::View {
+                    view: read::View::Auto { anchors: false },
+                    related: read::Related::Appended(walk.scope.to_path_buf()),
+                },
             };
             let request = read::Request::One {
                 path,
                 show,
                 budget: flags.budget,
-                anchors: false,
-                related,
             };
             read::read(&request, cache)
         }

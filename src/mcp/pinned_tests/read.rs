@@ -184,15 +184,17 @@ fn a_read_answer_prints_the_same_after_its_tree_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical::path(dir.path()).unwrap();
     every_kind(&root);
-    let one = |path: &str, show: Show, budget: Option<u64>, related: Related| Request::One {
+    let one = |path: &str, show: Show, budget: Option<u64>| Request::One {
         path: root.join(path),
         show,
         budget,
-        anchors: false,
-        related,
     };
-    let view = |v: View| Show::View(v);
-    let full = View::Full { cap: 50_000 };
+    let view = |view: View, related: Related| Show::View { view, related };
+    let auto = View::Auto { anchors: false };
+    let full = View::Full {
+        cap: 50_000,
+        anchors: false,
+    };
     let mut requests = Vec::new();
     for budget in [None, Some(60), Some(300), Some(3_000)] {
         for path in [
@@ -203,28 +205,25 @@ fn a_read_answer_prints_the_same_after_its_tree_is_gone() {
             "config.yaml",
             "empty.txt",
         ] {
-            for v in [View::Auto, full, View::Signature, View::Stripped] {
-                requests.push(one(path, view(v), budget, Related::Fitted));
+            for v in [auto, full, View::Signature, View::Stripped] {
+                requests.push(one(path, view(v, Related::Fitted), budget));
             }
         }
         requests.push(one(
             "big.js",
-            view(View::Auto),
+            view(auto, Related::Appended(root.clone())),
             budget,
-            Related::Appended(root.clone()),
         ));
-        requests.push(one(
-            "guide.md",
-            Show::Section("## Install".into()),
-            budget,
-            Related::Off,
-        ));
-        requests.push(one(
-            "big.js",
-            Show::Sections(vec!["1-40".into(), "90-95".into()]),
-            budget,
-            Related::Off,
-        ));
+        let range = |range: &str| Show::Section {
+            range: range.into(),
+            anchors: false,
+        };
+        requests.push(one("guide.md", range("## Install"), budget));
+        let ranges = Show::Sections {
+            ranges: vec!["1-40".into(), "90-95".into()],
+            anchors: false,
+        };
+        requests.push(one("big.js", ranges, budget));
         let paths: Vec<PathBuf> = [
             "big.js",
             "small.rs",
@@ -235,12 +234,11 @@ fn a_read_answer_prints_the_same_after_its_tree_is_gone() {
         ]
         .map(|path| root.join(path))
         .to_vec();
-        for v in [View::Auto, View::Stripped] {
+        for v in [View::Auto { anchors: true }, View::Stripped] {
             requests.push(Request::Batch {
                 paths: paths.clone(),
                 view: v,
                 budget,
-                anchors: true,
                 deadline: None,
             });
         }

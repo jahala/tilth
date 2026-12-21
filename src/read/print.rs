@@ -18,17 +18,13 @@ use tilth_core::{shown, Unit};
 /// import order.
 const RELATED_HINT_LIMIT: usize = 8;
 
-/// The text of a read of one file, as `show` asked for it, cut to `budget`.
-pub(super) fn one(
-    answer: &FileAnswer,
-    show: &Show,
-    budget: Option<u64>,
-    related: &Related,
-) -> String {
-    let view = match show {
-        Show::View(view) => *view,
-        Show::Section(_) => return cut(body(answer, None), budget),
-        Show::Sections(_) => return sections(answer, budget),
+/// The text of a read of one file, as `show` asked for it, cut to `budget`,
+/// with the hint naming `units` where it asks for one.
+pub(super) fn one(answer: &FileAnswer, units: &[Unit], show: &Show, budget: Option<u64>) -> String {
+    let (view, related) = match show {
+        Show::View { view, related } => (*view, related),
+        Show::Section { .. } => return cut(body(answer, None), budget),
+        Show::Sections { .. } => return sections(answer, budget),
     };
     let fit = budget.filter(|_| view.is_fitted());
     let text = match related {
@@ -36,11 +32,11 @@ pub(super) fn one(
         // The hint is fitted first, so the view takes the room it leaves and
         // the final cut never removes the note that says what a fit left out.
         Related::Fitted => {
-            let hint = related_hint(&answer.related, related);
+            let hint = related_hint(units, related);
             let room = fit.map(|b| b.saturating_sub(estimate_tokens(hint.len() as u64)));
             body(answer, room) + &hint
         }
-        Related::Appended(_) => body(answer, fit) + &related_hint(&answer.related, related),
+        Related::Appended(_) => body(answer, fit) + &related_hint(units, related),
     };
     cut(text, budget)
 }

@@ -41,16 +41,12 @@ pub(crate) enum Request {
         show: Show,
         /// Tokens the response may take; `None` prints it whole.
         budget: Option<u64>,
-        /// Prefix each line with its hash anchor, for `tilth_write`.
-        anchors: bool,
-        related: Related,
     },
     /// Up to 20 files in one `view`, which share `budget` fairly.
     Batch {
         paths: Vec<PathBuf>,
         view: View,
         budget: Option<u64>,
-        anchors: bool,
         /// When to stop reading further files, read from the clock by the door.
         deadline: Option<Instant>,
     },
@@ -58,21 +54,24 @@ pub(crate) enum Request {
 
 /// What a read of one file shows.
 pub(crate) enum Show {
-    View(View),
+    /// The whole file, and the "Related:" hint under it as `related` says.
+    View { view: View, related: Related },
     /// One line range or heading, whatever its size, cut by the budget.
-    Section(String),
+    /// `anchors` prefixes each line with its hash anchor, for `tilth_write`.
+    Section { range: String, anchors: bool },
     /// Up to 20 line ranges or headings, sharing the budget in the order given.
-    Sections(Vec<String>),
+    Sections { ranges: Vec<String>, anchors: bool },
 }
 
 /// How a read shows a whole file.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
-    /// The whole file when it is small or fits, else its outline.
-    Auto,
+    /// The whole file when it is small or fits, else its outline. `anchors`
+    /// prefixes each line of the whole file with its hash anchor.
+    Auto { anchors: bool },
     /// The whole file when it is at most `cap` bytes, else its outline under
     /// a banner.
-    Full { cap: u64 },
+    Full { cap: u64, anchors: bool },
     /// A code file's declaration lines, with hash anchors.
     Signature,
     /// A code file without plain comments, debug logs and extra blank lines.
@@ -83,7 +82,7 @@ impl View {
     /// Whether the view is fitted to the budget. Signature and stripped
     /// show whole, and only the final cut shortens them.
     const fn is_fitted(self) -> bool {
-        matches!(self, Self::Auto | Self::Full { .. })
+        matches!(self, Self::Auto { .. } | Self::Full { .. })
     }
 }
 
@@ -101,8 +100,6 @@ pub(crate) enum Related {
 pub(crate) struct FileAnswer {
     head: Head,
     body: Body,
-    /// The local imports the "Related:" hint names, in import order.
-    related: Vec<Unit>,
 }
 
 /// What a header says of the file.
@@ -185,9 +182,10 @@ pub(crate) struct Batch {
 pub(crate) enum Answer<'r> {
     One {
         file: FileAnswer,
+        /// The local imports the "Related:" hint names, in import order.
+        related: Vec<Unit>,
         show: &'r Show,
         budget: Option<u64>,
-        related: &'r Related,
     },
     Batch {
         batch: Batch,
@@ -209,28 +207,30 @@ pub(crate) fn answer<'r>(
     cache: &OutlineCache,
 ) -> Result<Answer<'r>, TilthError> {
     Ok(match request {
-        Request::One {
-            path,
-            show,
-            budget,
-            anchors,
-            related,
-        } => Answer::One {
-            file: answer_one(path, show, *budget, *anchors, related, cache)?,
-            show,
-            budget: *budget,
-            related,
-        },
-        &Request::Batch {
-            ref paths,
+        Request::One { path, show, budget } => {
+            let related = match show {
+                Show::View {
+                    related: Related::Fitted | Related::Appended(_),
+                    ..
+                } => related_units(path, cache),
+                _ => Vec::new(),
+            };
+            Answer::One {
+                file: answer_one(path, show, *budget, &related, cache)?,
+                related,
+                show,
+                budget: *budget,
+            }
+        }
+        Request::Batch {
+            paths,
             view,
             budget,
-            anchors,
             deadline,
         } => Answer::Batch {
-            batch: answer_batch(paths, view, budget, anchors, deadline, cache),
-            view,
-            budget,
+            batch: answer_batch(paths, *view, *budget, *deadline, cache),
+            view: *view,
+            budget: *budget,
         },
     })
 }
@@ -240,10 +240,10 @@ pub(crate) fn print(answer: &Answer) -> String {
     match answer {
         Answer::One {
             file,
+            related,
             show,
             budget,
-            related,
-        } => print::one(file, show, *budget, related),
+        } => print::one(file, related, show, *budget),
         Answer::Batch {
             batch,
             view,
@@ -252,39 +252,34 @@ pub(crate) fn print(answer: &Answer) -> String {
     }
 }
 
-/// Read one file once, into what `show` needs to print within `budget`.
+/// Read one file once, into what `show` needs to print within `budget`
+/// beside the hint naming `related`.
 fn answer_one(
     path: &Path,
     show: &Show,
     budget: Option<u64>,
-    anchors: bool,
-    related: &Related,
+    related: &[Unit],
     cache: &OutlineCache,
 ) -> Result<FileAnswer, TilthError> {
-    let view = match show {
-        Show::View(view) => *view,
-        Show::Section(range) => return answer_section(path, range, anchors),
-        Show::Sections(ranges) => {
+    match show {
+        Show::View { view, related: how } => {
+            // The room the view prints in: the budget, less the hint's share
+            // where the hint is fitted within it.
+            let room = budget.filter(|_| view.is_fitted()).map(|b| match how {
+                Related::Fitted => {
+                    let hint = print::related_hint(related, how);
+                    b.saturating_sub(estimate_tokens(hint.len() as u64))
+                }
+                Related::Off | Related::Appended(_) => b,
+            });
+            answer_view(path, *view, room, cache)
+        }
+        Show::Section { range, anchors } => answer_section(path, range, *anchors),
+        Show::Sections { ranges, anchors } => {
             let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
-            return answer_ranges(path, &ranges, anchors);
+            answer_ranges(path, &ranges, *anchors)
         }
-    };
-    let units = match related {
-        Related::Off => Vec::new(),
-        Related::Fitted | Related::Appended(_) => related_units(path, cache),
-    };
-    // The room the view prints in: the budget, less the hint's share where
-    // the hint is fitted within it.
-    let room = budget.filter(|_| view.is_fitted()).map(|b| match related {
-        Related::Fitted => {
-            let hint = print::related_hint(&units, related);
-            b.saturating_sub(estimate_tokens(hint.len() as u64))
-        }
-        Related::Off | Related::Appended(_) => b,
-    });
-    let mut answer = answer_view(path, view, anchors, room, cache)?;
-    answer.related = units;
-    Ok(answer)
+    }
 }
 
 /// Read each file of a batch once, until `deadline`.
@@ -292,7 +287,6 @@ fn answer_batch(
     paths: &[PathBuf],
     view: View,
     budget: Option<u64>,
-    anchors: bool,
     deadline: Option<Instant>,
     cache: &OutlineCache,
 ) -> Batch {
@@ -309,7 +303,7 @@ fn answer_batch(
         if deadline.is_some_and(|end| Instant::now() > end) {
             break;
         }
-        files.push(answer_view(path, view, anchors, room, cache).map_err(|e| (path.clone(), e)));
+        files.push(answer_view(path, view, room, cache).map_err(|e| (path.clone(), e)));
     }
     Batch {
         files,
@@ -322,13 +316,12 @@ fn answer_batch(
 fn answer_view(
     path: &Path,
     view: View,
-    anchors: bool,
     room: Option<u64>,
     cache: &OutlineCache,
 ) -> Result<FileAnswer, TilthError> {
     match view {
-        View::Auto => answer_file(path, None, anchors, room, cache),
-        View::Full { cap } => answer_file(path, Some(cap), anchors, room, cache),
+        View::Auto { anchors } => answer_file(path, None, anchors, room, cache),
+        View::Full { cap, anchors } => answer_file(path, Some(cap), anchors, room, cache),
         View::Signature => views::signature(path, cache),
         View::Stripped => views::stripped(path, cache),
     }
@@ -336,11 +329,7 @@ fn answer_view(
 
 impl FileAnswer {
     const fn new(head: Head, body: Body) -> Self {
-        Self {
-            head,
-            body,
-            related: Vec::new(),
-        }
+        Self { head, body }
     }
 }
 
