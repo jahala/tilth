@@ -139,6 +139,7 @@ pub fn decorated_definition_line(
     let text = content.lines().nth(row)?;
     let column = text.len() - text.trim_start().len();
     let language = crate::lang::outline::outline_language(lang)?;
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language).ok()?;
     let tree = parser.parse(content, None)?;
@@ -879,15 +880,9 @@ mod tests {
             "pub fn very_long_function_name_with_enough_characters_to_force_truncation_for_outline_test() {";
         let source = format!("{first_line}\n}}\n");
         let lines: Vec<&str> = source.lines().collect();
-        let mut parser = tree_sitter::Parser::new();
-        parser
-            .set_language(&tree_sitter_rust::LANGUAGE.into())
-            .expect("rust parser should load");
-        let tree = parser
-            .parse(&source, None)
-            .expect("rust source should parse");
-        let node = tree
-            .root_node()
+        let parsed = Parsed::new(source.clone(), Lang::Rust).expect("rust source should parse");
+        let node = parsed
+            .root()
             .named_child(0)
             .expect("source should contain a function node");
 
@@ -901,6 +896,7 @@ mod tests {
         );
     }
     use crate::lang::outline::outline_language;
+    use crate::parsed::Parsed;
     use crate::types::Lang;
 
     #[test]
@@ -968,12 +964,9 @@ mod tests {
         assert_eq!(definition_weight("comment"), 50);
     }
 
-    /// Parse `src` with `lang`'s grammar and return the owned tree.
-    fn parse(src: &str, lang: Lang) -> tree_sitter::Tree {
-        let language = outline_language(lang).expect("grammar available for test language");
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&language).expect("grammar loads");
-        parser.parse(src, None).expect("parse succeeds")
+    /// `src` parsed with `lang`'s grammar.
+    fn parse(src: &str, lang: Lang) -> Parsed {
+        Parsed::new(src.to_owned(), lang).expect("parse succeeds")
     }
 
     /// Depth-first search for the first descendant node of the given kind.
@@ -994,7 +987,7 @@ mod tests {
         let src = "fn greet(name: &str) -> String { name.to_string() }\n";
         let tree = parse(src, Lang::Rust);
         let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root_node(), "function_item");
+        let node = find_by_kind(tree.root(), "function_item");
         assert_eq!(
             extract_definition_name(node, &lines),
             Some("greet".to_string())
@@ -1006,7 +999,7 @@ mod tests {
         let src = "class Widget:\n    pass\n";
         let tree = parse(src, Lang::Python);
         let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root_node(), "class_definition");
+        let node = find_by_kind(tree.root(), "class_definition");
         assert_eq!(
             extract_definition_name(node, &lines),
             Some("Widget".to_string())
@@ -1022,7 +1015,7 @@ mod tests {
         let src = "export function handler() {}\n";
         let tree = parse(src, Lang::TypeScript);
         let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root_node(), "export_statement");
+        let node = find_by_kind(tree.root(), "export_statement");
         assert_eq!(
             extract_definition_name(node, &lines),
             Some("handler".to_string())
@@ -1037,7 +1030,7 @@ mod tests {
         let src = "const total = 42;\n";
         let tree = parse(src, Lang::TypeScript);
         let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root_node(), "lexical_declaration");
+        let node = find_by_kind(tree.root(), "lexical_declaration");
         assert_eq!(
             extract_definition_name(node, &lines),
             Some("total".to_string())
@@ -1052,7 +1045,7 @@ mod tests {
         let src = "impl Widget {}\n";
         let tree = parse(src, Lang::Rust);
         let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root_node(), "impl_item");
+        let node = find_by_kind(tree.root(), "impl_item");
         assert_eq!(extract_definition_name(node, &lines), None);
     }
 
@@ -1090,7 +1083,7 @@ mod tests {
         for (lang, src, expected) in cases {
             let tree = parse(src, lang);
             let lines: Vec<&str> = src.lines().collect();
-            let node = find_by_kind(tree.root_node(), "function_definition");
+            let node = find_by_kind(tree.root(), "function_definition");
             assert_eq!(
                 extract_definition_name(node, &lines).as_deref(),
                 Some(expected),
@@ -1107,7 +1100,7 @@ mod tests {
         let src = "struct point { int x; };\nstruct point *p;\ntypedef int (*cmp_fn)(int);\n";
         let tree = parse(src, Lang::C);
         let lines: Vec<&str> = src.lines().collect();
-        let root = tree.root_node();
+        let root = tree.root();
         let definition = root.named_child(0).expect("struct definition");
         let reference = root
             .named_child(1)
@@ -1139,8 +1132,8 @@ mod tests {
             _ => None,
         };
         let mut assignments = Vec::new();
-        let mut cursor = tree.root_node().walk();
-        let mut stack = vec![tree.root_node()];
+        let mut cursor = tree.root().walk();
+        let mut stack = vec![tree.root()];
         while let Some(node) = stack.pop() {
             if node.kind() == "assignment" {
                 assignments.push(node);
@@ -1183,7 +1176,7 @@ mod tests {
         let src = "MAX = 1\nself.x = 2\na, b = 3, 4\n";
         let tree = parse(src, Lang::Python);
         let lines: Vec<&str> = src.lines().collect();
-        let root = tree.root_node();
+        let root = tree.root();
         let names: Vec<Option<String>> = (0..3)
             .map(|i| {
                 let statement = root.named_child(i).expect("statement");
@@ -1196,7 +1189,7 @@ mod tests {
         let src = "LIMIT = 1\nlocal = 2\n";
         let tree = parse(src, Lang::Ruby);
         let lines: Vec<&str> = src.lines().collect();
-        let root = tree.root_node();
+        let root = tree.root();
         let constant = root.named_child(0).expect("assignment");
         let local = root.named_child(1).expect("assignment");
         assert_eq!(
@@ -1214,7 +1207,7 @@ mod tests {
         let src = "struct S {\n  int run();\n  int *make();\n  int &get();\n  void (*cb)(int);\n  int count;\n  S();\n};\nint add(int a);\nint total;\n";
         let tree = parse(src, Lang::Cpp);
         let lines: Vec<&str> = src.lines().collect();
-        let body = find_by_kind(tree.root_node(), "field_declaration_list");
+        let body = find_by_kind(tree.root(), "field_declaration_list");
         let mut cursor = body.walk();
         let members: Vec<(String, bool)> = body
             .named_children(&mut cursor)
@@ -1235,7 +1228,7 @@ mod tests {
                 member("S", true),
             ]
         );
-        let root = tree.root_node();
+        let root = tree.root();
         let prototype = root.named_child(1).expect("prototype");
         let variable = root.named_child(2).expect("variable");
         assert!(is_bodiless_declaration(prototype));
@@ -1288,7 +1281,7 @@ mod tests {
         for (lang, src, kind, expected) in cases {
             let tree = parse(src, lang);
             let lines: Vec<&str> = src.lines().collect();
-            let node = find_by_kind(tree.root_node(), kind);
+            let node = find_by_kind(tree.root(), kind);
             assert_eq!(
                 extract_definition_name(node, &lines).as_deref(),
                 Some(expected),
