@@ -868,6 +868,26 @@ mod tests {
         );
     }
 
+    /// `kind=content` is literal text: slashes are part of what it finds, and
+    /// a regex goes through `kind=regex`.
+    #[test]
+    fn content_search_finds_slashes_as_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("route.rs"), "route(\"/users/\");\n").unwrap();
+        std::fs::write(tmp.path().join("count.rs"), "let users = 3;\n").unwrap();
+
+        let out = run_search(&serde_json::json!({
+            "query": "/users/",
+            "kind": "content",
+            "scope": tmp.path().to_str().unwrap(),
+        }));
+        assert!(
+            out.contains("route.rs:1"),
+            "the literal match is missing: {out}"
+        );
+        assert!(!out.contains("count.rs"), "`users` alone matched: {out}");
+    }
+
     /// `kind=regex` shares `content::search` with `kind=content` but pins the
     /// pattern as a regex. The query below matches only under regex
     /// semantics, so this pins the `is_regex` argument as well as the `full`
