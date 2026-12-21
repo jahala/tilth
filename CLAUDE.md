@@ -27,7 +27,7 @@ crates/tilth-core/src/
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
-  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files_with_content().
+  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code; clippy.toml forbids tree_sitter::Parser::new elsewhere.

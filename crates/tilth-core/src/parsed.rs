@@ -42,3 +42,9 @@ impl Parsed {
         self.tree.root_node()
     }
 }
+
+/// `text` parsed with `lang`'s grammar, for tests.
+#[cfg(test)]
+pub(crate) fn parse(text: &str, lang: Lang) -> Parsed {
+    Parsed::new(text.to_owned(), lang).expect("the language has a grammar")
+}

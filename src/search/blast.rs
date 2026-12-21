@@ -16,6 +16,7 @@ use tilth_core::search::callers::find_callers_batch;
 use tilth_core::search::scope::{self, Holder};
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineKind};
+use tilth_core::Parsed;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TouchedSymbol {
@@ -89,11 +90,12 @@ pub(crate) fn blast_query(
     }
     // Each is judged as it was before the edit: a removed or renamed one
     // is there alone.
+    let before = Parsed::new(before.to_owned(), lang);
     let holders = touched
         .iter()
         .filter_map(|t| {
-            scope::definition_holder_at(before, lang, path, t.line, &t.name)
-                .map(|h| (t.name.clone(), h))
+            let holder = scope::definition_holder_at(before.as_ref()?, path, t.line, &t.name)?;
+            Some((t.name.clone(), holder))
         })
         .collect();
     // The scope is canonical too, so the walk names the edited file as

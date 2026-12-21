@@ -180,7 +180,7 @@ pub fn analyze_deps(
 
     // ── Phase 1: Extract exported symbols ────────────────────────────────────
 
-    let parsed = Parsed::new(content.clone(), lang);
+    let parsed = Parsed::new(content, lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     let mut all_names: Vec<String> = Vec::new();
@@ -246,7 +246,7 @@ pub fn analyze_deps(
     // or the package a Go import names.
     let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
     let mut external_set: HashSet<String> = HashSet::new();
-    for reference in references(&content, lang) {
+    for reference in parsed.as_ref().map_or_else(Vec::new, references) {
         let units = reference.resolve_units(path, lang, manifests);
         if !units.is_empty() {
             for unit in units {
@@ -265,8 +265,10 @@ pub fn analyze_deps(
     // The names used from them, by callee resolution. A name defined in a
     // file of an imported package is used from the package; any other is
     // used from its file, as one of the target's own package is.
-    let callee_names = extract_callee_names(&content, lang, None);
-    for callee in resolve_callees(&callee_names, path, &content, bloom) {
+    let callees = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        resolve_callees(&extract_callee_names(parsed, None), path, parsed, bloom)
+    });
+    for callee in callees {
         if callee.file == *path {
             continue;
         }
@@ -399,7 +401,7 @@ pub fn analyze_deps(
         dependent.via = importer.via;
     }
 
-    if let Some(package) = declared_package(&content, lang) {
+    if let Some(package) = parsed.as_ref().and_then(declared_package) {
         for dependent in found_by_path.values_mut() {
             dependent.same_package = in_package(&dependent.path, path, lang, &package);
             if dependent.same_package {
@@ -451,7 +453,12 @@ fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
         Lang::Go => file_lang == Lang::Go && file.parent() == target.parent(),
         _ => jvm(lang) && jvm(file_lang),
     };
-    shares && declared_package(&content, file_lang).as_deref() == Some(package)
+    shares
+        && Parsed::new(content, file_lang)
+            .as_ref()
+            .and_then(declared_package)
+            .as_deref()
+            == Some(package)
 }
 
 /// How the file's imports of the target, as `importer` found them, tie its
@@ -846,6 +853,8 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     let FileType::Code(lang) = detect_file_type_with_content(file, &content) else {
         return None;
     };
+    let parsed = Parsed::new(content, lang)?;
+    let content = parsed.text();
     let mut lines = Vec::new();
     let mut statements = String::new();
     let (mut bindings, mut modules) = (Vec::new(), Vec::new());
@@ -857,7 +866,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         PassesOn::Nothing
     };
     let own_path = canonical::path(file).ok()?;
-    for reference in references(&content, lang) {
+    for reference in references(&parsed) {
         let target = reference
             .resolve(file, lang, manifests)
             .into_iter()

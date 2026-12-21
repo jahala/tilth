@@ -906,14 +906,18 @@ fn hot_files(
             continue;
         };
 
+        let Some(parsed) = tilth_core::Parsed::new(content, file_lang) else {
+            continue;
+        };
+
         // Resolve imports to what they name using the proven import
         // resolver, which counts a Rust `mod` declaration as an import too.
-        for unit in tilth_core::resolve_units_with_content(&full, &content) {
+        for unit in tilth_core::resolve_units(&full, &parsed) {
             *unit_counts.entry(unit).or_insert(0) += 1;
         }
 
         // Collect import source strings for symbol extraction
-        for import in tilth_core::extract_imports(&content, file_lang) {
+        for import in tilth_core::extract_imports(&parsed) {
             if !tilth_core::imports::is_external(&import.source, file_lang) {
                 all_import_sources.push(import.source);
             }

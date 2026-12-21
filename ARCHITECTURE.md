@@ -820,7 +820,7 @@ machinery:
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
   package's directory, not its files (`Reference::resolve_units`,
-  `resolve_units_with_content`): `uses_local` holds one `LocalDep` per
+  `resolve_units`): `uses_local` holds one `LocalDep` per
   package, with the names callee resolution finds in any of its files.
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file

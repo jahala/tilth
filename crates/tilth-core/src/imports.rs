@@ -5,73 +5,61 @@ use std::path::{Path, PathBuf};
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::detect_file_type_with_content;
 use crate::lang::outline::outline_language;
 use crate::lang::treesitter::compiled_query;
+use crate::lang::{detect_file_type, refine_lang};
 use crate::manifests::Manifests;
+use crate::parsed::Parsed;
 use crate::types::{FileType, Lang};
 
-/// The local units a code file's imports name (see
-/// [`resolve_units_with_content`]), read through `cache`'s parsed tree so
-/// an outlined read does not parse the file a second time. A Rust file's
-/// `mod` declarations count as imports of their files. Returns empty for
-/// non-code files, files with no imports, or when all imports are
-/// external.
+/// The local units a code file's imports name (see [`resolve_units`]),
+/// read through `cache`'s parsed tree so an outlined read does not parse
+/// the file a second time. A Rust file's `mod` declarations count as
+/// imports of their files. Returns empty for non-code files, files with no
+/// imports, or when all imports are external.
 #[must_use]
 pub fn resolve_related_units(file_path: &Path, cache: &crate::cache::OutlineCache) -> Vec<Unit> {
     // The path alone says whether a file is code, so a log or data file of
     // any size is never read just to find it names no imports.
-    if !matches!(crate::lang::detect_file_type(file_path), FileType::Code(_)) {
+    let FileType::Code(lang) = detect_file_type(file_path) else {
         return Vec::new();
-    }
+    };
     if let Some(parsed) = cache.parsed(file_path) {
-        let references = references_in_tree(parsed.root(), parsed.text(), parsed.lang());
-        return resolve_reference_units(file_path, parsed.lang(), &references);
+        return resolve_units(file_path, &parsed);
     }
     // The cache holds no tree for this file (no grammar, or over its size
     // cap): read it and parse here.
     let Ok(Some(content)) = crate::source::read_source(file_path) else {
         return Vec::new();
     };
-    resolve_units_with_content(file_path, &content)
+    let lang = refine_lang(lang, file_path, &content);
+    Parsed::new(content, lang).map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
 }
 
-/// The local files the imports of the file at `file_path`, holding
-/// `content`, resolve to, each once, in the order they are named. A Rust
-/// file's `mod` declarations count as imports of their files.
+/// The local files the imports of `parsed`, the text of `file_path`,
+/// resolve to, each once, in the order they are named. A Rust file's `mod`
+/// declarations count as imports of their files.
 #[must_use]
-pub fn resolve_related_files_with_content(file_path: &Path, content: &str) -> Vec<PathBuf> {
-    let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
-        return Vec::new();
-    };
+pub fn resolve_related_files(file_path: &Path, parsed: &Parsed) -> Vec<PathBuf> {
     resolve_references(
         file_path,
-        lang,
-        &references(content, lang),
+        parsed.lang(),
+        &references(parsed),
         &Manifests::default(),
     )
 }
 
-/// The local units the imports of the file at `file_path`, holding
-/// `content`, name, each once, in the order they are named: the same
-/// imports [`resolve_related_files_with_content`] gives as files, with a
-/// package named as one [`Unit`].
+/// The local units the imports of `parsed`, the text of `file_path`, name,
+/// each once, in the order they are named: the same imports
+/// [`resolve_related_files`] gives as files, with a package named as one
+/// [`Unit`].
 #[must_use]
-pub fn resolve_units_with_content(file_path: &Path, content: &str) -> Vec<Unit> {
-    let FileType::Code(lang) = detect_file_type_with_content(file_path, content) else {
-        return Vec::new();
-    };
-    resolve_reference_units(file_path, lang, &references(content, lang))
-}
-
-/// The units `references` of the file at `file_path` name, each once, in
-/// the order they are named.
-fn resolve_reference_units(file_path: &Path, lang: Lang, references: &[Reference]) -> Vec<Unit> {
+pub fn resolve_units(file_path: &Path, parsed: &Parsed) -> Vec<Unit> {
     let manifests = Manifests::default();
     first_of_each(
-        references
+        references(parsed)
             .iter()
-            .flat_map(|reference| reference.resolve_units(file_path, lang, &manifests)),
+            .flat_map(|reference| reference.resolve_units(file_path, parsed.lang(), &manifests)),
     )
 }
 
@@ -146,7 +134,7 @@ fn first_of_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
 /// itself for a name that is no submodule. A Rust import resolves by the
 /// module tree (see `resolve_rust_use`), read as a statement at the file's
 /// top level: the inline modules around a statement are in the syntax
-/// tree, which `resolve_related_files_with_content` reads.
+/// tree, which `resolve_related_files` reads.
 #[must_use]
 pub fn resolve_import(file_path: &Path, lang: Lang, import: &Import) -> Vec<PathBuf> {
     resolve_import_within(file_path, lang, import, &[], &Manifests::default())
@@ -289,12 +277,12 @@ pub struct ModDecl {
     pub line: u32,
 }
 
-/// Every `mod name;` declaration in the Rust source `content`, in source
-/// order. [`extract_imports`] gives the `use` statements;
-/// [`resolve_related_files_with_content`] resolves both kinds.
+/// Every `mod name;` declaration in `parsed`, in source order; none
+/// outside Rust. [`extract_imports`] gives the `use` statements;
+/// [`resolve_related_files`] resolves both kinds.
 #[must_use]
-pub fn rust_mod_declarations(content: &str) -> Vec<ModDecl> {
-    references(content, Lang::Rust)
+pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
+    references(parsed)
         .into_iter()
         .filter_map(|reference| match reference {
             Reference::Mod(decl) => Some(decl),
@@ -397,7 +385,7 @@ impl Reference {
     }
 }
 
-/// Every module `content` imports, one [`Import`] per module, in source order.
+/// Every module `parsed` imports, one [`Import`] per module, in source order.
 ///
 /// In Go, Rust, Python, JavaScript, TypeScript, Scala, Elixir, Java,
 /// Kotlin, PHP, C# and Swift, statements come from the syntax tree, so an
@@ -413,12 +401,12 @@ impl Reference {
 /// out, such as a shell `source "$dir/lib.sh"`, gives none. Languages without
 /// imports tilth reads give none.
 #[must_use]
-pub fn extract_imports(content: &str, lang: Lang) -> Vec<Import> {
-    only_imports(references(content, lang))
+pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
+    only_imports(references(parsed))
 }
 
-/// [`extract_imports`] over a tree the caller has already parsed from
-/// `content` with `lang`'s grammar, so a caller that has one parses once.
+/// [`extract_imports`] under `root`, a node of a tree parsed from
+/// `content` with `lang`'s grammar.
 #[must_use]
 pub fn imports_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Import> {
     only_imports(references_in_tree(root, content, lang))
@@ -435,27 +423,13 @@ fn only_imports(references: Vec<Reference>) -> Vec<Import> {
         .collect()
 }
 
-/// Every module `content` names, in source order: its imports, as
+/// Every module `parsed` names, in source order: its imports, as
 /// [`extract_imports`] reads them, and in Rust its `mod` declarations.
-pub(crate) fn references(content: &str, lang: Lang) -> Vec<Reference> {
-    if !reads_statements_from_tree(lang) {
-        return top_level(line_imports(content, lang));
-    }
-    let Some(language) = outline_language(lang) else {
-        return Vec::new();
-    };
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(content, None) else {
-        return Vec::new();
-    };
-    references_in_tree(tree.root_node(), content, lang)
+pub(crate) fn references(parsed: &Parsed) -> Vec<Reference> {
+    references_in_tree(parsed.root(), parsed.text(), parsed.lang())
 }
 
-/// [`references`] over a tree already parsed from `content`.
+/// [`references`] under `root`, a node of a tree parsed from `content`.
 fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Reference> {
     if !reads_statements_from_tree(lang) {
         return top_level(line_imports(content, lang));
@@ -1574,23 +1548,19 @@ pub(crate) fn can_be_imported(file: &Path, lang: Lang, manifests: &Manifests) ->
     }
 }
 
-/// The package `content`, of `lang`, declares, read from its syntax tree:
+/// The package `parsed` declares, read from its syntax tree:
 /// Go's `package` clause, Java's `package` declaration, Kotlin's package
 /// header, or Scala's package clauses, which chain (`package a` then
 /// `package b` is `a.b`). `None` when the file declares none, when a Scala
 /// file holds more than one package block, or for any other language.
-pub(crate) fn declared_package(content: &str, lang: Lang) -> Option<String> {
+pub(crate) fn declared_package(parsed: &Parsed) -> Option<String> {
+    let (lang, content, root) = (parsed.lang(), parsed.text(), parsed.root());
     let declaration = match lang {
         Lang::Go | Lang::Scala => "package_clause",
         Lang::Java => "package_declaration",
         Lang::Kotlin => "package_header",
         _ => return None,
     };
-    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&outline_language(lang)?).ok()?;
-    let tree = parser.parse(content, None)?;
-    let root = tree.root_node();
     let mut cursor = root.walk();
     let mut clauses = root
         .named_children(&mut cursor)
@@ -2024,6 +1994,7 @@ fn resolve_bash(dir: &Path, source: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::canonical;
+    use crate::parsed::parse;
     use std::fs;
 
     /// A pipe names no imports, and looking for them never blocks on one
@@ -2050,7 +2021,7 @@ mod tests {
     /// is in no one package. A file that declares none is in none.
     #[test]
     fn a_file_declares_at_most_one_package() {
-        let package = |content: &str, lang| declared_package(content, lang);
+        let package = |content: &str, lang| declared_package(&parse(content, lang));
         assert_eq!(
             package("package a.b {\n  object X\n}\n", Lang::Scala).as_deref(),
             Some("a.b")
@@ -2093,7 +2064,11 @@ mod tests {
     fn related(root: &Path, rel: &str) -> Vec<String> {
         let file = root.join(rel);
         let content = fs::read_to_string(&file).unwrap();
-        resolve_related_files_with_content(&file, &content)
+        let FileType::Code(lang) = crate::lang::detect_file_type_with_content(&file, &content)
+        else {
+            panic!("{rel} is not code");
+        };
+        resolve_related_files(&file, &parse(&content, lang))
             .iter()
             .map(|p| crate::test_paths::relative(p, root))
             .collect()
@@ -2175,7 +2150,7 @@ mod tests {
     }
 
     fn sources(content: &str, lang: Lang) -> Vec<String> {
-        extract_imports(content, lang)
+        extract_imports(&parse(content, lang))
             .into_iter()
             .map(|i| i.source)
             .collect()
@@ -2225,7 +2200,7 @@ mod tests {
         fs::write(src.join("core.rs"), "").unwrap();
         fs::write(src.join("seams/git.rs"), "").unwrap();
         let content = "use crate::{core, seams::git};\nuse std::fs;\n";
-        let related = resolve_related_files_with_content(&src.join("main.rs"), content);
+        let related = resolve_related_files(&src.join("main.rs"), &parse(content, Lang::Rust));
         assert_eq!(related, [src.join("core.rs"), src.join("seams/git.rs")]);
     }
 
@@ -2281,10 +2256,11 @@ mod tests {
     #[test]
     fn rust_mod_declarations_carry_their_path_and_scope() {
         let rust = "use a::b;\n#[path = \"x.rs\"]\nmod c;\nmod d { mod e; }\nmod f {}\n";
-        let decls: Vec<(String, Option<String>, Vec<String>, u32)> = rust_mod_declarations(rust)
-            .into_iter()
-            .map(|d| (d.name, d.path_attr, d.within, d.line))
-            .collect();
+        let decls: Vec<(String, Option<String>, Vec<String>, u32)> =
+            rust_mod_declarations(&parse(rust, Lang::Rust))
+                .into_iter()
+                .map(|d| (d.name, d.path_attr, d.within, d.line))
+                .collect();
         assert_eq!(
             decls,
             [
@@ -2292,7 +2268,7 @@ mod tests {
                 ("e".to_string(), None, vec!["d".to_string()], 4),
             ]
         );
-        let sources: Vec<String> = extract_imports(rust, Lang::Rust)
+        let sources: Vec<String> = extract_imports(&parse(rust, Lang::Rust))
             .into_iter()
             .map(|i| i.source)
             .collect();
@@ -2379,7 +2355,10 @@ use crate::engine::Engine as E;
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("util.ts"), "").unwrap();
         let content = "import {\n  first,\n  second,\n} from \"./util\";\n";
-        let related = resolve_related_files_with_content(&tmp.path().join("main.ts"), content);
+        let related = resolve_related_files(
+            &tmp.path().join("main.ts"),
+            &parse(content, Lang::TypeScript),
+        );
         assert_eq!(related, [tmp.path().join("util.ts")]);
     }
 
@@ -2427,9 +2406,10 @@ use crate::engine::Engine as E;
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("y.ts"), "").unwrap();
         fs::write(tmp.path().join("z.ts"), "").unwrap();
-        let related = resolve_related_files_with_content(
+        let index = "export { y } from \"./y\";\nimport { z } from \"./z\";\n";
+        let related = resolve_related_files(
             &tmp.path().join("index.ts"),
-            "export { y } from \"./y\";\nimport { z } from \"./z\";\n",
+            &parse(index, Lang::TypeScript),
         );
         assert_eq!(related, [tmp.path().join("y.ts"), tmp.path().join("z.ts")]);
     }
@@ -2523,7 +2503,7 @@ use crate::engine::Engine as E;
     /// read as each of JavaScript, TypeScript and TSX, which must agree.
     fn script_imports(content: &str) -> Vec<(String, u32, u32, u32)> {
         let read = |lang| -> Vec<(String, u32, u32, u32)> {
-            extract_imports(content, lang)
+            extract_imports(&parse(content, lang))
                 .into_iter()
                 .map(|i| (i.source, i.line, i.start_line, i.end_line))
                 .collect()
@@ -2653,7 +2633,7 @@ use crate::engine::Engine as E;
 
     /// Each module `content` imports, with what the file exports of it.
     fn commonjs_exports(content: &str, lang: Lang) -> Vec<(String, Option<CommonJsExport>)> {
-        references(content, lang)
+        references(&parse(content, lang))
             .into_iter()
             .filter_map(|reference| match reference {
                 Reference::Import {
@@ -2759,7 +2739,7 @@ use crate::engine::Engine as E;
     /// Each import `content` gives, as its source and its bindings, against
     /// `expected`.
     fn assert_binds(content: &str, lang: Lang, expected: &[(&str, Vec<Binding>)]) {
-        let found: Vec<(String, Vec<Binding>)> = extract_imports(content, lang)
+        let found: Vec<(String, Vec<Binding>)> = extract_imports(&parse(content, lang))
             .into_iter()
             .map(|import| (import.source, import.bindings))
             .collect();
