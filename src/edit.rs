@@ -775,7 +775,7 @@ fn apply_one(
 }
 
 /// An applied file's section, before its blast radius.
-struct Rendered {
+pub(crate) struct Rendered {
     /// The diff, context and parse blocks.
     body: String,
     /// The body without the diff and context: the line that says what each
@@ -786,7 +786,11 @@ struct Rendered {
 }
 
 /// Apply `edits` to `path` and render what they did.
-fn render_applied(path: &Path, edits: &[Edit], show_diff: bool) -> Result<Rendered, String> {
+pub(crate) fn render_applied(
+    path: &Path,
+    edits: &[Edit],
+    show_diff: bool,
+) -> Result<Rendered, String> {
     match apply_edits(path, edits).map_err(|e| e.to_string())? {
         EditResult::Applied {
             diff,

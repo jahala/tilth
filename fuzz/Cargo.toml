@@ -33,3 +33,17 @@ path = "fuzz_targets/diff_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "edit"
+path = "fuzz_targets/edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "budget"
+path = "fuzz_targets/budget.rs"
+test = false
+doc = false
+bench = false
