@@ -9,8 +9,8 @@ use std::sync::Arc;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::outline_entries;
 use tilth_core::search::callees::{self, ResolvedCalleeNode};
+use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
 use tilth_core::search::walk::Walk;
 use tilth_core::types::{FileType, Lang};
 use tilth_core::Parsed;
@@ -21,7 +21,6 @@ use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 use super::answer::{
     Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
 };
-use super::siblings::{self, ResolvedSibling};
 use super::{facets, strip, truncate, Query, ShownBody};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
@@ -276,17 +275,13 @@ impl<'r> Reader<'r> {
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
 fn siblings(hit: &Hit, content: &str, lang: Lang, range: (u32, u32)) -> Capped<ResolvedSibling> {
-    let entries = Parsed::new(content.to_owned(), lang)
-        .as_ref()
-        .map_or_else(Vec::new, outline_entries);
-    let Some(parent) = siblings::find_parent_entry(&entries, hit.line) else {
+    let Some(parsed) = Parsed::new(content.to_owned(), lang) else {
         return Capped::default();
     };
-    let refs: Vec<String> = siblings::extract_sibling_references(content, lang, range)
+    let mut rows: Vec<_> = resolve_siblings(&parsed, hit.line, range)
         .into_iter()
-        .filter(|r| hit.name() != Some(r.as_str()))
+        .filter(|s| hit.name() != Some(s.name.as_str()))
         .collect();
-    let mut rows = siblings::resolve_siblings(&refs, &parent.children);
     let found = rows.len();
     rows.truncate(SIBLINGS_SHOWN);
     Capped { rows, found }

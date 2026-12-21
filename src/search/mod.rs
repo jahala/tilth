@@ -10,7 +10,6 @@ pub mod glob;
 pub mod grok;
 mod print;
 pub mod rank;
-pub mod siblings;
 #[cfg(test)]
 pub(crate) mod spec_tests;
 pub mod strip;
