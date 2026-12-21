@@ -98,7 +98,7 @@ src/
   util.rs              atomic_write_bytes() — shared by edit.rs and install.rs.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. tests/git_runner.rs fails on any other Command::new("git").
-  types.rs             Binary-only types (QueryType, ViewMode, Match, SearchResult, FacetTotals) and estimate_tokens().
+  types.rs             Binary-only types (QueryType, ViewMode, Hit, HitKind, SearchResult, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 scripts/fixtures/      setup_repos.py clones four real-world repos at pinned commits (README examples, speed table, parity checks).
 prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md). Embedded into the binary at compile time and regenerated into AGENTS.md.

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use super::file_metadata;
 
 use crate::search::rank;
-use crate::types::{FacetTotals, Match, SearchResult};
+use crate::types::{FacetTotals, Hit, HitKind, SearchResult};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
@@ -55,7 +55,7 @@ fn search_capped(
         reason: e.to_string(),
     })?;
 
-    let matches: Mutex<Vec<Match>> = Mutex::new(Vec::new());
+    let matches: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
     let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     // Relaxed is correct: walker.run() joins all threads before we read the final value.
     let total_found = AtomicUsize::new(0);
@@ -109,19 +109,15 @@ fn search_capped(
                     text.as_bytes(),
                     UTF8(|line_num, line| {
                         file_found += 1;
-                        file_matches.push(Match {
-                            path: path.to_path_buf(),
-                            line: (lines_before as u64 + line_num) as u32,
-                            text: line.trim_end().to_string(),
-                            is_definition: false,
-                            exact: false,
+                        file_matches.push(Hit::new(
+                            path,
+                            (lines_before as u64 + line_num) as u32,
+                            line,
+                            false,
                             file_lines,
                             mtime,
-                            def_range: None,
-                            def_name: None,
-                            def_weight: 0,
-                            impl_target: None,
-                        });
+                            HitKind::Usage,
+                        ));
                         Ok(true)
                     }),
                 );

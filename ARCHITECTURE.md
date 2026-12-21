@@ -115,7 +115,7 @@ src/
 ├── timeout.rs       Per-request time limit: worker thread, bounded
 │                    channel, abandoned-thread cap
 ├── classify.rs      Query string → QueryType (8-rule precedence ladder)
-├── types.rs         Binary types: QueryType, ViewMode, Match,
+├── types.rs         Binary types: QueryType, ViewMode, Hit, HitKind,
 │                    SearchResult, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
@@ -132,7 +132,7 @@ src/
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
-│   ├── rank.rs          Match scoring: definition weight, boosts, penalties
+│   ├── rank.rs          Hit scoring: definition weight, boosts, penalties
 │   ├── facets.rs        Group matches into definitions /
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
@@ -593,11 +593,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
    - `find_defs_heuristic_buf` is a regex-free fallback for languages
      without grammars (Dockerfile, Make).
    - `find_defs_markdown_buf` handles ATX headings as
-     `def_weight = 30` definitions by walking `section` nodes from the
+     `HitKind::Heading` hits by walking `section` nodes from the
      tree-sitter-md block grammar (no manual fence pre-pass needed —
      the grammar owns the fenced/indented-code-block distinction).
-     Section span (`def_range`) comes from the section node's end
-     position; trailing blank lines are trimmed.
+     The section span comes from the section node's end position;
+     trailing blank lines are trimmed.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
    so a substring is not a hit. The renderer labels each usage with its
@@ -643,15 +643,15 @@ because the renderer suppresses facet headers on zero totals).
 ### Ranking (`rank.rs`)
 
 `sort(matches, query, scope, context, now)` gives each match one
-integer score. A definition starts at ten times its `def_weight`; an
-exact match adds 500, a file under 200 lines 50; a test file loses 120
-unless the query looks like a test query, and a vendored path loses
-200. The named boosts and penalties add the rest:
+integer score. A hit starts at ten times its `Hit::weight` (a usage
+weighs 0, a heading 30, an impl 80); an exact match adds 500, a file
+under 200 lines 50; a test file loses 120 unless the query looks like a
+test query, and a vendored path loses 200. The named boosts and penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
-- `definition_name_boost` — exact-vs-fuzzy match between `def_name` and
-  query.
+- `definition_name_boost` — exact-vs-fuzzy match between the
+  definition's name (an impl's label) and query.
 - `query_intent_boost` — heuristics like "looks like a test query."
 - `exported_api_boost` — public/exported defs outrank internals.
 - `multi_word_boost` — for relaxed multi-word queries, reward matches
@@ -665,7 +665,7 @@ unless the query looks like a test query, and a vendored path loses
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `strip.rs`)
 
-`facet_matches` partitions a `Vec<Match>` into five groups:
+`facet_matches` partitions a `Vec<Hit>` into five groups:
 `definitions`, `implementations`, `tests`, `usages_local`,
 `usages_cross`. "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
@@ -1490,7 +1490,7 @@ A handful of small files cut across every subsystem.
   relevant.
 - **`types.rs`** — already covered above; the type alphabet that every
   module speaks. `Lang` / `FileType` / `OutlineEntry` / `OutlineKind`
-  live in `tilth-core`; `Match` / `SearchResult` / `FacetTotals` /
+  live in `tilth-core`; `Hit` / `SearchResult` / `FacetTotals` /
   `ViewMode` / `QueryType` live in the binary.
 
 ## Auxiliary modules

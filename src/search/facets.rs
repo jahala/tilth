@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::types::{FacetTotals, Match};
+use crate::types::{FacetTotals, Hit, HitKind};
 
 /// Faceted search results grouped by match type and location.
 pub struct FacetedResult {
-    pub definitions: Vec<Match>,
-    pub implementations: Vec<Match>,
-    pub tests: Vec<Match>,
-    pub usages_local: Vec<Match>,
-    pub usages_cross: Vec<Match>,
+    pub definitions: Vec<Hit>,
+    pub implementations: Vec<Hit>,
+    pub tests: Vec<Hit>,
+    pub usages_local: Vec<Hit>,
+    pub usages_cross: Vec<Hit>,
 }
 
 /// The facet a match falls in, short of the local/cross split of usages,
@@ -22,21 +22,18 @@ enum Kind {
     Usage,
 }
 
-fn kind(m: &Match) -> Kind {
-    if m.is_definition && m.impl_target.is_some() {
-        Kind::Implementation
-    } else if m.is_definition {
-        Kind::Definition
-    } else if is_test_match(m) {
-        Kind::Test
-    } else {
-        Kind::Usage
+fn kind(m: &Hit) -> Kind {
+    match m.kind {
+        HitKind::Impl { .. } => Kind::Implementation,
+        HitKind::Definition { .. } | HitKind::Heading { .. } => Kind::Definition,
+        HitKind::Usage if is_test_match(m) => Kind::Test,
+        HitKind::Usage => Kind::Usage,
     }
 }
 
 /// The package root of the primary definition, which decides whether a usage
 /// is local or cross-package.
-fn primary_package(primary_def: Option<&Match>) -> Option<PathBuf> {
+fn primary_package(primary_def: Option<&Hit>) -> Option<PathBuf> {
     primary_def
         .and_then(|m| m.path.parent())
         .and_then(tilth_core::lang::package_root)
@@ -45,8 +42,8 @@ fn primary_package(primary_def: Option<&Match>) -> Option<PathBuf> {
 
 /// Group matches into facets when there are many results (>5).
 /// Partitions by definition type, test status, and package locality.
-pub fn facet_matches(matches: Vec<Match>, _scope: &Path) -> FacetedResult {
-    let primary_pkg = primary_package(matches.iter().find(|m| m.is_definition));
+pub fn facet_matches(matches: Vec<Hit>, _scope: &Path) -> FacetedResult {
+    let primary_pkg = primary_package(matches.iter().find(|m| m.is_definition()));
 
     let mut definitions = Vec::new();
     let mut implementations = Vec::new();
@@ -84,7 +81,7 @@ pub struct FileFacets {
 }
 
 /// Count one file's matches by facet. Every match in `matches` is in `path`.
-pub fn count_file(path: &Path, matches: &[Match]) -> FileFacets {
+pub fn count_file(path: &Path, matches: &[Hit]) -> FileFacets {
     let mut counts = FileFacets {
         path: path.to_path_buf(),
         implementations: 0,
@@ -105,7 +102,7 @@ pub fn count_file(path: &Path, matches: &[Match]) -> FileFacets {
 
 /// Sum per-file counts into the totals `facet_matches` would give for every
 /// match at once. `primary_def` is the first definition in ranked order.
-pub fn totals(files: &[FileFacets], primary_def: Option<&Match>) -> FacetTotals {
+pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
     let primary_pkg = primary_package(primary_def);
     // Files in one directory share a package root; look each directory up once.
     let mut local_dirs: HashMap<&Path, bool> = HashMap::new();
@@ -132,7 +129,7 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Match>) -> FacetTotals 
 }
 
 /// Check if a match is in a test file or contains test markers.
-fn is_test_match(m: &Match) -> bool {
+fn is_test_match(m: &Hit) -> bool {
     // Path-based detection
     let path_str = m.path.to_string_lossy();
     if path_str.contains("_test.") || path_str.contains("_spec.") || in_test_dir(&m.path) {
@@ -180,20 +177,16 @@ mod tests {
 
     /// A usage in `path` whose line has no test marker, so only the path
     /// can make it a test.
-    fn usage_in(path: PathBuf) -> Match {
-        Match {
+    fn usage_in(path: &Path) -> Hit {
+        Hit::new(
             path,
-            line: 1,
-            text: "run();".to_string(),
-            is_definition: false,
-            exact: true,
-            file_lines: 1,
-            mtime: SystemTime::UNIX_EPOCH,
-            def_range: None,
-            def_name: None,
-            def_weight: 0,
-            impl_target: None,
-        }
+            1,
+            "run();",
+            true,
+            1,
+            SystemTime::UNIX_EPOCH,
+            HitKind::Usage,
+        )
     }
 
     /// A file under a `test`, `tests` or `spec` directory is a test with
@@ -203,13 +196,13 @@ mod tests {
     fn a_file_under_a_test_directory_is_a_test_on_every_platform() {
         for dir in ["test", "tests", "spec"] {
             let path = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", dir, "a.rs"]);
-            assert!(is_test_match(&usage_in(path.clone())), "{path:?}");
+            assert!(is_test_match(&usage_in(&path)), "{path:?}");
         }
         for path in [
             PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "latest", "a.rs"]),
             PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo", "src", "tests.rs"]),
         ] {
-            assert!(!is_test_match(&usage_in(path.clone())), "{path:?}");
+            assert!(!is_test_match(&usage_in(&path)), "{path:?}");
         }
     }
 }

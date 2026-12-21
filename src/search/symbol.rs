@@ -14,13 +14,13 @@ use tilth_core::lang::treesitter::{
 use tilth_core::search::walk::Walk;
 
 use crate::search::rank;
-use crate::types::{Match, OtherOwner, SearchResult};
+use crate::types::{Hit, HitKind, OtherOwner, SearchResult};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
 use tilth_core::error::TilthError;
+use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::{heading_text, outline_language, parse_markdown};
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
 use tilth_core::search::scope::{
     definition_owner, names_definition, names_module, split_qualified,
 };
@@ -35,11 +35,11 @@ const FULL_MAX_MATCHES: usize = 100;
 /// Display-side stratum: 0 = code def, 1 = doc-heading def, 2 = usage. Used
 /// as a stable sort key after `rank::sort` so the `MAX_MATCHES` cap can't drop
 /// real code defs in favor of markdown-heading defs of the same query.
-fn stratum_for_display(m: &Match) -> u8 {
-    if m.is_definition {
-        u8::from(matches!(detect_file_type(&m.path), FileType::Markdown))
-    } else {
-        2
+fn stratum_for_display(m: &Hit) -> u8 {
+    match m.kind {
+        HitKind::Definition { .. } | HitKind::Impl { .. } => 0,
+        HitKind::Heading { .. } => 1,
+        HitKind::Usage => 2,
     }
 }
 
@@ -51,7 +51,7 @@ fn stratum_for_display(m: &Match) -> u8 {
 /// far. That loses nothing: the order restricted to one file is the same
 /// order, so a match in the overall first `k` is in its own file's first `k`.
 fn display_order(
-    matches: &mut Vec<Match>,
+    matches: &mut Vec<Hit>,
     query: &str,
     scope: &Path,
     context: Option<&Path>,
@@ -148,7 +148,8 @@ fn search_capped(
 
     let file_facets: Vec<super::facets::FileFacets> =
         walked.per_file.into_iter().map(|f| f.facets).collect();
-    let facet_totals = super::facets::totals(&file_facets, merged.iter().find(|m| m.is_definition));
+    let facet_totals =
+        super::facets::totals(&file_facets, merged.iter().find(|m| m.is_definition()));
 
     merged.truncate(max_matches);
 
@@ -183,7 +184,7 @@ struct FileCount {
 
 struct Walked {
     /// The first `keep` matches in display order.
-    kept: Vec<Match>,
+    kept: Vec<Hit>,
     per_file: Vec<FileCount>,
     /// Files skipped for size although they hold the query.
     skipped_large: Vec<PathBuf>,
@@ -202,7 +203,7 @@ enum Scan {
 /// of a qualified query's name that another owner holds.
 #[derive(Default)]
 struct FileDefs {
-    matches: Vec<Match>,
+    matches: Vec<Hit>,
     others: Vec<OtherOwner>,
 }
 
@@ -259,7 +260,7 @@ fn walk_scope(
 
             let count = FileCount {
                 total: file_matches.len(),
-                definitions: file_matches.iter().filter(|m| m.is_definition).count(),
+                definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
                 in_code: matches!(
                     tilth_core::lang::detect_file_type(path),
                     tilth_core::types::FileType::Code(_)
@@ -367,19 +368,15 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
             let line_num = line_num as u32;
             let on_definition = matches[..def_count].iter().any(|d| d.line == line_num);
             if !on_definition {
-                matches.push(Match {
-                    path: path.to_path_buf(),
-                    line: line_num,
-                    text: line.trim_end().to_string(),
-                    is_definition: false,
-                    exact: line.contains(query),
+                matches.push(Hit::new(
+                    path,
+                    line_num,
+                    line,
+                    line.contains(query),
                     file_lines,
                     mtime,
-                    def_range: None,
-                    def_name: None,
-                    def_weight: 0,
-                    impl_target: None,
-                });
+                    HitKind::Usage,
+                ));
             }
             Ok(true)
         }),
@@ -424,9 +421,9 @@ fn definitions_in(
     //   analogue of a code definition. Quoted code blocks inside
     //   docs are NOT treated as definitions; they're usages, because
     //   the keyword heuristic would false-positive on every snippet
-    //   that quotes the real source. Heading defs carry a lower
-    //   `def_weight` (30) for relevance scoring. Display ordering puts
-    //   headings below every code definition, regardless of weight.
+    //   that quotes the real source. A heading ranks with the lowest
+    //   weight, and display ordering puts headings below every code
+    //   definition, regardless of weight.
     // * Structured data / tabular / log / other: no fallback.
     //   Mentions are config values, data, or noise — not definitions.
     //   (A future patch could treat top-level config keys matching
@@ -568,21 +565,19 @@ fn walk_for_definitions(
                 && owned_as_wanted(node, &defined, lines, lang, wanted, path, found)
         }) {
             let row = name_row(node);
-            let line_num = row as u32 + 1;
-            let line_text = lines.get(row).unwrap_or(&"").trim_end();
-            found.matches.push(Match {
-                path: path.to_path_buf(),
-                line: line_num,
-                text: line_text.to_string(),
-                is_definition: true,
-                exact: true,
+            found.matches.push(Hit::new(
+                path,
+                row as u32 + 1,
+                lines.get(row).unwrap_or(&""),
+                true,
                 file_lines,
                 mtime,
-                def_range: Some((start_row(), end_row)),
-                def_name: Some(query.to_string()),
-                def_weight: (def_ops.weight)(node, lines),
-                impl_target: None,
-            });
+                HitKind::Definition {
+                    name: query.to_string(),
+                    range: Some((start_row(), end_row)),
+                    weight: (def_ops.weight)(node, lines),
+                },
+            ));
         }
 
         // Impl/interface detection: surface `impl Trait for Type` and
@@ -594,24 +589,20 @@ fn walk_for_definitions(
                 if trait_name == query {
                     let impl_type =
                         extract_impl_type(node, lines).unwrap_or_else(|| "<unknown>".to_string());
-                    let line_num = node.start_position().row as u32 + 1;
-                    let line_text = lines
-                        .get(node.start_position().row)
-                        .unwrap_or(&"")
-                        .trim_end();
-                    found.matches.push(Match {
-                        path: path.to_path_buf(),
-                        line: line_num,
-                        text: line_text.to_string(),
-                        is_definition: true,
-                        exact: true,
+                    let row = node.start_position().row;
+                    found.matches.push(Hit::new(
+                        path,
+                        row as u32 + 1,
+                        lines.get(row).unwrap_or(&""),
+                        true,
                         file_lines,
                         mtime,
-                        def_range: Some((start_row(), end_row)),
-                        def_name: Some(format!("impl {query} for {impl_type}")),
-                        def_weight: 80,
-                        impl_target: Some(query.to_string()),
-                    });
+                        HitKind::Impl {
+                            label: format!("impl {query} for {impl_type}"),
+                            target: query.to_string(),
+                            range: (start_row(), end_row),
+                        },
+                    ));
                 }
             }
         } else if bare
@@ -625,21 +616,19 @@ fn walk_for_definitions(
                 let class_name = extract_definition_name(node, lines)
                     .unwrap_or_else(|| "<anonymous>".to_string());
                 let row = name_row(node);
-                let line_num = row as u32 + 1;
-                let line_text = lines.get(row).unwrap_or(&"").trim_end();
-                found.matches.push(Match {
-                    path: path.to_path_buf(),
-                    line: line_num,
-                    text: line_text.to_string(),
-                    is_definition: true,
-                    exact: true,
+                found.matches.push(Hit::new(
+                    path,
+                    row as u32 + 1,
+                    lines.get(row).unwrap_or(&""),
+                    true,
                     file_lines,
                     mtime,
-                    def_range: Some((start_row(), end_row)),
-                    def_name: Some(format!("{class_name} implements {query}")),
-                    def_weight: 80,
-                    impl_target: Some(query.to_string()),
-                });
+                    HitKind::Impl {
+                        label: format!("{class_name} implements {query}"),
+                        target: query.to_string(),
+                        range: (start_row(), end_row),
+                    },
+                ));
             }
         }
     } else if lang == Some(tilth_core::types::Lang::Elixir) && is_elixir_definition(node, lines) {
@@ -649,27 +638,20 @@ fn walk_for_definitions(
             if last_segment(&name) == query
                 && owned_as_wanted(node, &name, lines, lang, wanted, path, found)
             {
-                let line_num = node.start_position().row as u32 + 1;
-                let line_text = lines
-                    .get(node.start_position().row)
-                    .unwrap_or(&"")
-                    .trim_end();
-                found.matches.push(Match {
-                    path: path.to_path_buf(),
-                    line: line_num,
-                    text: line_text.to_string(),
-                    is_definition: true,
-                    exact: true,
+                let row = node.start_position().row;
+                found.matches.push(Hit::new(
+                    path,
+                    row as u32 + 1,
+                    lines.get(row).unwrap_or(&""),
+                    true,
                     file_lines,
                     mtime,
-                    def_range: Some((
-                        node.start_position().row as u32 + 1,
-                        node.end_position().row as u32 + 1,
-                    )),
-                    def_name: Some(query.to_string()),
-                    def_weight: (def_ops.weight)(node, lines),
-                    impl_target: None,
-                });
+                    HitKind::Definition {
+                        name: query.to_string(),
+                        range: Some((row as u32 + 1, node.end_position().row as u32 + 1)),
+                        weight: (def_ops.weight)(node, lines),
+                    },
+                ));
             }
         }
     }
@@ -832,24 +814,24 @@ fn find_defs_heuristic_buf(
     content: &str,
     file_lines: u32,
     mtime: SystemTime,
-) -> Vec<Match> {
+) -> Vec<Hit> {
     let mut defs = Vec::new();
 
     for (i, line) in content.lines().enumerate() {
         if line.contains(query) && is_definition_line(line) {
-            defs.push(Match {
-                path: path.to_path_buf(),
-                line: (i + 1) as u32,
-                text: line.trim_end().to_string(),
-                is_definition: true,
-                exact: true,
+            defs.push(Hit::new(
+                path,
+                (i + 1) as u32,
+                line,
+                true,
                 file_lines,
                 mtime,
-                def_range: None,
-                def_name: Some(query.to_string()),
-                def_weight: 60,
-                impl_target: None,
-            });
+                HitKind::Definition {
+                    name: query.to_string(),
+                    range: None,
+                    weight: 60,
+                },
+            ));
         }
     }
 
@@ -864,8 +846,8 @@ fn find_defs_heuristic_buf(
 /// Setext headings, indented code blocks, and lines inside fenced code
 /// blocks are filtered out by the tree-sitter-md parser before we see them.
 ///
-/// Section span (`def_range`) covers the heading line through the last
-/// non-blank line before the next same-or-higher-level heading, and is
+/// The section (`HitKind::Heading::section`) covers the heading line through
+/// the last non-blank line before the next same-or-higher-level heading, and is
 /// computed from the enclosing `section` node's end position. Sub-headings
 /// nest as child sections of the parent and don't terminate the parent.
 ///
@@ -877,7 +859,7 @@ fn find_defs_markdown_buf(
     content: &str,
     file_lines: u32,
     mtime: SystemTime,
-) -> Vec<Match> {
+) -> Vec<Hit> {
     let Some(tree) = parse_markdown(content) else {
         return Vec::new();
     };
@@ -902,7 +884,7 @@ fn walk_md_sections(
     path: &Path,
     file_lines: u32,
     mtime: SystemTime,
-    defs: &mut Vec<Match>,
+    defs: &mut Vec<Hit>,
 ) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -925,7 +907,7 @@ fn emit_md_section_match(
     path: &Path,
     file_lines: u32,
     mtime: SystemTime,
-    defs: &mut Vec<Match>,
+    defs: &mut Vec<Hit>,
 ) {
     let mut cursor = section.walk();
     let Some(heading) = section
@@ -941,26 +923,20 @@ fn emit_md_section_match(
     let heading_line = (heading.start_position().row + 1) as u32;
     let raw_end = md_section_end_line(section);
     let section_end = trim_trailing_blank_lines(lines, heading_line, raw_end);
-    let line_text = lines
-        .get(heading.start_position().row)
-        .copied()
-        .unwrap_or("");
-    defs.push(Match {
-        path: path.to_path_buf(),
-        line: heading_line,
-        text: line_text.trim_end().to_string(),
-        is_definition: true,
-        exact: true,
+    defs.push(Hit::new(
+        path,
+        heading_line,
+        lines.get(heading.start_position().row).unwrap_or(&""),
+        true,
         file_lines,
         mtime,
-        // Populating def_range lets the renderer expand to the section
-        // body — the markdown analogue of a code definition's body.
-        def_range: Some((heading_line, section_end)),
-        def_name: Some(query.to_string()),
-        // Soft definition: use a lower relevance weight for headings.
-        def_weight: 30,
-        impl_target: None,
-    });
+        // The section lets the renderer expand to its body: the Markdown
+        // analogue of a code definition's body.
+        HitKind::Heading {
+            name: query.to_string(),
+            section: (heading_line, section_end),
+        },
+    ));
 }
 
 /// 1-indexed inclusive last line of a tree-sitter section node.
@@ -1058,7 +1034,7 @@ mod tests {
         code: &str,
         file_lines: u32,
         mtime: SystemTime,
-    ) -> Vec<Match> {
+    ) -> Vec<Hit> {
         // The query is split as `search_capped` splits it, so a dotted name
         // such as Elixir's `MyApp.Greeter` takes the path a search takes.
         let (owner, bare) = split_qualified(name);
@@ -1100,8 +1076,8 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             SystemTime::now(),
         );
         assert!(!defs.is_empty(), "should find 'hello' definition");
-        assert!(defs[0].is_definition);
-        assert!(defs[0].def_range.is_some());
+        assert!(defs[0].is_definition());
+        assert!(defs[0].range().is_some());
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
@@ -1152,8 +1128,8 @@ const unexported = "hello";
             !defs.is_empty(),
             "should find 'UNTAGGED_REQUESTS_SQL' definition"
         );
-        assert!(defs[0].is_definition);
-        assert!(defs[0].def_range.is_some());
+        assert!(defs[0].is_definition());
+        assert!(defs[0].range().is_some());
 
         // Non-exported const also detected
         let defs = ts_defs(
@@ -1166,11 +1142,11 @@ const unexported = "hello";
             SystemTime::now(),
         );
         assert!(!defs.is_empty(), "should find 'unexported' definition");
-        assert!(defs[0].is_definition);
+        assert!(defs[0].is_definition());
     }
 
     /// Helper: search for an Elixir definition by name in a code snippet.
-    fn elixir_find(code: &str, name: &str) -> Vec<Match> {
+    fn elixir_find(code: &str, name: &str) -> Vec<Hit> {
         let ts_lang =
             tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Elixir).unwrap();
         let lines = code.lines().count() as u32;
@@ -1204,7 +1180,7 @@ end
         // Dotted module name
         let defs = elixir_find(code, "MyApp.Greeter");
         assert!(!defs.is_empty(), "should find 'MyApp.Greeter' module def");
-        assert!(defs[0].is_definition);
+        assert!(defs[0].is_definition());
 
         // Public function (block form with parens)
         assert!(
@@ -1339,7 +1315,7 @@ end
         );
     }
 
-    fn md_find(content: &str, query: &str) -> Vec<Match> {
+    fn md_find(content: &str, query: &str) -> Vec<Hit> {
         let lines = content.lines().count() as u32;
         find_defs_markdown_buf(
             std::path::Path::new("test.md"),
@@ -1356,8 +1332,8 @@ end
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 3);
-        assert!(defs[0].is_definition);
-        assert_eq!(defs[0].def_weight, 30);
+        assert!(defs[0].is_definition());
+        assert_eq!(defs[0].weight(), 30);
     }
 
     #[test]
@@ -1465,7 +1441,7 @@ Unrelated.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].def_range, Some((1, 3)));
+        assert_eq!(defs[0].range(), Some((1, 3)));
     }
 
     #[test]
@@ -1485,7 +1461,7 @@ Body.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 3);
-        assert_eq!(defs[0].def_range, Some((3, 5)));
+        assert_eq!(defs[0].range(), Some((3, 5)));
     }
 
     #[test]
@@ -1506,7 +1482,7 @@ Subprose.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].def_range, Some((1, 7)));
+        assert_eq!(defs[0].range(), Some((1, 7)));
     }
 
     #[test]
@@ -1520,7 +1496,7 @@ Body to end.
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
         // Three content lines; trailing newline does not produce a 4th.
-        assert_eq!(defs[0].def_range, Some((1, 3)));
+        assert_eq!(defs[0].range(), Some((1, 3)));
     }
 
     #[test]
@@ -1533,7 +1509,7 @@ Body to end.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].def_range, Some((1, 1)));
+        assert_eq!(defs[0].range(), Some((1, 1)));
     }
 
     #[test]
@@ -1559,11 +1535,11 @@ Body to end.
         assert_eq!(result.definitions, 13);
         assert_eq!(result.matches.len(), MAX_MATCHES);
         assert!(result.matches[0].path.ends_with("definitions.js"));
-        assert!(result.matches[0].is_definition);
-        assert!(result.matches[0].def_weight < 60);
+        assert!(result.matches[0].is_definition());
+        assert!(result.matches[0].weight() < 60);
         assert!(result.matches[1..]
             .iter()
-            .all(|m| m.path == docs && m.is_definition));
+            .all(|m| m.path == docs && m.is_definition()));
     }
 
     #[test]
@@ -1571,27 +1547,34 @@ Body to end.
         // When the cap drops matches, real code defs must keep their slots
         // and doc-heading defs slide below them. Rank order within each
         // stratum is preserved by the stable sort.
-        let mk = |path: &str, line: u32, weight: u16, is_definition: bool| Match {
-            path: PathBuf::from(path),
-            line,
-            text: String::new(),
-            is_definition,
-            exact: false,
-            file_lines: 100,
-            mtime: SystemTime::now(),
-            def_range: None,
-            def_name: None,
-            def_weight: weight,
-            impl_target: None,
+        let mk = |path: &str, line: u32, kind: HitKind| {
+            Hit::new(
+                Path::new(path),
+                line,
+                "",
+                false,
+                100,
+                SystemTime::now(),
+                kind,
+            )
+        };
+        let def = |weight| HitKind::Definition {
+            name: String::new(),
+            range: None,
+            weight,
+        };
+        let heading = || HitKind::Heading {
+            name: String::new(),
+            section: (1, 1),
         };
 
         // Pre-cap order (after rank::sort): doc def, code def, doc def, code def, usage.
         let mut matches = vec![
-            mk("test.md", 1, 30, true), // doc def — high relevance
-            mk("test.js", 2, 40, true), // low-weight code def
-            mk("test.md", 3, 30, true), // doc def
-            mk("test.rs", 4, 70, true), // code def
-            mk("test.md", 5, 0, false), // usage
+            mk("test.md", 1, heading()), // doc def — high relevance
+            mk("test.js", 2, def(40)),   // low-weight code def
+            mk("test.md", 3, heading()), // doc def
+            mk("test.rs", 4, def(70)),   // code def
+            mk("test.md", 5, HitKind::Usage),
         ];
         matches.sort_by_key(stratum_for_display);
 
@@ -1607,7 +1590,50 @@ Body to end.
                 .iter()
                 .all(|m| m.path.extension().is_some_and(|e| e != "md")),
             "displayed slice after cap must be all code defs, got {:?}",
-            matches.iter().map(|m| m.def_weight).collect::<Vec<_>>()
+            matches.iter().map(Hit::weight).collect::<Vec<_>>()
+        );
+    }
+
+    /// The display stratum and the definition shape must agree on a line the
+    /// keyword heuristic would call a definition. In a grammarless code file
+    /// it is one (stratum 0); in Markdown the heuristic never runs, so the
+    /// same line is a usage (2) and only the heading defines (1).
+    #[test]
+    fn a_definition_shaped_line_in_markdown_is_a_usage_below_its_heading() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = [
+            ("Makefile", "var parseThing = 1\n"),
+            ("lib.rs", "fn parseThing() {}\n"),
+            ("notes.md", "# parseThing\n\nfunction parseThing() {}\n"),
+        ];
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).expect("write fixture");
+        }
+
+        let result = search(
+            "parseThing",
+            Walk::new(dir.path(), WalkConfig::default()),
+            None,
+            false,
+        )
+        .expect("search");
+        let mut strata: Vec<(String, u32, u8)> = result
+            .matches
+            .iter()
+            .map(|m| {
+                let name = m.path.file_name().expect("file name").to_string_lossy();
+                (name.into_owned(), m.line, stratum_for_display(m))
+            })
+            .collect();
+        strata.sort();
+        assert_eq!(
+            strata,
+            [
+                ("Makefile".to_string(), 1, 0),
+                ("lib.rs".to_string(), 1, 0),
+                ("notes.md".to_string(), 1, 1),
+                ("notes.md".to_string(), 3, 2),
+            ]
         );
     }
 
@@ -1685,7 +1711,7 @@ Body to end.
         let key = |r: &SearchResult| -> Vec<(PathBuf, u32, bool)> {
             r.matches
                 .iter()
-                .map(|m| (m.path.clone(), m.line, m.is_definition))
+                .map(|m| (m.path.clone(), m.line, m.is_definition()))
                 .collect()
         };
         let run = |cap| {
@@ -1772,7 +1798,7 @@ Body to end.
 
     /// Search the Go declarations fixture end to end and return every match
     /// on `line`.
-    fn go_fixture_matches_on_line(query: &str, line: u32) -> Vec<Match> {
+    fn go_fixture_matches_on_line(query: &str, line: u32) -> Vec<Hit> {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("main.go"),
@@ -1807,15 +1833,15 @@ Body to end.
             );
             let m = &on_line[0];
             assert!(
-                m.is_definition,
+                m.is_definition(),
                 "{query} on line {line} must be a definition"
             );
-            assert_eq!(m.def_range, Some((line, line)), "{query} def_range");
+            assert_eq!(m.range(), Some((line, line)), "{query} range");
         }
     }
 
     /// Find Go definitions of `name` in `code` with the tree-sitter walker.
-    fn go_find(code: &str, name: &str) -> Vec<Match> {
+    fn go_find(code: &str, name: &str) -> Vec<Hit> {
         let ts_lang =
             tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Go).unwrap();
         ts_defs(
@@ -1909,7 +1935,7 @@ func run() {
 
     /// Search `fixture`, written to `file`, for `query` end to end and return
     /// the line of every definition found, sorted. Fails if a definition's
-    /// `def_name` is not the bare query.
+    /// name is not the bare query.
     fn definition_lines(file: &str, fixture: &str, query: &str) -> Vec<u32> {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join(file), fixture).expect("write fixture");
@@ -1923,8 +1949,8 @@ func run() {
         let mut lines: Vec<u32> = result
             .matches
             .iter()
-            .filter(|m| m.is_definition)
-            .inspect(|m| assert_eq!(m.def_name.as_deref(), Some(query), "{query} def_name"))
+            .filter(|m| m.is_definition())
+            .inspect(|m| assert_eq!(m.name(), Some(query), "{query} name"))
             .map(|m| m.line)
             .collect();
         lines.sort_unstable();
@@ -1978,11 +2004,12 @@ func run() {
         let def = result
             .matches
             .iter()
-            .find(|m| m.is_definition)
+            .find(|m| m.is_definition())
             .expect("add has a definition");
-        assert_eq!(def.def_range, Some((11, 13)));
+        assert_eq!(def.range(), Some((11, 13)));
         assert_eq!(
-            def.def_weight, 100,
+            def.weight(),
+            100,
             "a function ranks as a primary definition"
         );
     }
@@ -2076,13 +2103,17 @@ func run() {
             false,
         )
         .expect("search");
-        let defs: Vec<&Match> = result.matches.iter().filter(|m| m.is_definition).collect();
+        let defs: Vec<&Hit> = result
+            .matches
+            .iter()
+            .filter(|m| m.is_definition())
+            .collect();
         assert_eq!(
             defs.len(),
             1,
             "{query}: expected one definition, got {defs:?}"
         );
-        defs[0].def_range
+        defs[0].range()
     }
 
     #[test]
@@ -2405,8 +2436,8 @@ pub trait Speak {
         let mut lines: Vec<u32> = result
             .matches
             .iter()
-            .filter(|m| m.is_definition)
-            .inspect(|m| assert_eq!(m.def_name.as_deref(), Some(bare), "{query} def_name"))
+            .filter(|m| m.is_definition())
+            .inspect(|m| assert_eq!(m.name(), Some(bare), "{query} name"))
             .map(|m| m.line)
             .collect();
         lines.sort_unstable();
@@ -2494,7 +2525,7 @@ pub fn use_them(a: &A, b: &B) -> u8 {
         let usages: Vec<u32> = result
             .matches
             .iter()
-            .filter(|m| !m.is_definition)
+            .filter(|m| !m.is_definition())
             .map(|m| m.line)
             .collect();
         assert_eq!(usages, [17]);
@@ -2540,7 +2571,7 @@ pub fn use_them(a: &A, b: &B) -> u8 {
         assert_eq!(result.matches.len(), 1, "{result:?}");
         let m = &result.matches[0];
         assert_eq!(
-            (m.line, m.is_definition, m.def_range),
+            (m.line, m.is_definition(), m.range()),
             (2, true, Some((1, 7)))
         );
 
@@ -2693,7 +2724,7 @@ impl Runner {
             let defs: Vec<&Path> = result
                 .matches
                 .iter()
-                .filter(|m| m.is_definition)
+                .filter(|m| m.is_definition())
                 .map(|m| m.path.strip_prefix(dir.path()).expect("in dir"))
                 .collect();
             assert_eq!(defs, [Path::new(owned_file)], "{query}: {result:?}");
@@ -2771,9 +2802,9 @@ impl Runner {
             let def = result
                 .matches
                 .iter()
-                .find(|m| m.is_definition)
+                .find(|m| m.is_definition())
                 .expect("definition");
-            assert_eq!((def.line, def.def_range), (line, Some(range)), "{file}");
+            assert_eq!((def.line, def.range()), (line, Some(range)), "{file}");
         }
     }
 
@@ -3097,8 +3128,8 @@ end
             result
                 .matches
                 .iter()
-                .find(|m| m.is_definition && m.line == line)
-                .map(|m| m.def_weight)
+                .find(|m| m.is_definition() && m.line == line)
+                .map(Hit::weight)
         };
         let ts = "class A {\n  limit = 1;\n}\nfunction limit() {}\n";
         let field = weight("a.ts", ts, "limit", 2).expect("field");
@@ -3126,7 +3157,7 @@ end
             .iter()
             .map(|m| {
                 let name = m.path.file_name().unwrap().to_string_lossy().into_owned();
-                (name, m.line, m.is_definition)
+                (name, m.line, m.is_definition())
             })
             .collect();
         hits.sort();

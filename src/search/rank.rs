@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::types::Match;
+use crate::types::{Hit, HitKind};
 use tilth_core::types::is_test_file;
 
 const VENDOR_DIRS: &[&str] = &[
@@ -25,7 +25,7 @@ const VENDOR_DIRS: &[&str] = &[
 /// that its per-file bound and its final sort rank by the same scores. When
 /// `context` is provided, matches near the context file are boosted.
 pub fn sort(
-    matches: &mut Vec<Match>,
+    matches: &mut Vec<Hit>,
     query: &str,
     scope: &Path,
     context: Option<&Path>,
@@ -40,7 +40,7 @@ pub fn sort(
     // Cache package roots for match paths — avoids repeated stat walks
     let mut pkg_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
 
-    let mut scored: Vec<(i32, Match)> = std::mem::take(matches)
+    let mut scored: Vec<(i32, Hit)> = std::mem::take(matches)
         .into_iter()
         .map(|m| {
             let s = score(
@@ -67,7 +67,7 @@ pub fn sort(
 /// Keep the `k` highest-ranked matches and drop the rest: exactly the first
 /// `k` a full `sort` of the same matches would give.
 pub(crate) fn retain_top_k(
-    matches: &mut Vec<Match>,
+    matches: &mut Vec<Hit>,
     query: &str,
     scope: &Path,
     context: Option<&Path>,
@@ -84,7 +84,7 @@ pub(crate) fn retain_top_k(
 /// Ranking function. Each match gets a score — no floating point, no randomness.
 /// All boosts are positive (added), all penalties are positive (subtracted).
 fn score(
-    m: &Match,
+    m: &Hit,
     query: &str,
     scope: &Path,
     ctx_parent: Option<&Path>,
@@ -94,10 +94,8 @@ fn score(
 ) -> i32 {
     let mut s = 0i32;
 
-    if m.is_definition {
-        s += i32::from(m.def_weight) * 10;
-        s += definition_name_boost(m, query);
-    }
+    s += i32::from(m.weight()) * 10;
+    s += definition_name_boost(m, query);
     if m.exact {
         s += 500;
     }
@@ -220,8 +218,8 @@ fn context_proximity(
     score
 }
 
-fn definition_name_boost(m: &Match, query: &str) -> i32 {
-    let Some(name) = m.def_name.as_deref() else {
+fn definition_name_boost(m: &Hit, query: &str) -> i32 {
+    let Some(name) = m.name() else {
         return 0;
     };
 
@@ -232,7 +230,7 @@ fn definition_name_boost(m: &Match, query: &str) -> i32 {
         220
     } else if name_lower == query_lower {
         180
-    } else if m.impl_target.as_deref() == Some(query) {
+    } else if matches!(&m.kind, HitKind::Impl { target, .. } if target == query) {
         120
     } else if name_lower.starts_with(&query_lower) {
         80
@@ -243,7 +241,7 @@ fn definition_name_boost(m: &Match, query: &str) -> i32 {
     }
 }
 
-fn query_intent_boost(m: &Match, query: &str) -> i32 {
+fn query_intent_boost(m: &Hit, query: &str) -> i32 {
     if query.is_empty() {
         return 0;
     }
@@ -287,7 +285,7 @@ fn query_intent_boost(m: &Match, query: &str) -> i32 {
     0
 }
 
-fn exported_api_boost(m: &Match) -> i32 {
+fn exported_api_boost(m: &Hit) -> i32 {
     let text = m.text.trim_start();
 
     if text.starts_with("export default ") {
@@ -303,7 +301,7 @@ fn exported_api_boost(m: &Match) -> i32 {
 
 /// Penalize matches in test fixtures, mocks, stubs, etc. Returns 90 for a path
 /// with a fixture component, else 0.
-fn fixture_penalty(m: &Match) -> i32 {
+fn fixture_penalty(m: &Hit) -> i32 {
     // Anchor path matching to a PATH COMPONENT to avoid false positives like
     // `examples_parser.rs` being penalized because "examples" is a substring.
     let has_fixture_component = m.path.components().any(|c| {
@@ -333,8 +331,8 @@ fn fixture_penalty(m: &Match) -> i32 {
 }
 
 /// Penalize matches that appear only in comments (not code).
-fn incidental_text_penalty(m: &Match, query: &str) -> i32 {
-    if m.is_definition {
+fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
+    if m.is_definition() {
         return 0;
     }
 
@@ -379,7 +377,7 @@ fn incidental_text_penalty(m: &Match, query: &str) -> i32 {
     0
 }
 
-fn multi_word_boost(m: &Match, query: &str) -> i32 {
+fn multi_word_boost(m: &Hit, query: &str) -> i32 {
     if !query.contains(' ') {
         return 0;
     }
@@ -495,43 +493,36 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{retain_top_k, sort};
-    use crate::types::Match;
+    use crate::types::{Hit, HitKind};
+    use std::path::Path;
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    fn make_match(path: &str, text: &str, is_definition: bool, def_name: Option<&str>) -> Match {
-        Match {
-            path: PathBuf::from(path),
-            line: 1,
-            text: text.to_string(),
-            is_definition,
-            exact: true,
-            file_lines: 40,
-            mtime: SystemTime::now(),
-            def_range: None,
-            def_name: def_name.map(ToString::to_string),
-            def_weight: if is_definition { 80 } else { 0 },
-            impl_target: None,
-        }
+    /// A definition of `name` at weight 80, or a usage when it is `None`.
+    fn make_match(path: &str, text: &str, name: Option<&str>) -> Hit {
+        let kind = name.map_or(HitKind::Usage, |name| HitKind::Definition {
+            name: name.to_string(),
+            range: None,
+            weight: 80,
+        });
+        Hit::new(Path::new(path), 1, text, true, 40, SystemTime::now(), kind)
     }
 
     #[test]
     fn prefers_exact_definition_name_over_usage() {
         let scope = PathBuf::from("/repo/src");
         let mut matches = vec![
-            make_match("/repo/src/auth.rs", "handleAuth(user)", false, None),
+            make_match("/repo/src/auth.rs", "handleAuth(user)", None),
             make_match(
                 "/repo/src/auth.rs",
                 "pub fn handleAuth(req: Request) -> Response {",
-                true,
                 Some("handleAuth"),
             ),
         ];
 
         sort(&mut matches, "handleAuth", &scope, None, SystemTime::now());
 
-        assert!(matches[0].is_definition);
-        assert_eq!(matches[0].def_name.as_deref(), Some("handleAuth"));
+        assert_eq!(matches[0].name(), Some("handleAuth"));
     }
 
     #[test]
@@ -541,13 +532,11 @@ mod tests {
             make_match(
                 "/repo/src/__tests__/auth.test.ts",
                 "export function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
             make_match(
                 "/repo/src/auth.ts",
                 "export function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
         ];
@@ -565,13 +554,11 @@ mod tests {
             make_match(
                 "/repo/src/payments/service.rs",
                 "pub fn handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
             make_match(
                 "/repo/src/auth/service.rs",
                 "pub fn handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
         ];
@@ -594,13 +581,11 @@ mod tests {
             make_match(
                 "/repo/src/internal/auth.ts",
                 "function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
             make_match(
                 "/repo/src/public/auth.ts",
                 "export function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
         ];
@@ -617,13 +602,11 @@ mod tests {
             make_match(
                 "/repo/src/fixtures/auth-fixture.ts",
                 "export function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
             make_match(
                 "/repo/src/auth.ts",
                 "export function handleAuth() {",
-                true,
                 Some("handleAuth"),
             ),
         ];
@@ -640,13 +623,11 @@ mod tests {
             make_match(
                 "/repo/src/internal/interfaces/client_models.go",
                 "ThinkingConfig *GenerationConfigThinkingConfig `json:\"thinkingConfig,omitempty\"`",
-                false,
                 None,
             ),
             make_match(
                 "/repo/src/internal/util/thinking.go",
                 "func NormalizeThinkingBudget(model string, requested int) int {",
-                true,
                 Some("NormalizeThinkingBudget"),
             ),
         ];
@@ -667,13 +648,11 @@ mod tests {
             make_match(
                 "/repo/src/docs/FORCE_HANDLER_GUIDE.md",
                 "Alias routing example",
-                false,
                 None,
             ),
             make_match(
                 "/repo/src/internal/api/modules/amp/model_mapping.go",
                 "func (m *DefaultModelMapper) MapModel(requestedModel string) string {",
-                true,
                 Some("MapModel"),
             ),
         ];
@@ -728,7 +707,6 @@ mod tests {
         let m = make_match(
             "/repo/src/fixtures/mock_stub_fake.ts",
             "example fixture mock stub fake",
-            false,
             None,
         );
         let penalty = super::fixture_penalty(&m);
@@ -743,7 +721,6 @@ mod tests {
         let m = make_match(
             "/repo/src/auth.ts",
             "export function handleAuth() {",
-            true,
             Some("handleAuth"),
         );
         assert_eq!(super::fixture_penalty(&m), 0);
@@ -752,7 +729,7 @@ mod tests {
     #[test]
     fn fixture_penalty_examples_component_penalized() {
         // `examples/` as a path COMPONENT should be penalized.
-        let m = make_match("/repo/examples/demo.rs", "fn main() {}", false, None);
+        let m = make_match("/repo/examples/demo.rs", "fn main() {}", None);
         assert!(super::fixture_penalty(&m) > 0);
     }
 
@@ -760,57 +737,42 @@ mod tests {
     fn fixture_penalty_examples_substring_not_penalized() {
         // `examples_parser.rs` contains "examples" as a substring but NOT as a
         // standalone path component — must NOT be penalized.
-        let m = make_match("/repo/src/examples_parser.rs", "fn parse() {}", false, None);
+        let m = make_match("/repo/src/examples_parser.rs", "fn parse() {}", None);
         assert_eq!(super::fixture_penalty(&m), 0);
     }
 
     #[test]
     fn incidental_text_penalty_comment_line() {
         // Lines starting with // should be penalized
-        let m = make_match(
-            "/repo/src/lib.rs",
-            "// handleAuth is deprecated",
-            false,
-            None,
-        );
+        let m = make_match("/repo/src/lib.rs", "// handleAuth is deprecated", None);
         assert_eq!(super::incidental_text_penalty(&m, "handleAuth"), 150);
     }
 
     #[test]
     fn incidental_text_penalty_no_hash_false_positive() {
         // # in C/Rust files should NOT trigger comment penalty
-        let m = make_match("/repo/src/main.c", "#include <stdio.h>", false, None);
+        let m = make_match("/repo/src/main.c", "#include <stdio.h>", None);
         assert_eq!(super::incidental_text_penalty(&m, "stdio"), 0);
     }
 
     #[test]
     fn incidental_text_penalty_hash_comment_in_python() {
         // # in .py files IS a comment — should be penalized
-        let m = make_match(
-            "/repo/src/main.py",
-            "# handle_auth is deprecated",
-            false,
-            None,
-        );
+        let m = make_match("/repo/src/main.py", "# handle_auth is deprecated", None);
         assert_eq!(super::incidental_text_penalty(&m, "handle_auth"), 150);
     }
 
     #[test]
     fn incidental_text_penalty_no_star_false_positive() {
         // * should NOT trigger comment penalty
-        let m = make_match("/repo/src/main.c", "*ptr = value;", false, None);
+        let m = make_match("/repo/src/main.c", "*ptr = value;", None);
         assert_eq!(super::incidental_text_penalty(&m, "ptr"), 0);
     }
 
     #[test]
     fn incidental_text_penalty_no_string_literal_heuristic() {
         // String literals should NOT be penalized (fragile heuristic removed)
-        let m = make_match(
-            "/repo/src/lib.rs",
-            r#"let msg = "handleAuth error";"#,
-            false,
-            None,
-        );
+        let m = make_match("/repo/src/lib.rs", r#"let msg = "handleAuth error";"#, None);
         assert_eq!(super::incidental_text_penalty(&m, "handleAuth"), 0);
     }
 
@@ -820,7 +782,6 @@ mod tests {
         let m = make_match(
             "/repo/src/lib.rs",
             "let x = 1; // handleAuth workaround",
-            false,
             None,
         );
         assert_eq!(super::incidental_text_penalty(&m, "handleAuth"), 100);
@@ -832,7 +793,6 @@ mod tests {
         let m = make_match(
             "/repo/src/lib.rs",
             r#"let url = "https://handleAuth.example.com";"#,
-            false,
             None,
         );
         assert_eq!(super::incidental_text_penalty(&m, "handleAuth"), 0);
@@ -841,12 +801,7 @@ mod tests {
     #[test]
     fn incidental_text_penalty_skip_definitions() {
         // Definitions should never be penalized
-        let m = make_match(
-            "/repo/src/lib.rs",
-            "// handleAuth docs",
-            true,
-            Some("handleAuth"),
-        );
+        let m = make_match("/repo/src/lib.rs", "// handleAuth docs", Some("handleAuth"));
         assert_eq!(super::incidental_text_penalty(&m, "handleAuth"), 0);
     }
 
@@ -856,7 +811,6 @@ mod tests {
         let m = make_match(
             "/repo/src/lib.rs",
             "/// Handles auth validation for incoming requests",
-            false,
             None,
         );
         assert_eq!(super::incidental_text_penalty(&m, "auth"), 0);
@@ -868,10 +822,10 @@ mod tests {
         let doc_path = PathBuf::from("/repo/docs/guide.md");
         assert!(super::non_code_penalty(&doc_path) >= 0);
 
-        let fixture = make_match("/repo/fixtures/mock.ts", "mock data", false, None);
+        let fixture = make_match("/repo/fixtures/mock.ts", "mock data", None);
         assert!(super::fixture_penalty(&fixture) >= 0);
 
-        let comment = make_match("/repo/src/lib.rs", "// TODO fix auth", false, None);
+        let comment = make_match("/repo/src/lib.rs", "// TODO fix auth", None);
         assert!(super::incidental_text_penalty(&comment, "auth") >= 0);
     }
 
@@ -909,10 +863,9 @@ mod tests {
     fn retain_top_k_keeps_exactly_what_a_full_sort_keeps() {
         let scope = PathBuf::from("/repo/src");
         let build = || {
-            let mut v: Vec<Match> = (1..=12)
+            let mut v: Vec<Hit> = (1..=12)
                 .map(|i| {
-                    let mut m =
-                        make_match("/repo/src/auth.rs", "// handleAuth mentioned", false, None);
+                    let mut m = make_match("/repo/src/auth.rs", "// handleAuth mentioned", None);
                     m.line = i;
                     m.exact = false;
                     m
@@ -937,7 +890,7 @@ mod tests {
         sort(&mut sorted, "handleAuth", &scope, None, SystemTime::now());
         sorted.truncate(4);
 
-        let key = |v: &[Match]| -> Vec<(u32, String)> {
+        let key = |v: &[Hit]| -> Vec<(u32, String)> {
             v.iter().map(|m| (m.line, m.text.clone())).collect()
         };
         assert_eq!(bounded.len(), 4, "must drop everything past k");
