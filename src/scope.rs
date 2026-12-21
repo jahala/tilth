@@ -192,7 +192,7 @@ pub(crate) fn mcp(
 /// An MCP call's `scope` did not exist, so the call searched its `root`.
 /// It prints as the lines its answer opens with.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Fallback {
+pub struct Fallback {
     /// The scope as the caller wrote it.
     scope: String,
     /// The directories the caller probably meant (`missing_scope_hint`).

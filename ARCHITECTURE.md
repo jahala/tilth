@@ -116,7 +116,7 @@ crates/tilth-core/src/
 
 src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
-│                    list or search), run_deps, run_grok
+│                    list or search), run_grok
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
@@ -171,7 +171,6 @@ src/
 │   ├── callers.rs       Caller search (`tilth_search kind:callers`)
 │   │                    up to its answer: ranking, each expanded
 │   │                    caller's source, the 2nd hop
-│   ├── deps.rs          `tilth_deps` output: renders a DepsResult
 │   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
 │   ├── glob.rs          CLI glob query → first 20 files by path
 │   └── blast.rs         Symbol-level blast radius
@@ -190,6 +189,13 @@ src/
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       ├── test_file.rs Test-suite outline, rendered over test_entries
 │       └── fallback.rs  Last-resort head/tail
+│
+├── deps/            File-level deps (`tilth_deps`, `--deps`)
+│   ├── mod.rs           Request; answer() runs analyze_deps and resolves
+│   │                    the scope into an Answer; deps() is answer()
+│   │                    then print::print()
+│   └── print.rs         Writes an Answer to its budget; reads nothing
+│                        (a test in it holds that)
 │
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
@@ -264,8 +270,9 @@ alongside the free-form path:
   `tilth_grok` returns.
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
-active flags as `lib::Flags` (or `run_deps` for `--deps` and
-`map::generate` for `--map`). The output is printed
+active flags as `lib::Flags` (or `map::generate` for `--map`). `--deps`
+builds a `deps::Request`, as `tilth_deps` does, and calls `deps::deps`
+(answer, then print). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
 `--map` ignores it.
@@ -822,7 +829,7 @@ machinery:
   lists the members of the expanded definition's parent that it uses
   through `self`, `this` or its Go receiver, methods first. Drives the
   `-- siblings --` footer.
-- **Deps** (`deps.rs`, both crates) — `analyze_deps` (`tilth-core`)
+- **Deps** (`search/deps.rs` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
   of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
@@ -874,7 +881,7 @@ machinery:
   from the syntax tree. `importable` says whether an import tilth
   resolves can name the target at all: never in Java, Kotlin or Scala,
   nor for a Go test file or a Go file outside a module, nor for a C or
-  C++ source file, since an include names a header. `format_deps` (binary)
+  C++ source file, since an include names a header. `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when

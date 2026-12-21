@@ -1,12 +1,12 @@
-//! `tilth_deps` output: renders the `DepsResult` that `tilth_core` computes,
-//! with budget truncation.
+//! Writes a deps [`Answer`] to its budget, and reads nothing.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use tilth_core::canonical;
 
+use super::Answer;
 use crate::format::{and_more, noun, rel, rel_unit};
+use crate::scope::Fallback;
 use tilth_core::search::callers::Caller;
 use tilth_core::search::deps::{Dependent, DepsResult, Link, LocalDep, MAX_EXPORTED_SYMBOLS};
 
@@ -40,7 +40,7 @@ const fn unlisted(link: Link) -> &'static str {
     }
 }
 
-/// Format a `DepsResult` as a compact, readable string.
+/// Print `answer` as a compact, readable string.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
 /// package confirms first, then those found by name only, and a row says
@@ -57,19 +57,14 @@ const fn unlisted(link: Link) -> &'static str {
 /// 3. Truncate "Uses (local)" symbol lists to file paths only
 /// 4. Never truncate the header, nor the by-name note that explains its count
 ///
-/// `lead` comes first, as a warning about the call does. The budget holds
-/// the whole response, `lead` and the closing notes included.
+/// `fallback` comes first, as a warning about the call does. The budget
+/// holds the whole response, `fallback` and the closing notes included.
 /// Whenever dependents are left out, a line says how many, and the last
 /// line before the closing notes says what the budget left out.
-pub fn format_deps(
-    result: &DepsResult,
-    scope: &Path,
-    lead: &str,
-    budget: Option<usize>,
-    full: bool,
-) -> String {
-    // The result's paths are canonical; shown relative to the same scope.
-    let scope = &canonical::path(scope).unwrap_or_else(|_| scope.to_path_buf());
+pub(crate) fn print(answer: &Answer, fallback: Option<&Fallback>, budget: Option<u64>) -> String {
+    let Answer { result, scope, .. } = answer;
+    let lead = fallback.map(ToString::to_string).unwrap_or_default();
+    let budget = budget.map(|b| usize::try_from(b).unwrap_or(usize::MAX));
     let dep_count = result.used_by.len();
     let (confirmed, by_name): (Vec<&Dependent>, Vec<&Dependent>) = result
         .used_by
@@ -81,7 +76,7 @@ pub fn format_deps(
         usize::MAX
     };
     let cap = |deps: &[&Dependent], max: usize| {
-        if full {
+        if answer.full {
             deps.len()
         } else {
             deps.len().min(max)
@@ -481,6 +476,7 @@ fn assemble(parts: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deps::{deps, Request};
     use std::path::PathBuf;
     use tilth_core::search::deps::Call;
     use tilth_core::search::scope::SymbolPath;
@@ -504,6 +500,29 @@ mod tests {
         for call in &mut dependent.calls {
             call.link = link;
         }
+    }
+
+    /// `result` as the answer to a question asked with `full`, its paths
+    /// under `/r`.
+    fn answered(result: DepsResult, full: bool) -> Answer {
+        Answer {
+            result,
+            scope: PathBuf::from("/r"),
+            full,
+        }
+    }
+
+    /// The deps of the file `path`, its dependents looked for in `scope`.
+    fn deps_in(path: &Path, scope: &Path) -> String {
+        let request = Request {
+            path: path.to_path_buf(),
+            scope: scope.to_path_buf(),
+            fallback: None,
+            full: false,
+            budget: None,
+        };
+        let bloom = tilth_core::BloomFilterCache::new();
+        deps(&request, &bloom, tilth_core::WalkConfig::default()).unwrap()
     }
 
     /// 20 dependents, the last 5 of them tests, as `analyze_deps` orders them.
@@ -560,7 +579,7 @@ mod tests {
             unsearched: vec!["get_dependant".to_string(), "x_y".to_string()],
             importable: true,
         };
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert!(
             out.contains("\na.py:3                         imports it\n"),
             "{out}"
@@ -585,7 +604,7 @@ mod tests {
         let importer = &mut result.used_by[0];
         importer.import_lines = vec![1];
         importer.calls[0].link = Link::ByName;
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert!(
             out.contains(
                 "## Used by\n\
@@ -616,7 +635,7 @@ mod tests {
             call("main", "libFn", 3, Link::Imports),
             call("next", "close", 5, Link::ByName),
         ];
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert!(
             out.contains(
                 "## Used by\n\
@@ -642,7 +661,8 @@ mod tests {
             link,
         };
         result.used_by[0].calls = vec![call("new", Link::ByName), call("libFn", Link::Imports)];
-        let first = format_deps(&result, Path::new("/r"), "", None, false);
+        let answer = answered(result, false);
+        let first = print(&answer, None, None);
         assert!(
             first.contains(
                 "user00.ts:4                    build                \u{2192} libFn (imports it)\n\
@@ -651,10 +671,7 @@ mod tests {
             "{first}"
         );
         for _ in 0..50 {
-            assert_eq!(
-                format_deps(&result, Path::new("/r"), "", None, false),
-                first
-            );
+            assert_eq!(print(&answer, None, None), first);
         }
     }
 
@@ -674,7 +691,7 @@ mod tests {
             call(caller(None, "alpha"), 4),
             call(caller(Some("Zed"), "run"), 4),
         ];
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert!(
             out.contains(
                 "user00.ts:4                    Zed.run              \u{2192} libFn (imports it)\n\
@@ -694,13 +711,13 @@ mod tests {
         for d in &mut result.used_by[..12] {
             tie(d, Link::ByName);
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert!(
             out.contains("20 dependents, 12 of them by name only"),
             "{out}"
         );
         assert!(out.contains("> By name:"), "{out}");
-        let all_imported = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
+        let all_imported = print(&answered(twenty_dependents(), false), None, None);
         assert!(!all_imported.contains("by name only"), "{all_imported}");
         assert!(!all_imported.contains("By name:"), "{all_imported}");
     }
@@ -725,14 +742,7 @@ mod tests {
         for (name, text) in files {
             std::fs::write(src.join(name), text).unwrap();
         }
-        let out = crate::run_deps(
-            &src.join("foo.rs"),
-            tmp.path(),
-            None,
-            false,
-            tilth_core::search::walk::WalkConfig::default(),
-        )
-        .unwrap();
+        let out = deps_in(&src.join("foo.rs"), tmp.path());
         assert!(
             out.contains(
                 "## Used by\n\
@@ -760,7 +770,7 @@ mod tests {
     /// matches, and the 15 listed ones hid the 4 an import confirms.
     #[test]
     fn dependents_an_import_confirms_come_first_and_by_name_ones_are_capped() {
-        let out = format_deps(&mostly_by_name(), Path::new("/r"), "", None, false);
+        let out = print(&answered(mostly_by_name(), false), None, None);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 7, "{out}");
         assert!(rows[0].starts_with("user08.ts:2") && rows[0].ends_with("(imports it)"));
@@ -772,7 +782,7 @@ mod tests {
         assert!(out.contains("\n... and 3 more by name only"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
 
-        let full = format_deps(&mostly_by_name(), Path::new("/r"), "", None, true);
+        let full = print(&answered(mostly_by_name(), true), None, None);
         assert_eq!(listed(&full), 10, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
     }
@@ -784,21 +794,20 @@ mod tests {
         let mut result = twenty_dependents();
         result.used_by.truncate(2);
         result.used_by[0].calls[0].link = Link::ByName;
-        let has_note = |result: &DepsResult| {
-            format_deps(result, Path::new("/r"), "", None, false).contains("\n> By name:")
-        };
-        assert!(!has_note(&result));
-        tie(&mut result.used_by[1], Link::ByName);
-        assert!(has_note(&result));
+        let has_note = |answer: &Answer| print(answer, None, None).contains("\n> By name:");
+        let mut answer = answered(result, false);
+        assert!(!has_note(&answer));
+        tie(&mut answer.result.used_by[1], Link::ByName);
+        assert!(has_note(&answer));
     }
 
     /// The header kept the by-name count under a budget while the note that
     /// explains it was cut first.
     #[test]
     fn the_by_name_note_stays_with_the_header_under_any_budget() {
-        let result = mostly_by_name();
+        let answer = answered(mostly_by_name(), false);
         for budget in [None, Some(60), Some(40), Some(1)] {
-            let out = format_deps(&result, Path::new("/r"), "", budget, false);
+            let out = print(&answer, None, budget);
             assert!(
                 out.starts_with(
                     "# Deps: lib.ts — 0 local, 0 external, 10 dependents, 8 of them by name only\n\
@@ -834,14 +843,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let out = crate::run_deps(
-            &tmp.path().join("pkg/target.go"),
-            tmp.path(),
-            None,
-            false,
-            tilth_core::search::walk::WalkConfig::default(),
-        )
-        .unwrap();
+        let out = deps_in(&tmp.path().join("pkg/target.go"), tmp.path());
         assert!(
             out.contains(
                 "## Used by\n\
@@ -864,7 +866,8 @@ mod tests {
         for d in &mut result.used_by[..10] {
             tie(d, Link::SamePackage);
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let mut answer = answered(result, false);
+        let out = print(&answer, None, None);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 15, "{out}");
         assert!(rows[0].ends_with("(same package)"), "{out}");
@@ -873,10 +876,10 @@ mod tests {
         assert!(!out.contains("in its package"), "{out}");
         assert!(!out.contains("by name"), "{out}");
 
-        for d in &mut result.used_by[10..] {
+        for d in &mut answer.result.used_by[10..] {
             tie(d, Link::SamePackage);
         }
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answer, None, None);
         assert!(out.contains("\n... and 5 more in its package"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
     }
@@ -888,7 +891,7 @@ mod tests {
     fn dependents_by_name_are_all_listed_when_no_import_can_name_the_target() {
         let mut result = mostly_by_name();
         result.importable = false;
-        let out = format_deps(&result, Path::new("/r"), "", None, false);
+        let out = print(&answered(result, false), None, None);
         assert_eq!(listed(&out), 10, "{out}");
         assert!(!out.contains("more by name only"), "{out}");
         assert!(
@@ -903,7 +906,7 @@ mod tests {
 
     #[test]
     fn default_lists_fifteen_and_counts_the_rest() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, false);
+        let out = print(&answered(twenty_dependents(), false), None, None);
         assert!(out.contains("20 dependents"), "{out}");
         assert_eq!(listed(&out), 15, "{out}");
         assert!(out.contains("... and 5 more importing it"), "{out}");
@@ -912,7 +915,7 @@ mod tests {
     /// `--full` used to change nothing: the cap sat in the analysis.
     #[test]
     fn full_lists_every_dependent() {
-        let out = format_deps(&twenty_dependents(), Path::new("/r"), "", None, true);
+        let out = print(&answered(twenty_dependents(), true), None, None);
         assert_eq!(listed(&out), 20, "{out}");
         assert!(out.contains("## Used by (tests)"), "{out}");
         assert!(!out.contains("more importing it"), "{out}");
@@ -923,18 +926,18 @@ mod tests {
     /// Then every row went at once where the first ones fit (#422).
     #[test]
     fn a_budget_cut_says_how_many_dependents_are_not_listed() {
-        let result = twenty_dependents();
-        let full = format_deps(&result, Path::new("/r"), "", None, true);
-        let full_tokens = crate::types::estimate_tokens(full.len() as u64) as usize;
+        let answer = answered(twenty_dependents(), true);
+        let full = print(&answer, None, None);
+        let full_tokens = crate::types::estimate_tokens(full.len() as u64);
 
-        let no_tests = format_deps(&result, Path::new("/r"), "", Some(full_tokens - 20), true);
+        let no_tests = print(&answer, None, Some(full_tokens - 20));
         assert_eq!(listed(&no_tests), 15, "{no_tests}");
         assert!(
             no_tests.contains("... and 5 more importing it"),
             "{no_tests}"
         );
 
-        let some = format_deps(&result, Path::new("/r"), "", Some(full_tokens / 2), true);
+        let some = print(&answer, None, Some(full_tokens / 2));
         assert!((1..15).contains(&listed(&some)), "{some}");
         let left = 15 - listed(&some);
         assert!(
@@ -944,7 +947,7 @@ mod tests {
         );
 
         // The budget holds the note and the closing token count too.
-        let none = format_deps(&result, Path::new("/r"), "", Some(60), true);
+        let none = print(&answer, None, Some(60));
         assert_eq!(listed(&none), 0, "{none}");
         assert!(none.contains("truncated: 20 dependents left out"), "{none}");
         assert!(crate::budget::fits(&none, 60), "{none}");
@@ -959,8 +962,9 @@ mod tests {
             unit: tilth_core::Unit::File(PathBuf::from("/r/lib/my helpers.ts")),
             symbols: (0..8).map(|i| format!("formatCustomerName{i}")).collect(),
         }];
+        let answer = answered(result, false);
         let paths_only: Vec<String> = (1..200)
-            .map(|budget| format_deps(&result, Path::new("/r"), "", Some(budget), false))
+            .map(|budget| print(&answer, None, Some(budget)))
             .filter(|out| out.contains("the symbols of the local imports left out"))
             .collect();
         assert_ne!(paths_only.len(), 0);
@@ -970,5 +974,25 @@ mod tests {
                 "{out}"
             );
         }
+    }
+
+    /// The printer takes only the answer: its code names no read, nor the
+    /// resolution of a path.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: the test reads the source it checks"
+    )]
+    fn the_printer_reads_nothing() {
+        use crate::search::print::tests::{identifiers, READS};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/deps/print.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
+        let reads: Vec<&str> = READS
+            .into_iter()
+            .chain(["canonical"])
+            .filter(|r| names.contains(r))
+            .collect();
+        assert!(reads.is_empty(), "print.rs names {reads:?}");
     }
 }

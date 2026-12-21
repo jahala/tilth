@@ -10,7 +10,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::{diag, scope};
-use tilth_core::WalkConfig;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -401,7 +401,14 @@ fn main() {
                 }
             }
         };
-        let result = tilth::run_deps(&path, &scope, cli.budget, cli.full, config.walk);
+        let request = tilth::deps::Request {
+            path,
+            scope,
+            fallback: None,
+            full: cli.full,
+            budget: cli.budget,
+        };
+        let result = tilth::deps::deps(&request, &BloomFilterCache::new(), config.walk);
         emit_result(result, &query, cli.json, is_tty);
         return;
     }
