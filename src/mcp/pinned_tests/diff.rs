@@ -267,6 +267,15 @@ fn mask_ages(text: &str) -> String {
         .collect()
 }
 
+/// An answer that names the repository's path counts that path in its
+/// header's token figure, which then differs by machine: masked as `N`.
+fn mask_size(text: &str) -> String {
+    match text.find("(~").zip(text.find(" tokens)")) {
+        Some((open, close)) => format!("{}(~N{}", &text[..open], &text[close..]),
+        None => text.to_owned(),
+    }
+}
+
 #[test]
 fn diff_answers_match_their_files() {
     let dir = repo();
@@ -276,9 +285,12 @@ fn diff_answers_match_their_files() {
     assert_pinned(pins().into_iter().map(|(what, mut args)| {
         args["root"] = json!(root);
         let text = tool_answer("tilth_diff", &args, &root, false);
-        (
-            format!("diff_{what}"),
-            mask_ages(&text.replace(&shown_root, "REPO")),
-        )
+        let masked = text.replace(&shown_root, "REPO");
+        let masked = if text.contains(&shown_root) {
+            mask_size(&masked)
+        } else {
+            masked
+        };
+        (format!("diff_{what}"), mask_ages(&masked))
     }));
 }
