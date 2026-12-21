@@ -109,7 +109,7 @@ pub(crate) struct FileAnswer {
 /// What a header says of the file.
 struct Head {
     path: PathBuf,
-    /// The file's length, or for line ranges the bytes they hold.
+    /// The file's length.
     bytes: u64,
     lines: u32,
 }
@@ -125,8 +125,12 @@ enum Body {
     },
     /// A generated or minified file, shown by its header in this mode.
     Bare(ViewMode),
-    /// The line ranges asked for, in the order given.
-    Ranges(Vec<Block>),
+    /// The line ranges asked for, in the order given, each line under its
+    /// number, or its hash anchor where `anchors` is set.
+    Ranges {
+        blocks: Vec<Block>,
+        anchors: bool,
+    },
     /// A full read within its cap: the whole file at any budget.
     Whole(Whole),
     /// A full read over its cap: the outline, under a banner.
@@ -375,10 +379,10 @@ fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<FileAnswer,
 
 /// The line ranges or headings `ranges` of `path`.
 fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnswer, TilthError> {
-    Ok(match collect_blocks(path, ranges, anchors)? {
+    Ok(match collect_blocks(path, ranges)? {
         Some((blocks, bytes, lines)) => {
             let lines = u32::try_from(lines).unwrap_or(u32::MAX);
-            answered(path, bytes, lines, Body::Ranges(blocks))
+            answered(path, bytes, lines, Body::Ranges { blocks, anchors })
         }
         None => empty(path),
     })
@@ -961,21 +965,20 @@ fn line_range(range: &str) -> Result<(usize, usize), TilthError> {
     })
 }
 
-/// One resolved range, ready to format.
+/// One resolved range and its lines.
 struct Block {
     start: usize, // 1-indexed inclusive
     end: usize,   // 1-indexed inclusive (clamped to file length)
     text: String,
 }
 
-/// The formatted blocks of a section read, with the bytes they hold and
-/// the file's line count, or `None` for an empty file and for a pipe,
-/// socket or device, which has no fixed contents: both show as empty,
-/// whatever their well-formed ranges.
+/// The blocks of a section read, with the file's length and line count,
+/// or `None` for an empty file and for a pipe, socket or device, which has
+/// no fixed contents: both show as empty, whatever their well-formed
+/// ranges.
 fn collect_blocks(
     path: &Path,
     ranges: &[&str],
-    edit_mode: bool,
 ) -> Result<Option<(Vec<Block>, u64, usize)>, TilthError> {
     if ranges.is_empty() {
         return Err(TilthError::InvalidSection {
@@ -1026,7 +1029,6 @@ fn collect_blocks(
     let (selected, total) = selector.finish();
 
     let mut blocks: Vec<Block> = Vec::with_capacity(ranges.len());
-    let mut total_bytes: u64 = 0;
     for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
         let (start, end) = resolved?;
         if start > total {
@@ -1044,20 +1046,10 @@ fn collect_blocks(
             clippy::disallowed_methods,
             reason = "by design: a section shows the lines asked for, binary or not"
         )]
-        let text = String::from_utf8_lossy(&selected);
-        total_bytes += text.len() as u64;
-        let formatted = if edit_mode {
-            format::hashlines(&text, start as u32)
-        } else {
-            format::number_lines(&text, start as u32)
-        };
-        blocks.push(Block {
-            start,
-            end,
-            text: formatted,
-        });
+        let text = String::from_utf8_lossy(&selected).into_owned();
+        blocks.push(Block { start, end, text });
     }
-    Ok(Some((blocks, total_bytes, total)))
+    Ok(Some((blocks, file.len(), total)))
 }
 
 /// Slices the requested line ranges out of a file fed to it in order, in

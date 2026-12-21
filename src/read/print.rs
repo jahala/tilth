@@ -76,7 +76,9 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
 /// Several line ranges, sharing `budget` in the order given.
 pub(super) fn sections(answer: &FileAnswer, budget: Option<u64>) -> String {
     match &answer.body {
-        Body::Ranges(blocks) => ranges_within(&answer.head, blocks, budget.unwrap_or(u64::MAX)),
+        Body::Ranges { blocks, anchors } => {
+            ranges_within(&answer.head, blocks, *anchors, budget.unwrap_or(u64::MAX))
+        }
         _ => body(answer),
     }
 }
@@ -162,7 +164,7 @@ fn view(answer: &FileAnswer, budget: Option<u64>) -> String {
         Body::Empty => empty_view(path),
         Body::Binary { mime } => format::binary_header(path, head.bytes, mime),
         Body::Bare(mode) => format::file_header(path, head.bytes, head.lines, *mode),
-        Body::Ranges(blocks) => ranges(head, blocks),
+        Body::Ranges { blocks, anchors } => ranges(head, blocks, *anchors),
         Body::Whole(whole) => full_view(head, whole),
         Body::OverCap { cap, outline } => {
             let shown = outline::shown(&outline.view(), head.bytes, None);
@@ -251,24 +253,40 @@ pub(super) fn full_skipped_view(head: &Head, cap: u64, outline: &str) -> String 
     )
 }
 
-/// The header of a section read of `blocks`.
+/// The header of a section read of `blocks`, sized by the lines they hold.
 fn section_header(head: &Head, blocks: &[Block]) -> String {
     let ranges: Vec<(usize, usize)> = blocks.iter().map(|b| (b.start, b.end)).collect();
-    format::section_header(&head.path, head.bytes, &ranges, head.lines as usize)
+    let bytes = blocks.iter().map(|b| b.text.len() as u64).sum();
+    format::section_header(&head.path, bytes, &ranges, head.lines as usize)
+}
+
+/// The lines of `block`, each under its number, or its hash anchor where
+/// `anchors` is set.
+fn lines(block: &Block, anchors: bool) -> String {
+    let start = block.start as u32;
+    if anchors {
+        format::hashlines(&block.text, start)
+    } else {
+        format::number_lines(&block.text, start)
+    }
 }
 
 /// Line ranges under one `[section]` header; when there is more than one,
 /// each block is preceded by a `─── lines X-Y ───` delimiter.
-fn ranges(head: &Head, blocks: &[Block]) -> String {
+fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> String {
     let header = section_header(head, blocks);
     if let [block] = blocks {
-        return format!("{header}\n\n{}", block.text);
+        return format!("{header}\n\n{}", lines(block, anchors));
     }
-    let mut out = String::with_capacity(header.len() + head.bytes as usize + blocks.len() * 32);
-    out.push_str(&header);
+    let mut out = header;
     for b in blocks {
-        let _ = write!(out, "\n\n─── lines {}-{} ───\n", b.start, b.end);
-        out.push_str(&b.text);
+        let _ = write!(
+            out,
+            "\n\n─── lines {}-{} ───\n{}",
+            b.start,
+            b.end,
+            lines(b, anchors)
+        );
     }
     out
 }
@@ -279,17 +297,21 @@ fn ranges(head: &Head, blocks: &[Block]) -> String {
 /// later block, that block is replaced with an omission marker while the marker
 /// itself still fits. If the first block alone exceeds the budget, the standard
 /// truncator cuts that first block and all later blocks are omitted.
-fn ranges_within(head: &Head, blocks: &[Block], budget: u64) -> String {
+fn ranges_within(head: &Head, blocks: &[Block], anchors: bool, budget: u64) -> String {
     let header = section_header(head, blocks);
     if let [block] = blocks {
-        let single = format!("{header}\n\n{}", block.text);
+        let single = format!("{header}\n\n{}", lines(block, anchors));
         return crate::budget::apply(&single, budget);
     }
-    let mut out = String::with_capacity(header.len() + head.bytes as usize + blocks.len() * 32);
-    out.push_str(&header);
     let mut remaining = budget.saturating_sub(estimate_tokens(header.len() as u64));
+    let mut out = header;
     for (i, b) in blocks.iter().enumerate() {
-        let chunk = format!("\n\n─── lines {}-{} ───\n{}", b.start, b.end, b.text);
+        let chunk = format!(
+            "\n\n─── lines {}-{} ───\n{}",
+            b.start,
+            b.end,
+            lines(b, anchors)
+        );
         let tokens = estimate_tokens(chunk.len() as u64);
         if tokens <= remaining {
             out.push_str(&chunk);
@@ -297,7 +319,7 @@ fn ranges_within(head: &Head, blocks: &[Block], budget: u64) -> String {
             continue;
         }
         if i == 0 {
-            let single = format!("{header}{chunk}");
+            let single = format!("{out}{chunk}");
             return crate::budget::apply(&single, budget);
         }
         let marker = format!(
