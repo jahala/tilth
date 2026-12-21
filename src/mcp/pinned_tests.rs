@@ -1,6 +1,7 @@
 //! The exact text of a fixed set of answers, pinned in `tests/answers/`,
 //! one file per answer (see #555): searches and reads on the spec tree
-//! here, diffs on a git repository in `diff`, writes in `write`. A change of
+//! here, diffs on a git repository in `diff`, writes in `write`, and the
+//! rest of each tool's answers in its own module. A change of
 //! output fails here with the answer's name and the lines that changed. A
 //! change meant to change output pins the new text with
 //! `TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned`, and its pull
@@ -17,7 +18,11 @@ use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
+mod deps;
 mod diff;
+mod grok;
+mod list;
+mod read;
 mod write;
 
 /// One pinned answer: what its call is there to reach, and the call.
@@ -197,6 +202,15 @@ fn tool_answer(tool: &str, args: &Value, root: &Path, edit_mode: bool) -> String
     dispatch_tool(tool, args, &services).unwrap_or_else(|e| format!("[refused]\n{e}"))
 }
 
+/// Writes each `(path, text)` under `root`, making its folders.
+fn write_files(root: &Path, files: &[(&str, &[u8])]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
 fn answers_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/answers")
 }
@@ -272,7 +286,11 @@ fn pinned_answer_files_each_have_a_pin() {
     let named: HashSet<String> = pins()
         .iter()
         .map(Pin::name)
+        .chain(deps::names())
         .chain(diff::names())
+        .chain(grok::names())
+        .chain(list::names())
+        .chain(read::names())
         .chain(write::names())
         .map(|name| format!("{name}.txt"))
         .collect();
