@@ -525,7 +525,7 @@ fn run_query_expanded(
             search::search_symbol_expanded(name, walk, cache, &bloom, options)
         }
         QueryType::Concept(text) if text.contains(' ') => {
-            search::search_content_expanded(text, walk, cache, options)
+            search::search_content_expanded(text, walk, cache, &bloom, options)
         }
         // Single-word Concept and Fallthrough share the same expanded path:
         // both go straight to symbol_expanded, intentionally bypassing the
@@ -534,8 +534,12 @@ fn run_query_expanded(
         QueryType::Concept(text) | QueryType::Fallthrough(text) => {
             search::search_symbol_expanded(text, walk, cache, &bloom, options)
         }
-        QueryType::Content(text) => search::search_content_expanded(text, walk, cache, options),
-        QueryType::Regex(pattern) => search::search_regex_expanded(pattern, walk, cache, options),
+        QueryType::Content(text) => {
+            search::search_content_expanded(text, walk, cache, &bloom, options)
+        }
+        QueryType::Regex(pattern) => {
+            search::search_regex_expanded(pattern, walk, cache, &bloom, options)
+        }
         // FilePath/Glob never reach here (gated by use_expanded)
         QueryType::FilePath(_) | QueryType::Glob(_) => {
             unreachable!("non-search query type in expanded path")

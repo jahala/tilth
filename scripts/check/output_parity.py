@@ -10,6 +10,8 @@ The corpus covers:
 - the default CLI read of a sample of files;
 - symbol search, callers, deps and grok on a sample of symbols and files,
   over both the CLI and MCP;
+- one symbol, several-name, text, regex and callers search each, at budgets
+  300 and 1,500 and `expand` 0 and 2, over both the CLI and MCP;
 - a few whole-tree commands (map, overview, diff, glob) and error paths.
 
 Each binary runs `--runs` times (default 3). A case whose base runs agree
@@ -60,6 +62,7 @@ SAMPLES = {
         "glob": "*.js",
         "sub": "lib",
         "regex": "/function \\w+\\(req, res/",
+        "text": "res.send(",
     },
     "fastapi": {
         "files": ["fastapi/routing.py", "fastapi/params.py", "fastapi/dependencies/utils.py", "fastapi/applications.py"],
@@ -69,6 +72,7 @@ SAMPLES = {
         "glob": "*.py",
         "sub": "fastapi/dependencies",
         "regex": "/def \\w+_dependant/",
+        "text": "Depends(",
     },
     "gin": {
         "files": ["context.go", "gin.go", "tree.go", "binding/binding.go"],
@@ -78,6 +82,7 @@ SAMPLES = {
         "glob": "*.go",
         "sub": "binding",
         "regex": "/func \\(c \\*Context\\) \\w+/",
+        "text": "c.Next()",
     },
     "ripgrep": {
         "files": ["crates/core/flags/defs.rs", "crates/core/main.rs", "crates/searcher/src/searcher/mod.rs", "crates/core/search.rs"],
@@ -87,8 +92,27 @@ SAMPLES = {
         "glob": "*.rs",
         "sub": "crates/core",
         "regex": "/fn \\w+_test/",
+        "text": "Searcher::new(",
     },
 }
+
+
+# Budgets and `expand` values each budgeted search runs at, over both doors.
+BUDGETS = (300, 1500)
+EXPANDS = (0, 2)
+
+
+def budgeted_searches(s: dict) -> list[tuple[str, str, str]]:
+    """(case name, CLI query, MCP kind) of each search run at every budget and
+    `expand`. The text query holds a character no identifier does, so the CLI
+    reads it as text too; the CLI's regex is slash-wrapped, MCP's is bare."""
+    return [
+        ("symbol", s["symbols"][0], "symbol"),
+        ("multi", f"{s['symbols'][0]},{s['symbols'][1]}", "symbol"),
+        ("text", s["text"], "content"),
+        ("regex", s["regex"], "regex"),
+        ("callers", s["callers"][0], "callers"),
+    ]
 
 
 def die(msg: str) -> None:
@@ -140,6 +164,13 @@ def cli_cases(name: str, s: dict) -> list[tuple[str, list[str]]]:
     for sym in s["callers"]:
         cases.append((f"cli-callers-{sym}", [sym, "--scope", ".", "--callers"]))
     cases.append((f"cli-callers-expand-{s['callers'][0]}", [s["callers"][0], "--scope", ".", "--callers", "--expand"]))
+    for name, query, kind in budgeted_searches(s):
+        for budget in BUDGETS:
+            for expand in EXPANDS:
+                args = [query, "--scope", ".", "--budget", str(budget), f"--expand={expand}"]
+                if kind == "callers":
+                    args.append("--callers")
+                cases.append((f"cli-budgeted-{name}-{budget}-e{expand}", args))
     for sym in s["grok"]:
         cases.append((f"cli-grok-{sym}", ["grok", sym]))
     cases.append(("cli-glob", [s["glob"], "--scope", s["sub"]]))
@@ -175,6 +206,12 @@ def mcp_sessions(root: str, files: list[str], s: dict) -> list[tuple[str, list[t
     single.append((f"mcp-search-expand-{s['symbols'][0]}", "tilth_search", {"query": s["symbols"][0], "root": root, "expand": 3}))
     for sym in s["callers"]:
         single.append((f"mcp-callers-{sym}", "tilth_search", {"query": sym, "kind": "callers", "root": root}))
+    for name, query, kind in budgeted_searches(s):
+        query = query[1:-1] if kind == "regex" else query
+        for budget in BUDGETS:
+            for expand in EXPANDS:
+                args = {"query": query, "kind": kind, "root": root, "budget": budget, "expand": expand}
+                single.append((f"mcp-budgeted-{name}-{budget}-e{expand}", "tilth_search", args))
     for i, f in enumerate(s["files"]):
         single.append((f"mcp-deps-{i}", "tilth_deps", {"path": f, "root": root}))
         single.append((f"mcp-read-{i}", "tilth_read", {"path": f, "root": root}))

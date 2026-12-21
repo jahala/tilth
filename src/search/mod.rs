@@ -8,6 +8,8 @@ pub mod glob;
 pub mod grok;
 pub mod rank;
 pub mod siblings;
+#[cfg(test)]
+pub(crate) mod spec_tests;
 pub mod strip;
 pub mod symbol;
 pub mod truncate;
@@ -350,12 +352,12 @@ pub fn search_content_expanded(
     query: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
+    bloom: &tilth_core::index::bloom::BloomFilterCache,
     options: Options<'_>,
 ) -> Result<String, TilthError> {
     let (pattern, is_regex) = parse_pattern(query);
     let result = content::search(pattern, walk, is_regex, options.context, options.full)?;
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, options.expand, options.budget)
+    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
 }
 
 /// Expanded regex search — takes raw pattern, no slash wrapping needed.
@@ -363,11 +365,11 @@ pub fn search_regex_expanded(
     pattern: &str,
     walk: Walk<'_>,
     cache: &OutlineCache,
+    bloom: &tilth_core::index::bloom::BloomFilterCache,
     options: Options<'_>,
 ) -> Result<String, TilthError> {
     let result = content::search(pattern, walk, true, options.context, options.full)?;
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
-    format_search_result(&result, walk, cache, &bloom, options.expand, options.budget)
+    format_search_result(&result, walk, cache, bloom, options.expand, options.budget)
 }
 
 /// Raw symbol search — returns structured result for programmatic inspection.
@@ -2673,6 +2675,7 @@ mod tests {
             "needle_alpha",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
+            &tilth_core::index::bloom::BloomFilterCache::new(),
             Options {
                 expand: 0,
                 context: None,
@@ -2710,6 +2713,7 @@ mod tests {
             "needle_qq",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
+            &tilth_core::index::bloom::BloomFilterCache::new(),
             Options {
                 expand: 2,
                 context: None,
@@ -2897,6 +2901,7 @@ mod tests {
             "needle_target",
             Walk::new(tmp.path(), WalkConfig::default()),
             &OutlineCache::new(),
+            &tilth_core::index::bloom::BloomFilterCache::new(),
             Options {
                 expand: 2,
                 context: None,

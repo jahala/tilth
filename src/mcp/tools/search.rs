@@ -114,13 +114,8 @@ pub(in crate::mcp) fn tool_search(
                 }
             }
         }
-        Kind::Content => crate::search::search_content_expanded(query, walk, cache, options),
-        Kind::Regex => {
-            let result =
-                crate::search::content::search(query, walk, true, options.context, options.full)
-                    .map_err(|e| e.to_string())?;
-            crate::search::format_raw_result(&result, walk, cache)
-        }
+        Kind::Content => crate::search::search_content_expanded(query, walk, cache, bloom, options),
+        Kind::Regex => crate::search::search_regex_expanded(query, walk, cache, bloom, options),
         Kind::Callers => {
             let targets: Vec<&str> = query
                 .split(',')
@@ -167,6 +162,8 @@ mod tests {
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
     use tilth_core::shown;
+
+    use crate::search::spec_tests::{cli, Kind, Query, Tree, QUERIES};
 
     /// Regression: `kind=callers` with a comma query must search each target
     /// separately, not for a literal symbol named "alpha,beta". Before the
@@ -972,5 +969,89 @@ mod tests {
             Some(&Value::from("boolean")),
             "tilth_search must advertise a boolean `full`: {search}"
         );
+    }
+
+    /// Each query of `pick` gets one answer through `tool_search` and through
+    /// the CLI's library entry, at each of `expands` and at no budget, 300
+    /// and 1,500, with every other argument the same. A failure names the
+    /// first line that differs, per request.
+    fn assert_doors_agree(pick: impl Fn(&Query) -> bool, expands: &[usize]) {
+        let tree = Tree::new();
+        let mut found = Vec::new();
+        for query in QUERIES.iter().filter(|q| pick(q)) {
+            for &expand in expands {
+                for budget in [None, Some(300), Some(1500)] {
+                    let mut args = serde_json::json!({
+                        "query": query.text,
+                        "kind": query.mcp_kind(),
+                        "scope": tree.scope,
+                        "expand": expand,
+                        "full": query.full,
+                    });
+                    if let Some(budget) = budget {
+                        args["budget"] = budget.into();
+                    }
+                    let mcp = run_search(&args);
+                    let cli = cli(*query, &tree.scope, expand, budget);
+                    if mcp == cli {
+                        continue;
+                    }
+                    let at = mcp
+                        .lines()
+                        .zip(cli.lines())
+                        .position(|(m, c)| m != c)
+                        .unwrap_or_else(|| mcp.lines().count().min(cli.lines().count()));
+                    let line = |text: &str| text.lines().nth(at).unwrap_or("<end>").to_owned();
+                    found.push(format!(
+                        "`{}` at expand {expand}, budget {budget:?}, line {}: MCP `{}`, CLI `{}`",
+                        query.text,
+                        at + 1,
+                        line(&mcp),
+                        line(&cli),
+                    ));
+                }
+            }
+        }
+        assert!(found.is_empty(), "the doors differ:\n{}", found.join("\n"));
+    }
+
+    #[test]
+    #[ignore = "fails on main: #553 the CLI cuts a budgeted search without `--expand` by position; fixed by pull request 3 of docs/plans/step1 (see #553)"]
+    fn both_doors_give_one_answer_to_a_symbol_search() {
+        assert_doors_agree(
+            |q| matches!(q.kind, Kind::Symbol) && !q.text.contains(','),
+            &[0, 2],
+        );
+    }
+
+    #[test]
+    #[ignore = "fails on main: #553 the CLI turns `--expand=0` into 2 for several names; fixed by pull request 6 of docs/plans/step1 (see #553)"]
+    fn both_doors_give_one_answer_to_a_several_name_search() {
+        assert_doors_agree(
+            |q| matches!(q.kind, Kind::Symbol) && q.text.contains(','),
+            &[0, 2],
+        );
+    }
+
+    #[test]
+    fn both_doors_give_one_answer_to_a_text_search() {
+        assert_doors_agree(|q| matches!(q.kind, Kind::Text), &[0, 2]);
+    }
+
+    #[test]
+    #[ignore = "fails on main: #553 the CLI cuts a budgeted search without `--expand` by position; fixed by pull request 3 of docs/plans/step1 (see #553)"]
+    fn both_doors_give_one_answer_to_a_regex_search() {
+        assert_doors_agree(|q| matches!(q.kind, Kind::Regex), &[0, 2]);
+    }
+
+    #[test]
+    fn both_doors_give_one_answer_to_an_expanded_regex_search() {
+        assert_doors_agree(|q| matches!(q.kind, Kind::Regex), &[2]);
+    }
+
+    #[test]
+    #[ignore = "fails on main: #553 the CLI takes one callers target and turns `--expand=0` into 2; fixed by pull request 6 of docs/plans/step1 (see #553)"]
+    fn both_doors_give_one_answer_to_a_callers_search() {
+        assert_doors_agree(|q| matches!(q.kind, Kind::Callers), &[0, 2]);
     }
 }

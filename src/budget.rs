@@ -383,4 +383,22 @@ mod tests {
             "must keep many content lines, not cut at header separator: {out}"
         );
     }
+
+    #[test]
+    #[ignore = "fails on main: #553 A5 (`apply` does not count its first line); fixed by pull request 1 of docs/plans/step1 (see #553)"]
+    fn apply_counts_a_long_first_line_against_the_budget() {
+        let mut input = format!(
+            "# Search: \"x\" in /{} — 10 matches\n",
+            "a_long_directory_name/".repeat(20)
+        );
+        for i in 1..=200 {
+            let _ = writeln!(input, "line {i}");
+        }
+        let out = apply(&input, 200);
+        assert!(
+            fits(&out, 200),
+            "{} tokens: {out}",
+            estimate_tokens(out.len() as u64)
+        );
+    }
 }
