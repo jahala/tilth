@@ -9,6 +9,7 @@ use tilth_core::{canonical, shown};
 
 use super::{assert_pinned, pinned_text};
 use crate::config::Config;
+use crate::diff::{self, format, Ask, Source};
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
 
@@ -252,6 +253,12 @@ fn build(root: &Path) {
     write(root, &untracked);
 }
 
+/// The fixed clock the log's ages count to: 100 days after the commits'
+/// date, 2026-01-01, day 20,454 of the Unix epoch (`crate::git::tests`).
+fn now() -> std::time::SystemTime {
+    UNIX_EPOCH + Duration::from_hours(24 * (20_454 + 100))
+}
+
 /// An answer that names the repository's path counts that path in its
 /// header's token figure, which then differs by machine: masked as `N`.
 fn mask_size(text: &str) -> String {
@@ -267,9 +274,7 @@ fn diff_answers_match_their_files() {
     let root = canonical::path(dir.path()).unwrap();
     build(&root);
     let shown_root = shown::path(&root).to_string();
-    // The log's ages count to a fixed clock: 100 days after the commits'
-    // date, 2026-01-01, day 20,454 of the Unix epoch (`crate::git::tests`).
-    let now = UNIX_EPOCH + Duration::from_hours(24 * (20_454 + 100));
+    let now = now();
     assert_pinned(pins().into_iter().map(|(what, mut args)| {
         args["root"] = json!(root);
         let text = pinned_text(tool_diff(&args, Config::default().walk, Some(&root), now));
@@ -281,4 +286,75 @@ fn diff_answers_match_their_files() {
         };
         (format!("diff_{what}"), masked)
     }));
+}
+
+/// An answer of every mode prints the same text, whole and cut, after the
+/// repository it was read from is deleted: the printer reads nothing.
+#[test]
+fn a_diff_answer_prints_the_same_after_its_repository_is_gone() {
+    let dir = repo();
+    let root = canonical::path(dir.path()).unwrap();
+    build(&root);
+    let changes = |from: Source, scope: Option<&str>, search: Option<&str>| Ask::Changes {
+        from,
+        scope: scope.map(str::to_owned),
+        search: search.map(str::to_owned),
+        blast: Some(Config::default().walk),
+        expand: 2,
+    };
+    let one_to_two = || Source::Rev("one..two".to_owned());
+    let asks = [
+        changes(one_to_two(), None, Some("volume")),
+        changes(one_to_two(), None, None),
+        changes(
+            Source::Files(
+                root.join("fixtures/pair_a.rs"),
+                root.join("fixtures/pair_b.rs"),
+            ),
+            None,
+            None,
+        ),
+        changes(Source::Uncommitted, Some("src"), None),
+        changes(Source::Uncommitted, Some("src/shapes.rs"), None),
+        changes(Source::Uncommitted, Some("src/shapes.rs:perimeter"), None),
+        changes(one_to_two(), Some("src/shapes.rs:volume"), None),
+        changes(one_to_two(), Some("src/runs.rs:run"), None),
+        Ask::Log {
+            range: "wide".to_owned(),
+            scope: None,
+            now: now(),
+        },
+    ];
+    let answers: Vec<diff::Answer> = asks
+        .into_iter()
+        .map(|ask| {
+            let request = diff::Request {
+                base: root.clone(),
+                budget: None,
+                ask,
+            };
+            diff::answer(&request).unwrap()
+        })
+        .collect();
+    let print_all = || -> Vec<String> {
+        let budgets = [None, Some(85)];
+        let prints = answers
+            .iter()
+            .flat_map(|a| budgets.map(|b| format::print(a, b)));
+        prints.collect()
+    };
+    let before = print_all();
+    for read in [
+        "blast: `area`",
+        "# Conflicts: 1 in src/shapes.rs",
+        "# Log: wide",
+    ] {
+        assert!(
+            before.iter().any(|t| t.contains(read)),
+            "no answer holds {read:?}"
+        );
+    }
+    dir.close().unwrap();
+    assert!(!root.exists());
+    assert_eq!(print_all(), before);
 }
