@@ -141,8 +141,8 @@ src/
 │                    nodes an edit introduced
 │
 ├── search/          Search engine
-│   ├── mod.rs           Query, Find and answer(): dispatch, the
-│   │                    per-name value fit, the token footer
+│   ├── mod.rs           Query, Find and answer(): dispatch, each
+│   │                    name's share of the budget, the token footer
 │   ├── answer.rs        The answer as data: Part, Layout, Facet,
 │   │                    Entry, Preview, Body, Fence; Callers,
 │   │                    CallerPart, Site, Impact
@@ -151,7 +151,8 @@ src/
 │   │                    the file overview
 │   ├── print.rs         Writes an answer, callers included; reads no
 │   │                    file (a test in it holds that)
-│   ├── alloc.rs         Value fit: keeps the highest-value entry blocks
+│   ├── fit.rs           Cuts an answer to a budget: the longest prefix
+│   │                    of one order of its heads, bodies and sections
 │   ├── symbol.rs        Tree-sitter definition detection per language;
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
@@ -420,14 +421,24 @@ content past the budget; the entry-format header is preserved so the
 caller knows truncation happened. A search's answer is data
 before it is text: `enrich` reads what the hits show (outlines, bodies,
 callees, siblings, Markdown sections, the file overview) into a `Part`,
-and `print` writes it without touching the disk, recording each
-entry's byte offsets. A caller search does the same: `callers::answer`
-reads each expanded caller's source and walks the 2nd hop into
-`Callers`, and `print::callers` writes it. Symbol, text and regex
-output then goes through `alloc::fit_to_budget`, which cuts by value instead of position:
-the lowest-value match blocks lose their expanded source first and are
-dropped only after that, so a definition whose body alone overruns the
-budget still shows where it is.
+and `print` writes it without touching the disk. A caller search does
+the same: `callers::answer` reads each expanded caller's source and
+walks the 2nd hop into `Callers`, and `print::callers` writes it.
+Between the two, `fit` cuts the answer to the budget. It orders a
+part's steps once: the first entry, then its body and the other
+entries in print order, then the file overview or second hop and the
+other bodies; a step that prints longer than all the entries after it
+together waits behind them. It keeps the steps before the first prefix
+of that order that does not fit, measured by printing that prefix. The
+order does not depend on the budget, so a larger budget keeps every hit
+and body a smaller one kept. The printer writes each header and facet
+count from what the cut answer holds, and a cut part ends in one line
+that counts what was left out (`budget::left_out`). The names of a
+several-name search, and the targets of a caller search, each get an
+equal share of the budget; one fit across them is the next step of
+#553. The doors still pass a search through `budget::apply`, which
+leaves a fitted answer as it is and cuts only a part whose header and
+notes alone exceed its share.
 
 ## Classification (`src/classify.rs`)
 

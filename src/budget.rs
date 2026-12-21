@@ -3,12 +3,13 @@ use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
 /// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. `tilth_read`, `tilth_search` and `tilth_list`
-/// cut with [`apply`]; `tilth_diff` and `tilth_grok` fit their
-/// [`Sections`]; `tilth_deps` degrades its sections in steps; `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement
-/// of it. On the CLI, a symbol, text or regex search with no `--budget` is
-/// fitted to this cap; callers and the other commands have no default cap.
+/// refuses a larger response. `tilth_search` fits its answer to it, and
+/// `tilth_read`, `tilth_search` and `tilth_list` cut with [`apply`];
+/// `tilth_diff` and `tilth_grok` fit their [`Sections`]; `tilth_deps`
+/// degrades its sections in steps; `tilth_write` leaves out the echo of
+/// what it wrote, never the write or the statement of it. On the CLI, a
+/// search with no `--budget` is fitted to this cap; the other commands have
+/// no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
