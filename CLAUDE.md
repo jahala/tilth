@@ -84,6 +84,9 @@ src/
     strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
+    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence.
+    enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
+    print.rs           Writes a search answer from its data and reads no file; a test in it fails if it names one.
     alloc.rs           Value-based budget allocation — keeps the highest-value blocks when output exceeds budget, not just positional tail-cut.
     glob.rs            File glob search.
     blast.rs           Blast radius — find callers of definitions touched by edits.
@@ -98,7 +101,7 @@ src/
   util.rs              atomic_write_bytes() — shared by edit.rs and install.rs.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
-  types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetTotals) and estimate_tokens().
+  types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 scripts/fixtures/      setup_repos.py clones four real-world repos at pinned commits (README examples, speed table, parity checks).
 prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md). Embedded into the binary at compile time and regenerated into AGENTS.md.

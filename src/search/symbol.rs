@@ -1662,11 +1662,7 @@ Body to end.
         assert_eq!(first.usages, 80, "every usage line is counted");
         assert_eq!(first.total_found, 160);
         assert_eq!(
-            first.facet_totals.definitions
-                + first.facet_totals.usages_local
-                + first.facet_totals.usages_cross
-                + first.facet_totals.tests
-                + first.facet_totals.implementations,
+            first.facet_totals.iter().sum::<usize>(),
             160,
             "facet totals add up to the exact total"
         );
