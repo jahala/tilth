@@ -15,9 +15,9 @@ use crate::budget::largest_fitting;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
 
-const OUTLINE_CAP: usize = 100; // max outline lines for huge files
+pub(crate) const OUTLINE_CAP: usize = 100; // max outline lines for huge files
 
-fn max_lines(capped: bool) -> usize {
+pub(crate) fn max_lines(capped: bool) -> usize {
     if capped {
         OUTLINE_CAP
     } else {
@@ -27,8 +27,8 @@ fn max_lines(capped: bool) -> usize {
 
 /// Generate a smart view based on file type: [`Outline::of`] at full
 /// detail.
-pub fn generate(path: &Path, file_type: FileType, content: &str, capped: bool) -> String {
-    String::from(Outline::of(path, file_type, content, capped).text())
+pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
+    String::from(Outline::of(path, file_type, content, max_lines).text())
 }
 
 /// What [`generate`] makes a file type's outline from: the whole text, or
@@ -101,10 +101,9 @@ pub enum Outline {
 }
 
 impl Outline {
-    /// The outline of `content`, the file at `path`. A capped outline lists
-    /// at most [`OUTLINE_CAP`] entries.
-    pub fn of(path: &Path, file_type: FileType, content: &str, capped: bool) -> Self {
-        let max_lines = max_lines(capped);
+    /// The outline of `content`, the file at `path`, listing at most
+    /// `max_lines` entries.
+    pub fn of(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> Self {
         let text = match View::of(file_type) {
             View::Code(lang) => {
                 let tests = tilth_core::types::is_test_file(path)
@@ -357,7 +356,12 @@ mod tests {
     fn a_capped_code_outline_says_so_in_its_closing_line() {
         let file_type = tilth_core::types::FileType::Code(tilth_core::types::Lang::Rust);
         let src = functions(150);
-        let outline = Outline::of(std::path::Path::new("fake.rs"), file_type, &src, true);
+        let outline = Outline::of(
+            std::path::Path::new("fake.rs"),
+            file_type,
+            &src,
+            super::OUTLINE_CAP,
+        );
         let view = shown(&outline, src.len() as u64, None);
         let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
         assert_eq!(

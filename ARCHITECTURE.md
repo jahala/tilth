@@ -49,8 +49,9 @@ crates/tilth-core/src/
 ├── error.rs         TilthError (NotFound, PermissionDenied,
 │                    AlreadyExists, InvalidQuery, InvalidSection,
 │                    IoError, ParseError, ConcurrentModification)
-├── cache.rs         OutlineCache: rendered outlines + parsed
-│                    tree_sitter::Tree, both keyed by (path, mtime)
+├── cache.rs         OutlineCache: text outlines keyed by (path,
+│                    line cap) + parsed tree_sitter::Tree keyed by
+│                    path, both checked by mtime
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -931,7 +932,7 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
 9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
    `FileType`: a code file's parsed entries (`code::Entries`), parsed on
    each read, or text for anything else, cached in
-   `OutlineCache::get_or_compute`. A test file with test structure is
+   `OutlineCache::text_outline` under its line cap. A test file with test structure is
    outlined by it. OGATE returns the full view instead when the outline
    at full detail saves too little. `outline::shown` then shows a code
    outline with docs and signatures while they fit 15% of the file
@@ -1062,20 +1063,26 @@ neither holds anything about who called or what a call showed.
 
 ### `OutlineCache` (`tilth-core` `cache.rs`)
 
-Two `DashMap` tables, both keyed by path, each value carrying the
-file's `mtime`:
+Two `DashMap` tables, each value carrying the file's `mtime`:
 
-- `entries`: rendered outline strings (`Arc<str>`).
-- `parsed`: parsed tree-sitter trees (`Arc<ParsedFile>`,
+- `texts`: rendered outline strings (`Arc<str>`), keyed by path and
+  the most lines the outline lists. `text_outline` hands the key's cap
+  to the function that renders the outline, so an outline is found only
+  under the cap that shaped it.
+- `parsed`: parsed tree-sitter trees, keyed by path (`Arc<ParsedFile>`,
   carrying `Arc<String>` content, `tree_sitter::Tree`, and `Lang`).
 
-Entries are computed lazily via `get_or_compute` and `get_or_parse`.
+Entries are computed lazily via `text_outline` and `get_or_parse`.
 Both use the entry-API to avoid TOCTOU races. A changed `mtime`
 replaces the file's entry in place.
 
-Reads fill the cache with the outlines of files that are not code, and
-`tilth_search` with every file whose matches it shows (the enclosing
-scope and the outline context of each match). Callers, grok, deps and
+Reads fill the cache with the outlines of Markdown and data files. The
+first-and-last-lines view of a log, CSV or unknown file is not cached:
+a read streams the whole file to count its lines either way, and
+collects the view in the same pass. `tilth_search` fills it with every
+file whose matches it shows (the enclosing scope and the outline context
+of each match), and the CLI's map with the outline of each code file at
+100 lines. Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each outline's length and
