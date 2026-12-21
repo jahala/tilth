@@ -45,12 +45,12 @@ src/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
     write.rs           tilth_write overwrite/append primitives — create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation.
     tools/
-      mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path), budget application.
+      mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
       unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
       search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support.
-      read.rs          tool_read — smart file reads, batch/section/sections slicing.
+      read.rs          tool_read — reads a call into a read::Request, refusing the argument combinations it cannot hold (paths with section, section with sections, a reshaping mode with either).
       write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
@@ -71,7 +71,8 @@ src/
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
   read/
-    mod.rs             File reading with smart view (full vs outline based on token count).
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related) and read(): file reading with smart view (full vs outline based on token count), line ranges, and a batch's fair share of the budget.
+    views.rs           The signature and stripped views of a code file.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit.

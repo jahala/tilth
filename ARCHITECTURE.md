@@ -1077,18 +1077,17 @@ The `outline/` submodule dispatches on `FileType` through
 - `fallback.rs`: last-resort head/tail and the log view, rendered from
   the text's `Ends`.
 
-Two helpers feed the MCP layer:
-
-- `would_outline(path)` lets MCP decide whether to append related-file
-  hints (`"Related: foo.ts, bar.ts"`) — only meaningful when the user
-  is going to see an outline.
-- `tilth_core::imports::resolve_related_units` does the related-file
-  resolution for the same hint. It returns every local import as a
-  `Unit`: a file, or the package a Go import names, which the hint
-  shows as its directory (`binding/`, which a read lists). The hint
-  names the first `RELATED_HINT_LIMIT` (8) and counts the rest
-  (`and 4 more`). `read::related_hint` writes the line for the CLI and
-  MCP reads alike. Callee resolution reads the same imports as files.
+A whole-file read of a file large enough to outline (`would_outline`)
+gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
+`Related` asks for it. `tilth_core::imports::resolve_related_units`
+does the resolution: it returns every local import as a `Unit`: a file,
+or the package a Go import names, which the hint shows as its directory
+(`binding/`, which a read lists). The hint names the first
+`RELATED_HINT_LIMIT` (8) and counts the rest (`and 4 more`). The doors
+differ (#585, section 4): MCP fits the hint within the budget and names
+paths as shown (`Related::Fitted`); the CLI appends it after the fit,
+relative to its scope, and not to a full read (`Related::Appended`).
+Callee resolution reads the same imports as files.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 

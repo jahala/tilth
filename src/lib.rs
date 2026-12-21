@@ -173,23 +173,25 @@ pub fn run(
     };
     let output = match classified {
         Classified::Read(path) => {
-            let mut out = read::read_file(
-                &path,
-                flags.section,
-                flags.full_cap,
-                cache,
-                false,
-                flags.budget,
-            )?;
-            if flags.section.is_none() && flags.full_cap.is_none() && read::would_outline(&path) {
-                let related = tilth_core::imports::resolve_related_units(&path, cache);
-                out.push_str(&read::related_hint(
-                    related
-                        .iter()
-                        .map(|unit| format::rel_unit(unit, walk.scope)),
-                ));
-            }
-            out
+            let (show, related) = match (flags.section, flags.full_cap) {
+                (Some(range), _) => (read::Show::Section(range.to_owned()), read::Related::Off),
+                (None, Some(cap)) => (
+                    read::Show::View(read::View::Full { cap }),
+                    read::Related::Off,
+                ),
+                (None, None) => (
+                    read::Show::View(read::View::Auto),
+                    read::Related::Appended(walk.scope.to_path_buf()),
+                ),
+            };
+            let request = read::Request::One {
+                path,
+                show,
+                budget: flags.budget,
+                anchors: false,
+                related,
+            };
+            return read::read(&request, cache);
         }
         Classified::Glob(query) => {
             let pattern = globset::Glob::new(query)
@@ -233,8 +235,8 @@ pub fn run(
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())?
         }
     };
-    // The only cut for a read. A search was fitted to the budget
-    // already, so for it the cut is a no-op unless its headers alone overrun.
+    // A search was fitted to the budget already, so the cut is a no-op
+    // unless its headers alone overrun.
     Ok(match flags.budget {
         Some(b) => budget::apply(&output, b),
         None => output,
