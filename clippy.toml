@@ -32,6 +32,10 @@ allow-dbg-in-tests = true
 # revision and path after `--end-of-options` or `--` (#277), and the pager.
 # A name is matched by its bytes (`as_encoded_bytes`), not as lossy text.
 
+# A path is resolved through `tilth_core::canonical::path`, which on Windows
+# spells it `C:\…` where the verbatim form `\\?\C:\…` names the same file:
+# git cannot open a verbatim path, and a reader cannot pass one back (#541).
+
 # Every directory walk starts from `tilth_core::search::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
 
@@ -64,6 +68,8 @@ disallowed-methods = [
   { path = "std::path::Path::display", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
   { path = "std::path::Path::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
   { path = "std::ffi::OsStr::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::fs::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
+  { path = "std::path::Path::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
   { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },

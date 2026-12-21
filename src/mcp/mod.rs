@@ -2,6 +2,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tilth_core::canonical;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
@@ -164,10 +165,9 @@ pub fn run(
     let described = if scope_is_explicit {
         root.clone()
     } else {
-        let home = home::home_dir().and_then(|h| h.canonicalize().ok());
+        let home = home::home_dir().and_then(|h| canonical::path(&h).ok());
         root.clone().filter(|root| {
-            root.canonicalize()
-                .is_ok_and(|root| crate::in_a_checkout(&root, home.as_deref()))
+            canonical::path(root).is_ok_and(|root| crate::in_a_checkout(&root, home.as_deref()))
         })
     };
     #[expect(
@@ -498,7 +498,7 @@ fn project_root(dir: PathBuf) -> PathBuf {
 /// `path` as a root: a directory the server can read, with its symlinks
 /// resolved.
 fn readable_dir(path: &Path) -> io::Result<PathBuf> {
-    let dir = path.canonicalize()?;
+    let dir = canonical::path(path)?;
     std::fs::read_dir(&dir)?;
     Ok(dir)
 }
@@ -841,8 +841,8 @@ mod tests {
         let path = extract_root_from_response(&msg).expect("the root is a directory");
         // The drive letter's case differs, so compare what both resolve to.
         assert_eq!(
-            path.canonicalize().unwrap(),
-            tmp.path().canonicalize().unwrap()
+            canonical::path(&path).unwrap(),
+            canonical::path(tmp.path()).unwrap()
         );
     }
 
@@ -879,8 +879,8 @@ mod tests {
         let root = tilth_core::lang::package_root(&subdir);
         assert!(root.is_some(), "package_root should find the project");
         // Compare canonicalized paths to handle macOS /var -> /private/var symlinks
-        let root_canon = root.unwrap().canonicalize().unwrap();
-        let expected_canon = project_path.canonicalize().unwrap();
+        let root_canon = canonical::path(root.unwrap()).unwrap();
+        let expected_canon = canonical::path(project_path).unwrap();
         assert_eq!(root_canon, expected_canon);
     }
 
@@ -1308,7 +1308,7 @@ mod tests {
             request_timeout: std::time::Duration::ZERO,
             ..Config::default()
         };
-        Services::new(config, true, Some(root.canonicalize().unwrap()))
+        Services::new(config, true, Some(canonical::path(root).unwrap()))
     }
 
     /// A write that outlives the time limit must not be reported as timed
@@ -1398,7 +1398,11 @@ mod tests {
         );
 
         let text = edit_target(&|root| {
-            Services::new(Config::default(), true, Some(root.canonicalize().unwrap()))
+            Services::new(
+                Config::default(),
+                true,
+                Some(canonical::path(root).unwrap()),
+            )
         });
         assert!(text.contains("user.rs:2"), "{text}");
         assert!(!text.contains("not checked"), "{text}");
@@ -1529,7 +1533,7 @@ mod tests {
     )]
     fn an_unknown_name_in_an_entry_fails_that_file_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         std::fs::write(root.join("e.txt"), "one\n").unwrap();
         let services = Services::new(Config::default(), true, Some(root.clone()));
         let hash = crate::format::line_hash(b"one");
@@ -1563,7 +1567,7 @@ mod tests {
     #[test]
     fn a_write_is_an_error_when_every_file_failed() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         std::fs::write(root.join("old.txt"), "old\n").unwrap();
         let services = Services::new(Config::default(), true, Some(root));
         let exists = serde_json::json!({ "path": "old.txt", "mode": "overwrite", "content": "x" });

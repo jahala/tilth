@@ -2021,6 +2021,7 @@ fn resolve_bash(dir: &Path, source: &str) -> Option<PathBuf> {
 )]
 mod tests {
     use super::*;
+    use crate::canonical;
     use std::fs;
 
     /// A pipe names no imports, and looking for them never blocks on one
@@ -2109,7 +2110,7 @@ mod tests {
     #[test]
     fn python_from_import_resolves_submodules() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2144,7 +2145,7 @@ mod tests {
     #[test]
     fn python_absolute_imports_search_where_python_does() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2236,7 +2237,7 @@ mod tests {
     #[test]
     fn rust_mod_declarations_import_their_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2303,7 +2304,7 @@ mod tests {
     #[test]
     fn rust_self_and_super_follow_the_module_tree() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2336,7 +2337,7 @@ mod tests {
     #[test]
     fn a_rust_path_names_a_module_by_its_exact_spelling() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[

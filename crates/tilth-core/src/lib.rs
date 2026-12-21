@@ -14,6 +14,8 @@
 #[doc(hidden)]
 pub mod cache;
 #[doc(hidden)]
+pub mod canonical;
+#[doc(hidden)]
 pub mod error;
 #[doc(hidden)]
 pub mod imports;

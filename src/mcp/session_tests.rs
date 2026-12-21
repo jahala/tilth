@@ -7,6 +7,7 @@
 //! it holds no outline.
 
 use std::path::{Path, PathBuf};
+use tilth_core::canonical;
 
 use serde_json::{json, Value};
 
@@ -25,7 +26,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         for (name, text) in files() {
             std::fs::write(root.join(name), text).unwrap();
         }

@@ -52,6 +52,10 @@ crates/tilth-core/src/
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
 │                    line cap) + parsed tree_sitter::Tree keyed by
 │                    path, both checked by mtime
+├── canonical.rs     canonical::path, the one way a path is resolved: on
+│                    Windows it spells `\\?\C:\…` as `C:\…` wherever
+│                    that names the same file, so git can open it and
+│                    it prints as a path Windows takes back
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once

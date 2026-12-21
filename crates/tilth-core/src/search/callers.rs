@@ -500,6 +500,7 @@ fn find_enclosing_function(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canonical;
     use crate::search::walk::WalkConfig;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -750,7 +751,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fmtx".to_string()).collect();
         let found = find_callers_batch(
@@ -829,7 +830,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
         let found = find_callers_batch(
@@ -887,7 +888,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonical::path(dir.path()).unwrap();
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
         let found = find_callers_batch(

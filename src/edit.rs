@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use tilth_core::canonical;
 
 use dashmap::DashMap;
 use rayon::prelude::*;
@@ -536,7 +536,7 @@ fn format_diffs(diffs: &[EditDiff]) -> String {
 /// (a flaky `dedup_catches_nonexistent_alias_spellings`). Pure-lexical
 /// normalization keeps the key a function of the path alone.
 pub(crate) fn normalize_path_key(path: &Path) -> PathBuf {
-    let mut key = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
+    let mut key = canonical::path(path).unwrap_or_else(|_| lexical_normalize(path));
     if cfg!(target_os = "macos") {
         key.as_mut_os_string().make_ascii_lowercase();
     }
@@ -723,7 +723,7 @@ impl AppliedFile {
         // Echo the resolved absolute path in the success header so a write
         // that landed in a different worktree than the agent intended is
         // visible.
-        let abs = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let abs = canonical::path(&self.path).unwrap_or_else(|_| self.path.clone());
         let heading = format!("## {}", shown::path(&abs));
         let with = |body: &str| {
             let body = format!("{body}{}", blast.unwrap_or_default());
@@ -762,7 +762,7 @@ fn apply_one(
         }) => {
             // An edit that changed nothing has no callers to warn about.
             let query = change.and_then(|change| {
-                let abs_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let abs_path = canonical::path(&path).unwrap_or_else(|_| path.clone());
                 // Callers are searched in the file's package, or in the
                 // call's scope for a file outside any package.
                 let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
@@ -1275,8 +1275,8 @@ mod tests {
         .expect("batch should succeed")
         .output();
         // The success header echoes the resolved absolute (canonicalized) path.
-        let a_abs = a.canonicalize().unwrap();
-        let b_abs = b.canonicalize().unwrap();
+        let a_abs = canonical::path(&a).unwrap();
+        let b_abs = canonical::path(&b).unwrap();
         assert!(out.contains(&format!("## {}", shown::path(&a_abs))));
         assert!(out.contains(&format!("## {}", shown::path(&b_abs))));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "AAA\nbbb\n");
@@ -1945,7 +1945,7 @@ mod tests {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
-                Some(fs::metadata(path).unwrap().ino())
+                Some(std::fs::metadata(path).unwrap().ino())
             }
             #[cfg(not(unix))]
             {

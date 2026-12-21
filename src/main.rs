@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
+use tilth_core::canonical;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
@@ -428,7 +429,7 @@ fn main() {
 /// with the same hint instead, because there a typo still finds the answer.
 /// The hint's scan walks with `walk`, the settings the search would use.
 fn cli_scope(raw: &Path, walk: WalkConfig) -> Result<Scope, String> {
-    let path = raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf());
+    let path = canonical::path(raw).unwrap_or_else(|_| raw.to_path_buf());
     Scope::at(&path).ok_or_else(|| {
         format!(
             "scope \"{}\" is not a valid directory. {}",
@@ -712,7 +713,7 @@ mod tests {
     #[test]
     fn cli_scope_names_a_directory_or_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        let canonical = dir.path().canonicalize().unwrap();
+        let canonical = canonical::path(dir.path()).unwrap();
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
         assert_eq!(
