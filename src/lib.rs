@@ -3,6 +3,7 @@
 pub(crate) mod budget;
 pub(crate) mod classify;
 pub mod config;
+pub mod deps;
 pub mod diag;
 pub mod diff;
 pub(crate) mod edit;
@@ -114,7 +115,7 @@ use classify::{classify, Classified};
 use config::Config;
 use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::Walk;
 use tilth_core::TilthError;
 
 /// Matches a callers or several-name search shows the source of when the
@@ -240,26 +241,6 @@ pub fn run(
     })
 }
 
-/// Analyze blast-radius dependencies of a file.
-pub fn run_deps(
-    path: &Path,
-    scope: &Path,
-    budget_tokens: Option<u64>,
-    full: bool,
-    walk: WalkConfig,
-) -> Result<String, TilthError> {
-    let bloom = tilth_core::BloomFilterCache::new();
-    let result = tilth_core::analyze_deps(path, scope, &bloom, walk)?;
-    let budget_usize = budget_tokens.map(|b| b as usize);
-    Ok(search::deps::format_deps(
-        &result,
-        scope,
-        "",
-        budget_usize,
-        full,
-    ))
-}
-
 /// Grok a symbol: return def + doc + callees + callers + siblings + tests in one call.
 ///
 /// `target_spec` accepts a bare symbol name (`parse_unified_diff`), a path:line
@@ -284,6 +265,7 @@ pub fn run_grok(
 mod tests {
     use super::*;
     use tilth_core::canonical;
+    use tilth_core::search::walk::WalkConfig;
 
     /// 15 files, each carrying one instance of every query shape a search
     /// answers with `expand == 0`, so one fixture covers them all.
