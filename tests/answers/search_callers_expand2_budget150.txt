@@ -1,16 +1,18 @@
-# Callers of "new" in TREE — 1 of 520 call sites
+# Callers of "new" in TREE — 4 of 520 call sites
 
 ## pkg_00/use_000.rs:4 [caller: use_0_0]
 -> let local = Context::new();
 
-```
-     3 | pub fn use_0_0(ctx: &Context) -> u32 {
->    4 |     let local = Context::new();
-     5 |     ctx.id + local.id
-     6 | }
-```
+## pkg_00/use_000.rs:13 [caller: use_0_2]
+-> Context::new()
 
-... truncated: 9 call sites and 1 expansion left out (budget: 150). Raise budget, or narrow with scope.
+## pkg_00/use_001.rs:4 [caller: use_1_0]
+-> let local = Context::new();
+
+## pkg_00/use_001.rs:13 [caller: use_1_2]
+-> Context::new()
+
+... truncated: 6 call sites and 2 expansions left out (budget: 150). Raise budget, or narrow with scope.
 
 
-(~132 tokens)
+(~146 tokens)

@@ -34,6 +34,20 @@ pub(super) struct LeftOut {
     pub budget: u64,
 }
 
+impl LeftOut {
+    /// What a cut that shows `kept` leaves out of `whole`, each counted as
+    /// hits, bodies and sections; `None` when it leaves out nothing.
+    pub(super) fn of(whole: [usize; 3], kept: [usize; 3], budget: u64) -> Option<Self> {
+        let [hits, bodies, sections] = std::array::from_fn(|i| whole[i] - kept[i]);
+        (whole != kept).then_some(Self {
+            hits,
+            bodies,
+            sections,
+            budget,
+        })
+    }
+}
+
 /// A file whose name, without its extension, is the query, outlined.
 #[derive(Clone)]
 pub(super) struct Overview {
@@ -87,32 +101,52 @@ impl Entry<'_> {
             Self::One { .. } | Self::Test(_) => 1,
         }
     }
+
+    /// Whether the entry shows a body, or points up at one.
+    pub(super) fn has_body(&self) -> bool {
+        matches!(self, Self::One { body: Some(_), .. })
+    }
 }
 
 impl Part<'_> {
+    /// How many hits the part shows.
+    pub(super) fn hits(&self) -> usize {
+        self.layout.entries().map(Entry::hits).sum()
+    }
+
+    /// The hits, bodies and sections the part shows.
+    pub(super) fn counts(&self) -> [usize; 3] {
+        let bodies = self.layout.entries().filter(|entry| entry.has_body());
+        [
+            self.hits(),
+            bodies.count(),
+            usize::from(self.overview.is_some()),
+        ]
+    }
+
     /// The definitions whose body the part shows.
     pub(super) fn bodies(&self) -> impl Iterator<Item = ShownBody> + '_ {
-        self.layout
-            .entries()
-            .into_iter()
-            .filter_map(|entry| match entry {
-                Entry::One {
-                    hit,
-                    body: Some(Body::Source { .. }),
-                    ..
-                } => hit.range().map(|(start, _)| (hit.path.clone(), start)),
-                _ => None,
-            })
+        self.layout.entries().filter_map(|entry| match entry {
+            Entry::One {
+                hit,
+                body: Some(Body::Source { .. }),
+                ..
+            } => hit.range().map(|(start, _)| (hit.path.clone(), start)),
+            _ => None,
+        })
     }
 }
 
 impl<'a> Layout<'a> {
     /// Every entry, in print order.
-    pub(super) fn entries(&self) -> Vec<&Entry<'a>> {
-        match self {
-            Self::Linear(entries) => entries.iter().collect(),
-            Self::Faceted(facets) => facets.iter().flat_map(|facet| &facet.entries).collect(),
-        }
+    pub(super) fn entries(&self) -> impl Iterator<Item = &Entry<'a>> {
+        let (linear, facets): (&[Entry<'a>], &[Facet<'a>]) = match self {
+            Self::Linear(entries) => (entries, &[]),
+            Self::Faceted(facets) => (&[], facets),
+        };
+        linear
+            .iter()
+            .chain(facets.iter().flat_map(|facet| &facet.entries))
     }
 }
 
@@ -201,24 +235,41 @@ pub(super) struct Callers<'a> {
     clippy::large_enum_variant,
     reason = "by design: an answer holds at most five parts, so boxing saves nothing"
 )]
-#[derive(Clone)]
 pub(super) enum CallerPart<'a> {
-    Sites {
-        target: &'a str,
-        /// How many call sites the walk found.
-        total: usize,
-        /// Whether a site may call another owner's definition of the name.
-        by_name: bool,
-        /// The called name as a word, which places a long line's window.
-        marker: RegexMatcher,
-        /// The first sites in rank order.
-        sites: Vec<Site>,
-        impact: Option<Impact>,
-        /// What the fit left out; `None` when the whole part fits.
-        left_out: Option<LeftOut>,
-    },
+    Sites(CallSites<'a>),
     /// No call site; `seen` is whether the name appears in scope at all.
-    NoSites { target: &'a str, seen: bool },
+    NoSites {
+        target: &'a str,
+        seen: bool,
+    },
+}
+
+/// A target's call sites.
+pub(super) struct CallSites<'a> {
+    pub target: &'a str,
+    /// How many call sites the walk found.
+    pub total: usize,
+    /// Whether a site may call another owner's definition of the name.
+    pub by_name: bool,
+    /// The called name as a word, which places a long line's window.
+    pub marker: RegexMatcher,
+    /// The first sites in rank order.
+    pub sites: Vec<Site>,
+    pub impact: Option<Impact>,
+    /// What the fit left out; `None` when the whole part fits.
+    pub left_out: Option<LeftOut>,
+}
+
+impl CallSites<'_> {
+    /// The call sites, callers' sources and second hops the part shows.
+    pub(super) fn counts(&self) -> [usize; 3] {
+        let fences = self.sites.iter().filter(|site| site.fence.is_some());
+        [
+            self.sites.len(),
+            fences.count(),
+            usize::from(self.impact.is_some()),
+        ]
+    }
 }
 
 /// A call site, and the source of its caller when it expands.

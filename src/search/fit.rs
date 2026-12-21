@@ -3,7 +3,7 @@
 //! fit, so a larger budget keeps every step a smaller one kept. It reads
 //! nothing, and prints only to measure.
 
-use super::answer::{CallerPart, Callers, Entry, Facet, Layout, LeftOut, Part};
+use super::answer::{CallSites, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Part};
 use super::print;
 use crate::budget;
 
@@ -20,127 +20,107 @@ enum Step {
 
 /// What a part holds that a fit can leave out.
 struct Shape {
-    /// How many hits each entry holds.
-    hits: Vec<usize>,
-    /// Whether each entry has a body.
+    /// Whether each entry, or each call site, has a body.
     bodies: Vec<bool>,
     section: bool,
+    /// Whether the first body may come before the other heads. A caller
+    /// search's list of sites is its point, so every site comes first.
+    lead: bool,
 }
 
-impl Shape {
-    /// What the part leaves out of `budget` when it keeps only `steps`.
-    fn left_out(&self, steps: &[Step], budget: u64) -> Option<LeftOut> {
-        let dropped = |step| !steps.contains(&step);
-        let entries = 0..self.hits.len();
-        let left = LeftOut {
-            hits: entries
-                .clone()
-                .filter(|&i| dropped(Step::Head(i)))
-                .map(|i| self.hits[i])
-                .sum(),
-            bodies: entries
-                .filter(|&i| self.bodies[i] && dropped(Step::Body(i)))
-                .count(),
-            sections: usize::from(self.section && dropped(Step::Section)),
-            budget,
-        };
-        (left.hits + left.bodies + left.sections > 0).then_some(left)
-    }
+/// The bytes each of `parts` parts of an answer may print within `budget`,
+/// when the lines around them take `around`; `None` when the whole answer,
+/// `whole`, fits, and is returned whole.
+pub(super) fn share(whole: &str, around: usize, parts: usize, budget: u64) -> Option<usize> {
+    (!budget::fits(whole, budget))
+        .then(|| budget::bytes(budget).saturating_sub(around) / parts.max(1))
 }
 
 /// The steps of a part, from the bytes each entry's head adds (`heads`),
 /// whether each entry has a body (`bodies`), and the bytes the first body
-/// adds. The first entry comes first, then its body and the other entries
-/// in print order, then the section when there is one and the other
-/// bodies in print order. A head or the first body that adds more than all
-/// the heads after it together goes after them, so one long step does not
-/// hold back every shorter one. A pointer to a body above points at an
-/// earlier entry, so it follows that body.
-fn order(heads: &[usize], bodies: &[bool], first_body: usize, section: bool) -> Vec<Step> {
-    let mut after: usize = heads.iter().skip(1).sum();
-    let has_first_body = bodies.first() == Some(&true);
-    let body_early = first_body <= after;
-    let (mut early, mut late) = (Vec::new(), Vec::new());
-    for (i, &size) in heads.iter().enumerate().skip(1) {
-        after -= size;
-        if size > after && after > 0 {
-            late.push(Step::Head(i));
-        } else {
-            early.push(Step::Head(i));
-        }
+/// adds when it may lead (`first_body`). The first entry comes first, then
+/// its body and the other entries in print order, then the section when
+/// there is one and the other bodies in print order. A head that adds more
+/// than all the other heads together goes after them, and so does a first
+/// body that adds more than all the heads after the first: one long step
+/// does not hold back every shorter one. A pointer to a body above points
+/// at an earlier entry, so it follows that body.
+fn order(heads: &[usize], bodies: &[bool], first_body: Option<usize>, section: bool) -> Vec<Step> {
+    let total: usize = heads.iter().sum();
+    let lead = first_body.map(|size| size <= total - heads.first().unwrap_or(&0));
+    let mut steps: Vec<Step> = (0..heads.len().min(1)).map(Step::Head).collect();
+    if lead == Some(true) {
+        steps.push(Step::Body(0));
     }
-    let first = |early: bool| (has_first_body && body_early == early).then_some(Step::Body(0));
-    (0..heads.len().min(1))
-        .map(Step::Head)
-        .chain(first(true))
-        .chain(early)
-        .chain(late)
-        .chain(first(false))
-        .chain(section.then_some(Step::Section))
-        .chain((1..bodies.len()).filter(|&i| bodies[i]).map(Step::Body))
-        .collect()
+    let (late, early): (Vec<usize>, Vec<usize>) =
+        (1..heads.len()).partition(|&i| heads[i] > total - heads[i]);
+    steps.extend(early.into_iter().chain(late).map(Step::Head));
+    if lead == Some(false) {
+        steps.push(Step::Body(0));
+    }
+    steps.extend(section.then_some(Step::Section));
+    let rest = usize::from(lead.is_some());
+    steps.extend((rest..bodies.len()).filter(|&i| bodies[i]).map(Step::Body));
+    steps
 }
 
 /// `whole` when its printed length, by `len`, is within `room` bytes;
 /// otherwise `keep` of the steps before the first prefix of its order that
-/// is not, with what that leaves out of `budget`. A prefix within a room is
-/// within a larger one, and the order does not depend on the room, so a
-/// larger room keeps as many steps or more. The header and notes are kept
-/// however little fits.
+/// is not. A prefix within a room is within a larger one, and the order
+/// does not depend on the room, so a larger room keeps as many steps or
+/// more. The header and notes are kept however little fits.
 fn cut<A>(
     whole: A,
     shape: &Shape,
     room: usize,
-    budget: u64,
-    keep: impl Fn(&A, &[Step], Option<LeftOut>) -> A,
+    keep: impl Fn(&A, &[Step]) -> A,
     len: impl Fn(&A) -> usize,
 ) -> A {
     if len(&whole) <= room {
         return whole;
     }
-    let kept = |steps: &[Step]| keep(&whole, steps, shape.left_out(steps, budget));
-    let printed = |steps: &[Step]| len(&kept(steps));
+    let printed = |steps: &[Step]| len(&keep(&whole, steps));
     let floor = printed(&[]);
-    let heads: Vec<usize> = (0..shape.hits.len())
+    let heads: Vec<usize> = (0..shape.bodies.len())
         .map(|i| printed(&[Step::Head(i)]).saturating_sub(floor))
         .collect();
-    let first_body = if shape.bodies.first() == Some(&true) {
+    let first_body = (shape.lead && shape.bodies.first() == Some(&true)).then(|| {
         let first = printed(&[Step::Head(0)]);
         printed(&[Step::Head(0), Step::Body(0)]).saturating_sub(first)
-    } else {
-        0
-    };
+    });
     let steps = order(&heads, &shape.bodies, first_body, shape.section);
     let n = (1..=steps.len())
         .find(|&n| printed(&steps[..n]) > room)
         .map_or(steps.len(), |n| n - 1);
-    kept(&steps[..n])
+    keep(&whole, &steps[..n])
 }
 
 /// `part` whole when `len` prints it within `room` bytes; otherwise cut
-/// as [`cut`] cuts.
+/// as [`cut`] cuts, with what that leaves out of `budget`.
 pub(super) fn part<'a>(
     part: Part<'a>,
     room: usize,
     budget: u64,
     len: impl Fn(&Part<'a>) -> usize,
 ) -> Part<'a> {
-    let entries = part.layout.entries();
     let shape = Shape {
-        hits: entries.iter().map(|entry| entry.hits()).collect(),
-        bodies: entries
-            .iter()
-            .map(|entry| matches!(entry, Entry::One { body: Some(_), .. }))
-            .collect(),
+        bodies: part.layout.entries().map(Entry::has_body).collect(),
         section: part.overview.is_some(),
+        lead: true,
     };
-    cut(part, &shape, room, budget, keep, len)
+    cut(
+        part,
+        &shape,
+        room,
+        |part, steps| keep(part, steps, budget),
+        len,
+    )
 }
 
 /// `part` with the entries whose head `steps` holds, each with its body
 /// only when `steps` holds it, and its overview only when `steps` holds
 /// the section.
-fn keep<'a>(part: &Part<'a>, steps: &[Step], left_out: Option<LeftOut>) -> Part<'a> {
+fn keep<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
     let mut index = 0;
     let mut entries = |entries: &[Entry<'a>]| -> Vec<Entry<'a>> {
         let mut kept = Vec::new();
@@ -164,77 +144,70 @@ fn keep<'a>(part: &Part<'a>, steps: &[Step], left_out: Option<LeftOut>) -> Part<
             entries: entries(&facet.entries),
         })),
     };
-    Part {
-        facts: part.facts,
+    let mut kept = Part {
         overview: part
             .overview
             .clone()
             .filter(|_| steps.contains(&Step::Section)),
         layout,
-        left_out,
-    }
+        left_out: None,
+        ..*part
+    };
+    kept.left_out = LeftOut::of(part.counts(), kept.counts(), budget);
+    kept
 }
 
-/// `answer` whole when it fits `budget`; otherwise each target's part cut
-/// to an equal share of the room the lines around the parts leave. Those
-/// lines are measured on the whole answer, whose token count is the
-/// largest any cut of it prints.
+/// `answer` whole when it fits `budget`; otherwise each target's sites cut
+/// to an equal share of the room the rest of the answer leaves.
 pub(super) fn callers(mut answer: Callers<'_>, budget: u64) -> Callers<'_> {
     let whole = print::callers(&answer);
-    if budget::fits(&whole, budget) {
-        return answer;
-    }
     let parts = std::mem::take(&mut answer.parts);
-    let len = |part: &CallerPart<'_>| {
+    let len = |sites: &CallSites<'_>| {
         let mut out = String::new();
-        print::caller_part(&mut out, part, &answer);
+        print::sites(&mut out, sites, &answer);
         out.len()
     };
-    let around = whole.len() - parts.iter().map(len).sum::<usize>();
-    let share = budget::bytes(budget).saturating_sub(around) / parts.len();
+    let lens: Vec<usize> = parts
+        .iter()
+        .filter_map(|part| match part {
+            CallerPart::Sites(sites) => Some(len(sites)),
+            CallerPart::NoSites { .. } => None,
+        })
+        .collect();
+    let around = whole.len() - lens.iter().sum::<usize>();
+    let Some(share) = share(&whole, around, lens.len(), budget) else {
+        answer.parts = parts;
+        return answer;
+    };
     let fitted = parts
         .into_iter()
-        .map(|part| {
-            let shape = match &part {
-                CallerPart::Sites { sites, impact, .. } => Shape {
-                    hits: vec![1; sites.len()],
-                    bodies: sites.iter().map(|site| site.fence.is_some()).collect(),
-                    section: impact.is_some(),
-                },
-                CallerPart::NoSites { .. } => Shape {
-                    hits: Vec::new(),
-                    bodies: Vec::new(),
-                    section: false,
-                },
-            };
-            cut(part, &shape, share, budget, keep_sites, len)
+        .map(|part| match part {
+            CallerPart::Sites(sites) => {
+                let shape = Shape {
+                    bodies: sites
+                        .sites
+                        .iter()
+                        .map(|site| site.fence.is_some())
+                        .collect(),
+                    section: sites.impact.is_some(),
+                    lead: false,
+                };
+                let keep = |sites: &_, steps: &_| keep_sites(sites, steps, budget);
+                CallerPart::Sites(cut(sites, &shape, share, keep, len))
+            }
+            no_sites @ CallerPart::NoSites { .. } => no_sites,
         })
         .collect();
     answer.parts = fitted;
     answer
 }
 
-/// A caller part with the sites `steps` holds, each with its caller's
-/// source only when `steps` holds it, and its second hop only when `steps`
-/// holds the section.
-fn keep_sites<'a>(
-    part: &CallerPart<'a>,
-    steps: &[Step],
-    left_out: Option<LeftOut>,
-) -> CallerPart<'a> {
-    let CallerPart::Sites {
-        target,
-        total,
-        by_name,
-        marker,
-        sites,
-        impact,
-        ..
-    } = part
-    else {
-        return part.clone();
-    };
-    let sites = sites
+/// `part` with the sites `steps` holds, each with its caller's source only
+/// when `steps` holds it, and its second hop only when `steps` holds the
+/// section.
+fn keep_sites<'a>(part: &CallSites<'a>, steps: &[Step], budget: u64) -> CallSites<'a> {
+    let sites = part
+        .sites
         .iter()
         .enumerate()
         .filter(|&(i, _)| steps.contains(&Step::Head(i)))
@@ -244,15 +217,18 @@ fn keep_sites<'a>(
             site
         })
         .collect();
-    CallerPart::Sites {
-        target,
-        total: *total,
-        by_name: *by_name,
-        marker: marker.clone(),
+    let mut kept = CallSites {
+        marker: part.marker.clone(),
         sites,
-        impact: impact.clone().filter(|_| steps.contains(&Step::Section)),
-        left_out,
-    }
+        impact: part
+            .impact
+            .clone()
+            .filter(|_| steps.contains(&Step::Section)),
+        left_out: None,
+        ..*part
+    };
+    kept.left_out = LeftOut::of(part.counts(), kept.counts(), budget);
+    kept
 }
 
 #[cfg(test)]
@@ -263,8 +239,12 @@ mod tests {
 
     use grep_regex::RegexMatcher;
 
+    use tilth_core::index::bloom::BloomFilterCache;
+    use tilth_core::search::walk::{Walk, WalkConfig};
+
     use super::*;
     use crate::search::answer::{Body, Capped, Fence, FenceLine, Preview};
+    use crate::search::callers;
     use crate::types::{FacetKind, Hit, HitKind, SearchResult};
 
     /// Numbers that vary from one answer to the next, the same on every run.
@@ -484,15 +464,15 @@ mod tests {
         }
     }
 
-    /// A long head waits behind the shorter heads after it, and so does a
-    /// first body longer than all of them; the last head holds back none.
+    /// A head longer than all the others waits behind them, and so does a
+    /// first body longer than all the heads after the first.
     #[test]
     fn a_long_step_goes_after_the_shorter_heads_it_would_hold_back() {
         use Step::{Body, Head, Section};
         let heads = [10, 500, 20, 20];
         let bodies = [true, false, true, false];
         assert_eq!(
-            order(&heads, &bodies, 30, true),
+            order(&heads, &bodies, Some(30), true),
             [
                 Head(0),
                 Body(0),
@@ -504,7 +484,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            order(&heads, &bodies, 1000, true),
+            order(&heads, &bodies, Some(1000), true),
             [
                 Head(0),
                 Head(2),
@@ -515,13 +495,69 @@ mod tests {
                 Body(2)
             ]
         );
-        assert_eq!(order(&[10], &[true], 1000, false), [Head(0), Body(0)]);
+        assert_eq!(order(&[10], &[true], Some(1000), false), [Head(0), Body(0)]);
+    }
+
+    /// A head a few bytes longer than the one after it keeps its rank: it
+    /// waits only when it outweighs every other head together.
+    #[test]
+    fn a_head_keeps_its_rank_unless_it_outweighs_all_the_others() {
+        use Step::Head;
+        let ranked = [Head(0), Head(1), Head(2), Head(3)];
+        assert_eq!(order(&[10, 20, 25, 20], &[false; 4], None, false), ranked);
+        assert_eq!(order(&[10, 30, 25, 20], &[false; 4], None, false), ranked);
+    }
+
+    /// A first body that may not lead, as a caller site's, comes after
+    /// every head, however short it is.
+    #[test]
+    fn a_body_that_may_not_lead_follows_every_head() {
+        use Step::{Body, Head, Section};
+        assert_eq!(
+            order(&[10, 20, 20], &[true, true, false], None, true),
+            [Head(0), Head(1), Head(2), Section, Body(0), Body(1)]
+        );
+    }
+
+    /// A caller fit keeps every call site before it keeps any caller's
+    /// source, at every budget.
+    #[test]
+    fn a_caller_fit_shows_every_site_before_any_source() {
+        let tree = crate::search::spec_tests::Tree::new();
+        let targets = ["new", "route"];
+        let query = crate::search::Query {
+            find: crate::search::Find::Text(""),
+            walk: Walk::new(&tree.scope, WalkConfig::default()),
+            context: None,
+            full: true,
+            expand: 3,
+            budget: 0,
+        };
+        let bloom = BloomFilterCache::new();
+        let answer = || callers::answer(&targets, &query, &bloom).unwrap();
+        let whole = answer();
+        for budget in (100..=4000).step_by(50) {
+            let fitted = super::callers(answer(), budget);
+            for (part, whole) in fitted.parts.iter().zip(&whole.parts) {
+                let (CallerPart::Sites(part), CallerPart::Sites(whole)) = (part, whole) else {
+                    continue;
+                };
+                let sources = part.sites.iter().filter(|s| s.fence.is_some()).count();
+                assert!(
+                    sources == 0 || part.sites.len() == whole.sites.len(),
+                    "`{}` at {budget}: {sources} sources over {} of {} sites",
+                    part.target,
+                    part.sites.len(),
+                    whole.sites.len()
+                );
+            }
+        }
     }
 
     #[test]
     fn the_fit_is_within_its_room_or_holds_only_the_floor() {
         each_fit(|_, room, fitted| {
-            let floor = fitted.layout.entries().is_empty() && fitted.overview.is_none();
+            let floor = fitted.layout.entries().next().is_none() && fitted.overview.is_none();
             assert!(
                 len(fitted) <= room || floor,
                 "{} bytes in {room}",
@@ -580,15 +616,10 @@ mod tests {
             if room > 0 {
                 return;
             }
-            assert!(fitted.layout.entries().is_empty() && fitted.overview.is_none());
+            assert!(fitted.layout.entries().next().is_none() && fitted.overview.is_none());
             let left = fitted.left_out.expect("a cut part says what it left out");
-            let hits: usize = whole.layout.entries().iter().map(|e| e.hits()).sum();
-            let bodies = whole
-                .layout
-                .entries()
-                .iter()
-                .filter(|e| matches!(e, Entry::One { body: Some(_), .. }))
-                .count();
+            let hits: usize = whole.layout.entries().map(Entry::hits).sum();
+            let bodies = whole.layout.entries().filter(|e| e.has_body()).count();
             let sections = usize::from(whole.overview.is_some());
             assert_eq!(
                 (left.hits, left.bodies, left.sections),

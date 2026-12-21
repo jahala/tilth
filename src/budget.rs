@@ -28,6 +28,22 @@ pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
     format!("... truncated: {what} left out (budget: {budget}). {how}")
 }
 
+/// Each count of `counts` that is not zero with its noun, singular or
+/// plural, as a list: `7 matches, 2 expansions and 1 section`.
+pub(crate) fn counted<const N: usize>(counts: [(usize, (&str, &str)); N]) -> String {
+    let mut what: Vec<String> = counts
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, (one, many))| format!("{n} {}", noun(n, one, many)))
+        .collect();
+    let last = what.pop().unwrap_or_default();
+    if what.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", what.join(", "))
+    }
+}
+
 /// The largest `n` in `0..=max` for which `fits(n)` holds, or `None` when
 /// `fits(0)` does not. A binary search: the `n` it returns always fits, and
 /// it is the largest one when `fits` holds for every `n` below one that does.
@@ -132,22 +148,12 @@ impl Sections {
                 lines_left_out += section.entries.len() - shown;
             }
         }
-        let sections_left_out = self.sections.len() - kept;
-        let mut what = Vec::new();
-        if lines_left_out > 0 {
-            what.push(format!(
-                "{lines_left_out} {}",
-                noun(lines_left_out, "line", "lines")
-            ));
-        }
-        if sections_left_out > 0 {
-            what.push(format!(
-                "{sections_left_out} {}",
-                noun(sections_left_out, "section", "sections")
-            ));
-        }
+        let what = counted([
+            (lines_left_out, ("line", "lines")),
+            (self.sections.len() - kept, ("section", "sections")),
+        ]);
         out.push('\n');
-        out.push_str(&left_out(&what.join(" and "), budget, how));
+        out.push_str(&left_out(&what, budget, how));
         out
     }
 }

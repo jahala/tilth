@@ -370,10 +370,10 @@ impl<'a> std::ops::Deref for Names<'a> {
     }
 }
 
-/// Several names, each in a section of its own under its own header, fitted
-/// on its own to an equal share of the budget. The names share the `expand`
-/// slots, at least one each, and a body shown in one section points the
-/// later ones up at it.
+/// Several names, each in a section of its own under its own header. An
+/// answer over the budget fits each name on its own to an equal share of
+/// it. The names share the `expand` slots, at least one each, and a body
+/// shown in one section points the later ones up at it.
 fn several_symbols(
     names: &Names<'_>,
     query: &Query<'_>,
@@ -393,30 +393,36 @@ fn several_symbols(
     } else {
         expand.max(names.len())
     };
+    let found = names
+        .iter()
+        .map(|name| symbol::search(name, walk, context, full))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut reader = enrich::Reader::new(slots, cache, bloom);
+    let whole = found
+        .iter()
+        .map(|result| printed(&reader.several(result)))
+        .collect::<Vec<_>>()
+        .join(SEPARATOR);
+    let separators = SEPARATOR.len() * (names.len() - 1);
+    let Some(share) = fit::share(&whole, separators, names.len(), budget) else {
+        return Ok(whole);
+    };
     let mut reader = enrich::Reader::new(slots, cache, bloom);
     // The bodies earlier sections' fits kept. A later section may say "shown
     // above" only of one of these.
     let mut fitted = HashSet::new();
-    let mut combined = String::new();
-    // The bytes the budget allows, less the separators between the
-    // sections, shared out evenly.
-    let separators = SEPARATOR.len() * (names.len() - 1);
-    let share = crate::budget::bytes(budget).saturating_sub(separators) / names.len();
-
-    for name in names.iter() {
-        let result = symbol::search(name, walk, context, full)?;
-        reader.keep_only(&fitted);
-        let part = fit::part(reader.several(&result), share, budget, |part| {
-            printed(part).len()
-        });
-        if !combined.is_empty() {
-            combined.push_str(SEPARATOR);
-        }
-        fitted.extend(part.bodies());
-        combined.push_str(&printed(&part));
-    }
-
-    Ok(combined)
+    let parts: Vec<String> = found
+        .iter()
+        .map(|result| {
+            reader.keep_only(&fitted);
+            let part = fit::part(reader.several(result), share, budget, |part| {
+                printed(part).len()
+            });
+            fitted.extend(part.bodies());
+            printed(&part)
+        })
+        .collect();
+    Ok(parts.join(SEPARATOR))
 }
 
 /// What sets the sections of a several-name answer apart.
@@ -443,9 +449,12 @@ fn single(
         out
     };
     let part = enrich::enrich(found, query, cache, bloom);
-    let room = crate::budget::bytes(query.budget);
-    let part = fit::part(part, room, query.budget, |part| with_footer(part).len());
-    with_footer(&part)
+    let whole = with_footer(&part);
+    fit::share(&whole, 0, 1, query.budget).map_or(whole, |room| {
+        with_footer(&fit::part(part, room, query.budget, |part| {
+            with_footer(part).len()
+        }))
+    })
 }
 
 /// A glob query: the files under the walk whose path matches `pattern`.
@@ -849,6 +858,29 @@ mod tests {
             run(Some(DEFAULT_BUDGET)),
             "omitting budget must be identical to explicitly passing DEFAULT_BUDGET"
         );
+    }
+
+    /// A several-name answer that fits its budget whole is returned whole,
+    /// though one name alone takes more than an equal share of it.
+    #[test]
+    fn a_several_name_answer_that_fits_its_budget_is_returned_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut big = String::from("pub fn big_probe() {\n");
+        for i in 0..120 {
+            let _ = writeln!(big, "    let line_{i} = {i};");
+        }
+        big.push_str("}\n");
+        std::fs::write(tmp.path().join("big.rs"), big).unwrap();
+        std::fs::write(tmp.path().join("small.rs"), "pub fn small_probe() {}\n").unwrap();
+        let at = |budget| {
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            answer_to(symbols("big_probe,small_probe"), walk, 2, budget)
+        };
+
+        let whole = at(DEFAULT_BUDGET);
+        let budget = crate::types::estimate_tokens(whole.len() as u64) + 10;
+        assert!(crate::types::estimate_tokens(whole.len() as u64) > budget / 2 + 100);
+        assert_eq!(at(budget), whole);
     }
 
     /// The CLI caps no caller search it was given no `--budget` for; an

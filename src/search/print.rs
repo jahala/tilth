@@ -10,8 +10,8 @@ use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::shown;
 
 use super::answer::{
-    Body, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut, Outline,
-    Overview, Part, Preview, Site,
+    Body, CallSites, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut,
+    Outline, Overview, Part, Preview, Site,
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
@@ -36,7 +36,7 @@ fn facet_names(kind: FacetKind) -> (&'static str, (&'static str, &'static str)) 
 /// out.
 pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
-    let shown = part.layout.entries().iter().map(|e| e.hits()).sum();
+    let shown = part.hits();
     out.push_str(&format::search_header(
         &facts.query,
         &facts.searched,
@@ -115,22 +115,11 @@ fn and_more(out: &mut String, shown: usize, total: usize, (one, many): (&str, &s
 /// expansions and 1 section left out (budget: 1500). Raise budget, or
 /// narrow with scope.`, its hits named by `hit`.
 fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
-    let counts = [
+    let what = budget::counted([
         (left.hits, hit),
         (left.bodies, ("expansion", "expansions")),
         (left.sections, ("section", "sections")),
-    ];
-    let mut what: Vec<String> = counts
-        .into_iter()
-        .filter(|&(n, _)| n > 0)
-        .map(|(n, (one, many))| format!("{n} {}", noun(n, one, many)))
-        .collect();
-    let last = what.pop().unwrap_or_default();
-    let what = if what.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", what.join(", "))
-    };
+    ]);
     budget::left_out(&what, left.budget, "Raise budget, or narrow with scope.")
 }
 
@@ -394,7 +383,7 @@ fn line_list(lines: &[u32]) -> String {
 pub(super) fn callers(answer: &Callers<'_>) -> String {
     let mut out = String::new();
     let held = names_phrase(answer.parts.iter().map(|part| match part {
-        CallerPart::Sites { target, .. } | CallerPart::NoSites { target, .. } => {
+        CallerPart::Sites(CallSites { target, .. }) | CallerPart::NoSites { target, .. } => {
             called_name(target)
         }
     }));
@@ -405,7 +394,7 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             if let Some(sentence) = skipped {
                 let _ = write!(out, "\n\n> {sentence}");
             }
-            if matches!(part, CallerPart::Sites { .. }) {
+            if matches!(part, CallerPart::Sites(_)) {
                 footer(&mut out);
             }
         }
@@ -413,7 +402,7 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             for part in parts {
                 caller_part(&mut out, part, answer);
                 out.push_str(match part {
-                    CallerPart::Sites { .. } => "\n",
+                    CallerPart::Sites(_) => "\n",
                     CallerPart::NoSites { .. } => "\n\n",
                 });
             }
@@ -428,8 +417,8 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
 }
 
 /// One target's part: the message for a target with no call site, or its
-/// call sites under their header.
-pub(super) fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
+/// call sites.
+fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
     match part {
         CallerPart::NoSites { target, seen } => {
             out.push_str(&no_callers_message(
@@ -439,42 +428,46 @@ pub(super) fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Call
                 answer.glob,
             ));
         }
-        CallerPart::Sites {
-            target,
-            total,
-            by_name,
-            marker,
-            sites,
-            impact,
-            left_out: left,
-        } => {
-            let hidden = total.saturating_sub(sites.len());
-            let searched = shown::path(answer.searched);
-            let _ = write!(out, "# Callers of \"{target}\" in {searched} — ");
-            if hidden > 0 {
-                let _ = write!(out, "{} of ", sites.len());
-            }
-            let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
-            if *by_name {
-                let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
-            }
-            for site in sites {
-                call_site(out, site, marker, answer.root);
-            }
-            if hidden > 0 && left.is_none() {
-                let _ = writeln!(
-                    out,
-                    "\n... and {hidden} more {}. Narrow with scope.",
-                    noun(hidden, "call site", "call sites")
-                );
-            }
-            if let Some(impact) = impact {
-                second_hop(out, impact, answer.root);
-            }
-            if let Some(left) = left {
-                let _ = writeln!(out, "\n{}", left_out(left, ("call site", "call sites")));
-            }
-        }
+        CallerPart::Sites(part) => sites(out, part, answer),
+    }
+}
+
+/// A target's call sites under their header, and its second hop.
+pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>) {
+    let CallSites {
+        target,
+        total,
+        by_name,
+        marker,
+        sites,
+        impact,
+        left_out: left,
+    } = part;
+    let hidden = total.saturating_sub(sites.len());
+    let searched = shown::path(answer.searched);
+    let _ = write!(out, "# Callers of \"{target}\" in {searched} — ");
+    if hidden > 0 {
+        let _ = write!(out, "{} of ", sites.len());
+    }
+    let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
+    if *by_name {
+        let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
+    }
+    for site in sites {
+        call_site(out, site, marker, answer.root);
+    }
+    if hidden > 0 && left.is_none() {
+        let _ = writeln!(
+            out,
+            "\n... and {hidden} more {}. Narrow with scope.",
+            noun(hidden, "call site", "call sites")
+        );
+    }
+    if let Some(impact) = impact {
+        second_hop(out, impact, answer.root);
+    }
+    if let Some(left) = left {
+        let _ = writeln!(out, "\n{}", left_out(left, ("call site", "call sites")));
     }
 }
 

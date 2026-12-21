@@ -26,9 +26,9 @@
 ### pkg_00/use_003.rs:13 [usage in function use_3_2]
 -> [13]       Context::new()
 
-### pkg_00/use_004.rs:13 [usage in function use_4_2]
--> [13]       Context::new()
+### pkg_00/use_004.rs:4 [usage in function use_4_0]
+-> [4]       let local = Context::new();
 
 ... truncated: 1 match and 2 expansions left out (budget: 300). Raise budget, or narrow with scope.
 
-(~282 tokens)
+(~285 tokens)
