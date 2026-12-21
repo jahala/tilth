@@ -799,6 +799,47 @@ mod tests {
         }
     }
 
+    /// What an agent reads when a read call is wrong, word for word.
+    #[test]
+    fn tool_read_refusals_say_exactly_what_is_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn one() {}\n").unwrap();
+        let root = dir.path();
+        let names = |n: usize| (0..n).map(|i| format!("{i}.rs")).collect::<Vec<_>>();
+        let cases = [
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "section": "1", "sections": ["1"] }),
+                "provide either section (single) or sections (array), not both",
+            ),
+            (
+                serde_json::json!({ "root": root, "paths": names(21) }),
+                "batch read limited to 20 files (got 21)",
+            ),
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "paths": ["a.rs"] }),
+                "`path` cannot be combined with `paths`: put every file in `paths`.",
+            ),
+            (
+                serde_json::json!({ "root": root, "paths": ["a.rs"], "sections": ["1"] }),
+                "`paths` cannot be combined with `sections`: a section names lines of one file. \
+                 Read each file with its own `path` and `section`, or several ranges of one \
+                 file with `path` and `sections`.",
+            ),
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "sections": names(21) }),
+                "sections limited to 20 per call (got 21)",
+            ),
+            (
+                serde_json::json!({ "root": root }),
+                "missing required parameter: path (or use paths for batch read)",
+            ),
+        ];
+        for (args, refusal) in cases {
+            let err = tool_read(&args, &OutlineCache::new(), false, &Config::default());
+            assert_eq!(err.unwrap_err(), refusal, "{args}");
+        }
+    }
+
     fn tail(out: &str) -> &str {
         &out[out.floor_char_boundary(out.len().saturating_sub(400))..]
     }

@@ -1316,6 +1316,25 @@ pub(crate) mod tests {
         assert_eq!(fair_share(&[20_000, 100, 20_000], 24_000), Some(11_950));
     }
 
+    /// A batch the deadline stops says how far it got, word for word.
+    #[test]
+    fn a_batch_past_its_deadline_says_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "fn one() {}\n").unwrap();
+        let request = Request::Batch {
+            paths: vec![path.clone(), path],
+            view: View::Auto { anchors: false },
+            budget: None,
+            deadline: Instant::now().checked_sub(std::time::Duration::from_secs(1)),
+        };
+        assert_eq!(
+            read(&request, &OutlineCache::new()).unwrap(),
+            "# batch read stopped — deadline exceeded after 0/2 files. \
+             Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>."
+        );
+    }
+
     /// A batch file is answered for the even split of the budget and
     /// printed in its fair share: the share is never under the split, so a
     /// file never prints in less than the room it was answered for.
