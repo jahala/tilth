@@ -288,14 +288,14 @@ fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &Sear
 fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
     let (start, end) = fence.range;
     let _ = write!(out, "\n```{path}:{start}-{end}");
-    fence_lines(out, fence, hits, None);
+    fence_lines(out, &fence.lines, hits, None);
     out.push_str("\n```");
 }
 
-/// `fence`'s lines, each numbered. With `call`, the line it names is
-/// marked `>` and the others are indented to match.
-fn fence_lines(out: &mut String, fence: &Fence, hits: &RegexMatcher, call: Option<u32>) {
-    for line in &fence.lines {
+/// Fence lines, each numbered. With `call`, the line it names is marked
+/// `>` and the others are indented to match.
+fn fence_lines(out: &mut String, lines: &[FenceLine], hits: &RegexMatcher, call: Option<u32>) {
+    for line in lines {
         let mark = match (call, line) {
             (None, _) => "",
             (Some(call), FenceLine::Code(n, _)) if *n == call => "> ",
@@ -445,17 +445,12 @@ fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
             impact,
         } => {
             let hidden = total.saturating_sub(sites.len());
-            let kept = if hidden > 0 {
-                format!("{} of ", sites.len())
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                out,
-                "# Callers of \"{target}\" in {} — {kept}{total} {}",
-                shown::path(answer.searched),
-                noun(*total, "call site", "call sites")
-            );
+            let searched = shown::path(answer.searched);
+            let _ = write!(out, "# Callers of \"{target}\" in {searched} — ");
+            if hidden > 0 {
+                let _ = write!(out, "{} of ", sites.len());
+            }
+            let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
             if *by_name {
                 let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
             }
@@ -487,9 +482,9 @@ fn call_site(out: &mut String, site: &Site, marker: &RegexMatcher, root: &Path) 
         site.caller,
         window::line(&site.text, Some(marker))
     );
-    if let Some(code) = &site.fence {
+    if let Some(lines) = &site.fence {
         out.push_str("\n```");
-        fence_lines(out, code, marker, Some(site.line));
+        fence_lines(out, lines, marker, Some(site.line));
         out.push_str("\n```\n");
     }
 }
@@ -528,7 +523,7 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
         "\n{} {} affected across 2 hops{}.",
         impact.affected,
         noun(impact.affected, "function", "functions"),
-        if impact.by_name {
+        if impact.method_calls_by_name {
             " (method calls matched by name)"
         } else {
             ""
@@ -587,14 +582,18 @@ mod tests {
     use crate::search::{content, enrich::Reader};
 
     /// What a printer that reads nothing never names: the file system,
-    /// tilth's reads, caches and walk, and the `Path` methods that touch the
-    /// disk.
-    const READS: [&str; 15] = [
+    /// tilth's reads, caches and walk, the caller walks, and the `Path`
+    /// methods that touch the disk.
+    const READS: [&str; 19] = [
         "fs",
         "source",
         "OutlineCache",
         "BloomFilterCache",
         "walk",
+        "Walk",
+        "find_callers_batch",
+        "find_callers_and_owners",
+        "target_seen_in_scope",
         "exists",
         "try_exists",
         "metadata",

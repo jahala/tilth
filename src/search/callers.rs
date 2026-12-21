@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::answer::{
-    CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site, Unattributed,
-};
+use super::answer::{CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed};
 use crate::search::symbol::word_matcher;
 use crate::search::Query;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -175,13 +173,12 @@ pub(super) fn answer<'a>(
     let parts = targets
         .iter()
         .map(|&target| {
-            by_target.get(called_name(target)).map_or_else(
-                || {
-                    let seen = target_seen_in_scope(called_name(target), walk);
-                    Ok(CallerPart::NoSites { target, seen })
-                },
-                |sites| part(target, sites, walk, bloom, expand),
-            )
+            let name = called_name(target);
+            let Some(sites) = by_target.get(name) else {
+                let seen = target_seen_in_scope(name, walk);
+                return Ok(CallerPart::NoSites { target, seen });
+            };
+            part(target, sites, walk, bloom, expand)
         })
         .collect::<Result<_, _>>()?;
     Ok(Callers {
@@ -224,9 +221,9 @@ fn part<'a>(
     })
 }
 
-/// The source of the function that makes `call`, from the file text the
+/// The lines of the function that makes `call`, from the file text the
 /// walk read. `None` when the call sits in no function.
-fn fence(call: &CallerMatch) -> Option<Fence> {
+fn fence(call: &CallerMatch) -> Option<Vec<FenceLine>> {
     let (start, end) = call.caller_range?;
     let lines = call
         .content
@@ -236,10 +233,7 @@ fn fence(call: &CallerMatch) -> Option<Fence> {
         .skip(start.saturating_sub(1) as usize)
         .map(|(text, n)| FenceLine::Code(n, text.to_string()))
         .collect();
-    Some(Fence {
-        range: (start, end),
-        lines,
-    })
+    Some(lines)
 }
 
 /// The name a call site of `target` is written with. A caller label names
@@ -346,13 +340,13 @@ fn impact(
     let mut unique_total = 0;
     let mut listed: Vec<Reached> = Vec::new();
     let mut unattributed: HashMap<&str, usize> = HashMap::new();
-    let mut by_method_name = false;
+    let mut method_calls_by_name = false;
     for file in &walked.per_file {
         for (via, &n) in &file.sites {
             if ambiguous.contains_key(via.as_str()) {
                 *unattributed.entry(via).or_default() += n;
             } else {
-                by_method_name |= method_names.contains(via);
+                method_calls_by_name |= method_names.contains(via);
             }
         }
         let mut functions: HashSet<&str> = HashSet::new();
@@ -394,7 +388,7 @@ fn impact(
         },
         unattributed,
         affected: caller_names.len() + unique_total,
-        by_name: by_method_name,
+        method_calls_by_name,
     })
 }
 
@@ -501,9 +495,7 @@ mod tests {
         let site = &sites[0];
         assert_eq!((site.line, site.caller.as_str()), (3, "mid"));
         let fence = site.fence.as_ref().unwrap();
-        assert_eq!(fence.range, (2, 4));
         let lines: Vec<u32> = fence
-            .lines
             .iter()
             .map(|line| match line {
                 FenceLine::Code(n, _) => *n,

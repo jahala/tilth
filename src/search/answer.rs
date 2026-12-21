@@ -168,7 +168,8 @@ pub(super) struct Site {
     pub caller: String,
     /// The call's line.
     pub text: String,
-    pub fence: Option<Fence>,
+    /// The caller's lines. Its fence opens bare, so no range is kept.
+    pub fence: Option<Vec<FenceLine>>,
 }
 
 /// The second hop: the functions that call the target's callers.
@@ -180,8 +181,8 @@ pub(super) struct Impact {
     pub unattributed: Vec<Unattributed>,
     /// The callers and their callers, each counted once.
     pub affected: usize,
-    /// Whether a method was traced by its name alone.
-    pub by_name: bool,
+    /// Whether a method call was traced by the method's name alone.
+    pub method_calls_by_name: bool,
 }
 
 /// A function the second hop reaches, and where it calls `via`.
