@@ -36,7 +36,7 @@ fn facet_names(kind: FacetKind) -> (&'static str, (&'static str, &'static str)) 
 /// out.
 pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
-    let shown = part.hits();
+    let [shown, ..] = part.counts();
     out.push_str(&format::search_header(
         &facts.query,
         &facts.searched,

@@ -144,11 +144,11 @@ src/
 │                    nodes an edit introduced
 │
 ├── search/          Search engine
-│   ├── mod.rs           Query, Find and answer(): dispatch, each
-│   │                    name's share of the budget, the token footer
+│   ├── mod.rs           Query, Find and answer(): dispatch, several
+│   │                    names in sections, the token footer
 │   ├── answer.rs        The answer as data: Part, Layout, Facet,
 │   │                    Entry, Preview, Body, Fence; Callers,
-│   │                    CallerPart, Site, Impact
+│   │                    CallerPart, CallSites, Site, Impact
 │   ├── enrich.rs        Every read an answer needs past the search:
 │   │                    outlines, bodies, callees, siblings, sections,
 │   │                    the file overview
@@ -438,18 +438,23 @@ callees, siblings, Markdown sections, the file overview) into a `Part`,
 and `print` writes it without touching the disk. A caller search does
 the same: `callers::answer` reads each expanded caller's source and
 walks the 2nd hop into `Callers`, and `print::callers` writes it.
-Between the two, `fit` cuts the answer to the budget. It orders a
-part's steps once: the first entry, then its body and the other
-entries in print order, then the file overview or second hop and the
-other bodies; a step that prints longer than all the entries after it
-together waits behind them. It keeps the steps before the first prefix
+Between the two, `fit` cuts the answer to the budget. An answer that
+fits its budget whole is returned whole (`fit::share`, for every kind
+of search). Otherwise it orders a part's steps once: the first entry,
+then its body and the other entries in print order, then the file
+overview or second hop and the other bodies. An entry that prints
+longer than all the other entries together waits behind them, and so
+does a first body longer than all the entries after the first. A
+caller search lists every call site before any caller's source. It
+keeps the steps before the first prefix
 of that order that does not fit, measured by printing that prefix. The
 order does not depend on the budget, so a larger budget keeps every hit
 and body a smaller one kept. The printer writes each header and facet
 count from what the cut answer holds, and a cut part ends in one line
 that counts what was left out (`budget::left_out`). The names of a
 several-name search, and the targets of a caller search, each get an
-equal share of the budget; one fit across them is the next step of
+equal share of a budget the whole answer overruns; one fit across them
+is the next step of
 #553. The doors still pass a search through `budget::apply`, which
 leaves a fitted answer as it is and cuts only a part whose header and
 notes alone exceed its share.
@@ -637,7 +642,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
      trailing blank lines are trimmed.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
-   so a substring is not a hit. `enrich` labels each usage with its
+   so a substring is not a hit. Two definitions of one file at the same
+   line, range and name are one hit, counted once: a C `typedef struct
+   Foo { … } Foo;` is two grammar nodes of one definition. `enrich` labels each usage with its
    enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
    sort key in `symbol.rs` ensures real code defs (weight ≥60) outrank
    doc-heading defs (weight 30) when the display cap is binding.

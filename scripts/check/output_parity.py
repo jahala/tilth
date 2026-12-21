@@ -79,7 +79,7 @@ SAMPLES = {
         "text": "res.send(",
         "outlined": "next",
         "stem": "application",
-        "full_multi": [("get,set,render,next,send", 5), ("next,set,render,get,app", 5)],
+        "full_multi": [("next,get,set,send,use", 5), ("next,set,render,get,app", 5)],
     },
     "fastapi": {
         "files": ["fastapi/routing.py", "fastapi/params.py", "fastapi/dependencies/utils.py", "fastapi/applications.py"],
@@ -105,7 +105,7 @@ SAMPLES = {
         "text": "c.Next()",
         "outlined": "abortIndex",
         "stem": "context",
-        "full_multi": [("Engine,Next,Abort,Param", 2), ("Engine,JSON,Get,Set,Group", 2)],
+        "full_multi": [("Engine,Next,Abort,Param", 2), ("Engine,Run,Group,Use", 5)],
     },
     "ripgrep": {
         "files": ["crates/core/flags/defs.rs", "crates/core/main.rs", "crates/searcher/src/searcher/mod.rs", "crates/core/search.rs"],

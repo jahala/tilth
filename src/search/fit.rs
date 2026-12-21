@@ -108,19 +108,14 @@ pub(super) fn part<'a>(
         section: part.overview.is_some(),
         lead: true,
     };
-    cut(
-        part,
-        &shape,
-        room,
-        |part, steps| keep(part, steps, budget),
-        len,
-    )
+    let keep = |part: &_, steps: &_| keep_entries(part, steps, budget);
+    cut(part, &shape, room, keep, len)
 }
 
 /// `part` with the entries whose head `steps` holds, each with its body
 /// only when `steps` holds it, and its overview only when `steps` holds
 /// the section.
-fn keep<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
+fn keep_entries<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
     let mut index = 0;
     let mut entries = |entries: &[Entry<'a>]| -> Vec<Entry<'a>> {
         let mut kept = Vec::new();
@@ -144,11 +139,9 @@ fn keep<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
             entries: entries(&facet.entries),
         })),
     };
+    let section = steps.contains(&Step::Section);
     let mut kept = Part {
-        overview: part
-            .overview
-            .clone()
-            .filter(|_| steps.contains(&Step::Section)),
+        overview: part.overview.clone().filter(|_| section),
         layout,
         left_out: None,
         ..*part
@@ -184,11 +177,7 @@ pub(super) fn callers(mut answer: Callers<'_>, budget: u64) -> Callers<'_> {
         .map(|part| match part {
             CallerPart::Sites(sites) => {
                 let shape = Shape {
-                    bodies: sites
-                        .sites
-                        .iter()
-                        .map(|site| site.fence.is_some())
-                        .collect(),
+                    bodies: sites.sites.iter().map(|s| s.fence.is_some()).collect(),
                     section: sites.impact.is_some(),
                     lead: false,
                 };
@@ -217,13 +206,11 @@ fn keep_sites<'a>(part: &CallSites<'a>, steps: &[Step], budget: u64) -> CallSite
             site
         })
         .collect();
+    let section = steps.contains(&Step::Section);
     let mut kept = CallSites {
         marker: part.marker.clone(),
         sites,
-        impact: part
-            .impact
-            .clone()
-            .filter(|_| steps.contains(&Step::Section)),
+        impact: part.impact.clone().filter(|_| section),
         left_out: None,
         ..*part
     };

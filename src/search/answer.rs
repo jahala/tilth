@@ -109,19 +109,12 @@ impl Entry<'_> {
 }
 
 impl Part<'_> {
-    /// How many hits the part shows.
-    pub(super) fn hits(&self) -> usize {
-        self.layout.entries().map(Entry::hits).sum()
-    }
-
     /// The hits, bodies and sections the part shows.
     pub(super) fn counts(&self) -> [usize; 3] {
-        let bodies = self.layout.entries().filter(|entry| entry.has_body());
-        [
-            self.hits(),
-            bodies.count(),
-            usize::from(self.overview.is_some()),
-        ]
+        let entries = || self.layout.entries();
+        let hits = entries().map(Entry::hits).sum();
+        let bodies = entries().filter(|entry| entry.has_body()).count();
+        [hits, bodies, usize::from(self.overview.is_some())]
     }
 
     /// The definitions whose body the part shows.
@@ -263,12 +256,8 @@ pub(super) struct CallSites<'a> {
 impl CallSites<'_> {
     /// The call sites, callers' sources and second hops the part shows.
     pub(super) fn counts(&self) -> [usize; 3] {
-        let fences = self.sites.iter().filter(|site| site.fence.is_some());
-        [
-            self.sites.len(),
-            fences.count(),
-            usize::from(self.impact.is_some()),
-        ]
+        let fences = self.sites.iter().filter(|s| s.fence.is_some()).count();
+        [self.sites.len(), fences, usize::from(self.impact.is_some())]
     }
 }
 
