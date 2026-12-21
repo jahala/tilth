@@ -5,13 +5,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Instant, SystemTime};
-use tilth_core::canonical;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
-use tilth::{diag, Scope};
-use tilth_core::{shown, WalkConfig};
+use tilth::{diag, scope};
+use tilth_core::WalkConfig;
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -252,7 +251,7 @@ fn main() {
                 scope,
                 full,
             } => {
-                let scope = cli_scope(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
+                let scope = scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
                 let walk = scope
                     .walk(None, config.walk)
                     .unwrap_or_else(|e| usage_exit(&e));
@@ -360,7 +359,7 @@ fn main() {
     };
 
     let cache = tilth_core::cache::OutlineCache::new();
-    let scope = cli_scope(&cli.scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
+    let scope = scope::cli(&cli.scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
 
     // When piped (not a TTY), force full output — scripts expect raw content.
     // This promotion exists for FilePath queries (return full file instead of
@@ -423,27 +422,10 @@ fn main() {
     emit_result(result, &query, cli.json, is_tty);
 }
 
-/// Canonicalize `--scope` into the directory or file it names, as the MCP
-/// tools do. A path that does not exist is refused, with the close existing
-/// directories named. It used to walk nothing and answer "0 matches" with
-/// exit 0, which read as a real result. The MCP tools fall back to `root`
-/// with the same hint instead, because there a typo still finds the answer.
-/// The hint's scan walks with `walk`, the settings the search would use.
-fn cli_scope(raw: &Path, walk: WalkConfig) -> Result<Scope, String> {
-    let path = canonical::path(raw).unwrap_or_else(|_| raw.to_path_buf());
-    Scope::at(&path).ok_or_else(|| {
-        format!(
-            "scope \"{}\" is not a valid directory. {}",
-            shown::path(raw),
-            tilth::missing_scope_hint(raw, &path, Path::new("."), walk)
-        )
-    })
-}
-
-/// [`cli_scope`] for a mode that takes only a directory; `role` says what
+/// [`scope::cli`] for a mode that takes only a directory; `role` says what
 /// the directory is for, in the refusal of a file.
 fn cli_dir(raw: &Path, role: &str, walk: WalkConfig) -> Result<PathBuf, String> {
-    cli_scope(raw, walk)?.into_dir(raw, role)
+    scope::cli(raw, walk)?.into_dir(raw, role)
 }
 
 /// Report a usage error and exit with the invalid-input code.
@@ -693,38 +675,14 @@ mod tests {
         }
     }
 
-    /// A mistyped `--scope` used to search nothing and print "0 matches"
-    /// with exit 0. It is a usage error that names the close directory.
+    /// #515: a mode that takes only a directory refuses a file `--scope`,
+    /// naming the directory.
     #[test]
-    fn cli_scope_refuses_a_missing_directory() {
+    fn cli_dir_takes_a_directory_and_refuses_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("binding")).unwrap();
-        // A checkout: the hint scans for close names only inside one.
-        std::fs::create_dir(dir.path().join(".git")).unwrap();
-        let err = cli_scope(&dir.path().join("bindng"), WalkConfig::default()).unwrap_err();
-        assert!(
-            err.contains("is not a valid directory") && err.contains("binding\"?"),
-            "unexpected refusal: {err}"
-        );
-    }
-
-    /// #515: `--scope <file>` names that file, as on the MCP tools; each
-    /// mode decides what a file means to it. A mode that takes only a
-    /// directory refuses it, naming the directory.
-    #[test]
-    fn cli_scope_names_a_directory_or_a_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let canonical = canonical::path(dir.path()).unwrap();
+        let canonical = tilth_core::canonical::path(dir.path()).unwrap();
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
-        assert_eq!(
-            cli_scope(&file, WalkConfig::default()),
-            Ok(Scope::File(canonical.join("x.py")))
-        );
-        assert_eq!(
-            cli_scope(dir.path(), WalkConfig::default()),
-            Ok(Scope::Dir(canonical.clone()))
-        );
         assert_eq!(
             cli_dir(dir.path(), "why", WalkConfig::default()),
             Ok(canonical)

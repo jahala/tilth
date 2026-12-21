@@ -39,21 +39,22 @@ crates/tilth-core/src/
 src/
   main.rs              CLI entry (clap). Builds the one Config, then dispatches to MCP, map, or single-query mode.
   lib.rs               Public API: run() classifies a CLI query, then reads the file, lists the glob or calls search::answer.
+  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. Also anchor_path, NO_ROOT and the did-you-mean hint.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
     write.rs           tilth_write overwrite/append primitives — create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation.
     tools/
-      mod.rs           Tool dispatch hub — path/scope resolution under the absolute-path discipline (anchor_path, resolve_scope), budget application.
+      mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path), budget application.
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
       unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
-      search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support, scope-warning integration.
+      search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support.
       read.rs          tool_read — smart file reads, batch/section/sections slicing.
       write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
-      list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20, scope resolution.
+      list.rs          tool_list — glob file listing as a directory tree, a `patterns` batch of up to 20.
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   diff/

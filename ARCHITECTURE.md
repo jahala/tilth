@@ -118,6 +118,8 @@ src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
 │                    list or search), run_deps, run_grok
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
+├── scope.rs         Scope (a directory or one file) and the rule each
+│                    door resolves it by: scope::cli, scope::mcp
 ├── config.rs        Config: built once from the environment and the
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
@@ -125,8 +127,7 @@ src/
 │   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
 │   ├── tools/           One tool_* per tool; the schemas
 │   │                    (definitions.rs); argument reading (args.rs);
-│   │                    unknown argument names (unknown.rs);
-│   │                    path and scope resolution
+│   │                    unknown argument names (unknown.rs)
 │   ├── write.rs         tilth_write overwrite/append primitives
 │   └── tree.rs          The directory tree tilth_list prints
 ├── timeout.rs       Per-request time limit: worker thread, bounded
@@ -242,7 +243,7 @@ CLI uses that directory as its root (the overview, the `--deps`
 fallback, the diff's checkout), and the relative paths it hands the OS
 resolve against the same directory. The MCP server derives its root from
 it, keeps the root in `Services`, and passes it to every tool. A missing
-root fails a call with one message, `tools::NO_ROOT`.
+root fails a call with one message, `scope::NO_ROOT`.
 
 ### CLI (`src/main.rs`)
 
@@ -291,11 +292,13 @@ not a directory stops the launch with a usage error naming the close
 directories (`missing_scope_hint`). When the launch directory cannot be
 read and no other root arrives, the server warns on stderr once it knows
 none is coming, and each call that needs the root fails with
-`tools::NO_ROOT` in its result.
+`scope::NO_ROOT` in its result.
 
-Per call, a `scope` that does not exist falls back to the caller's
-`root`, when the call passes an absolute one, with a warning that
-carries the same hint, so a typo still finds the answer and the next
+Both doors resolve a scope in `src/scope.rs`, each by its own rule:
+`scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
+falls back to the caller's `root`, when the call passes an absolute
+one, with a warning that carries the same hint (`scope::Fallback`,
+which prints itself), so a typo still finds the answer and the next
 call can narrow. With no absolute `root` there is no safe directory to
 fall back to, so the call fails with that hint. The CLI refuses a
 missing `--scope` with that hint instead of answering "0 matches".

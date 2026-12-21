@@ -8,7 +8,8 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
-use super::{resolve_scope, walk_for_call};
+use super::walk_for_call;
+use crate::scope;
 use crate::search::{self, Find, Names, Query};
 
 /// What a `tilth_search` call asks for, read from its arguments.
@@ -73,7 +74,7 @@ pub(in crate::mcp) fn tool_search(
     let request = Request::parse(&Args::new(args)?)?;
     let config = walk_for_call(request.gitignore, config);
     let root = request.root;
-    let (scope, scope_warning) = resolve_scope(request.scope, root, server_root, config)?;
+    let (scope, fallback) = scope::mcp(request.scope, root, server_root, config)?;
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
     let base = root.filter(|r| r.is_absolute()).or(server_root);
@@ -102,7 +103,7 @@ pub(in crate::mcp) fn tool_search(
     };
     let output = search::answer(&query, cache, bloom).map_err(|e| e.to_string())?;
 
-    let mut result = scope_warning.unwrap_or_default();
+    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     result.push_str(&crate::budget::apply(&output, request.budget));
     Ok(result)
 }
