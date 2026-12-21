@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tilth_core::canonical;
 
 use crate::budget::{Section, Sections};
 use crate::config::Config;
@@ -14,13 +15,13 @@ use crate::format::{noun, rel};
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
-use tilth_core::lang::outline::get_outline_entries;
+use tilth_core::lang::outline::outline_entries;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::search::callers::{find_callers_batch, CallerMatch};
 use tilth_core::search::scope;
 use tilth_core::search::walk::Walk;
-use tilth_core::shown;
 use tilth_core::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
+use tilth_core::{shown, Parsed};
 
 /// What grok resolved the user's target string to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +135,9 @@ fn resolve_by_path_line(
     size_cap: u64,
 ) -> Result<(ResolvedTarget, String, Lang), TilthError> {
     let (content, lang) = read_code_file(path, size_cap)?;
-    let entries = get_outline_entries(&content, lang);
+    let entries = Parsed::new(content.clone(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
     // A decorator or attribute line belongs to the definition it decorates,
     // though that definition's outline entry may start below it.
     let line = tilth_core::lang::treesitter::decorated_definition_line(&content, lang, line)
@@ -215,7 +218,9 @@ fn enrich_from_outline(
         },
         other => other,
     })?;
-    let entries = get_outline_entries(&content, lang);
+    let entries = Parsed::new(content.clone(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
     // A definition's range opens with the decorators beside it, but its
     // outline entry starts on its own first line, below them.
     let start_line =
@@ -454,7 +459,9 @@ pub fn grok(
     config: &Config,
 ) -> Result<GrokResult, TilthError> {
     let (target, content, lang) = resolve_with_source(target_spec, walk, config)?;
-    let entries = get_outline_entries(&content, lang);
+    let entries = Parsed::new(content.clone(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
 
     // --- Callees -----------------------------------------------------------
     let callee_names =
@@ -475,10 +482,7 @@ pub fn grok(
     // Fallback to raw target.path is harmless — comparisons will simply never
     // match, and recursion will surface in the callers section (still correct,
     // just unfiltered).
-    let canonical_target = target
-        .path
-        .canonicalize()
-        .unwrap_or_else(|_| target.path.clone());
+    let canonical_target = canonical::path(&target.path).unwrap_or_else(|_| target.path.clone());
 
     // Drop self-references: a recursive call shows up as a "callee" because the
     // tree-sitter query matches every call expression, including those pointing

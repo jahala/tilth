@@ -24,9 +24,9 @@ pub fn resolve_related_units(file_path: &Path, cache: &crate::cache::OutlineCach
     if !matches!(crate::lang::detect_file_type(file_path), FileType::Code(_)) {
         return Vec::new();
     }
-    if let Some(parsed) = cache.get_or_parse(file_path) {
-        let references = references_in_tree(parsed.tree.root_node(), &parsed.content, parsed.lang);
-        return resolve_reference_units(file_path, parsed.lang, &references);
+    if let Some(parsed) = cache.parsed(file_path) {
+        let references = references_in_tree(parsed.root(), parsed.text(), parsed.lang());
+        return resolve_reference_units(file_path, parsed.lang(), &references);
     }
     // The cache holds no tree for this file (no grammar, or over its size
     // cap): read it and parse here.
@@ -444,6 +444,7 @@ pub(crate) fn references(content: &str, lang: Lang) -> Vec<Reference> {
     let Some(language) = outline_language(lang) else {
         return Vec::new();
     };
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&language).is_err() {
         return Vec::new();
@@ -1585,6 +1586,7 @@ pub(crate) fn declared_package(content: &str, lang: Lang) -> Option<String> {
         Lang::Kotlin => "package_header",
         _ => return None,
     };
+    #[expect(clippy::disallowed_methods, reason = "takes a `Parsed` in #554")]
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&outline_language(lang)?).ok()?;
     let tree = parser.parse(content, None)?;
@@ -2021,6 +2023,7 @@ fn resolve_bash(dir: &Path, source: &str) -> Option<PathBuf> {
 )]
 mod tests {
     use super::*;
+    use crate::canonical;
     use std::fs;
 
     /// A pipe names no imports, and looking for them never blocks on one
@@ -2109,7 +2112,7 @@ mod tests {
     #[test]
     fn python_from_import_resolves_submodules() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2144,7 +2147,7 @@ mod tests {
     #[test]
     fn python_absolute_imports_search_where_python_does() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2236,7 +2239,7 @@ mod tests {
     #[test]
     fn rust_mod_declarations_import_their_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2303,7 +2306,7 @@ mod tests {
     #[test]
     fn rust_self_and_super_follow_the_module_tree() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[
@@ -2336,7 +2339,7 @@ mod tests {
     #[test]
     fn a_rust_path_names_a_module_by_its_exact_spelling() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
         write_tree(
             &root,
             &[

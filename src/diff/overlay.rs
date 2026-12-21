@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::get_outline_entries;
-use tilth_core::shown;
+use tilth_core::lang::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
+use tilth_core::{shown, Parsed};
 
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
@@ -212,7 +212,9 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
                 // Find enclosing function via outline.
                 let ft = detect_file_type_with_content(path, &content);
                 let enclosing_fn = if let FileType::Code(lang) = ft {
-                    let entries = get_outline_entries(&content, lang);
+                    let entries = Parsed::new(content.clone(), lang)
+                        .as_ref()
+                        .map_or_else(Vec::new, outline_entries);
                     find_enclosing_function(&entries, (start + 1) as u32)
                 } else {
                     None

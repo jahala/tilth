@@ -609,6 +609,10 @@ mod tests {
     /// Every identifier in the Rust `code`, comments and strings left out,
     /// so a grouped import or a method call names its parts.
     fn identifiers(code: &str) -> HashSet<&str> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: a test reads the identifiers of the program's own source"
+        )]
         let mut parser = tree_sitter::Parser::new();
         let rust = outline_language(Lang::Rust).unwrap();
         parser.set_language(&rust).unwrap();

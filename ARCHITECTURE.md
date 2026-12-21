@@ -50,8 +50,15 @@ crates/tilth-core/src/
 │                    AlreadyExists, InvalidQuery, InvalidSection,
 │                    IoError, ParseError, ConcurrentModification)
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
-│                    line cap) + parsed tree_sitter::Tree keyed by
-│                    path, both checked by mtime
+│                    line cap) + parses (Parsed) keyed by path, both
+│                    checked by mtime
+├── canonical.rs     canonical::path, the one way a path is resolved: on
+│                    Windows it spells `\\?\C:\…` as `C:\…` wherever
+│                    that names the same file, so git can open it and
+│                    it prints as a path Windows takes back
+├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
+│                    is the one door to a parse of code (clippy.toml
+│                    forbids tree_sitter::Parser::new elsewhere)
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -1086,10 +1093,11 @@ Two `DashMap` tables, each value carrying the file's `mtime`:
   the most lines the outline lists. `text_outline` hands the key's cap
   to the function that renders the outline, so an outline is found only
   under the cap that shaped it.
-- `parsed`: parsed tree-sitter trees, keyed by path (`Arc<ParsedFile>`,
-  carrying `Arc<String>` content, `tree_sitter::Tree`, and `Lang`).
+- `trees`: parses, keyed by path (`Arc<Parsed>`: the file's text, its
+  `Lang` and its `tree_sitter::Tree`, which only `Parsed::new` makes, so
+  a tree is always of the text beside it).
 
-Entries are computed lazily via `text_outline` and `get_or_parse`.
+Entries are computed lazily via `text_outline` and `parsed`.
 Both use the entry-API to avoid TOCTOU races. A changed `mtime`
 replaces the file's entry in place.
 
@@ -1108,10 +1116,10 @@ cache drops every entry and starts again, the way `BloomFilterCache`
 does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.
 
-The ceiling on `get_or_parse` (`tilth_core::source::MAX_FILE_SIZE`,
+The ceiling on `parsed` (`tilth_core::source::MAX_FILE_SIZE`,
 500 KB) keeps tree-sitter parses from blowing up memory on generated
 TypeScript bundles or vendored single-file libraries. Above the cap,
-`get_or_parse` returns `None` and callers fall back to text-based
+`parsed` returns `None` and callers fall back to text-based
 heuristics. The walkers of symbol search, callers, grok and deps skip
 files over the same limit; a skipped file that contains what the walk
 looked for is named under the result (``> 1 file over 500 KB contains

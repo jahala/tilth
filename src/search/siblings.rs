@@ -41,6 +41,7 @@ pub fn extract_sibling_references(content: &str, lang: Lang, def_range: (u32, u3
         .extract_receiver
         .and_then(|extract| extract(content, &ts_lang));
 
+    #[expect(clippy::disallowed_methods, reason = "moves into the library in #554")]
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&ts_lang).is_err() {
         return Vec::new();

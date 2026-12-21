@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use tilth_core::canonical;
 
 use crate::format::{and_more, noun, rel, rel_unit};
 use tilth_core::search::deps::{Dependent, DepsResult, Link, LocalDep, MAX_EXPORTED_SYMBOLS};
@@ -67,7 +68,7 @@ pub fn format_deps(
     full: bool,
 ) -> String {
     // The result's paths are canonical; shown relative to the same scope.
-    let scope = &scope.canonicalize().unwrap_or_else(|_| scope.to_path_buf());
+    let scope = &canonical::path(scope).unwrap_or_else(|_| scope.to_path_buf());
     let dep_count = result.used_by.len();
     let (confirmed, by_name): (Vec<&Dependent>, Vec<&Dependent>) = result
         .used_by

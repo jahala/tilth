@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 
-use crate::types::Lang;
+use crate::parsed::Parsed;
 
 /// The most memory the cached entries may hold, by [`Weigh::bytes`]. A
 /// scripted MCP session of 105 reads, searches, callers, grok and deps calls
@@ -36,19 +36,10 @@ struct TextEntry {
     outline: Arc<str>,
 }
 
-/// File contents and its tree-sitter parse, cached together so AST consumers
-/// don't re-parse on every call. `content` is `Arc<String>` so callers can
-/// hold the bytes for `Node::utf8_text` without copying.
-pub struct ParsedFile {
-    pub content: Arc<String>,
-    pub tree: tree_sitter::Tree,
-    pub lang: Lang,
-}
-
-/// Cached parsed entry keyed by path.
+/// A file's parse, keyed by its path.
 struct ParsedEntry {
     mtime: SystemTime,
-    file: Arc<ParsedFile>,
+    parsed: Arc<Parsed>,
 }
 
 /// An entry's share of the cache's memory budget.
@@ -75,8 +66,8 @@ impl Weigh for ParsedEntry {
     fn bytes(&self, path: &PathBuf) -> usize {
         std::mem::size_of::<(PathBuf, Self)>()
             + path.as_os_str().len()
-            + self.file.content.len()
-            + self.file.tree.root_node().descendant_count() * TREE_BYTES_PER_NODE
+            + self.parsed.text().len()
+            + self.parsed.root().descendant_count() * TREE_BYTES_PER_NODE
     }
 }
 
@@ -97,7 +88,7 @@ impl Weigh for ParsedEntry {
 /// next use, as on its first.
 pub struct OutlineCache {
     texts: DashMap<(PathBuf, usize), TextEntry>,
-    parsed: DashMap<PathBuf, ParsedEntry>,
+    trees: DashMap<PathBuf, ParsedEntry>,
     /// The bytes both tables hold, by [`Weigh::bytes`]. Each change to it is
     /// made under the lock of the shard that holds the entry it counts, so
     /// an entry's bytes come off only after they went on, and the count
@@ -121,7 +112,7 @@ impl OutlineCache {
     fn with_budget(budget: usize) -> Self {
         Self {
             texts: DashMap::new(),
-            parsed: DashMap::new(),
+            trees: DashMap::new(),
             bytes: AtomicUsize::new(0),
             budget,
         }
@@ -161,25 +152,25 @@ impl OutlineCache {
         outline
     }
 
-    /// Parse a code file with tree-sitter and cache the result. Returns
-    /// `None` for non-code files, files larger than `source::MAX_FILE_SIZE`, or parse
-    /// failures.
+    /// The parse of the code file at `path`: the cached one, or a new one,
+    /// cached. `None` for a file that is not code, is larger than
+    /// `source::MAX_FILE_SIZE`, or does not parse.
     ///
     /// Lookup and fill share one `entry()` for the same reason as
     /// [`Self::text_outline`]: concurrent callers would otherwise each parse
     /// the same cold file.
     #[must_use]
-    pub fn get_or_parse(&self, path: &Path) -> Option<Arc<ParsedFile>> {
+    pub fn parsed(&self, path: &Path) -> Option<Arc<Parsed>> {
         let meta = std::fs::metadata(path).ok()?;
         let mtime = meta.modified().ok()?;
         if meta.len() > crate::source::MAX_FILE_SIZE {
             return None;
         }
 
-        let slot = self.parsed.entry(path.to_path_buf());
+        let slot = self.trees.entry(path.to_path_buf());
         if let Entry::Occupied(ref occupied) = slot {
             if occupied.get().mtime == mtime {
-                return Some(Arc::clone(&occupied.get().file));
+                return Some(Arc::clone(&occupied.get().parsed));
             }
         }
 
@@ -191,23 +182,15 @@ impl OutlineCache {
         };
         let content = crate::source::read_source(path).ok().flatten()?;
         let lang = crate::lang::refine_lang(lang, path, &content);
-        let ts_lang = crate::lang::outline::outline_language(lang)?;
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_lang).ok()?;
-        let tree = parser.parse(&content, None)?;
-        let file = Arc::new(ParsedFile {
-            content: Arc::new(content),
-            tree,
-            lang,
-        });
+        let parsed = Arc::new(Parsed::new(content, lang)?);
         self.store(
             slot,
             ParsedEntry {
                 mtime,
-                file: Arc::clone(&file),
+                parsed: Arc::clone(&parsed),
             },
         );
-        Some(file)
+        Some(parsed)
     }
 
     /// Put `value` in `slot`, in place of any stale value there, then keep
@@ -239,7 +222,7 @@ impl OutlineCache {
     /// count.
     fn drop_all(&self) {
         drop_entries(&self.texts, &self.bytes);
-        drop_entries(&self.parsed, &self.bytes);
+        drop_entries(&self.trees, &self.bytes);
     }
 }
 
@@ -263,13 +246,13 @@ mod tests {
         /// The bytes are summed from the entries themselves, and must match
         /// the count the cache keeps.
         fn held(&self) -> (usize, usize) {
-            let bytes = weigh(&self.texts) + weigh(&self.parsed);
+            let bytes = weigh(&self.texts) + weigh(&self.trees);
             assert_eq!(
                 self.bytes.load(Ordering::Relaxed),
                 bytes,
                 "the cache miscounts its bytes"
             );
-            (self.texts.len() + self.parsed.len(), bytes)
+            (self.texts.len() + self.trees.len(), bytes)
         }
     }
 
@@ -378,12 +361,12 @@ mod tests {
             .collect();
         let one = {
             let measure = OutlineCache::new();
-            measure.get_or_parse(&files[0]).unwrap();
+            measure.parsed(&files[0]).unwrap();
             measure.held().1
         };
         let cache = OutlineCache::with_budget(one * 5);
         for (i, path) in files.iter().enumerate() {
-            assert!(cache.get_or_parse(path).is_some(), "{path:?} did not parse");
+            assert!(cache.parsed(path).is_some(), "{path:?} did not parse");
             let (_, bytes) = cache.held();
             assert!(
                 bytes <= cache.budget,

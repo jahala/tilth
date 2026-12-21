@@ -3,6 +3,7 @@ use crate::lang::treesitter::{
     extract_definition_name, is_bodiless_declaration, is_or_body_of, is_type_reference,
     node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
 };
+use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry, OutlineKind};
 
 /// Get the tree-sitter Language for a given Lang variant.
@@ -24,6 +25,10 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 /// way.
 #[must_use]
 pub fn parse_markdown(content: &str) -> Option<tree_sitter::Tree> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: Markdown's grammar, behind its own one door"
+    )]
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_md::LANGUAGE.into()).ok()?;
     parser.parse(content, None)
@@ -1346,24 +1351,19 @@ pub fn extract_import_source(text: &str, lang: Option<crate::types::Lang>) -> St
         .to_string()
 }
 
-/// Get structured outline entries for file content.
+/// The definitions `parsed` declares at its top level, each with its members.
 #[must_use]
-pub fn get_outline_entries(content: &str, lang: Lang) -> Vec<OutlineEntry> {
-    let Some(ts_lang) = outline_language(lang) else {
-        return Vec::new();
-    };
+pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
+    let lines: Vec<&str> = parsed.text().lines().collect();
+    walk_top_level(parsed.root(), &lines, parsed.lang())
+}
 
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&ts_lang).is_err() {
-        return Vec::new();
-    }
-
-    let Some(tree) = parser.parse(content, None) else {
-        return Vec::new();
-    };
-
-    let lines: Vec<&str> = content.lines().collect();
-    walk_top_level(tree.root_node(), &lines, lang)
+/// The outline entries of `src` parsed with `lang`'s grammar, for tests.
+#[cfg(test)]
+fn entries_of(src: &str, lang: Lang) -> Vec<OutlineEntry> {
+    Parsed::new(src.to_owned(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries)
 }
 
 #[cfg(test)]
@@ -1443,7 +1443,7 @@ mod markdown_helper_tests {
 
 #[cfg(test)]
 mod bash_outline_tests {
-    use super::{extract_import_source, get_outline_entries};
+    use super::{entries_of, extract_import_source};
     use crate::search::callees::extract_callee_names;
     use crate::types::{Lang, OutlineKind};
 
@@ -1466,7 +1466,7 @@ main() {
 
     #[test]
     fn bash_outline_functions_and_vars() {
-        let entries = get_outline_entries(BASH_FIXTURE, Lang::Bash);
+        let entries = entries_of(BASH_FIXTURE, Lang::Bash);
 
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
 
@@ -1525,7 +1525,7 @@ main() {
     fn bash_callee_names_for_main() {
         // Derive main's range from the outline so the test can't silently drift
         // if the fixture is edited.
-        let main = get_outline_entries(BASH_FIXTURE, Lang::Bash)
+        let main = entries_of(BASH_FIXTURE, Lang::Bash)
             .into_iter()
             .find(|e| e.name == "main")
             .expect("main must be in the outline");
@@ -1554,7 +1554,7 @@ main() {
                    declare -r D_VAR=2\n\
                    readonly R_VAR=3\n\
                    deploy-app() { :; }\n";
-        let entries = get_outline_entries(src, Lang::Bash);
+        let entries = entries_of(src, Lang::Bash);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
 
         for v in ["E_VAR", "D_VAR", "R_VAR"] {
@@ -1605,7 +1605,7 @@ main() {
     #[test]
     fn bash_subscript_assignment_surfaces_base_name() {
         // `ARR[0]=hello` should appear as `ARR` (Variable), not `ARR[0]`.
-        let entries = get_outline_entries("ARR[0]=hello\n", Lang::Bash);
+        let entries = entries_of("ARR[0]=hello\n", Lang::Bash);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(
             names.contains(&"ARR"),
@@ -1633,13 +1633,13 @@ main() {
 
 #[cfg(test)]
 mod go_outline_tests {
-    use super::get_outline_entries;
+    use super::entries_of;
     use crate::lang::go::GO_DECLARATIONS_FIXTURE;
     use crate::types::{Lang, OutlineKind};
 
     /// `(name, kind, start_line, end_line)` for each top-level entry.
     fn summary(src: &str) -> Vec<(String, OutlineKind, u32, u32)> {
-        get_outline_entries(src, Lang::Go)
+        entries_of(src, Lang::Go)
             .into_iter()
             .map(|e| (e.name, e.kind, e.start_line, e.end_line))
             .collect()
@@ -1711,7 +1711,7 @@ const (
 \tSecond = 2
 )
 ";
-        let entries = get_outline_entries(src, Lang::Go);
+        let entries = entries_of(src, Lang::Go);
         let doc = |name: &str| {
             entries
                 .iter()
@@ -1736,14 +1736,11 @@ const (
 
 #[cfg(test)]
 mod doc_comment_tests {
-    use super::get_outline_entries;
+    use super::entries_of;
     use crate::types::Lang;
 
     fn first_doc(src: &str, lang: Lang) -> Option<String> {
-        get_outline_entries(src, lang)
-            .into_iter()
-            .next()
-            .and_then(|e| e.doc)
+        entries_of(src, lang).into_iter().next().and_then(|e| e.doc)
     }
 
     /// A plain `//` comment is a doc comment too. It used to keep its slashes,
@@ -1807,7 +1804,7 @@ mod doc_comment_tests {
         );
         let grouped =
             "package p\n\nconst (\n\tA = 1 // trails A\n\t// B is documented.\n\tB = 2\n)\n";
-        let entries = get_outline_entries(grouped, Lang::Go);
+        let entries = entries_of(grouped, Lang::Go);
         let b = entries.iter().find(|e| e.name == "B").expect("B");
         assert_eq!(b.doc.as_deref(), Some("B is documented."));
     }
@@ -1817,7 +1814,7 @@ mod doc_comment_tests {
     /// the doc, the way a `/** */` block above a function often sits.
     #[test]
     fn a_comment_trailing_code_is_no_doc() {
-        let entries = get_outline_entries(
+        let entries = entries_of(
             "TIMEOUT = 3  # seconds\ndef fetch():\n    return TIMEOUT\n",
             Lang::Python,
         );
@@ -1841,7 +1838,7 @@ mod doc_comment_tests {
 
 #[cfg(test)]
 mod signature_tests {
-    use super::get_outline_entries;
+    use super::entries_of;
     use crate::types::Lang;
     use std::fmt::Write as _;
 
@@ -1855,7 +1852,7 @@ mod signature_tests {
                 }
             })
         }
-        find(&get_outline_entries(src, lang), name)
+        find(&entries_of(src, lang), name)
     }
 
     /// A signature written across lines reads to where the body starts.
@@ -1942,7 +1939,7 @@ mod signature_tests {
 
 #[cfg(test)]
 mod outline_tree_tests {
-    use super::get_outline_entries;
+    use super::entries_of;
     use crate::lang::c::C_DEFINITIONS_FIXTURE;
     use crate::lang::cpp::CPP_DEFINITIONS_FIXTURE;
     use crate::types::{Lang, OutlineEntry, OutlineKind};
@@ -1989,10 +1986,7 @@ mod outline_tree_tests {
             leaf("origin", Function, 17, 17),
             leaf("main", Function, 18, 18),
         ];
-        assert_eq!(
-            tree(get_outline_entries(C_DEFINITIONS_FIXTURE, Lang::C)),
-            expected
-        );
+        assert_eq!(tree(entries_of(C_DEFINITIONS_FIXTURE, Lang::C)), expected);
     }
 
     #[test]
@@ -2040,7 +2034,7 @@ mod outline_tree_tests {
             leaf("Mode", Enum, 24, 24),
         ];
         assert_eq!(
-            tree(get_outline_entries(CPP_DEFINITIONS_FIXTURE, Lang::Cpp)),
+            tree(entries_of(CPP_DEFINITIONS_FIXTURE, Lang::Cpp)),
             expected
         );
     }
@@ -2098,7 +2092,7 @@ end
                 ],
             ),
         ];
-        assert_eq!(tree(get_outline_entries(src, Lang::Ruby)), expected);
+        assert_eq!(tree(entries_of(src, Lang::Ruby)), expected);
     }
 
     #[test]
@@ -2142,7 +2136,7 @@ class Point:
                 vec![leaf("origin", Function, 16, 17)],
             ),
         ];
-        assert_eq!(tree(get_outline_entries(src, Lang::Python)), expected);
+        assert_eq!(tree(entries_of(src, Lang::Python)), expected);
     }
 
     #[test]
@@ -2178,7 +2172,7 @@ export default abstract class Fallback {}
             leaf("Fallback", Class, 8, 8),
         ];
         for lang in [Lang::TypeScript, Lang::Tsx] {
-            assert_eq!(tree(get_outline_entries(src, lang)), expected, "{lang:?}");
+            assert_eq!(tree(entries_of(src, lang)), expected, "{lang:?}");
         }
     }
 
@@ -2189,7 +2183,7 @@ export default abstract class Fallback {}
         use OutlineKind::Function;
         let src = "extern \"C\" int f(void) {\n  return 1;\n}\n\nint g(void) {\n  return 2;\n}\n";
         let expected = vec![leaf("f", Function, 1, 3), leaf("g", Function, 5, 7)];
-        assert_eq!(tree(get_outline_entries(src, Lang::Cpp)), expected);
+        assert_eq!(tree(entries_of(src, Lang::Cpp)), expected);
     }
 
     /// A Ruby class with no body has no children: its superclass is not an
@@ -2199,7 +2193,7 @@ export default abstract class Fallback {}
         use OutlineKind::Class;
         let src = "class X < Y; end\n\nclass Z < Y\nend\n";
         let expected = vec![leaf("X", Class, 1, 1), leaf("Z", Class, 3, 4)];
-        assert_eq!(tree(get_outline_entries(src, Lang::Ruby)), expected);
+        assert_eq!(tree(entries_of(src, Lang::Ruby)), expected);
     }
 
     /// #284: an interface lists the members it declares, as a class lists
@@ -2229,7 +2223,7 @@ export default abstract class Fallback {}
             ],
         )];
         for lang in [Lang::TypeScript, Lang::Tsx] {
-            let entries = get_outline_entries(src, lang);
+            let entries = entries_of(src, lang);
             let signature = first_member_signature(&entries);
             assert_eq!(tree(entries), expected, "{lang:?}");
             assert_eq!(signature.as_deref(), Some("get(key: string): string;"));
@@ -2272,7 +2266,7 @@ type (
                 vec![leaf("Close", Function, 11, 11)],
             ),
         ];
-        let entries = get_outline_entries(src, Lang::Go);
+        let entries = entries_of(src, Lang::Go);
         let signature = first_member_signature(&entries);
         assert_eq!(tree(entries), expected);
         assert_eq!(signature.as_deref(), Some("Get(key string) string"));
@@ -2304,7 +2298,7 @@ type (
                 leaf("size", Function, 5, 7),
             ],
         )];
-        let entries = get_outline_entries(src, Lang::Rust);
+        let entries = entries_of(src, Lang::Rust);
         let signature = entries
             .first()
             .and_then(|e| e.children.iter().find(|c| c.name == "get"))
@@ -2356,14 +2350,14 @@ type (
             vec![Node("Store".into(), Interface, 1, end, members)]
         };
         assert_eq!(
-            tree(get_outline_entries(java, Lang::Java)),
+            tree(entries_of(java, Lang::Java)),
             store(vec![
                 leaf("get", Function, 2, 2),
                 leaf("set", Function, 3, 3)
             ])
         );
         assert_eq!(
-            tree(get_outline_entries(csharp, Lang::CSharp)),
+            tree(entries_of(csharp, Lang::CSharp)),
             store(vec![
                 leaf("Get", Function, 2, 2),
                 leaf("Set", Function, 3, 3),
@@ -2373,7 +2367,7 @@ type (
         // The Swift property's name keeps its `var` keyword; see the
         // property arm of `node_to_entry`.
         assert_eq!(
-            tree(get_outline_entries(swift, Lang::Swift)),
+            tree(entries_of(swift, Lang::Swift)),
             store(vec![
                 leaf("get", Function, 2, 2),
                 leaf("set", Function, 3, 3),
@@ -2382,7 +2376,7 @@ type (
         );
         // The Kotlin grammar parses an `interface` as a class declaration.
         assert_eq!(
-            tree(get_outline_entries(kotlin, Lang::Kotlin)),
+            tree(entries_of(kotlin, Lang::Kotlin)),
             vec![Node(
                 "Store".into(),
                 OutlineKind::Class,
@@ -2404,7 +2398,7 @@ type (
         let src = "function* gen() {\n  yield 1;\n}\nexport function* more() {\n  yield 2;\n}\n";
         let expected = vec![leaf("gen", Function, 1, 3), leaf("more", Function, 4, 6)];
         for lang in [Lang::JavaScript, Lang::TypeScript] {
-            assert_eq!(tree(get_outline_entries(src, lang)), expected, "{lang:?}");
+            assert_eq!(tree(entries_of(src, lang)), expected, "{lang:?}");
         }
     }
 }

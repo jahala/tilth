@@ -7,6 +7,7 @@ mod untracked;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use tilth_core::canonical;
 
 use rayon::prelude::*;
 
@@ -833,11 +834,11 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 /// `/private/tmp`, and git prints the resolved form. The deepest part of
 /// `path` that exists is resolved; the rest (a removed directory) is kept.
 fn relative_to(path: &Path, top: &Path) -> Option<PathBuf> {
-    let top = std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf());
+    let top = canonical::path(top).unwrap_or_else(|_| top.to_path_buf());
     let mut existing = path;
     let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
     let resolved = loop {
-        if let Ok(p) = std::fs::canonicalize(existing) {
+        if let Ok(p) = canonical::path(existing) {
             break p;
         }
         missing.push(existing.file_name()?);

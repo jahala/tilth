@@ -9,9 +9,9 @@ use crate::types::ViewMode;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::lang::detect_file_type;
-use tilth_core::lang::outline::get_outline_entries;
-use tilth_core::shown;
+use tilth_core::lang::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
+use tilth_core::{shown, Parsed};
 
 use super::apply_budget;
 use super::args::Args;
@@ -262,7 +262,7 @@ pub(in crate::mcp) fn tool_read(
 }
 
 // `cache` is intentionally unwired on the tree-sitter path: OutlineCache stores
-// formatted outline strings, not Vec<OutlineEntry>, so get_outline_entries below
+// formatted outline strings, not Vec<OutlineEntry>, so outline_entries below
 // re-parses every call. Wiring a structured cache is a separate change. The param
 // is still used by the non-code fallback (read_file), so it keeps its real name.
 fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
@@ -284,7 +284,9 @@ fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, Tilt
     // Parse without the byte-order mark, so a line-1 import is still one,
     // but print the file's own lines: their hash anchors must match what
     // `tilth_write` reads from disk. Removing the mark keeps line numbers.
-    let entries = get_outline_entries(tilth_core::source::strip_bom(&content), lang);
+    let entries = Parsed::new(tilth_core::source::strip_bom(&content).to_owned(), lang)
+        .as_ref()
+        .map_or_else(Vec::new, outline_entries);
     let lines: Vec<&str> = content.lines().collect();
     let mut body = String::new();
     render_signature_entries(&entries, &lines, &mut body);
