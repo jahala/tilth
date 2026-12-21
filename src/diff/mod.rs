@@ -23,22 +23,22 @@ use crate::read;
 
 /// One question to [`diff`], as both doors ask it.
 #[derive(Debug)]
-pub struct Request {
+pub struct Request<'a> {
     /// The caller's checkout: the CLI's working directory, or the MCP
     /// call's `root` or the server's root.
     pub base: PathBuf,
     pub budget: Option<u64>,
-    pub ask: Ask,
+    pub ask: Ask<'a>,
 }
 
 /// The changes between two sides, or a log of commits.
 #[derive(Debug)]
-pub enum Ask {
+pub enum Ask<'a> {
     Changes {
         from: Source,
         scope: Option<String>,
         search: Option<String>,
-        blast: Option<WalkConfig>,
+        blast: Option<WalkConfig<'a>>,
         expand: usize,
     },
     Log {
@@ -231,7 +231,7 @@ pub struct CommitSummary {
     pub overlays: Vec<FileOverlay>,
 }
 
-impl Ask {
+impl<'a> Ask<'a> {
     /// The question a door's arguments ask. One source is read, in this
     /// order: a patch, a log, the file pair `a` and `b`, then `source`, which
     /// is the uncommitted changes when absent. An error names an argument
@@ -248,7 +248,7 @@ impl Ask {
         log: Option<&str>,
         scope: Option<&str>,
         search: Option<&str>,
-        blast: Option<WalkConfig>,
+        blast: Option<WalkConfig<'a>>,
         expand: usize,
         now: SystemTime,
     ) -> Result<Self, String> {
@@ -1929,7 +1929,7 @@ diff --git a/src/main.rs b/src/main.rs
         b: Option<&str>,
         patch: Option<&str>,
         log: Option<&str>,
-    ) -> Result<Ask, String> {
+    ) -> Result<Ask<'static>, String> {
         Ask::new(
             source,
             a.map(Path::new),
@@ -1945,7 +1945,7 @@ diff --git a/src/main.rs b/src/main.rs
     }
 
     /// Where the changes `ask` asks for come from.
-    fn from_of(ask: Result<Ask, String>) -> Source {
+    fn from_of(ask: Result<Ask<'_>, String>) -> Source {
         match ask.unwrap() {
             Ask::Changes { from, .. } => from,
             log @ Ask::Log { .. } => panic!("expected changes, got {log:?}"),

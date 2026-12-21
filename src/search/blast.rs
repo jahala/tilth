@@ -222,7 +222,17 @@ pub(crate) fn blast_within(
     let walked = {
         let queries = Arc::clone(&queries);
         let bloom = Arc::clone(bloom);
-        limit.run(move || {
+        let WalkConfig {
+            threads,
+            respect_gitignore,
+            ..
+        } = walk;
+        limit.run(move |cancel| {
+            let walk = WalkConfig {
+                threads,
+                respect_gitignore,
+                cancel,
+            };
             queries
                 .par_iter()
                 .map(|q| q.as_ref().and_then(|q| q.walk(&bloom, walk)))
