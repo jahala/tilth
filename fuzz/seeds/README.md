@@ -9,6 +9,25 @@ a descriptive name, and document below what it triggers.
 
 ## Inventory
 
+### edit/
+
+One input per byte-order-mark rule of the edit engine, as the target's doc
+states them. Each passes.
+
+- **`bom-brought-by-content`**: the CI finding from #574. `2'` with line 1
+  replaced by content that begins with a mark: the file keeps that mark, and
+  the inverse edit cannot take it out.
+- **`bom-kept-on-line-1`**: a marked file keeps its mark when line 1 is
+  replaced by content without one.
+- **`bom-kept-emptying-closed-file`**: deleting every line of a marked file
+  that ends in a line break leaves the mark and the break.
+- **`bom-dropped-emptying-open-file`**: deleting every line of a marked file
+  with no final break leaves the empty file, mark dropped (see #538).
+
+```bash
+cargo +nightly fuzz run edit fuzz/seeds/edit/*
+```
+
 ### outline/
 
 - **`oom-rust-imports-9kb`** — 9 KB Rust-shaped input (real source from
