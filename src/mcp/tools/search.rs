@@ -8,7 +8,7 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 
 use super::args::Args;
-use super::{apply_budget, resolve_scope, walk_for_call};
+use super::{resolve_scope, walk_for_call};
 use crate::search::{self, Find, Names, Query};
 
 /// What a `tilth_search` call asks for, read from its arguments.
@@ -103,7 +103,7 @@ pub(in crate::mcp) fn tool_search(
     let output = search::answer(&query, cache, bloom).map_err(|e| e.to_string())?;
 
     let mut result = scope_warning.unwrap_or_default();
-    result.push_str(&apply_budget(&output, Some(request.budget)));
+    result.push_str(&crate::budget::apply(&output, request.budget));
     Ok(result)
 }
 

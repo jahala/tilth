@@ -693,11 +693,11 @@ machinery:
 
 - **Callers** (`callers.rs`, both crates). `find_callers_batch`
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
-  symbols (1 to N) — `search_callers_expanded` calls it with a
-  one-element set, the deps / blast / 2nd-hop paths call it with the
-  full set. The walk runs to the end unless the caller passes `limits`,
-  a number of call sites per target; only the two blast paths do (see
-  Blast). A target that reaches its limit is retired: the walk stops
+  symbols (1 to N) — `callers::one_target` calls it with a
+  one-element set; `callers::several_targets` and the deps / blast /
+  2nd-hop paths call it with the full set. The walk runs to the end
+  unless the caller passes `limits`, a number of call sites per target;
+  only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
   looking for it, goes on for the others, and ends once every target is
   retired. It hands each file's call
   sites, in line order, to a function the caller passes, and returns

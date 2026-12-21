@@ -270,26 +270,25 @@ pub(crate) fn answer(
         expand,
         ..
     } = *query;
-    let show = |found: SearchResult| format_search_result(&found, query, cache, bloom);
+    let show = |found: &SearchResult| format_search_result(found, query, cache, bloom);
     match &query.find {
+        Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
         Find::Symbol(names) => match names[..] {
-            [name] => show(symbol::search(name, walk, context, full)?),
+            [name] => show(&symbol::search(name, walk, context, full)?),
             _ => several_symbols(names, query, cache, bloom),
         },
-        Find::Text(text) => show(content::search(text, walk, false, context, full)?),
-        Find::Regex(pattern) => show(content::search(pattern, walk, true, context, full)?),
+        // A guess that shows source is searched as what it most likely is.
+        Find::Text(text) | Find::Guess(Guess::Phrase(text)) => {
+            show(&content::search(text, walk, false, context, full)?)
+        }
+        Find::Guess(Guess::Word(name) | Guess::Path(name)) => {
+            show(&symbol::search(name, walk, context, full)?)
+        }
+        Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
         Find::Callers(names) => match names[..] {
             [target] => callers::one_target(target, query, bloom),
             _ => callers::several_targets(names, query, bloom),
         },
-        Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
-        // A guess that shows source is searched as what it most likely is.
-        Find::Guess(Guess::Phrase(text)) => {
-            show(content::search(text, walk, false, context, full)?)
-        }
-        Find::Guess(Guess::Word(name) | Guess::Path(name)) => {
-            show(symbol::search(name, walk, context, full)?)
-        }
     }
 }
 
@@ -2732,11 +2731,15 @@ mod tests {
     #[test]
     fn capped_symbol_results_disclose_in_the_header_and_never_globally() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("def.rs"), "pub fn alpha_target() {}\n").unwrap();
+        std::fs::write(
+            tmp.path().join("def.rs"),
+            "pub fn alpha_target() {}\npub fn beta_target() {}\n",
+        )
+        .unwrap();
         for i in 0..14 {
             std::fs::write(
                 tmp.path().join(format!("c{i:02}.rs")),
-                format!("fn caller{i}() {{\n    alpha_target();\n}}\n"),
+                format!("fn caller{i}() {{\n    alpha_target();\n    beta_target();\n}}\n"),
             )
             .unwrap();
         }
@@ -2762,15 +2765,22 @@ mod tests {
         );
 
         let multi = answer_to(
-            symbols("alpha_target"),
+            symbols("alpha_target,beta_target"),
             Walk::new(tmp.path(), WalkConfig::default()),
             0,
             DEFAULT_BUDGET,
         );
-        assert!(
-            multi.contains("10 of 15 matches"),
-            "each multi-symbol section header must disclose its own cap: {multi}"
-        );
+        let headers: Vec<&str> = multi
+            .split("\n\n---\n")
+            .map(|section| section.lines().next().unwrap_or_default())
+            .collect();
+        assert_eq!(headers.len(), 2, "one section per name: {multi}");
+        for (header, name) in headers.into_iter().zip(["alpha_target", "beta_target"]) {
+            assert!(
+                header.contains(name) && header.contains("10 of 15 matches"),
+                "each section header must disclose its own cap: {multi}"
+            );
+        }
     }
 
     /// A byte-order mark must not reach search output: a match on line 1
@@ -3230,12 +3240,9 @@ mod tests {
         let second_line = |out: &str| out.lines().nth(1).unwrap_or_default().to_string();
 
         for (query, name) in [("Engine::run", "run"), ("Cache.get", "get")] {
-            let cli = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
-            assert!(cli.contains("(1 definition, 0 usages)"), "{cli}");
-            assert_eq!(second_line(&cli), note(query, name), "{cli}");
-
-            let mcp = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
-            assert_eq!(second_line(&mcp), note(query, name), "{mcp}");
+            let out = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
+            assert!(out.contains("(1 definition, 0 usages)"), "{out}");
+            assert_eq!(second_line(&out), note(query, name), "{out}");
         }
 
         let multi = answer_to(symbols("Engine::run,Cache.get"), walk, 0, DEFAULT_BUDGET);

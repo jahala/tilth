@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::search::{Find, Guess, Names};
 use tilth_core::TilthError;
 
-/// What a CLI query asks for. A search arm never meets a path.
+/// What a CLI query asks for. Only `Read` holds a resolved path.
 #[derive(Debug)]
 pub(crate) enum Classified<'a> {
     /// A file to read.

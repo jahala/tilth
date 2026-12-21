@@ -685,24 +685,24 @@ mod tests {
             }
             std::fs::write(dir.path().join(format!("f{f:02}.rs")), body).unwrap();
         }
-        let first = callers_of(
-            "hot",
-            Walk::new(dir.path(), WalkConfig::default()),
-            0,
-            false,
-        );
+        let query = Query {
+            find: Find::Callers(Names::parse("hot").unwrap()),
+            walk: Walk::new(dir.path(), WalkConfig::default()),
+            context: None,
+            full: false,
+            expand: 0,
+            budget: DEFAULT_BUDGET,
+        };
+        // One bloom cache for every run, so the later runs meet it warm.
+        let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());
+        let run = || crate::search::answer(&query, &cache, &bloom).unwrap();
+        let first = run();
         assert!(
             first.contains("— 10 of 625 call sites"),
             "header must give the exact total:\n{first}"
         );
         for _ in 0..4 {
-            let again = callers_of(
-                "hot",
-                Walk::new(dir.path(), WalkConfig::default()),
-                0,
-                false,
-            );
-            assert_eq!(again, first, "same output every run");
+            assert_eq!(run(), first, "same output every run");
         }
         let full = callers_of("hot", Walk::new(dir.path(), WalkConfig::default()), 0, true);
         assert!(full.contains("— 100 of 625 call sites"), "{full}");
