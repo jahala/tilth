@@ -57,12 +57,12 @@ src/
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   diff/
-    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), orchestrator pipeline (diff()).
+    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
     matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
-    format.rs          Progressive-disclosure formatters: overview, file detail, function detail, log, conflicts.
+    format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
   read/
     mod.rs             File reading with smart view (full vs outline based on token count).
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
@@ -132,7 +132,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 83 answers, one file per answer: 46 searches, reads and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, and 12 writes. `src/mcp/pinned_tests.rs` and its modules `diff` and `write` compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 118 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, and 9 deps and 8 grok answers on small checkouts. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`.
 

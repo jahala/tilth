@@ -1,0 +1,14 @@
+and_a_project_directory_with_another_long_name/      ~17.8k tokens   284 files
+├── core/      ~1.2k tokens   3 files
+│   ├── context.rs      ~29 tokens
+│   ├── engine.rs      ~1.1k tokens
+│   └── router.rs      ~24 tokens
+├── lib.rs      ~4 tokens
+├── pkg_00/      ~1.5k tokens   20 files
+│   ├── use_000.rs      ~295 tokens
+│   ├── use_001.rs      ~62 tokens
+│   ├── use_002.rs      ~62 tokens
+│   ├── use_003.rs      ~62 tokens
+│   ├── use_004.rs      ~62 tokens
+
+... truncated (3108 tokens omitted, budget: 150)

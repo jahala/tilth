@@ -1,0 +1,14 @@
+# TREE/core/context.rs (9 lines, ~29 tokens) [full]
+
+pub struct Context {
+    pub id: u32,
+}
+
+impl Context {
+    pub fn new() -> Self {
+        Self { id: 0 }
+    }
+}
+
+
+# TREE/core/contxt.rs — error: not found: TREE/core/contxt.rs — did you mean: context.rs

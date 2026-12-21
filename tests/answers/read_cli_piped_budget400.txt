@@ -1,0 +1,10 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [full]
+
+use crate::core::context::Context;
+use crate::core::router::Router;
+
+pub struct Engine {
+    pub router: Box<dyn Router>,
+}
+
+... truncated (1073 tokens omitted, budget: 400)

@@ -1,0 +1,4 @@
+and_a_project_directory_with_another_long_name/      ~17.8k tokens   284 files
+├── core/      ~1.2k tokens   3 files
+
+... truncated (3214 tokens omitted, budget: 50)

@@ -1,0 +1,4 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [stripped]
+// stripped 0 of 131 lines (plain comments, debug logs, blank collapse) — non-editable view
+
+... truncated (1268 tokens omitted, budget: 200)

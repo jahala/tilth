@@ -1,0 +1,23 @@
+# Glob: "*.rs" in TREE — 20 files
+  core/context.rs  (~29 tokens)
+  core/engine.rs  (~1104 tokens)
+  core/router.rs  (~24 tokens)
+  lib.rs  (~4 tokens)
+  pkg_00/use_000.rs  (~295 tokens)
+  pkg_00/use_001.rs  (~62 tokens)
+  pkg_00/use_002.rs  (~62 tokens)
+  pkg_00/use_003.rs  (~62 tokens)
+  pkg_00/use_004.rs  (~62 tokens)
+  pkg_00/use_005.rs  (~62 tokens)
+  pkg_00/use_006.rs  (~62 tokens)
+  pkg_00/use_007.rs  (~62 tokens)
+  pkg_00/use_008.rs  (~62 tokens)
+  pkg_00/use_009.rs  (~62 tokens)
+  pkg_00/use_010.rs  (~63 tokens)
+  pkg_00/use_011.rs  (~63 tokens)
+  pkg_00/use_012.rs  (~63 tokens)
+  pkg_00/use_013.rs  (~63 tokens)
+  pkg_00/use_014.rs  (~63 tokens)
+  pkg_00/use_015.rs  (~63 tokens)
+
+... and 264 more files. Narrow with scope.
