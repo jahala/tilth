@@ -2,6 +2,7 @@
 name = "tilth"
 version = "0.16.1"
 edition = "2021"
+rust-version.workspace = true
 description = "Smart code reading for AI agents. Definitions, callers, deps and function-level diffs from tree-sitter."
 license = "MIT"
 repository = "https://github.com/jahala/tilth"
@@ -13,6 +14,11 @@ categories = ["command-line-utilities", "development-tools"]
 [workspace]
 members = ["crates/tilth-core"]
 exclude = ["fuzz"]
+
+# The oldest Rust both crates build on. The rust-version job in ci.yml checks
+# both on exactly this version, so a change that needs a newer one raises it.
+[workspace.package]
+rust-version = "1.91"
 
 # Each dependency both crates use is declared here once, so the two can
 # never drift to different requirements.

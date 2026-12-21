@@ -1,4 +1,3 @@
-mod alloc;
 mod answer;
 pub mod blast;
 pub mod callers;
@@ -6,6 +5,7 @@ pub mod content;
 pub mod deps;
 mod enrich;
 pub mod facets;
+mod fit;
 pub mod glob;
 pub mod grok;
 pub(crate) mod print;
@@ -180,7 +180,8 @@ pub(crate) struct Query<'a> {
     pub full: bool,
     /// How many hits may show their source.
     pub expand: usize,
-    /// Tokens the answer may take. Each door supplies its default.
+    /// Tokens the answer may take. Each door supplies its default, and
+    /// `u64::MAX` sets no cap.
     pub budget: u64,
 }
 
@@ -235,7 +236,10 @@ pub(crate) fn answer(
             show(&symbol::search(name, walk, context, full)?)
         }
         Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
-        Find::Callers(names) => Ok(print::callers(&callers::answer(names, query, bloom)?)),
+        Find::Callers(names) => {
+            let answer = callers::answer(names, query, bloom)?;
+            Ok(print::callers(&fit::callers(answer, query.budget)))
+        }
     }
 }
 
@@ -366,9 +370,10 @@ impl<'a> std::ops::Deref for Names<'a> {
     }
 }
 
-/// Several names, each in a section of its own under its own header, fitted
-/// to the budget on its own. The names share the `expand` slots, at least
-/// one each, and a body shown in one section points the later ones up at it.
+/// Several names, each in a section of its own under its own header. An
+/// answer over the budget fits each name on its own to an equal share of
+/// it. The names share the `expand` slots, at least one each, and a body
+/// shown in one section points the later ones up at it.
 fn several_symbols(
     names: &Names<'_>,
     query: &Query<'_>,
@@ -388,25 +393,46 @@ fn several_symbols(
     } else {
         expand.max(names.len())
     };
+    let found = names
+        .iter()
+        .map(|name| symbol::search(name, walk, context, full))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut reader = enrich::Reader::new(slots, cache, bloom);
+    let whole = found
+        .iter()
+        .map(|result| printed(&reader.several(result)))
+        .collect::<Vec<_>>()
+        .join(SEPARATOR);
+    let separators = SEPARATOR.len() * (names.len() - 1);
+    let Some(share) = fit::share(&whole, separators, names.len(), budget) else {
+        return Ok(whole);
+    };
     let mut reader = enrich::Reader::new(slots, cache, bloom);
     // The bodies earlier sections' fits kept. A later section may say "shown
-    // above" only of one of these: the final cut keeps a prefix, so a body
-    // above a line that survives it survives too.
+    // above" only of one of these.
     let mut fitted = HashSet::new();
-    let mut combined = String::new();
+    let parts: Vec<String> = found
+        .iter()
+        .map(|result| {
+            reader.keep_only(&fitted);
+            let part = fit::part(reader.several(result), share, budget, |part| {
+                printed(part).len()
+            });
+            fitted.extend(part.bodies());
+            printed(&part)
+        })
+        .collect();
+    Ok(parts.join(SEPARATOR))
+}
 
-    for name in names.iter() {
-        let result = symbol::search(name, walk, context, full)?;
-        reader.keep_only(&fitted);
-        let (out, blocks) = fitted_part(&reader.several(&result), budget);
-        if !combined.is_empty() {
-            combined.push_str("\n\n---\n");
-        }
-        fitted.extend(blocks.into_iter().filter_map(|block| block.shown));
-        combined.push_str(&out);
-    }
+/// What sets the sections of a several-name answer apart.
+const SEPARATOR: &str = "\n\n---\n";
 
-    Ok(combined)
+/// `part` as text.
+fn printed(part: &answer::Part<'_>) -> String {
+    let mut out = String::new();
+    print::part(&mut out, part);
+    out
 }
 
 /// The answer to one search: its part, fitted to the budget, and the token
@@ -417,19 +443,18 @@ fn single(
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
 ) -> String {
-    let (mut out, _) = fitted_part(&enrich::enrich(found, query, cache, bloom), query.budget);
-    print::footer(&mut out);
-    out
-}
-
-/// `part` printed, then fitted to `budget` by value: under it the text is
-/// untouched; over it the lowest-value entries lose their source, then go.
-/// The blocks say which bodies the fit kept.
-fn fitted_part(part: &answer::Part<'_>, budget: u64) -> (String, Vec<alloc::Block>) {
-    let mut out = String::new();
-    let mut blocks = Vec::new();
-    print::part(&mut out, part, &mut blocks);
-    (alloc::fit_to_budget(&out, &mut blocks, budget), blocks)
+    let with_footer = |part: &answer::Part<'_>| {
+        let mut out = printed(part);
+        print::footer(&mut out);
+        out
+    };
+    let part = enrich::enrich(found, query, cache, bloom);
+    let whole = with_footer(&part);
+    fit::share(&whole, 0, 1, query.budget).map_or(whole, |room| {
+        with_footer(&fit::part(part, room, query.budget, |part| {
+            with_footer(part).len()
+        }))
+    })
 }
 
 /// A glob query: the files under the walk whose path matches `pattern`.
@@ -736,32 +761,19 @@ mod tests {
         );
     }
 
-    /// Regression for the hardcoded-`DEFAULT_BUDGET` bug: `fit_to_budget` must
-    /// receive the caller's real `budget` instead of always being called with
-    /// `crate::budget::DEFAULT_BUDGET` (`24_000`). Fixture: one real definition
-    /// (`budget_probe_target`, high weight) plus a usage in a file named
-    /// after the query, so `rank::sort`'s `basename_boost` (+500) renders the
-    /// usage FIRST despite it being lower-value — this decouples render order
-    /// from value order exactly like the audit's live repro. At a small
-    /// explicit budget, the positional tail-cut (`budget::apply`) keeps
-    /// whatever rendered first (the low-value usage) and severs the
-    /// definition; value-based selection (`fit_to_budget`) keeps the
-    /// definition (highest value) and cuts the usage's expansion instead.
+    /// The fit receives the caller's budget, not `DEFAULT_BUDGET`: at 400
+    /// tokens the definition keeps its body, the usage in a file named for
+    /// the query keeps its line and loses its long fence, and one line says
+    /// so. A positional cut would have ended the answer mid-fence.
     #[test]
-    fn a_symbol_search_threads_the_real_budget_into_value_selection() {
+    fn a_symbol_search_fits_to_the_real_budget() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("definition.rs"),
             "pub fn budget_probe_target() {\n    let _ = 1;\n}\n",
         )
         .unwrap();
-        // File stem == query triggers basename_boost(+500), outscoring the
-        // definition's own boosts (weight*10 + definition_name_boost) so
-        // this usage renders FIRST in the linear (<=5 match) format path.
-        // Padded with filler lines so its expanded block is large enough that
-        // budget 400 must cut ONE of the two blocks — proving which one a
-        // real budget cuts (positional: whichever renders last; value-based:
-        // the lower-value one, regardless of render order).
+        // Padded so that budget 400 holds one of the two fences.
         let mut usage_body = String::from("fn calls_it() {\n    budget_probe_target();\n");
         for i in 0..60 {
             let _ = writeln!(usage_body, "    let filler_{i} = {i};");
@@ -776,29 +788,21 @@ mod tests {
             400,
         );
 
+        assert!(out.contains("```definition.rs:1-3"), "{out}");
         assert!(
-            out.contains("fn budget_probe_target"),
-            "value-based selection must keep the highest-value block (the \
-             definition) even though it rendered last: {out}"
+            out.contains("### budget_probe_target.rs:2 [usage in function calls_it]"),
+            "{out}"
         );
-        // The lower-value usage keeps its location and loses its expansion.
+        assert!(!out.contains("filler_0"), "{out}");
         assert!(
-            out.contains("### budget_probe_target.rs:2 [usage in function calls_it]")
-                && out.contains("expansion omitted to fit budget"),
-            "must show fit_to_budget's value-based cut, not \
-             budget::apply's positional \"... truncated\" marker: {out}"
+            out.contains("\n\n... truncated: 1 expansion left out (budget: 400)."),
+            "{out}"
         );
-        assert!(
-            !out.contains("... truncated ("),
-            "positional tail-cut marker must not appear — the real budget \
-             was supposed to reach fit_to_budget directly: {out}"
-        );
+        assert!(!out.contains("... truncated ("), "{out}");
     }
 
-    /// A block was kept or dropped whole, so a definition whose expanded
-    /// body alone overran the budget vanished, and the note called it the
-    /// "lower-value" match while the usage stayed. The definition must keep
-    /// its location and lose only its body.
+    /// A definition whose body alone overruns the budget keeps its
+    /// location and loses only its body.
     #[test]
     fn a_tight_budget_keeps_the_definition_without_its_body() {
         let tmp = tempfile::tempdir().unwrap();
@@ -817,9 +821,8 @@ mod tests {
         );
 
         assert!(out.contains("### big.rs:1-402 [definition]"), "{out}");
-        assert!(out.contains("expansion omitted to fit budget"), "{out}");
         assert!(out.contains("[usage in function user]"), "{out}");
-        assert!(!out.contains("lower-value match(es) omitted"), "{out}");
+        assert!(out.contains("... truncated: 1 expansion left out"), "{out}");
         assert!(!out.contains("let v399"), "{out}");
     }
 
@@ -855,6 +858,102 @@ mod tests {
             run(Some(DEFAULT_BUDGET)),
             "omitting budget must be identical to explicitly passing DEFAULT_BUDGET"
         );
+    }
+
+    /// A several-name answer that fits its budget whole is returned whole,
+    /// though one name alone takes more than an equal share of it.
+    #[test]
+    fn a_several_name_answer_that_fits_its_budget_is_returned_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut big = String::from("pub fn big_probe() {\n");
+        for i in 0..120 {
+            let _ = writeln!(big, "    let line_{i} = {i};");
+        }
+        big.push_str("}\n");
+        std::fs::write(tmp.path().join("big.rs"), big).unwrap();
+        std::fs::write(tmp.path().join("small.rs"), "pub fn small_probe() {}\n").unwrap();
+        let at = |budget| {
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            answer_to(symbols("big_probe,small_probe"), walk, 2, budget)
+        };
+
+        let whole = at(DEFAULT_BUDGET);
+        let budget = crate::types::estimate_tokens(whole.len() as u64) + 10;
+        assert!(crate::types::estimate_tokens(whole.len() as u64) > budget / 2 + 100);
+        assert_eq!(at(budget), whole);
+    }
+
+    /// The CLI caps no caller search it was given no `--budget` for; an
+    /// explicit one is fitted.
+    #[test]
+    fn a_cli_caller_search_is_cut_only_to_a_budget_it_was_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut code = String::from("pub fn callee_probe() {}\n");
+        for i in 0..100 {
+            let _ = write!(code, "\nfn caller_{i}() {{\n    callee_probe();\n");
+            for j in 0..40 {
+                let _ = writeln!(code, "    let caller_{i}_line_{j} = {j};");
+            }
+            code.push_str("}\n");
+        }
+        std::fs::write(tmp.path().join("calls.rs"), code).unwrap();
+        let run = |budget| {
+            let flags = crate::Flags {
+                callers: true,
+                expand: Some(100),
+                full: true,
+                budget,
+                ..crate::Flags::default()
+            };
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            crate::run("callee_probe", walk, flags, &OutlineCache::new()).unwrap()
+        };
+
+        let whole = run(None);
+        assert!(!crate::budget::fits(&whole, DEFAULT_BUDGET));
+        assert!(whole.contains("caller_99_line_39"));
+        assert!(!whole.contains("... truncated"));
+        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
+    }
+
+    /// With no `--budget`, each name of a CLI search has the default budget
+    /// to itself, as it had before one fit covered every name: four names
+    /// that pass it together, each within it, print whole. A budget that
+    /// was given covers them together.
+    #[test]
+    fn a_cli_search_of_several_names_gives_each_the_default_budget() {
+        const NAMES: [&str; 4] = ["alpha_probe", "beta_probe", "gamma_probe", "delta_probe"];
+        let tmp = tempfile::tempdir().unwrap();
+        for name in NAMES {
+            let mut code = format!("pub fn {name}() {{}}\n");
+            for i in 0..60 {
+                let _ = write!(code, "\nfn {name}_user_{i}() {{\n    {name}();\n");
+                for j in 0..30 {
+                    let _ = writeln!(code, "    let {name}_user_{i}_line_{j}_of_a_long_caller_body = {j} + {i} * 1_000;");
+                }
+                code.push_str("}\n");
+            }
+            std::fs::write(tmp.path().join(format!("{name}.rs")), code).unwrap();
+        }
+        let run = |budget| {
+            let flags = crate::Flags {
+                full: true,
+                expand: Some(50),
+                budget,
+                ..crate::Flags::default()
+            };
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            crate::run(&NAMES.join(","), walk, flags, &OutlineCache::new()).unwrap()
+        };
+
+        let whole = run(None);
+        assert!(
+            !crate::budget::fits(&whole, DEFAULT_BUDGET),
+            "{} bytes",
+            whole.len()
+        );
+        assert!(!whole.contains("... truncated"));
+        assert!(run(Some(DEFAULT_BUDGET)).contains("... truncated: "));
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted

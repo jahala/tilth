@@ -223,6 +223,8 @@ cargo install tilth --locked
 npm install -g tilth
 ```
 
+`cargo install` needs Rust 1.91 or newer.
+
 Prebuilt binaries for macOS (arm64, x86_64), Linux (arm64, x86_64) and Windows (x86_64) are on the [releases page](https://github.com/jahala/tilth/releases).
 
 ### MCP server

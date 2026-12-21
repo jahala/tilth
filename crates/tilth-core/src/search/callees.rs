@@ -19,7 +19,7 @@ pub struct ResolvedCallee {
 }
 
 /// A resolved callee with its own callees (2nd hop).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ResolvedCalleeNode {
     pub callee: ResolvedCallee,
     /// 2nd-hop callees resolved from within this callee's body, as many as

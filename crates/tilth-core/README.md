@@ -47,3 +47,5 @@ are shared with the `tilth` binary and carry no stability promise.
 `tilth-core` and `tilth` share one version number and are released together.
 The release workflow publishes `tilth-core` first, because the binary depends
 on it by version.
+
+`tilth-core` needs Rust 1.91 or newer, the `rust-version` both crates declare.

@@ -54,7 +54,6 @@ pub(super) fn enrich<'a>(
         Layout::Faceted(
             facets::facet(&found.matches, query.walk.scope).map(|(kind, hits)| Facet {
                 kind,
-                count: hits.len(),
                 entries: match kind {
                     FacetKind::Tests => hits.into_iter().map(Entry::Test).collect(),
                     _ => reader.entries(&hits),
@@ -68,6 +67,7 @@ pub(super) fn enrich<'a>(
         facts: found,
         overview,
         layout,
+        left_out: None,
     }
 }
 
@@ -107,11 +107,12 @@ impl<'r> Reader<'r> {
             facts: found,
             overview: None,
             layout: Layout::Linear(self.entries(&found.matches.iter().collect::<Vec<_>>())),
+            left_out: None,
         }
     }
 
     /// Forgets the bodies shown that are not in `fitted`, so that a later
-    /// hit points up only at a body the budget fit kept.
+    /// hit points up only at a body the fit kept.
     pub(super) fn keep_only(&mut self, fitted: &HashSet<ShownBody>) {
         self.shown.retain(|body| fitted.contains(body));
     }
@@ -132,17 +133,12 @@ impl<'r> Reader<'r> {
     }
 
     /// `hits` in groups: consecutive usages by (path, enclosing outline
-    /// entry), and each definition on its own. A definition already seen at
-    /// the same line, range and name is dropped: two grammar nodes can name
-    /// one definition, as a C `typedef struct` does.
+    /// entry), and each definition on its own.
     fn groups<'a>(&self, hits: &[&'a Hit]) -> Vec<Vec<&'a Hit>> {
         let mut groups: Vec<Vec<&Hit>> = Vec::new();
-        let mut seen_defs = HashSet::new();
         for &hit in hits {
             if hit.is_definition() {
-                if seen_defs.insert((hit.path.as_path(), hit.line, hit.range(), hit.name())) {
-                    groups.push(vec![hit]);
-                }
+                groups.push(vec![hit]);
                 continue;
             }
             if let Some(last) = groups.last_mut() {
@@ -188,7 +184,7 @@ impl<'r> Reader<'r> {
             return Entry::One {
                 hit,
                 scope,
-                preview: Some(section),
+                preview: section,
                 body: None,
             };
         }
@@ -199,14 +195,10 @@ impl<'r> Reader<'r> {
         let read_whole = within_parse_limit(&hit.path);
         let file_shown = several_files && self.files.contains(&hit.path);
         let source = self.left > 0 && read_whole && !file_shown;
-        // A fence holds the hit's line, so the line is not printed above it.
-        let line = (above || !source).then_some(Preview::Line);
         let preview = if hit.file_lines < OUTLINE_MIN_LINES {
-            line
+            Preview::Line
         } else {
-            outline_around(&hit.path, hit.line, self.cache)
-                .map(Preview::Outline)
-                .or(line)
+            outline_around(&hit.path, hit.line, self.cache).map_or(Preview::Line, Preview::Outline)
         };
         let body = if above {
             Some(Body::Above)
@@ -765,8 +757,8 @@ mod tests {
         assert_eq!(scope.as_deref(), Some("function Foo.bar"));
     }
 
-    /// A small file's fence holds the hit's line, so the line is not also
-    /// shown above it.
+    /// A small file's fence holds the hit's line once; the line is its
+    /// preview, which the printer leaves out over the fence.
     #[test]
     fn a_hit_with_a_fence_shows_its_line_only_in_the_fence() {
         let tmp = tempfile::tempdir().unwrap();
@@ -783,12 +775,12 @@ mod tests {
 
         let (entry, left) = read_one(&hit, 1);
         let Entry::One {
-            preview: None,
+            preview: Preview::Line,
             body: Some(Body::Source { fence, .. }),
             ..
         } = entry
         else {
-            panic!("the one slot shows the source, and no line above it");
+            panic!("the one slot shows the source under the line");
         };
         let shown = fence
             .lines
@@ -811,7 +803,7 @@ mod tests {
         let hit = heading(&p, "Session 50", (3, 7));
         let (entry, _) = read_one(&hit, 0);
         let Entry::One {
-            preview: Some(Preview::Section { lines, more }),
+            preview: Preview::Section { lines, more },
             ..
         } = entry
         else {
@@ -831,7 +823,7 @@ mod tests {
             let hit = heading(&p, "Big Section", (1, 61));
             let (entry, left) = read_one(&hit, expand);
             let Entry::One {
-                preview: Some(Preview::Section { lines, more }),
+                preview: Preview::Section { lines, more },
                 body: None,
                 ..
             } = entry
