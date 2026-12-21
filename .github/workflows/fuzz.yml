@@ -18,6 +18,10 @@ on:
       - "src/search/strip.rs"
       # diff_parse target
       - "src/diff/parse.rs"
+      # edit target
+      - "src/edit.rs"
+      # budget target
+      - "src/budget.rs"
   workflow_dispatch:
     inputs:
       duration_seconds:
@@ -34,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [outline, strip, diff_parse]
+        target: [outline, strip, diff_parse, edit, budget]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
 

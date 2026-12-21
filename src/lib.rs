@@ -42,6 +42,68 @@ pub mod __fuzz {
     pub fn parse_unified_diff(raw: &str) {
         let _ = crate::diff::parse::parse_unified_diff(raw);
     }
+
+    /// Replace lines `start..=end` (from 1) of the file at `path` with
+    /// `content`, through the engine `tilth_write` runs, anchored to the
+    /// lines of `text` as a read of the file shows them.
+    pub fn edit_lines(
+        path: &Path,
+        text: &str,
+        start: usize,
+        end: usize,
+        content: &str,
+    ) -> Result<(), String> {
+        let anchor = |line: usize| {
+            let shown = text.lines().nth(line.checked_sub(1)?)?;
+            Some(crate::format::line_hash(shown.as_bytes()))
+        };
+        let (Some(start_hash), Some(end_hash)) = (anchor(start), anchor(end)) else {
+            return Err(format!("lines {start}-{end} are not all lines of the text"));
+        };
+        let edit = crate::edit::Edit {
+            start_line: start,
+            start_hash,
+            end_line: end,
+            end_hash,
+            content: content.to_owned(),
+        };
+        crate::edit::render_applied(path, &[edit], true).map(drop)
+    }
+
+    /// `output` cut to `budget` tokens by `budget::apply`.
+    #[must_use]
+    pub fn apply(output: &str, budget: u64) -> String {
+        crate::budget::apply(output, budget)
+    }
+
+    /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
+    #[must_use]
+    pub fn fits(text: &str, budget: u64) -> bool {
+        crate::budget::fits(text, budget)
+    }
+
+    /// The response `head` and `sections` (each a heading and its entries)
+    /// make, whole and as `Sections::fit` fits it to `budget`.
+    #[must_use]
+    pub fn fit_sections(
+        head: String,
+        sections: Vec<(String, Vec<String>)>,
+        budget: u64,
+    ) -> (String, String) {
+        use crate::budget::{Section, Sections};
+        let doc = Sections {
+            head,
+            sections: sections
+                .into_iter()
+                .map(|(heading, entries)| Section {
+                    heading,
+                    entries,
+                    indent: "  ",
+                })
+                .collect(),
+        };
+        (doc.render(), doc.fit(budget, "how."))
+    }
 }
 
 use std::ffi::OsStr;
