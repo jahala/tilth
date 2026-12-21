@@ -1,0 +1,9 @@
+# grok: Engine [core/engine.rs:4]
+
+## body
+pub struct Engine {
+    pub router: Box<dyn Router>,
+}
+
+## siblings (core/engine.rs)
+impl Engine              [8-131]   

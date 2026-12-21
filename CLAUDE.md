@@ -118,6 +118,7 @@ Dockerfile, Make detected but have no tree-sitter grammar (outline returns None)
 ```bash
 cargo build --release        # release build of the tilth binary
 cargo test --workspace       # unit tests of both crates + tilth-core's tests/api.rs
+TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned  # pin the new text of answers a change means to change, in tests/answers/
 cargo clippy --workspace --all-targets --features tilth/panic-probe -- -D warnings  # lint (incl. tests and the panic probe)
 cargo test --release --features panic-probe --test mcp_panic  # the MCP server survives a panic, in the profile that ships
 cargo fmt --all --check      # format check
@@ -127,6 +128,8 @@ python3 scripts/check/output_parity.py --base OLD --new NEW --repos <fixture rep
 python3 scripts/check/release_smoke.py BINARY VERSION  # what the release runs on each binary: --version, MCP initialize, one search
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
+
+`tests/answers/` holds the exact text of 45 answers on the search tests' generated tree, one file per answer, and `src/mcp/pinned_tests.rs` compares them on every test run: an output change fails it with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`.
 

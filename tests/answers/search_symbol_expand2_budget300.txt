@@ -1,0 +1,36 @@
+# Search: "Context" in TREE — 10 of 1496 matches (2 definitions, 1494 usages)
+
+## File overview: core/context.rs (9 lines)
+[1-3]        struct Context
+[5-9]        mod impl Context
+  [6-8]        fn new
+             pub fn new() -> Self
+
+## Definitions (2)
+
+### core/context.rs:1-3 [definition]
+
+```core/context.rs:1-9
+   1 | pub struct Context {
+   2 |     pub id: u32,
+   3 | }
+   4 | 
+   5 | impl Context {
+   6 |     pub fn new() -> Self {
+   7 |         Self { id: 0 }
+   8 |     }
+   9 | }
+```
+
+## Tests (7/40)
+  tests/context_00.rs:3 — let ctx = Context::new();
+  tests/context_01.rs:3 — let ctx = Context::new();
+  tests/context_02.rs:3 — let ctx = Context::new();
+  tests/context_03.rs:3 — let ctx = Context::new();
+  tests/context_04.rs:3 — let ctx = Context::new();
+  tests/context_05.rs:3 — let ctx = Context::new();
+  tests/context_06.rs:3 — let ctx = Context::new();
+
+... and 33 more tests. Narrow with scope.
+
+... truncated (36 tokens omitted, budget: 300)

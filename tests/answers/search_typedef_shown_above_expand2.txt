@@ -1,0 +1,20 @@
+# Search: "Point" in TREE — 2 matches (2 definitions, 0 usages)
+
+## File overview: native/point.c (4 lines)
+[1-4]        type Point
+
+### native/point.c:1-4 [definition]
+
+```native/point.c:1-4
+   1 | typedef struct Point {
+   2 |     int x;
+   3 |     int y;
+   4 | } Point;
+```
+
+### native/point.c:1-4 [definition]
+-> [4]   } Point;
+
+[shown above] native/point.c:1-4 } Point;
+
+(~134 tokens)

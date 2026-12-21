@@ -1,0 +1,36 @@
+# Callers of "new" in TREE — 10 of 520 call sites
+
+## pkg_00/use_000.rs:4 [caller: use_0_0]
+-> let local = Context::new();
+
+## pkg_00/use_000.rs:13 [caller: use_0_2]
+-> Context::new()
+
+## pkg_00/use_001.rs:4 [caller: use_1_0]
+-> let local = Context::new();
+
+## pkg_00/use_001.rs:13 [caller: use_1_2]
+-> Context::new()
+
+## pkg_00/use_002.rs:4 [caller: use_2_0]
+-> let local = Context::new();
+
+## pkg_00/use_002.rs:13 [caller: use_2_2]
+-> Context::new()
+
+## pkg_00/use_003.rs:4 [caller: use_3_0]
+-> let local = Context::new();
+
+## pkg_00/use_003.rs:13 [caller: use_3_2]
+-> Context::new()
+
+## pkg_00/use_004.rs:4 [caller: use_4_0]
+-> let local = Context::new();
+
+## pkg_00/use_004.rs:13 [caller: use_4_2]
+-> Context::new()
+
+... and 510 more call sites. Narrow with scope.
+
+
+(~232 tokens)

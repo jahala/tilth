@@ -1,0 +1,13 @@
+# Callers of "new" in TREE — 10 of 520 call sites
+
+## pkg_00/use_000.rs:4 [caller: use_0_0]
+-> let local = Context::new();
+
+```
+     3 | pub fn use_0_0(ctx: &Context) -> u32 {
+>    4 |     let local = Context::new();
+     5 |     ctx.id + local.id
+     6 | }
+```
+
+... truncated (188 tokens omitted, budget: 150)

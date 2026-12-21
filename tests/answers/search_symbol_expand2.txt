@@ -1,0 +1,97 @@
+# Search: "Context" in TREE — 10 of 1496 matches (2 definitions, 1494 usages)
+
+## File overview: core/context.rs (9 lines)
+[1-3]        struct Context
+[5-9]        mod impl Context
+  [6-8]        fn new
+             pub fn new() -> Self
+
+## Definitions (2)
+
+### core/context.rs:1-3 [definition]
+
+```core/context.rs:1-9
+   1 | pub struct Context {
+   2 |     pub id: u32,
+   3 | }
+   4 | 
+   5 | impl Context {
+   6 |     pub fn new() -> Self {
+   7 |         Self { id: 0 }
+   8 |     }
+   9 | }
+```
+
+### docs/guide.md:3-64 [definition]
+
+Line 0 of the section on the context.
+Line 1 of the section on the context.
+Line 2 of the section on the context.
+Line 3 of the section on the context.
+Line 4 of the section on the context.
+Line 5 of the section on the context.
+Line 6 of the section on the context.
+Line 7 of the section on the context.
+Line 8 of the section on the context.
+Line 9 of the section on the context.
+Line 10 of the section on the context.
+Line 11 of the section on the context.
+Line 12 of the section on the context.
+Line 13 of the section on the context.
+Line 14 of the section on the context.
+Line 15 of the section on the context.
+Line 16 of the section on the context.
+Line 17 of the section on the context.
+Line 18 of the section on the context.
+Line 19 of the section on the context.
+Line 20 of the section on the context.
+Line 21 of the section on the context.
+Line 22 of the section on the context.
+Line 23 of the section on the context.
+Line 24 of the section on the context.
+Line 25 of the section on the context.
+Line 26 of the section on the context.
+Line 27 of the section on the context.
+Line 28 of the section on the context.
+Line 29 of the section on the context.
+Line 30 of the section on the context.
+Line 31 of the section on the context.
+Line 32 of the section on the context.
+Line 33 of the section on the context.
+Line 34 of the section on the context.
+Line 35 of the section on the context.
+Line 36 of the section on the context.
+Line 37 of the section on the context.
+Line 38 of the section on the context.
+… (21 more lines — pass --expand to see the full section)
+
+## Tests (7/40)
+  tests/context_00.rs:3 — let ctx = Context::new();
+  tests/context_01.rs:3 — let ctx = Context::new();
+  tests/context_02.rs:3 — let ctx = Context::new();
+  tests/context_03.rs:3 — let ctx = Context::new();
+  tests/context_04.rs:3 — let ctx = Context::new();
+  tests/context_05.rs:3 — let ctx = Context::new();
+  tests/context_06.rs:3 — let ctx = Context::new();
+
+... and 33 more tests. Narrow with scope.
+
+## Usages — other (1/1454)
+
+### core/context.rs:5 [usage]
+
+```core/context.rs:1-9
+   1 | pub struct Context {
+   2 |     pub id: u32,
+   3 | }
+   4 | 
+   5 | impl Context {
+   6 |     pub fn new() -> Self {
+   7 |         Self { id: 0 }
+   8 |     }
+   9 | }
+```
+
+... and 1453 more usages. Narrow with scope.
+
+(~755 tokens)

@@ -1,0 +1,7 @@
+# Deps: core/router.rs — 0 local, 0 external, 1 dependent, 1 of them by name only
+> By name: the call is of a name the target defines, but no import of the target binds it or the name it is called through, so it may reach another definition of the name.
+
+## Used by
+core/engine.rs:11              Engine.run           → route (by name)
+
+[~85 tokens]

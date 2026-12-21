@@ -1,0 +1,5 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [outline]
+
+
+
+... truncated (30 tokens omitted, budget: 80)
