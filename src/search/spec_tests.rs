@@ -1,4 +1,4 @@
-//! What a search answer must be at every budget (#553), as five properties
+//! What a search answer must be at every budget (#553), as six properties
 //! of the printed text. Each is read from the answer alone, so it holds
 //! whatever builds the answer.
 
@@ -246,6 +246,12 @@ struct Part<'a> {
     claimed: usize,
     headings: Vec<Heading<'a>>,
     entries: Vec<Entry<'a>>,
+    /// The fences and `[shown above]` pointers the part shows.
+    bodies: usize,
+    /// The file overviews and second hops the part shows.
+    sections: usize,
+    /// The hits, bodies and sections its `... truncated:` line counts.
+    left_out: Option<[usize; 3]>,
 }
 
 /// A facet heading, with what it claims and what stands under it.
@@ -305,8 +311,11 @@ fn read(answer: &str) -> Answer<'_> {
         if let Some(label) = line.strip_prefix("```") {
             if !in_fence {
                 read.bodies.push(Body::Fence(label));
-                if let Some(entry) = read.parts.last_mut().and_then(|p| p.entries.last_mut()) {
-                    entry.fenced = true;
+                if let Some(part) = read.parts.last_mut() {
+                    part.bodies += 1;
+                    if let Some(entry) = part.entries.last_mut() {
+                        entry.fenced = true;
+                    }
                 }
             }
             in_fence = !in_fence;
@@ -321,11 +330,21 @@ fn read(answer: &str) -> Answer<'_> {
                 claimed,
                 headings: Vec::new(),
                 entries: Vec::new(),
+                bodies: 0,
+                sections: 0,
+                left_out: None,
             });
         } else if let Some(target) = shown_above(line) {
             read.bodies.push(Body::Above(target));
+            if let Some(part) = read.parts.last_mut() {
+                part.bodies += 1;
+            }
         } else if let Some(part) = read.parts.last_mut() {
-            if let Some(claimed) = heading(line) {
+            if line.starts_with("## File overview: ") || line == "-- impact (2nd hop) --" {
+                part.sections += 1;
+            } else if let Some(left) = left_out(line) {
+                part.left_out = Some(left);
+            } else if let Some(claimed) = heading(line) {
                 part.headings.push(Heading {
                     line,
                     claimed,
@@ -399,6 +418,25 @@ fn entry(line: &str) -> Option<Entry<'_>> {
         hits,
         fenced: false,
     })
+}
+
+/// `... truncated: 9 matches, 2 expansions and 1 section left out …`: the
+/// hits, bodies and sections it counts.
+fn left_out(line: &str) -> Option<[usize; 3]> {
+    let (what, _) = line
+        .strip_prefix("... truncated: ")?
+        .split_once(" left out")?;
+    let mut counts = [0; 3];
+    for item in what.split(", ").flat_map(|item| item.split(" and ")) {
+        let (n, noun) = item.split_once(' ')?;
+        let kind = match noun {
+            "expansion" | "expansions" => 1,
+            "section" | "sections" => 2,
+            _ => 0,
+        };
+        counts[kind] += n.parse::<usize>().ok()?;
+    }
+    Some(counts)
 }
 
 /// How many lines `a-b` or `a` spans.
@@ -516,6 +554,34 @@ fn p5_points_up(answer: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// P6: each part's `... truncated:` line counts the hits, bodies and
+/// sections the whole answer's part shows and this one does not, and a part
+/// without one shows all the whole one does. An answer the door cut by
+/// position, below the floor, is not read.
+fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
+    if answer.contains("... truncated (") {
+        return Vec::new();
+    }
+    let whole = read(whole).parts;
+    let mut found = Vec::new();
+    for part in read(answer).parts {
+        let Some(all) = whole.iter().find(|w| w.name == part.name) else {
+            found.push(format!("`{}` is not in the whole answer", part.name));
+            continue;
+        };
+        let shown = |p: &Part<'_>| [p.entries.iter().map(|e| e.hits).sum(), p.bodies, p.sections];
+        let (kept, all_shown) = (shown(&part), shown(all));
+        let expected: [usize; 3] = std::array::from_fn(|i| all_shown[i] - kept[i]);
+        if part.left_out.unwrap_or_default() != expected {
+            found.push(format!(
+                "`{}` says {:?} left out of {all_shown:?}, shows {kept:?}",
+                part.name, part.left_out
+            ));
+        }
+    }
+    found
 }
 
 /// The sweep's `expand`: the MCP default, which the reproductions of #553 used.
@@ -651,6 +717,19 @@ fn p4_every_name_of_a_several_name_query_has_its_header() {
 #[test]
 fn p5_every_shown_above_names_a_fence_printed_earlier() {
     each_run("P5", |run| p5_points_up(&run.answer));
+}
+
+#[test]
+fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
+    let runs = sweep();
+    let whole = |query: Query| {
+        runs.iter()
+            .find(|r| r.query.text == query.text && r.budget.is_none())
+            .map(|r| r.answer.as_str())
+            .unwrap()
+    };
+    assert!(QUERIES.iter().all(|q| !whole(*q).contains("... truncated")));
+    each_run("P6", |run| p6_left_out(&run.answer, whole(run.query)));
 }
 
 #[test]
