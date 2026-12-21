@@ -281,7 +281,8 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
 /// In every grammar tilth parses, the node that holds the called name
 /// starts with what the call is written through and a separator. Where it
 /// starts at the separator (Swift's `navigation_suffix`), the node above
-/// it holds the rest.
+/// it holds the rest. A Rust macro's token tree holds every token before
+/// the call, so there [`token_receiver`] reads them.
 fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
     let mut holder = callee.parent()?;
     loop {
@@ -291,6 +292,9 @@ fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> 
         if before.is_empty() {
             return Some(before);
         }
+        if holder.kind() == "token_tree" {
+            return Some(token_receiver(before));
+        }
         let rest = MEMBER_SEPARATORS
             .iter()
             .find_map(|sep| before.strip_suffix(sep))?
@@ -299,6 +303,27 @@ fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> 
             return Some(rest);
         }
         holder = holder.parent()?;
+    }
+}
+
+/// What a call among a macro's `tokens`, the text before it in its token
+/// tree, is written through: nothing when no separator comes before it, the
+/// path that ends at the separator, or every token up to the separator when
+/// an expression ends there (`make().run()`), as [`receiver`] gives it.
+fn token_receiver(tokens: &str) -> &str {
+    let Some(rest) = MEMBER_SEPARATORS
+        .iter()
+        .find_map(|sep| tokens.strip_suffix(sep))
+    else {
+        return "";
+    };
+    let lead = rest.trim_end_matches(|c| is_word_char(c) || c == ':' || c == '.');
+    let path = &rest[lead.len()..];
+    let after_expression = lead.ends_with([')', ']', '}', '?', '"', '\'']);
+    if path.starts_with(is_word_char) && !after_expression {
+        path
+    } else {
+        rest
     }
 }
 

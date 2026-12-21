@@ -315,7 +315,8 @@ pub fn analyze_deps(
         importers.iter().map(|i| (i.path.as_path(), i)).collect();
     // Rust says in the source what another crate can name. Files of the
     // target's Cargo package count as its crate, which keeps every call
-    // its other crates (tests, binaries) may make.
+    // its other crates (tests, binaries) may make, and so does a file that
+    // declares the target as its module (through `#[path]`).
     let crate_private = match (&tree, lang) {
         (Some(tree), Lang::Rust) => crate_private_names(tree.root_node(), &content),
         _ => HashSet::new(),
@@ -341,8 +342,11 @@ pub fn analyze_deps(
                 return None;
             }
             let importer = importer_of.get(dep_path.as_path()).copied();
-            let other_crate =
-                !crate_private.is_empty() && manifest_root(&dep_path, &[Lang::Rust]) != own_package;
+            let declares_target =
+                importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
+            let other_crate = !crate_private.is_empty()
+                && !declares_target
+                && manifest_root(&dep_path, &[Lang::Rust]) != own_package;
             let mut calls: Vec<Call> = sites
                 .into_iter()
                 .filter(|(name, _)| !(other_crate && crate_private.contains(name)))
@@ -2724,7 +2728,8 @@ mod tests {
     }
 
     /// A public function reached through a crate that re-exports its crate
-    /// (`grep::cli::hostname()`) keeps its caller in another crate.
+    /// (`grep::cli::hostname()`) keeps its caller in another crate. The call
+    /// reads `ByName`, a known gap: a path from a crate name is #314.
     #[test]
     fn a_pub_rust_function_through_a_re_exporting_crate_keeps_its_caller() {
         let files = [
@@ -2744,6 +2749,25 @@ mod tests {
         assert_eq!(
             calls_of(&files, "crates/cli/src/lib.rs"),
             owned(&[("crates/core/flags/hiargs.rs", 2, "hostname", Link::ByName)])
+        );
+    }
+
+    /// A file of another package that declares the target as a `#[path]`
+    /// module compiles it into its own crate, so its calls of the target's
+    /// names short of `pub` are kept.
+    #[test]
+    fn a_path_module_of_the_target_keeps_its_calls_of_crate_private_names() {
+        let mut files = two_crates("pub(crate) fn helper() {}\npub fn search() {}\n", "").to_vec();
+        files.push((
+            "crates/printer/src/lib.rs",
+            "#[path = \"../../searcher/src/lib.rs\"]\nmod searcher;\nfn go() {\n    searcher::helper();\n    searcher::search();\n}\n",
+        ));
+        assert_eq!(
+            calls_of(&files, "crates/searcher/src/lib.rs"),
+            owned(&[
+                ("crates/printer/src/lib.rs", 4, "helper", Link::Imports),
+                ("crates/printer/src/lib.rs", 5, "search", Link::Imports),
+            ])
         );
     }
 
@@ -3034,6 +3058,28 @@ mod tests {
                 ("src/main.rs", 7, "run", Link::Imports),
                 ("src/main.rs", 8, "Searcher", Link::ByName),
                 ("src/main.rs", 9, "search", Link::Imports),
+            ])
+        );
+    }
+
+    /// A call among a macro's tokens is bare unless a path stands right
+    /// before it, and then that path's first name is the one an import binds.
+    #[test]
+    fn a_call_inside_a_macro_is_tied_by_the_name_it_is_written_with() {
+        let files = [
+            ("src/lib.rs", "mod format;\nmod user;\n"),
+            ("src/format.rs", "pub fn noun(n: u32) -> u32 { n }\n"),
+            (
+                "src/user.rs",
+                "use crate::format;\nuse crate::format::noun;\nfn show(n: u32) {\n    let _ = format!(\"{} {}\", n, noun(n));\n    assert_eq!(format::noun(n), 1);\n    let _ = vec![make().noun(n), other::noun(n)];\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "src/format.rs"),
+            owned(&[
+                ("src/user.rs", 4, "noun", Link::Imports),
+                ("src/user.rs", 5, "noun", Link::Imports),
+                ("src/user.rs", 6, "noun", Link::ByName),
             ])
         );
     }

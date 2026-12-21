@@ -1,7 +1,7 @@
 //! `tilth_deps` output: renders the `DepsResult` that `tilth_core` computes,
 //! with budget truncation.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -114,13 +114,6 @@ pub fn format_deps(
     );
     if !by_name.is_empty() {
         let _ = write!(header, ", {} of them by name only", by_name.len());
-    }
-    if result
-        .used_by
-        .iter()
-        .flat_map(|d| &d.calls)
-        .any(|call| call.link == Link::ByName)
-    {
         header.push_str(
             "\n> By name: the call is of a name the target defines, but no import of the \
              target binds it or the name it is called through, so it may reach another \
@@ -262,9 +255,9 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
     let mut out = String::from(heading);
     for dep in deps {
         let file = rel(&dep.path, scope);
-        // One row per caller and link, at its first line, and the rows in
-        // the order of their callers' first lines.
-        let mut by_caller: HashMap<(&str, Link), (u32, Vec<&str>)> = HashMap::new();
+        // One row per caller and link, at its first line. Rows follow their
+        // callers' first lines, then their own lines, then the order of `Link`.
+        let mut by_caller: BTreeMap<(&str, Link), (u32, Vec<&str>)> = BTreeMap::new();
         for call in &dep.calls {
             let row = by_caller
                 .entry((call.caller.as_str(), call.link))
@@ -280,7 +273,9 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &str) -> String {
             let lines = dep.calls.iter().filter(|call| call.caller == caller);
             lines.map(|call| call.line).min()
         };
-        rows.sort_by_cached_key(|&(caller, line, ..)| (first_line(caller), caller, line));
+        rows.sort_by_cached_key(|&(caller, line, link, _)| {
+            (first_line(caller), caller, line, link)
+        });
         // A file whose imports of the target tie none of its calls.
         if !dep.calls.iter().any(|call| call.link == Link::Imports) {
             if let Some(line) = dep.import_lines.first() {
@@ -576,7 +571,7 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.contains("1 dependent\n> By name:"), "{out}");
+        assert!(out.contains("1 dependent\n\n## Used by"), "{out}");
     }
 
     /// A file's rows follow its callers in line order, a caller's two kinds
@@ -609,6 +604,35 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// A caller's rows of two kinds of tie on one line follow the order of
+    /// `Link`, on every render.
+    #[test]
+    fn a_callers_rows_on_one_line_render_the_same_every_time() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let call = |name: &str, link| Call {
+            caller: "build".to_string(),
+            name: name.to_string(),
+            line: 4,
+            link,
+        };
+        result.used_by[0].calls = vec![call("new", Link::ByName), call("libFn", Link::Imports)];
+        let first = format_deps(&result, Path::new("/r"), "", None, false);
+        assert!(
+            first.contains(
+                "user00.ts:4                    build                \u{2192} libFn (imports it)\n\
+                 user00.ts:4                    build                \u{2192} new (by name)"
+            ),
+            "{first}"
+        );
+        for _ in 0..50 {
+            assert_eq!(
+                format_deps(&result, Path::new("/r"), "", None, false),
+                first
+            );
+        }
     }
 
     /// A dependent found only because it calls a name the target defines,
@@ -702,6 +726,21 @@ mod tests {
         let full = format_deps(&mostly_by_name(), Path::new("/r"), "", None, true);
         assert_eq!(listed(&full), 10, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
+    }
+
+    /// The note explains the header's count of dependents found by name
+    /// only: an importer's calls marked by name add no count, and no note.
+    #[test]
+    fn the_by_name_note_shows_only_under_a_by_name_count() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(2);
+        result.used_by[0].calls[0].link = Link::ByName;
+        let has_note = |result: &DepsResult| {
+            format_deps(result, Path::new("/r"), "", None, false).contains("\n> By name:")
+        };
+        assert!(!has_note(&result));
+        tie(&mut result.used_by[1], Link::ByName);
+        assert!(has_note(&result));
     }
 
     /// The header kept the by-name count under a budget while the note that

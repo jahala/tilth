@@ -727,29 +727,32 @@ machinery:
   is labelled `outer`. A label passed back as a target is looked up by
   its bare name. Each site records the last name it is written through
   (`scope::call_qualifier`: `Engine` in `Engine::run()`, `e` in
-  `e.run()`) and the first (`scope::call_head`), and `scope::matched_by_name` says whether its syntax
-  leaves its owner open; `self`, `Self`, `this` and `cls` name the owner
-  of the function the call sits in. When some site of a qualified
-  target does, the header says what each call is called on is not
-  checked. grok and the blast radius apply the same rule with the
-  holder of the definition they resolved (`scope::definition_holder_at`):
-  a member's owner, or else the names of a top-level definition's
-  module (`scope::module_names`: the file's stem, its directory, a Go
-  package clause). A top-level definition is called for certain by its
-  bare name or through its module, so `errors.New()` leaves a `New` of
-  package `m` open and `m.New()` does not. grok judges its callers and
-  its tests apart, and notes each section. The 2nd hop looks for the bare names of these labels. A call
-  names a method without its type, so a method name that more than one
-  type defines cannot be traced by name; `find_callers_and_owners`
-  finds the sites and those types in one walk and one parse. Its sites
-  are counted on one line (`__init__: 21 call sites, not
-  attributed (52 types define it)`) and left out of the functions
-  affected. When one type defines it, its sites are counted, and the
-  affected total says method calls were matched by name. When the walk returns
-  empty, a small `target_seen_in_scope` helper in the binary does a
-  literal scan so `no_callers_message` can distinguish typo from
-  "real symbol with no direct callers" (indirect dispatch, dead code,
-  framework registration).
+  `e.run()`) and the first (`scope::call_head`); among a Rust macro's
+  tokens, a call is bare unless a path stands right before it.
+  `scope::matched_by_name` says whether its syntax leaves its owner
+  open; `self`, `Self`, `this` and `cls` name the owner of the function
+  the call sits in. When some site of a qualified target does, the
+  header says what each call is called on is not checked. grok and the
+  blast radius apply the same rule with the holder of the definition
+  they resolved (`scope::definition_holder_at`): a member's owner, or
+  else the names of a top-level definition's module
+  (`scope::module_names`: the file's stem, its directory, a Go package
+  clause). A top-level definition is called for certain by its bare name
+  or through its module, so `errors.New()` leaves a `New` of package `m`
+  open and `m.New()` does not. grok judges its callers and its tests
+  apart, and notes each section. The 2nd hop looks for the bare names of
+  these labels. A call names a method without its type, so a method name
+  that more than one type defines cannot be traced by name;
+  `find_callers_and_owners` finds the sites and those types in one walk
+  and one parse. Its sites are counted on one line
+  (`__init__: 21 call sites, not attributed (52 types define it)`) and
+  left out of the functions affected. When one type defines it, its
+  sites are counted, and the affected total says method calls were
+  matched by name. When the walk returns empty, a small
+  `target_seen_in_scope` helper in the binary does a literal scan so
+  `no_callers_message` can distinguish typo from "real symbol with no
+  direct callers" (indirect dispatch, dead code, framework
+  registration).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
   expanded match. A name resolves to a definition with a body before
@@ -821,27 +824,30 @@ machinery:
   name of the target and the call is bare or written through one of the
   target's top-level names; `SamePackage` in the target's package; else
   `ByName`. A Rust `mod foo;` binds `foo` for a path through it
-  (`foo::run()`), never for a bare call, which reaches a function. A Rust name no item declares
-  `pub` (trait members, and the names a `pub use` binds, count as `pub`)
-  is not searched in files of another Cargo package, the nearest
-  directory above a file with a `Cargo.toml`. A file that a second
-  package compiles through `#[path]` or `include!` belongs to both, so
-  that package's calls of such names are lost. A file's rows follow its
-  callers in line order, one per caller and kind of tie; a row shows its
-  mark (`imports it`, `same package`, `by name`) where it differs from
-  the row above, and a file whose imports tie none of its calls keeps a
-  bare `imports it` line. It lists the first 15 of the first kind
-  and 5 of the second, or all of them with `--full` (`full` on
-  `tilth_deps`), and says how many of each it left out, under a budget
-  too. Over a budget it leaves out the tests first, then the "Used by"
-  rows past the ones that fit, then every dependent, then the external
-  imports, then the local imports' symbols; the budget counts the
-  closing notes, and a line says what was left out. Where the target is not `importable`, it lists every dependent
-  found by name, since nothing tells them from real ones.
-  The header counts the dependents found by a call alone, and the note
-  that explains them stays with it under any budget. The external-dep stdlib
-  heuristic (`is_stdlib`) is per-language; module-path validation
-  (`is_valid_module_path`) avoids treating relative paths as packages.
+  (`foo::run()`), never for a bare call, which reaches a function. A
+  Rust name no item declares `pub` (trait members, and the names a
+  `pub use` binds, count as `pub`) is not searched in files of another
+  Cargo package, the nearest directory above a file with a `Cargo.toml`,
+  unless the file declares the target as its module (through `#[path]`).
+  A file that a second package compiles through `include!` belongs to
+  both, so that package's calls of such names are lost. A file's rows
+  follow its callers in line order, one per caller and kind of tie, a
+  caller's rows on one line in the order of `Link`; a row shows its mark
+  (`imports it`, `same package`, `by name`) where it differs from the
+  row above, and a file whose imports tie none of its calls keeps a bare
+  `imports it` line. It lists the first 15 of the first kind and 5 of
+  the second, or all of them with `--full` (`full` on `tilth_deps`), and
+  says how many of each it left out, under a budget too. Over a budget
+  it leaves out the tests first, then the "Used by" rows past the ones
+  that fit, then every dependent, then the external imports, then the
+  local imports' symbols; the budget counts the closing notes, and a
+  line says what was left out. Where the target is not `importable`, it
+  lists every dependent found by name, since nothing tells them from
+  real ones. The header counts the dependents found by a call alone; the
+  note that explains them shows only with that count and stays with it
+  under any budget. The external-dep stdlib heuristic (`is_stdlib`) is
+  per-language; module-path validation (`is_valid_module_path`) avoids
+  treating relative paths as packages.
 - **Blast** (`blast.rs`) — symbol-level blast radius, printed after
   an edit-mode write and counted by `tilth_diff --blast`. A write lists
   the callers of each function that existed before it and whose
