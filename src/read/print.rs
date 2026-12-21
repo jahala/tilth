@@ -396,23 +396,135 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> S
 mod tests {
     use std::path::Path;
 
-    /// The printer takes only the answer: its code names no read, nor the
-    /// resolution of a path or the clock.
-    #[test]
+    use tilth_core::lang::outline::outline_language;
+    use tilth_core::types::Lang;
+
+    /// What the printer may take from the read module: the answer's types,
+    /// the outline module, and the pure rule OGATE shares with the answer.
+    /// Anything else of `super` may read.
+    const FROM_READ: [&str; 12] = [
+        "Batch",
+        "Block",
+        "Body",
+        "FileAnswer",
+        "Head",
+        "Outlined",
+        "Related",
+        "Show",
+        "View",
+        "Whole",
+        "outline",
+        "outline_saves_enough",
+    ];
+
+    /// The code of print.rs before its tests.
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the test reads the source it checks"
     )]
+    fn printer_code() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/read/print.rs");
+        let mut source = std::fs::read_to_string(path).unwrap();
+        source.truncate(source.find("#[cfg(test)]").unwrap());
+        source
+    }
+
+    /// The first segment of the path `node` names.
+    fn leftmost(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+        while let Some(path) = node.child_by_field_name("path") {
+            node = path;
+        }
+        node
+    }
+
+    /// The names `code` takes from the read module: each `super::name` and
+    /// `crate::read::name`, and the first name of each item of a `use` list
+    /// under them. A glob import shows as `*`.
+    fn names_from_read(code: &str) -> Vec<&str> {
+        let rust = outline_language(Lang::Rust).unwrap();
+        let tree = tilth_core::parsed::tree(&rust, code).unwrap();
+        let text = |node: tree_sitter::Node| &code[node.byte_range()];
+        let mut names = Vec::new();
+        let mut nodes = vec![tree.root_node()];
+        while let Some(node) = nodes.pop() {
+            nodes.extend(node.children(&mut node.walk()));
+            if node.kind() == "use_wildcard" {
+                if ["super::", "crate::read::"]
+                    .iter()
+                    .any(|p| text(node).starts_with(p))
+                {
+                    names.push("*");
+                }
+                continue;
+            }
+            let Some(path) = node.child_by_field_name("path") else {
+                continue;
+            };
+            if !matches!(text(path), "super" | "crate::read") {
+                continue;
+            }
+            if let Some(name) = node.child_by_field_name("name") {
+                names.push(text(name));
+            } else if let Some(list) = node.child_by_field_name("list") {
+                names.extend(
+                    list.named_children(&mut list.walk())
+                        .map(|item| text(leftmost(item))),
+                );
+            }
+        }
+        names
+    }
+
+    /// The printer takes only the answer: its code names no read, nor the
+    /// resolution of a path or the clock.
+    #[test]
     fn the_printer_reads_nothing() {
         use crate::search::print::tests::{identifiers, READS};
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/read/print.rs");
-        let source = std::fs::read_to_string(path).unwrap();
-        let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
+        let code = printer_code();
+        let names = identifiers(&code);
         let reads: Vec<&str> = READS
             .into_iter()
             .chain(["canonical", "Instant", "SystemTime"])
             .filter(|r| names.contains(r))
             .collect();
         assert!(reads.is_empty(), "print.rs names {reads:?}");
+    }
+
+    /// The printer takes from the read module only the answer's types and
+    /// pure rules, so it cannot read through one of the module's helpers.
+    #[test]
+    fn the_printer_takes_no_read_from_its_module() {
+        let code = printer_code();
+        let taken: Vec<&str> = names_from_read(&code)
+            .into_iter()
+            .filter(|name| !FROM_READ.contains(name))
+            .collect();
+        assert!(
+            taken.is_empty(),
+            "print.rs takes {taken:?} from the read module"
+        );
+    }
+
+    /// The guard sees every way to take a name from the read module.
+    #[test]
+    fn names_from_read_sees_paths_lists_and_globs() {
+        let code = "use super::{Body, outline::{self, shown}, read_text as rt};\n\
+                    use crate::read::open_file;\n\
+                    use super::*;\n\
+                    fn f() { super::list_directory(p); crate::read::views::signature(p); }";
+        let mut names = names_from_read(code);
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "*",
+                "Body",
+                "list_directory",
+                "open_file",
+                "outline",
+                "read_text",
+                "views"
+            ]
+        );
     }
 }
