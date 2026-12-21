@@ -325,8 +325,9 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
 /// The 2nd hop under each of `parents`: the callees its body calls.
 ///
 /// `parents` are the callees the caller shows, in the order it shows them,
-/// and `first_hop` is every callee the definition calls. `budget` caps the
-/// 2nd-hop callees kept across all parents, in that order. Each parent still
+/// and `first_hop` is every callee the definition in `source`, the text of
+/// `source_path`, calls; a parent in that file is read from `source`.
+/// `budget` caps the 2nd-hop callees kept across all parents, in that order. Each parent still
 /// resolves all of its own, so its node counts what the budget cut. A 2nd-hop
 /// callee is left out when it is in `first_hop` or kept under an earlier
 /// parent, which also stops cycles.
@@ -334,6 +335,7 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
 pub fn resolve_second_hops(
     parents: Vec<ResolvedCallee>,
     first_hop: &[ResolvedCallee],
+    (source_path, source): (&Path, &Parsed),
     bloom: &crate::index::bloom::BloomFilterCache,
     budget: usize,
 ) -> Vec<ResolvedCalleeNode> {
@@ -345,7 +347,13 @@ pub fn resolve_second_hops(
     let mut nodes = Vec::with_capacity(parents.len());
 
     for parent in parents {
-        let mut children = resolve_second_hop(&parent, bloom, &visited);
+        let mut children = if parent.file == source_path {
+            resolve_second_hop(&parent, source, bloom, &visited)
+        } else {
+            parse_file(&parent.file).map_or_else(Vec::new, |parsed| {
+                resolve_second_hop(&parent, &parsed, bloom, &visited)
+            })
+        };
         let children_found = children.len();
         children.truncate(budget_remaining);
         budget_remaining -= children.len();
@@ -360,32 +368,34 @@ pub fn resolve_second_hops(
     nodes
 }
 
-/// Resolve 2nd-hop callees for a single parent callee, leaving out the
-/// parent itself and every callee already `visited`.
+/// The code file at `path`, parsed. `None` when it cannot be read or is
+/// not code with a grammar.
+fn parse_file(path: &Path) -> Option<Parsed> {
+    let content = crate::source::read_source(path).ok().flatten()?;
+    let crate::types::FileType::Code(lang) =
+        crate::lang::detect_file_type_with_content(path, &content)
+    else {
+        return None;
+    };
+    Parsed::new(content, lang)
+}
+
+/// Resolve 2nd-hop callees for a single parent callee, defined in `parsed`,
+/// leaving out the parent itself and every callee already `visited`.
 fn resolve_second_hop(
     parent: &ResolvedCallee,
+    parsed: &Parsed,
     bloom: &crate::index::bloom::BloomFilterCache,
     visited: &HashSet<(PathBuf, u32)>,
 ) -> Vec<ResolvedCallee> {
-    let Ok(Some(content)) = crate::source::read_source(&parent.file) else {
-        return Vec::new();
-    };
-    let file_type = crate::lang::detect_file_type_with_content(&parent.file, &content);
-    let crate::types::FileType::Code(lang) = file_type else {
-        return Vec::new();
-    };
-    let Some(parsed) = Parsed::new(content, lang) else {
-        return Vec::new();
-    };
-
     let def_range = Some((parent.start_line, parent.end_line));
-    let nested_names = extract_callee_names(&parsed, def_range);
+    let nested_names = extract_callee_names(parsed, def_range);
 
     if nested_names.is_empty() {
         return Vec::new();
     }
 
-    let mut resolved = resolve_callees(&nested_names, &parent.file, &parsed, bloom);
+    let mut resolved = resolve_callees(&nested_names, &parent.file, parsed, bloom);
 
     // Filter: skip self-recursive calls and already-visited callees
     resolved.retain(|c| {

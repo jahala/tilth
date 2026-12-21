@@ -1229,6 +1229,25 @@ mod tests {
             .collect()
     }
 
+    /// One deps answer parses its target's file once, and the caller walk,
+    /// which parses every file that names the target's symbols, once more
+    /// (#487).
+    #[test]
+    fn a_deps_answer_parses_its_target_file_once_beside_the_caller_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let engine = "// deps parses this once\nuse crate::util::helper;\npub fn start() -> u32 {\n    helper()\n}\n";
+        write(&root, "src/engine.rs", engine);
+        write(&root, "src/util.rs", "pub fn helper() -> u32 { 1 }\n");
+        write(
+            &root,
+            "src/main.rs",
+            "mod engine;\nmod util;\nfn main() {\n    engine::start();\n}\n",
+        );
+        assert_eq!(dependents_of(&root, "src/engine.rs").len(), 1);
+        assert_eq!(crate::parsed::parses::of(engine), 2);
+    }
+
     /// A name exported under an alias is used under the alias. Searching
     /// only the local name, `plan.ts` had no dependents (#272).
     #[test]

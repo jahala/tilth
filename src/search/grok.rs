@@ -72,13 +72,14 @@ fn parse_target_spec(s: &str) -> TargetSpec {
     TargetSpec::Symbol(s.to_string())
 }
 
-/// Resolve a target spec and return the loaded source plus its detected
-/// language. Single file read; single outline parse downstream.
+/// Resolve a target spec and return the target's source with its parse,
+/// `None` for a language with no grammar: one read and one parse of the
+/// file for the whole grok.
 fn resolve_with_source(
     spec: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     match parse_target_spec(spec) {
         TargetSpec::Symbol(name) => resolve_by_name(&name, walk, config),
         TargetSpec::PathLine { path, line } => {
@@ -100,7 +101,7 @@ fn resolve_by_name(
     name: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
@@ -134,7 +135,7 @@ fn resolve_by_path_line(
     path: &Path,
     line: u32,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     let (content, lang) = read_code_file(path, size_cap)?;
     let parsed = Parsed::new(content.clone(), lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
@@ -149,7 +150,7 @@ fn resolve_by_path_line(
         suggestion: Some(format!("no definition encloses line {line}")),
     })?;
     let target = target_from_entry(entry, path.to_path_buf(), 0);
-    Ok((target, content, lang))
+    Ok((target, content, parsed))
 }
 
 /// Read `path` and detect its language. Errors if the file isn't a code file —
@@ -210,7 +211,7 @@ fn enrich_from_outline(
     query: &str,
     other_def_count: usize,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Lang), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
     // On the symbol route the user asked for `query`, not the path the search
     // resolved it to — a refusal must name their query, not our detour.
     let (content, lang) = read_code_file(&path, size_cap).map_err(|e| match e {
@@ -245,7 +246,7 @@ fn enrich_from_outline(
             other_def_count,
         },
     };
-    Ok((target, content, lang))
+    Ok((target, content, parsed))
 }
 
 fn target_from_entry(
@@ -443,11 +444,12 @@ pub struct GrokResult {
 
 /// Top-level entry: resolve the spec, then gather the structural neighborhood.
 ///
-/// Performs a single read of the target file (via `resolve_with_source`), reuses
-/// that content for both outline + callee extraction. The callers walk and the
-/// callees walk happen against the live filesystem — they each carry their own
-/// TOCTOU window, but stitching them into one bundle is bounded by the call
-/// duration and acceptable for an interactive code-intelligence tool.
+/// Performs a single read and parse of the target file (via
+/// `resolve_with_source`), reused for both outline + callee extraction. The
+/// callers walk and the callees walk happen against the live filesystem —
+/// they each carry their own TOCTOU window, but stitching them into one
+/// bundle is bounded by the call duration and acceptable for an interactive
+/// code-intelligence tool.
 ///
 /// `walk` bounds both: a symbol target resolves among the files it visits,
 /// and its callers and tests are found there. A `path:line` target is
@@ -460,8 +462,7 @@ pub fn grok(
     caps: GrokCaps,
     config: &Config,
 ) -> Result<GrokResult, TilthError> {
-    let (target, content, lang) = resolve_with_source(target_spec, walk, config)?;
-    let parsed = Parsed::new(content.clone(), lang);
+    let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     // --- Callees -----------------------------------------------------------
@@ -1183,6 +1184,22 @@ mod tests {
         .map(|r| r.target)
     }
 
+    /// Each resolve path hands the grok the `Parsed` it made, so one grok
+    /// parses its target's file once, and the caller walk, which parses
+    /// every file that names the target, once more (#487).
+    #[test]
+    fn a_grok_parses_its_target_file_once_beside_the_caller_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = "// a grok parses this once\npub fn helper() -> u32 { 1 }\npub fn start() -> u32 {\n    helper()\n}\n";
+        write_fixture(tmp.path(), "engine.rs", engine);
+        write_fixture(tmp.path(), "main.rs", "fn main() {\n    start();\n}\n");
+        for spec in ["start", "engine.rs:4"] {
+            let before = tilth_core::parsed::parses::of(engine);
+            assert_eq!(grok_target(tmp.path(), spec).unwrap().name, "start");
+            assert_eq!(tilth_core::parsed::parses::of(engine) - before, 2, "{spec}");
+        }
+    }
+
     /// A qualified target resolves to the definition its owner holds, with
     /// either separator, and not to another owner's definition of the name.
     #[test]
@@ -1715,7 +1732,7 @@ mod tests {
         let body = "fn alpha() {\n    let x = 1;\n}\n\nfn beta() {\n    let y = 2;\n}\n";
         let path = write_fixture(tmp.path(), "src/a.rs", body);
 
-        let (target, content, lang) =
+        let (target, content, parsed) =
             resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
         assert_eq!(target.kind, OutlineKind::Function);
@@ -1725,7 +1742,11 @@ mod tests {
             content.contains("fn alpha"),
             "content should be the file body"
         );
-        assert_eq!(lang, Lang::Rust);
+        let parsed = parsed.unwrap();
+        assert_eq!(
+            (parsed.text(), parsed.lang()),
+            (content.as_str(), Lang::Rust)
+        );
     }
 
     #[test]
@@ -1793,10 +1814,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("latin1.rs");
         fs::write(&path, b"fn alpha() {} // caf\xff\n").unwrap();
-        let (target, _content, lang) =
+        let (target, _, parsed) =
             resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
-        assert_eq!(lang, Lang::Rust);
+        assert_eq!(parsed.unwrap().lang(), Lang::Rust);
     }
 
     #[test]
