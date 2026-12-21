@@ -12,7 +12,13 @@ The corpus covers:
   over both the CLI and MCP;
 - one symbol, several-name, text, regex and callers search each, at budgets
   300 and 1,500 and `expand` 0 and 2, over both the CLI and MCP;
-- a few whole-tree commands (map, overview, diff, glob) and error paths.
+- a few whole-tree commands (map, overview, diff, glob) and error paths;
+- one MCP session that reads the five largest code files and the two
+  largest Markdown or data files (fastapi's is over 500 KB) in five views
+  each, plain, at budgets 300 and 1,500, in signature mode and `full` under
+  `TILTH_FULL_SIZE_CAP=1000`, then all of it again warm;
+- a search whose usages show their file's outline, one for a file's stem,
+  and the map of the whole repo.
 
 Each binary runs `--runs` times (default 3). A case whose base runs agree
 with each other must match the candidate byte for byte (stdout, stderr and
@@ -42,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 REPOS = ("express", "fastapi", "gin", "ripgrep")
 
@@ -51,8 +58,11 @@ SOURCE_EXTS = {
     ".scala", ".sc", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx",
     ".rb", ".php", ".swift", ".kt", ".kts", ".cs", ".ex", ".exs", ".sh", ".bash",
 }
+# Markdown and the data files a read outlines by their keys.
+DOC_EXTS = {".md", ".json", ".yaml", ".yml", ".toml"}
 
-# Per repo: files to read and analyse, symbols to search, callers and grok targets.
+# Per repo: files to read and analyse, symbols to search, callers and grok
+# targets, a name whose usages show their file's outline, and a file's stem.
 SAMPLES = {
     "express": {
         "files": ["lib/application.js", "lib/router/index.js", "lib/request.js", "index.js"],
@@ -63,6 +73,8 @@ SAMPLES = {
         "sub": "lib",
         "regex": "/function \\w+\\(req, res/",
         "text": "res.send(",
+        "outlined": "next",
+        "stem": "application",
     },
     "fastapi": {
         "files": ["fastapi/routing.py", "fastapi/params.py", "fastapi/dependencies/utils.py", "fastapi/applications.py"],
@@ -73,6 +85,8 @@ SAMPLES = {
         "sub": "fastapi/dependencies",
         "regex": "/def \\w+_dependant/",
         "text": "Depends(",
+        "outlined": "Depends",
+        "stem": "routing",
     },
     "gin": {
         "files": ["context.go", "gin.go", "tree.go", "binding/binding.go"],
@@ -83,6 +97,8 @@ SAMPLES = {
         "sub": "binding",
         "regex": "/func \\(c \\*Context\\) \\w+/",
         "text": "c.Next()",
+        "outlined": "abortIndex",
+        "stem": "context",
     },
     "ripgrep": {
         "files": ["crates/core/flags/defs.rs", "crates/core/main.rs", "crates/searcher/src/searcher/mod.rs", "crates/core/search.rs"],
@@ -93,6 +109,8 @@ SAMPLES = {
         "sub": "crates/core",
         "regex": "/fn \\w+_test/",
         "text": "Searcher::new(",
+        "outlined": "Searcher",
+        "stem": "walk",
     },
 }
 
@@ -115,7 +133,7 @@ def budgeted_searches(s: dict) -> list[tuple[str, str, str]]:
     ]
 
 
-def die(msg: str) -> None:
+def die(msg: str) -> NoReturn:
     print(f"setup error: {msg}", file=sys.stderr)
     sys.exit(2)
 
@@ -127,14 +145,18 @@ def git_status(repo: Path) -> str:
     ).stdout
 
 
-def source_files(repo: Path) -> list[str]:
+def tracked_files(repo: Path, exts: set[str]) -> list[str]:
     out = subprocess.run(
         ["git", "-C", str(repo), "ls-files"], check=True, capture_output=True, text=True,
     ).stdout
     return sorted(
         f for f in out.splitlines()
-        if Path(f).suffix in SOURCE_EXTS and (repo / f).is_file()
+        if Path(f).suffix in exts and (repo / f).is_file()
     )
+
+
+def largest(repo: Path, exts: set[str], n: int) -> list[str]:
+    return sorted(tracked_files(repo, exts), key=lambda f: (-(repo / f).stat().st_size, f))[:n]
 
 
 def env() -> dict[str, str]:
@@ -175,6 +197,7 @@ def cli_cases(name: str, s: dict) -> list[tuple[str, list[str]]]:
         cases.append((f"cli-grok-{sym}", ["grok", sym]))
     cases.append(("cli-glob", [s["glob"], "--scope", s["sub"]]))
     cases.append(("cli-map", ["--map", "--scope", s["sub"]]))
+    cases.append(("cli-map-repo", ["--map", "--scope", "."]))
     cases.append(("cli-overview", ["overview"]))
     cases.append(("cli-diff", ["diff", "HEAD~1"]))
     cases.append(("cli-err-missing", ["no_such_file.xyz"]))
@@ -191,19 +214,45 @@ INIT = {
 }
 
 
-def mcp_sessions(root: str, files: list[str], s: dict) -> list[tuple[str, list[tuple[str, dict]], dict[str, str]]]:
+# The views each read of the warm session asks for.
+READ_VIEWS = (
+    ("plain", {}),
+    ("budget-300", {"budget": 300}),
+    ("budget-1500", {"budget": 1500}),
+    ("signature", {"mode": "signature"}),
+    ("full", {"full": True}),
+)
+
+
+def read_session(root: str, files: list[str]) -> list[tuple[str, dict]]:
+    """Every view of every file in `files`, then all of it again, on one server."""
+    reads = []
+    for run in ("cold", "warm"):
+        for f in files:
+            for view, args in READ_VIEWS:
+                reads.append((f"mcp-session-{run}-{view}:{f}",
+                              mcp_request(len(reads) + 1, "tilth_read", {"path": f, "root": root, **args})))
+    return reads
+
+
+def mcp_sessions(root: str, repo: Path, s: dict) -> list[tuple[str, list[tuple[str, dict]], dict[str, str]]]:
     """Each session is (name, [(case, request)], extra env). Search-like calls
     get a session each, so the session's expanded-definition dedup in one call
     cannot leak into the next."""
     sessions = []
     reads = [(f"mcp-sig:{f}", mcp_request(i + 1, "tilth_read", {"path": f, "mode": "signature", "root": root}))
-             for i, f in enumerate(files)]
+             for i, f in enumerate(tracked_files(repo, SOURCE_EXTS))]
     sessions.append(("mcp-signatures", reads, {"TILTH_NO_OVERVIEW": "1"}))
+    session_files = largest(repo, SOURCE_EXTS, 5) + largest(repo, DOC_EXTS, 2)
+    sessions.append(("mcp-session", read_session(root, session_files),
+                     {"TILTH_NO_OVERVIEW": "1", "TILTH_FULL_SIZE_CAP": "1000"}))
 
     single: list[tuple[str, str, dict]] = []
     for sym in s["symbols"]:
         single.append((f"mcp-search-{sym}", "tilth_search", {"query": sym, "root": root}))
     single.append((f"mcp-search-expand-{s['symbols'][0]}", "tilth_search", {"query": s["symbols"][0], "root": root, "expand": 3}))
+    single.append((f"mcp-search-outlined-{s['outlined']}", "tilth_search", {"query": s["outlined"], "root": root}))
+    single.append((f"mcp-search-stem-{s['stem']}", "tilth_search", {"query": s["stem"], "root": root}))
     for sym in s["callers"]:
         single.append((f"mcp-callers-{sym}", "tilth_search", {"query": sym, "kind": "callers", "root": root}))
     for name, query, kind in budgeted_searches(s):
@@ -259,11 +308,10 @@ def collect(binary: str, repos: Path, dest: Path) -> None:
         repo = repos / name
         root = str(repo.resolve())
         s = SAMPLES[name]
-        files = source_files(repo)
         results: dict[str, bytes] = {}
         for case, args in cli_cases(name, s):
             results[case] = run_cli(binary, repo, args)
-        for _session, requests, extra in mcp_sessions(root, files, s):
+        for _session, requests, extra in mcp_sessions(root, repo, s):
             results.update(run_mcp(binary, repo, requests, extra))
         out = dest / name
         out.mkdir(parents=True, exist_ok=True)
