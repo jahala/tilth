@@ -320,13 +320,17 @@ pub(crate) mod tests {
 
     /// `git <args>` in `dir`, built so that nothing outside the repository
     /// steers it: no global or system config, so no signing or hooks, and a
-    /// fixed identity and first branch. Fixtures run git themselves, outside
+    /// fixed identity, date and first branch, so a commit has the same hash
+    /// on every machine and every run. Fixtures run git themselves, outside
     /// the runner, so the runner is not testing itself.
     fn command(dir: &Path, args: &[&str]) -> Command {
+        const DATE: &str = "2026-01-01T00:00:00+0000";
         let mut cmd = Command::new("git");
         cmd.current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_DATE", DATE)
+            .env("GIT_COMMITTER_DATE", DATE)
             .args([
                 "-c",
                 "init.defaultBranch=main",
@@ -341,7 +345,8 @@ pub(crate) mod tests {
 
     /// What git itself prints on stderr for `args` in `dir`, so a test
     /// compares with git's words in whatever language git speaks here.
-    fn git_stderr(dir: &Path, args: &[&str]) -> String {
+    /// Panics when git succeeds.
+    pub(crate) fn git_stderr(dir: &Path, args: &[&str]) -> String {
         let out = command(dir, args).output().expect("run git");
         assert!(!out.status.success(), "git {args:?} must fail");
         String::from_utf8_lossy(&out.stderr).trim().to_string()

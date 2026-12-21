@@ -1,0 +1,20 @@
+## TREE/src/geometry.rs
+hash mismatch — file changed since last read:
+
+Hash mismatch at line 2 (expected 000, got 210):
+1:341|pub fn area(w: u32, h: u32) -> u32 {
+2:210|    w * h
+3:8a8|}
+
+
+---
+
+## TREE/src/fresh.rs
+created: 18 bytes, 1 line
+1:505|pub fn fresh() {}
+
+
+---
+
+## TREE/notes.txt
+error: TREE/notes.txt already exists — pass `overwrite: true` to replace it

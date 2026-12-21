@@ -1,0 +1,15 @@
+# Diff: one..two — 4 files, 6 modified, 1 added (~203 tokens)
+
+## Cargo.lock (generated, 2 lines changed — summarized)
+
+## logo.png (binary)
+
+## src/runs.rs (4 symbols)
+  ... and 4 more
+
+## src/shapes.rs (3 symbols)
+  ... and 3 more
+
+... and 1 more
+
+... truncated: 8 lines left out (budget: 100). Narrow with search or scope, or pass a larger budget.

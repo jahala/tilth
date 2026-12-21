@@ -1,0 +1,28 @@
+# Diff: one..two — 4 files, 6 modified, 1 added (~256 tokens)
+
+## Cargo.lock (generated, 2 lines changed — summarized)
+
+## logo.png (binary)
+
+## src/runs.rs (4 symbols)
+  [~]      impl A                                   L4  (body, 5→5 lines)
+  [~]      A::run                                   L5  (body, 3→3 lines)
+  [~]      impl B                                   L10  (body, 5→5 lines)
+  [~]      B::run                                   L11  (body, 3→3 lines)
+
+## src/shapes.rs (3 symbols)
+  [~:sig]  area — pub fn area(w: u32, h: u32) -> u32 → pub fn area(w: u64, h: u64) -> u64  L8
+  [~]      perimeter                                L12  (body, 3→3 lines)
+  [+]      diagonal                                 L16  (new, 3 lines)
+
+## [~] src/runs.rs:A::run — body changed (L5-7)
+      5|     pub fn run() -> u32 {
+  -   6|         1
+  +   6|         2
+      7|     }
+
+## [~] src/runs.rs:B::run — body changed (L11-13)
+     11|     pub fn run() -> u32 {
+  -  12|         1
+  +  12|         3
+     13|     }
