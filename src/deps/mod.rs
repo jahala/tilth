@@ -1,5 +1,5 @@
 //! A file's dependencies and dependents: the request both doors build,
-//! [`answer`], which does every read, and the printer, which reads nothing.
+//! `answer`, which does every read, and the printer, which reads nothing.
 
 pub(crate) mod print;
 
