@@ -1,4 +1,5 @@
 use std::hash::Hash;
+use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::time::SystemTime;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 
-use crate::imports::{Binding, Import};
+use crate::imports::Binding;
 use crate::lang::outline::Outline;
 use crate::parsed::Parsed;
 use crate::types::{FileType, OutlineEntry};
@@ -65,7 +66,7 @@ impl Weigh for TextEntry {
     type Key = (PathBuf, usize);
 
     fn bytes(&self, (path, _): &Self::Key) -> usize {
-        std::mem::size_of::<(Self::Key, Self)>() + path.as_os_str().len() + self.outline.len()
+        size_of::<(Self::Key, Self)>() + path.as_os_str().len() + self.outline.len()
     }
 }
 
@@ -73,7 +74,7 @@ impl Weigh for ParsedEntry {
     type Key = PathBuf;
 
     fn bytes(&self, path: &PathBuf) -> usize {
-        std::mem::size_of::<(PathBuf, Self)>()
+        size_of::<(PathBuf, Self)>()
             + path.as_os_str().len()
             + self.parsed.text().len()
             + self.parsed.root().descendant_count() * TREE_BYTES_PER_NODE
@@ -90,43 +91,29 @@ impl Weigh for CodeEntry {
             tests,
             ..
         } = &*self.outline;
-        std::mem::size_of::<(PathBuf, Self)>()
-            + std::mem::size_of::<Outline>()
+        // A binding's names, a few bytes each, are left out; its slot counts.
+        let imports = imports
+            .iter()
+            .map(|i| size_of_val(i) + i.source.len() + i.bindings.len() * size_of::<Binding>());
+        let tests = tests
+            .iter()
+            .map(|t| size_of_val(t) + t.name.len() + t.callee.len());
+        size_of::<(PathBuf, Self, Outline)>()
             + path.as_os_str().len()
             + entries.iter().map(entry_bytes).sum::<usize>()
-            + imports.iter().map(import_bytes).sum::<usize>()
-            + tests
-                .iter()
-                .map(|t| std::mem::size_of_val(t) + t.name.len() + t.callee.len())
-                .sum::<usize>()
+            + imports.chain(tests).sum::<usize>()
     }
 }
 
 /// The memory `entry` and its members hold.
 fn entry_bytes(entry: &OutlineEntry) -> usize {
     let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
-    std::mem::size_of_val(entry)
+    size_of_val(entry)
         + entry.name.len()
         + text(&entry.signature)
         + text(&entry.doc)
         + text(&entry.local_name)
         + entry.children.iter().map(entry_bytes).sum::<usize>()
-}
-
-/// The memory `import` holds.
-fn import_bytes(import: &Import) -> usize {
-    let names = |binding: &Binding| match binding {
-        Binding::Source { name } => name.len(),
-        Binding::Member { name, member } => name.len() + member.len(),
-        Binding::Glob => 0,
-    };
-    std::mem::size_of_val(import)
-        + import.source.len()
-        + import
-            .bindings
-            .iter()
-            .map(|b| std::mem::size_of_val(b) + names(b))
-            .sum::<usize>()
 }
 
 /// Outline cache keyed by canonical path. A stale entry is replaced in O(1):
