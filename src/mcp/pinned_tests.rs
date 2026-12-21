@@ -71,6 +71,7 @@ fn pins() -> Vec<Pin> {
     let regex = Query::new(r"fn use_\d+_0", Kind::Regex);
     let callers = Query::new("new", Kind::Callers);
     let callers_several = Query::new("new,route", Kind::Callers);
+    let second_hop = Query::new("enqueue", Kind::Callers);
     let read = |what, args| tool(what, "tilth_read", args);
     let deps = |what, args| tool(what, "tilth_deps", args);
     let grok = |what, args| tool(what, "tilth_grok", args);
@@ -109,6 +110,7 @@ fn pins() -> Vec<Pin> {
         search("callers", callers, 2, Some(150)),
         search("callers_several", callers_several, 0, None),
         search("callers_several", callers_several, 2, Some(1500)),
+        search("callers_second_hop", second_hop, 0, None),
         tool(
             "refused",
             "tilth_search",
