@@ -1,0 +1,7 @@
+# TREE/jobs/report.py (1609 lines, ~8.3k tokens) [outline]
+
+
+
+> Outline shortened: signatures and docs left out; 0 of 13 entries shown. Read lines with section, or search a name.
+
+... truncated (47 tokens omitted, budget: 100)

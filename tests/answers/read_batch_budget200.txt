@@ -1,0 +1,13 @@
+# TREE/core/engine.rs (131 lines, ~1.1k tokens) [outline]
+
+
+
+> Outline shortened: signatures and docs left out; 0 of 4 entries shown. Read lines with section, or search a name.
+
+# TREE/docs/guide.md (68 lines, ~592 tokens) [outline]
+
+
+
+> Outline shortened: 0 of 3 lines shown. Read lines with section, or search a name.
+
+... truncated (166 tokens omitted, budget: 200)

@@ -1,0 +1,8 @@
+# Deps: shop/stock.py — 0 local, 0 external, 1 dependent
+
+## Used by
+shop/cart.py:16                add_item             → reserve (imports it)
+
+> 1 file over 500 KB contains a name from `shop/stock.py` and was not searched: big.py
+
+[~59 tokens]

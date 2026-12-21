@@ -1,0 +1,5 @@
+# Glob: "*.rs" in TREE — 20 files
+  core/context.rs  (~29 tokens)
+  core/engine.rs  (~1104 tokens)
+
+... truncated (161 tokens omitted, budget: 80)

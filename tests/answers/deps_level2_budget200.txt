@@ -1,0 +1,20 @@
+# Deps: shop/cart.py — 2 local, 6 external, 8 dependents, 3 of them by name only
+> By name: the call is of a name the target defines, but no import of the target binds it or the name it is called through, so it may reach another definition of the name.
+
+## Uses (local)
+shop/money.py                  Price, round_cents
+shop/stock.py                  reserve
+
+## Uses (external)
+attrs
+boto3
+click
+flask
+numpy
+requests
+
+> Callers searched for 25 of 30 names: first the ones other files import by name, then the longest. Not searched: checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27.
+
+... truncated: 8 dependents left out (budget: 200). Pass a narrower scope or a larger budget.
+
+[~180 tokens]

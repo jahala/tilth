@@ -1,0 +1,17 @@
+# grok: wrapper [calc/wrap.py:4]
+
+## signature
+def wrapper(x)
+
+## body
+def wrapper(x):
+    return compute(x)
+
+## delegate body — calc/core.py:1
+def compute(x):
+    y = x * 2
+    return y + 1
+
+## callees (1 internal, 0 extern)
+  calc/core.py
+    compute              [1-3]   def compute(x)
