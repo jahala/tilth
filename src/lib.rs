@@ -58,6 +58,10 @@ use types::QueryType;
 
 pub use search::Options as SearchOptions;
 
+/// Matches a callers or several-name search shows the source of when the
+/// CLI is given no `--expand`.
+const LIST_EXPAND: usize = 2;
+
 /// What a resolved `scope` names: a directory, or one file. One rule for
 /// the MCP tools and the CLI.
 ///
@@ -323,16 +327,11 @@ pub fn run(
         budget: budget_tokens,
         ..search::Options::default()
     };
-    run_inner(query, walk, section, None, options, cache)
+    run_inner(query, walk, section, None, None, options, cache)
 }
 
-/// Full variant — forces full file output, bypassing smart views.
-/// Forced full-file display covers piped-stdout promotion too, so it cannot
-/// gate the search match-cap bump; `cli_full` is the *parsed* `--full` flag
-/// and does that on its own (see `run_expanded`'s note). This is also the
-/// path `--full --expand=0` takes, so the cap has to be raised here even
-/// though the only branch that expands anything is the multi-symbol one,
-/// which carries its own floor of one match per symbol. A file over
+/// Full variant — forces full file output, bypassing smart views: the CLI
+/// without `--expand` or `--full` when its output is piped. A file over
 /// `full_size_cap` bytes gets its outline instead.
 pub fn run_full(
     query: &str,
@@ -340,18 +339,25 @@ pub fn run_full(
     section: Option<&str>,
     budget_tokens: Option<u64>,
     cache: &OutlineCache,
-    cli_full: bool,
     full_size_cap: u64,
 ) -> Result<String, TilthError> {
     let options = search::Options {
-        full: cli_full,
         budget: budget_tokens,
         ..search::Options::default()
     };
-    run_inner(query, walk, section, Some(full_size_cap), options, cache)
+    run_inner(
+        query,
+        walk,
+        section,
+        Some(full_size_cap),
+        None,
+        options,
+        cache,
+    )
 }
 
-/// Run with expanded search — inline source for top N matches.
+/// Run with an explicit `--expand` (or `--full`'s): inline source for the top
+/// `options.expand` matches, none when it is 0.
 /// `full_cap` shows a `FilePath` query's whole file, up to that many bytes
 /// (driven by `cli.full || !is_tty`). `options.full` is the *parsed* `--full`
 /// flag and alone gates the search match-cap bump; piped invocation must not
@@ -365,20 +371,29 @@ pub fn run_expanded(
     options: search::Options<'_>,
     cache: &OutlineCache,
 ) -> Result<String, TilthError> {
-    run_inner(query, walk, section, full_cap, options, cache)
+    run_inner(
+        query,
+        walk,
+        section,
+        full_cap,
+        Some(options.expand),
+        options,
+        cache,
+    )
 }
 
-/// Find all callers of each name `query` lists, one to five.
+/// Find all callers of each name `query` lists, one to five. `expand` is
+/// `--expand`, `None` without the flag.
 pub fn run_callers(
     query: &str,
     walk: Walk<'_>,
-    expand: usize,
+    expand: Option<usize>,
     budget_tokens: Option<u64>,
     full: bool,
 ) -> Result<String, TilthError> {
     let names = Names::parse(query)?;
     let bloom = tilth_core::BloomFilterCache::new();
-    let expand = if expand > 0 { expand } else { 2 };
+    let expand = expand.unwrap_or(LIST_EXPAND);
     let output = match names[..] {
         [target] => {
             search::callers::search_callers_expanded(target, walk, &bloom, expand, None, full)
@@ -433,24 +448,23 @@ pub fn run_grok(
     Ok(search::grok::format_grok(&result, walk.scope))
 }
 
+/// `expand` is `--expand` as given, `None` without the flag; `options.expand`
+/// is its value or 0.
 fn run_inner(
     query: &str,
     walk: Walk<'_>,
     section: Option<&str>,
     full_cap: Option<u64>,
+    expand: Option<usize>,
     options: search::Options<'_>,
     cache: &OutlineCache,
 ) -> Result<String, TilthError> {
-    let search::Options {
-        expand,
-        budget: budget_tokens,
-        ..
-    } = options;
+    let budget_tokens = options.budget;
     let scope = walk.scope;
     let query_type = classify(query, scope);
 
     let use_expanded =
-        expand > 0 && !matches!(query_type, QueryType::FilePath(_) | QueryType::Glob(_));
+        options.expand > 0 && !matches!(query_type, QueryType::FilePath(_) | QueryType::Glob(_));
 
     // A list of two or more symbol names. Text, a regex (/foo,bar/) or a
     // glob (*.{rs,ts}) may hold a comma too, so every part must be a name.
@@ -462,11 +476,11 @@ fn run_inner(
     {
         let names = Names::parse(query)?;
         if let [name] = names[..] {
-            return run_inner(name, walk, section, full_cap, options, cache);
+            return run_inner(name, walk, section, full_cap, expand, options, cache);
         }
         let bloom = tilth_core::BloomFilterCache::new();
         let options = search::Options {
-            expand: if expand > 0 { expand } else { 2 },
+            expand: expand.unwrap_or(LIST_EXPAND),
             ..options
         };
         let output = search::search_multi_symbol_expanded(&names, walk, cache, &bloom, options)?;
@@ -1027,11 +1041,16 @@ mod tests {
     /// receive a hardcoded `false`, handing back 10 of the up-to-100 matches
     /// `--full` had asked for.
     #[test]
-    fn run_full_raises_match_cap_on_every_unexpanded_path() {
+    fn full_at_expand_zero_raises_match_cap_on_every_unexpanded_path() {
         let dir = fixture();
         let cache = OutlineCache::new();
         for &(query, path) in UNEXPANDED_QUERIES {
-            let out = run_full(
+            let options = SearchOptions {
+                expand: 0,
+                full: true,
+                ..SearchOptions::default()
+            };
+            let out = run_expanded(
                 query,
                 Walk {
                     scope: dir.path(),
@@ -1040,10 +1059,9 @@ mod tests {
                     config: WalkConfig::default(),
                 },
                 None,
-                None,
+                Some(Config::default().full_size_cap),
+                options,
                 &cache,
-                true,
-                Config::default().full_size_cap,
             )
             .unwrap_or_else(|e| panic!("{path}: {query:?} failed: {e}"));
             for shown in header_match_counts(&out) {
@@ -1055,13 +1073,12 @@ mod tests {
         }
     }
 
-    /// The other half of the contract: `run_full` is also the piped-stdout
-    /// promotion path (`full = !is_tty`, no `--full` typed), where `cli_full`
-    /// is false and the cap must stay at 10. This is the
-    /// `piped_invocation_does_not_auto_expand` rule one layer down, at the
-    /// place the cap is actually chosen.
+    /// The other half of the contract: `run_full` is the piped-stdout
+    /// promotion path (`full = !is_tty`, no `--full` typed), where the cap
+    /// must stay at 10. This is the `piped_invocation_does_not_auto_expand`
+    /// rule one layer down, at the place the cap is actually chosen.
     #[test]
-    fn run_full_keeps_default_cap_without_cli_full() {
+    fn run_full_keeps_default_cap() {
         let dir = fixture();
         let cache = OutlineCache::new();
         for &(query, path) in UNEXPANDED_QUERIES {
@@ -1076,7 +1093,6 @@ mod tests {
                 None,
                 None,
                 &cache,
-                false,
                 Config::default().full_size_cap,
             )
             .unwrap_or_else(|e| panic!("{path}: {query:?} failed: {e}"));
@@ -1087,6 +1103,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn without_expand_flag_a_list_of_names_and_callers_show_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn alpha() {}\npub fn beta() { alpha(); }\n",
+        )
+        .expect("write fixture");
+        let walk = || Walk::new(dir.path(), WalkConfig::default());
+        let cache = OutlineCache::new();
+        let several = run("alpha,beta", walk(), None, None, &cache).expect("several names");
+        let callers = run_callers("alpha", walk(), None, None, false).expect("callers");
+        assert!(several.contains("```"), "{several}");
+        assert!(callers.contains("```"), "{callers}");
     }
 
     /// A piped read takes the full-read path with no `--full` and no
@@ -1109,7 +1141,6 @@ mod tests {
             None,
             None,
             &cache,
-            false,
             10,
         )
         .unwrap();

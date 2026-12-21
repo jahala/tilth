@@ -1014,7 +1014,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails on main: #553 the CLI turns `--expand=0` into 2 for several names; fixed by pull request 6 of docs/plans/step1 (see #553)"]
     fn both_doors_give_one_answer_to_a_several_name_search() {
         assert_doors_agree(
             |q| matches!(q.kind, Kind::Symbol) && q.text.contains(','),
@@ -1038,7 +1037,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails on main: #553 the CLI turns `--expand=0` into 2 for callers; fixed by pull request 6 of docs/plans/step1 (see #553)"]
     fn both_doors_give_one_answer_to_a_callers_search() {
         assert_doors_agree(|q| matches!(q.kind, Kind::Callers), &[0, 2]);
     }
