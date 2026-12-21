@@ -568,7 +568,7 @@ fn no_callers_message(target: &str, scope: &Path, seen: bool, glob: bool) -> Str
     clippy::disallowed_methods,
     reason = "by design: tests read the files they check directly"
 )]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashSet;
     use std::time::SystemTime;
 
@@ -584,7 +584,7 @@ mod tests {
     /// What a printer that reads nothing never names: the file system,
     /// tilth's reads, caches and walk, the caller walks, and the `Path`
     /// methods that touch the disk.
-    const READS: [&str; 19] = [
+    pub(crate) const READS: [&str; 19] = [
         "fs",
         "source",
         "OutlineCache",
@@ -608,7 +608,7 @@ mod tests {
 
     /// Every identifier in the Rust `code`, comments and strings left out,
     /// so a grouped import or a method call names its parts.
-    fn identifiers(code: &str) -> HashSet<&str> {
+    pub(crate) fn identifiers(code: &str) -> HashSet<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
         let tree = tilth_core::parsed::tree(&rust, code).unwrap();
         let mut names = HashSet::new();

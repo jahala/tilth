@@ -8,7 +8,7 @@ mod enrich;
 pub mod facets;
 pub mod glob;
 pub mod grok;
-mod print;
+pub(crate) mod print;
 pub mod rank;
 #[cfg(test)]
 pub(crate) mod spec_tests;

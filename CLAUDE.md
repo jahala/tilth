@@ -57,12 +57,12 @@ src/
       grok.rs          tool_grok — one-call symbol bundle, default vs full caps.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   diff/
-    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), orchestrator pipeline (diff()).
+    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
     matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
-    format.rs          Progressive-disclosure formatters: overview, file detail, function detail, log, conflicts.
+    format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
   read/
     mod.rs             File reading with smart view (full vs outline based on token count).
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
