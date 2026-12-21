@@ -116,7 +116,7 @@ crates/tilth-core/src/
 
 src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
-│                    list or search), run_deps, run_grok
+│                    list or search), run_deps
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
@@ -172,7 +172,6 @@ src/
 │   │                    up to its answer: ranking, each expanded
 │   │                    caller's source, the 2nd hop
 │   ├── deps.rs          `tilth_deps` output: renders a DepsResult
-│   ├── grok.rs          One-call symbol bundle (`tilth_grok`)
 │   ├── glob.rs          CLI glob query → first 20 files by path
 │   └── blast.rs         Symbol-level blast radius
 │
@@ -190,6 +189,13 @@ src/
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       ├── test_file.rs Test-suite outline, rendered over test_entries
 │       └── fallback.rs  Last-resort head/tail
+│
+├── grok/            One-call symbol bundle (`tilth_grok`)
+│   ├── mod.rs           Request; answer() resolves the target and does
+│   │                    every read into an Answer; grok() is answer()
+│   │                    then print::print()
+│   └── print.rs         Writes an Answer, fitted to its budget when it
+│                        has one; reads nothing (a test in it holds that)
 │
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
@@ -260,8 +266,9 @@ alongside the free-form path:
   calls `diff::diff` (answer, then print).
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
-- `tilth grok <target>` — delegates to `lib::run_grok`, the bundle
-  `tilth_grok` returns.
+- `tilth grok <target>` — builds a `grok::Request` with no budget, as
+  `tilth_grok` does with 24,000 tokens and its scope note, and calls
+  `grok::grok` (answer, then print).
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
 active flags as `lib::Flags` (or `run_deps` for `--deps` and

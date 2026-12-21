@@ -4,11 +4,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tilth_core::canonical;
-use tilth_core::search::walk::{Walk, WalkConfig};
+use tilth_core::search::walk::WalkConfig;
+use tilth_core::{canonical, BloomFilterCache};
 
 use super::{assert_pinned, tool_answer, write_files};
+use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
+use crate::grok::{self, print::print};
+use crate::scope::{self, Scope};
 
 /// Every pinned grok call: what it reaches, and the call's arguments.
 fn pins() -> Vec<(&'static str, Value)> {
@@ -95,9 +98,13 @@ fn grok_answers_match_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical::path(dir.path()).unwrap();
     checkout(&root);
-    let config = Config::default();
-    let walk = Walk::new(&root, WalkConfig::default());
-    let cli = crate::run_grok("compute", walk, false, &config).unwrap();
+    let cli = grok::grok(
+        &request(&root, "compute", false),
+        &BloomFilterCache::new(),
+        WalkConfig::default(),
+        &Config::default(),
+    )
+    .unwrap();
     assert_pinned(
         pins()
             .into_iter()
@@ -110,4 +117,69 @@ fn grok_answers_match_their_files() {
             })
             .chain([("grok_cli".to_owned(), cli)]),
     );
+}
+
+/// The question the CLI asks about `target` in the checkout at `root`, with
+/// no budget.
+fn request(root: &Path, target: &str, full: bool) -> grok::Request {
+    grok::Request {
+        target: target.to_owned(),
+        scope: Scope::Dir(root.to_path_buf()),
+        fallback: None,
+        full,
+        budget: None,
+    }
+}
+
+/// An answer prints the same text, whole and fitted, with and without the
+/// scope note, after the checkout it was read from is deleted: the printer
+/// reads nothing.
+#[test]
+fn a_grok_answer_prints_the_same_after_its_checkout_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical::path(dir.path()).unwrap();
+    checkout(&root);
+    let walk = WalkConfig::default();
+    let config = Config::default();
+    let (_, fallback) = scope::mcp(Some("clac"), Some(&root), None, walk).unwrap();
+    let answers: Vec<grok::Answer> = [
+        ("render", false),
+        ("wrapper", false),
+        ("ping", false),
+        ("flush", false),
+        ("compute", true),
+        ("huge", true),
+    ]
+    .into_iter()
+    .map(|(target, full)| {
+        let request = request(&root, target, full);
+        grok::answer(&request, &BloomFilterCache::new(), walk, &config).unwrap()
+    })
+    .collect();
+    let print_all = || -> Vec<String> {
+        let budgets = [None, Some(DEFAULT_BUDGET), Some(400), Some(60)];
+        let prints = answers.iter().flat_map(|answer| {
+            budgets.into_iter().flat_map(|budget| {
+                [None, fallback.as_ref()].map(|fallback| print(answer, &root, fallback, budget))
+            })
+        });
+        prints.collect()
+    };
+    let before = print_all();
+    for read in [
+        "> ambiguous:",
+        "## delegate body",
+        "matched by the name `ping`",
+        "was not searched: store/big.py",
+        "scope \"clac\"",
+        "lines left out (budget: 24000)",
+    ] {
+        assert!(
+            before.iter().any(|text| text.contains(read)),
+            "no answer holds {read:?}"
+        );
+    }
+    dir.close().unwrap();
+    assert!(!root.exists());
+    assert_eq!(print_all(), before);
 }

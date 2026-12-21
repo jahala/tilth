@@ -8,7 +8,7 @@ use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::WalkConfig;
 
 use super::args::Args;
-use crate::scope;
+use crate::{grok, scope};
 
 /// What a `tilth_grok` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -40,21 +40,19 @@ pub(in crate::mcp) fn tool_grok(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
-    let walk = scope.walk(None, walk)?;
-    let caps = if request.full {
-        crate::search::grok::GrokCaps::full()
-    } else {
-        crate::search::grok::GrokCaps::default()
-    };
-
-    let result = crate::search::grok::grok(request.target, walk, bloom, caps, config)
-        .map_err(|e| e.to_string())?;
-    Ok(crate::search::grok::format_grok_within(
-        &result,
-        walk.scope,
-        &fallback.map(|f| f.to_string()).unwrap_or_default(),
-        crate::budget::DEFAULT_BUDGET,
-    ))
+    grok::grok(
+        &grok::Request {
+            target: request.target.to_owned(),
+            scope,
+            fallback,
+            full: request.full,
+            budget: Some(crate::budget::DEFAULT_BUDGET),
+        },
+        bloom,
+        walk,
+        config,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -82,16 +80,14 @@ mod tests {
         let bloom = Arc::new(BloomFilterCache::new());
         let config = Config::default();
         let capped = tool_grok(&args, &bloom, config.walk, &config, Some(dir.path())).unwrap();
-        let caps = crate::search::grok::GrokCaps::full();
-        let result = crate::search::grok::grok(
-            "huge",
-            tilth_core::Walk::new(dir.path(), config.walk),
-            &bloom,
-            caps,
-            &config,
-        )
-        .unwrap();
-        let full = crate::search::grok::format_grok(&result, dir.path());
+        let request = grok::Request {
+            target: "huge".to_owned(),
+            scope: scope::Scope::Dir(dir.path().to_path_buf()),
+            fallback: None,
+            full: true,
+            budget: None,
+        };
+        let full = grok::grok(&request, &bloom, config.walk, &config).unwrap();
         super::super::assert_fitted(&capped, &full);
         assert!(capped.contains("\n## callers (1)\n"), "{capped:.400}");
     }

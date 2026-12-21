@@ -10,7 +10,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::{diag, scope};
-use tilth_core::WalkConfig;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -251,11 +251,15 @@ fn main() {
                 scope,
                 full,
             } => {
-                let scope = scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
-                let walk = scope
-                    .walk(None, config.walk)
-                    .unwrap_or_else(|e| usage_exit(&e));
-                match tilth::run_grok(&target, walk, full, &config) {
+                let request = tilth::grok::Request {
+                    target,
+                    scope: scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e)),
+                    fallback: None,
+                    full,
+                    budget: None,
+                };
+                let bloom = BloomFilterCache::new();
+                match tilth::grok::grok(&request, &bloom, config.walk, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
                         diag::emit(format_args!("grok error: {e}"));

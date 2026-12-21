@@ -68,22 +68,30 @@ impl Scope {
         glob: Option<&'a str>,
         config: WalkConfig<'a>,
     ) -> Result<Walk<'a>, String> {
-        let walk = Walk {
-            glob,
-            ..Walk::new(self.dir(), config)
-        };
         match self {
-            Self::Dir(_) => Ok(walk),
             Self::File(file) if glob.is_some_and(|g| !g.is_empty()) => Err(format!(
                 "scope \"{}\" is one file, and glob filters the files under a directory scope: \
                  drop glob, or set scope to the file's directory (\"{}\").",
                 shown::path(file),
                 shown::path(self.dir())
             )),
-            Self::File(file) => Ok(Walk {
+            _ => Ok(Walk {
+                glob,
+                ..self.walk_all(config)
+            }),
+        }
+    }
+
+    /// The walk over every file this scope covers.
+    #[must_use]
+    pub fn walk_all<'a>(&'a self, config: WalkConfig<'a>) -> Walk<'a> {
+        let walk = Walk::new(self.dir(), config);
+        match self {
+            Self::Dir(_) => walk,
+            Self::File(file) => Walk {
                 file: Some(file),
                 ..walk
-            }),
+            },
         }
     }
 
@@ -192,7 +200,7 @@ pub(crate) fn mcp(
 /// An MCP call's `scope` did not exist, so the call searched its `root`.
 /// It prints as the lines its answer opens with.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Fallback {
+pub struct Fallback {
     /// The scope as the caller wrote it.
     scope: String,
     /// The directories the caller probably meant (`missing_scope_hint`).
