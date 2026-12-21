@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 
 use crate::types::{FileType, Lang};
 
-/// Every `Lang` variant, in declaration order. Used to scan per-language
+/// Every `Lang` variant. Used to scan per-language
 /// `spec(lang)` data when building extension / filename / manifest lookups.
 const ALL_LANGS: &[Lang] = &[
     Lang::Rust,
