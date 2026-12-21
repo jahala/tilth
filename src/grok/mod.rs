@@ -1,7 +1,7 @@
 //! Grok: one answer for a symbol in place of the search, expand, callers and
 //! read calls an agent would make. Both doors build a [`Request`];
-//! [`answer`] resolves the target and gathers its callees, callers, siblings
-//! and tests into an [`Answer`], doing every read; [`print`] writes it and
+//! `answer` resolves the target and gathers its callees, callers, siblings
+//! and tests into an `Answer`, doing every read; `print` writes it and
 //! reads nothing.
 
 pub(crate) mod print;
@@ -1252,7 +1252,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = print::print(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path(), None, None);
+        let out = print::print(
+            &grok_fx_c(tmp.path(), "Engine::run"),
+            tmp.path(),
+            None,
+            None,
+        );
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
             "{out}"
@@ -1303,7 +1308,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         engine_and_other_tests(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = print::print(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path(), None, None);
+        let out = print::print(
+            &grok_fx_c(tmp.path(), "Engine::run"),
+            tmp.path(),
+            None,
+            None,
+        );
         assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
         let out = print::print(&grok_fx_c(tmp.path(), "step"), tmp.path(), None, None);
         assert!(out.contains("## tests (1)\ns "), "{out}");

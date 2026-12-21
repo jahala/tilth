@@ -258,8 +258,7 @@ fn main() {
                     full,
                     budget: None,
                 };
-                let bloom = BloomFilterCache::new();
-                match tilth::grok::grok(&request, &bloom, config.walk, &config) {
+                match tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),
                     Err(e) => {
                         diag::emit(format_args!("grok error: {e}"));
