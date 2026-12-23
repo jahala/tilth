@@ -578,6 +578,23 @@ mod tests {
         }
     }
 
+    /// `link/x.txt` leads nowhere until the first entry makes `made`, and
+    /// then to the file that entry wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_the_call_leads_to_a_file_it_wrote_does_not_write_it_again() {
+        let (_tmp, root) = checkout();
+        std::os::unix::fs::symlink("made", root.join("link")).unwrap();
+        let entry = |name| each_mode(Path::new(""), name)[2].clone();
+        let out = write_under(&root, &[entry("made/x.txt"), entry("link/x.txt")]).unwrap();
+        assert!(
+            out.contains("names the same file as files[0] (made/x.txt)"),
+            "{out}"
+        );
+        let held = std::fs::read_to_string(root.join("made/x.txt")).unwrap();
+        assert_eq!(held, "two\n");
+    }
+
     #[test]
     fn a_call_of_one_file_named_twice_is_an_error() {
         let (_tmp, root) = checkout();
