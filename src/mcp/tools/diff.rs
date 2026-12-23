@@ -89,7 +89,8 @@ pub(in crate::mcp) fn tool_diff(
         request.blast.then_some(walk),
         request.expand,
         now,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     if let Ask::Changes { from, .. } = &mut ask {
         anchor(from, root).map_err(|e| e.to_string())?;
     }
@@ -101,6 +102,7 @@ pub(in crate::mcp) fn tool_diff(
         budget: Some(request.budget),
         ask,
     })
+    .map_err(|e| e.to_string())
 }
 
 /// Place the files `from` names under the call's `root`.

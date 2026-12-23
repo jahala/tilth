@@ -12,6 +12,7 @@ use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
+use tilth::diff::DiffError;
 use tilth::error::Error;
 use tilth::scope::ScopeError;
 use tilth::{diag, scope};
@@ -256,6 +257,15 @@ enum Failure {
     Query(Error),
     /// `grok` failed.
     Grok(Error),
+    /// `diff` failed.
+    Diff(DiffError),
+    /// The working directory, which `command` starts from, has no path.
+    LaunchDir {
+        command: &'static str,
+        source: io::Error,
+    },
+    /// The MCP server stopped.
+    Mcp(io::Error),
     /// A command or mode whose errors have no kind failed.
     Command { name: &'static str, error: String },
     /// The overview had nothing to print.
@@ -275,7 +285,12 @@ impl Failure {
     /// The code the process ends with.
     fn code(&self) -> u8 {
         match self {
-            Self::Command { .. } | Self::NoOverview | Self::Output(_) => 1,
+            Self::Command { .. }
+            | Self::Diff(_)
+            | Self::LaunchDir { .. }
+            | Self::Mcp(_)
+            | Self::NoOverview
+            | Self::Output(_) => 1,
             Self::Query(e) | Self::Grok(e) => e.exit_code(),
             Self::NoQuery | Self::Scope(_) => 3,
         }
@@ -291,6 +306,9 @@ impl fmt::Display for Failure {
             Self::Scope(e) => write!(f, "{e}"),
             Self::Query(e) => write!(f, "{e}"),
             Self::Grok(e) => write!(f, "grok error: {e}"),
+            Self::Diff(e) => write!(f, "diff error: {e}"),
+            Self::LaunchDir { command, source } => write!(f, "{command} error: {source}"),
+            Self::Mcp(e) => write!(f, "mcp error: {e}"),
             Self::Command { name, error } => write!(f, "{name} error: {error}"),
             Self::NoOverview => f.write_str("No project fingerprint could be generated."),
             Self::Output(e) => write!(f, "output error: {e}"),
@@ -369,7 +387,10 @@ fn completions(shell: Shell) -> String {
 }
 
 fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String, Failure> {
-    let cwd = launch_dir.map_err(|e| Failure::command("overview", &e))?;
+    let cwd = launch_dir.map_err(|source| Failure::LaunchDir {
+        command: "overview",
+        source,
+    })?;
     let overview =
         tilth::overview::fingerprint(&cwd, walk, Instant::now() + tilth::overview::LIMIT);
     if let Some(note) = overview.deadline_note() {
@@ -410,13 +431,16 @@ fn diff(
         args.expand,
         SystemTime::now(),
     )
-    .map_err(|e| Failure::command("diff", &e))?;
+    .map_err(Failure::Diff)?;
     let request = tilth::diff::Request {
-        base: launch_dir.map_err(|e| Failure::command("diff", &e))?,
+        base: launch_dir.map_err(|source| Failure::LaunchDir {
+            command: "diff",
+            source,
+        })?,
         budget: (args.budget != 0).then_some(args.budget),
         ask,
     };
-    tilth::diff::diff(&request).map_err(|e| Failure::command("diff", &e))
+    tilth::diff::diff(&request).map_err(Failure::Diff)
 }
 
 /// Serve MCP, JSON-RPC on stdio, until the client leaves.
@@ -430,7 +454,7 @@ fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(),
         let role = "the server serves a project directory";
         Some(cli_dir(&cli.scope, role, config.walk).map_err(Failure::Scope)?)
     };
-    tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(|e| Failure::command("mcp", &e))
+    tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(Failure::Mcp)
 }
 
 fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
