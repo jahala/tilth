@@ -3,7 +3,7 @@
 //! prefix of that order that fits, so a larger budget keeps all a smaller
 //! one kept. It reads nothing.
 
-use crate::fit::{counted, fits, left_out, prefix};
+use crate::fit::{counted, fits, left_out, longest};
 use crate::format::and_more;
 
 /// What a budget keeps or leaves out. The variants are in the order the fit
@@ -133,24 +133,15 @@ impl Doc {
         let Some(budget) = budget.filter(|&budget| !fits(&whole, budget)) else {
             return whole;
         };
-        let cut = |n: usize| {
+        let bare = |n: usize| self.print(&steps[..n]).0;
+        longest(steps.len(), budget, bare, |n| {
             let (mut out, left) = self.print(&steps[..n]);
             if !left.is_empty() {
                 out.push('\n');
                 out.push_str(&left_out(&left, budget, how));
             }
             out
-        };
-        // The step that takes the last of a kind ends its count in the last
-        // line, so with that line a longer prefix can print shorter. Without
-        // it none does, so the search leaves it out, and the few steps whose
-        // room it needs come off the end.
-        let most = prefix(steps.len(), |n| fits(&self.print(&steps[..n]).0, budget));
-        (1..=most.unwrap_or(0))
-            .rev()
-            .map(cut)
-            .find(|text| fits(text, budget))
-            .unwrap_or_else(|| cut(0))
+        })
     }
 
     /// Everything the diff holds past its head, in the order the fit takes.

@@ -39,11 +39,9 @@ pub(crate) fn counted<const N: usize>(counts: [(usize, (&str, &str)); N]) -> Str
 
 /// The largest `n` in `0..=steps` for which `fits(n)` holds, or `None` when
 /// `fits(0)` does not. A binary search, so `fits` must hold for every `n`
-/// below one it holds for: a longer prefix never prints shorter. A `fits`
-/// that breaks this still gets an `n` that fits, maybe not the largest.
-/// `budget::Sections::fit` breaks it for very short entries, whose "and k
-/// more" line can outweigh an entry; the check of this contract comes with
-/// the fits that replace it (#585, row 4 of grok).
+/// below one it holds for: a longer prefix never prints shorter. A debug
+/// build panics when the step below the answer breaks that; a release build
+/// still gives an `n` that fits, maybe not the largest.
 pub(crate) fn prefix(steps: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
     if !fits(0) {
         return None;
@@ -57,7 +55,34 @@ pub(crate) fn prefix(steps: usize, fits: impl Fn(usize) -> bool) -> Option<usize
             hi = mid - 1;
         }
     }
+    debug_assert!(
+        lo == 0 || fits(lo - 1),
+        "{lo} steps fit and {} do not",
+        lo - 1
+    );
     Some(lo)
+}
+
+/// The text of the most first steps, of `steps`, that fit `budget` with the
+/// lines that count the rest, as `cut` prints them; that of none when no
+/// step fits.
+///
+/// Those lines shrink as more is kept, so with them a longer prefix can
+/// print shorter. `bare` prints a prefix without them, where it cannot:
+/// [`prefix`] finds the most steps that could fit there, and the few whose
+/// room the lines need come off the end.
+pub(crate) fn longest(
+    steps: usize,
+    budget: u64,
+    bare: impl Fn(usize) -> String,
+    cut: impl Fn(usize) -> String,
+) -> String {
+    let most = prefix(steps, |n| fits(&bare(n), budget)).unwrap_or(0);
+    (1..=most)
+        .rev()
+        .map(&cut)
+        .find(|text| fits(text, budget))
+        .unwrap_or_else(|| cut(0))
 }
 
 #[cfg(test)]
@@ -78,6 +103,30 @@ mod tests {
                 );
             }
             assert_eq!(prefix(steps, |_| false), None, "steps {steps}");
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "2 steps fit and 1 do not")]
+    fn prefix_panics_when_a_longer_prefix_prints_shorter() {
+        prefix(4, |n| n == 0 || n == 2);
+    }
+
+    /// At every budget the answer is the longest text with its count line
+    /// that fits, though that line can shrink by more than a step adds.
+    #[test]
+    fn longest_finds_the_most_steps_that_fit_with_their_count() {
+        let bare = |n: usize| "-".repeat(n);
+        let cut = |n: usize| match 11 - n {
+            0 => bare(n),
+            left => format!("{}{}", bare(n), "x".repeat(8 * left.to_string().len())),
+        };
+        assert!(cut(2).len() < cut(1).len());
+        for budget in 0..=8 {
+            let most = (0..=11).rev().find(|&n| fits(&cut(n), budget));
+            let expected = cut(most.unwrap_or(0));
+            assert_eq!(longest(11, budget, bare, cut), expected, "{budget}");
         }
     }
 }

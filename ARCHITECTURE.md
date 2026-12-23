@@ -146,8 +146,9 @@ src/
 │                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── fit.rs           What every fit shares: fits, the left-out line, prefix
-├── budget.rs        DEFAULT_BUDGET, and the older cuts: apply, Sections
+├── fit.rs           What every fit shares: fits, the left-out line, prefix,
+│                    longest
+├── budget.rs        DEFAULT_BUDGET, and the older cut by position: apply
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -214,8 +215,9 @@ src/
 │   ├── mod.rs           Request; answer() resolves the target and does
 │   │                    every read into an Answer; grok() is answer()
 │   │                    then print::print()
-│   └── print.rs         Writes an Answer, fitted to its budget when it
-│                        has one; reads nothing (a test in it holds that)
+│   ├── fit.rs           Cuts an Answer to its budget
+│   └── print.rs         Writes an Answer; reads nothing (a test in it
+│                        holds that)
 │
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
@@ -289,9 +291,8 @@ alongside the free-form path:
   calls `diff::diff` (answer, then print).
 - `tilth overview` — prints the project fingerprint that opens an MCP
   session.
-- `tilth grok <target>` — builds a `grok::Request` with no budget, as
-  `tilth_grok` does with 24,000 tokens and its scope note, and calls
-  `grok::grok` (answer, then print).
+- `tilth grok <target>` — builds a `grok::Request`, as `tilth_grok`
+  does with its scope note, and calls `grok::grok` (answer, then print).
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
 active flags as `lib::Flags` (or `map::generate` for `--map`). `--deps`
@@ -995,6 +996,24 @@ its files in path order, and its header and last line count from what was
 kept. The tree's root line, the flat list's header, the line saying
 nothing matched and the last line print under any budget. The token
 estimate comes from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
+
+### Grok (`src/grok/`)
+
+Two limits shape a grok answer. The caps (`GrokCaps`, which `full`
+raises) decide what the `Answer` holds of each section and of the body,
+whose `Body` keeps the first two thirds and last third of its lines. The
+budget then decides what of that prints: `fit.rs` orders it once and keeps
+the longest prefix that fits. First comes one row of each section
+(callers, callees, tests, siblings), then the body's lines, taken from
+both ends in the same proportion, then the delegate body's, then the other
+rows in turn. The order leans to the body because a grok is asked for to
+understand a definition, and its body is most of that.
+
+The header, the notes, the signature, the doc line and each section's
+heading print under any budget. A heading, a "... and 3 more" line and a
+body's elision count everything they do not show. The last line counts
+what the budget left out, which a larger `budget` shows, apart from what
+the caps did, which `full` raises.
 
 ## Read subsystem (`src/read/`)
 
@@ -1718,18 +1737,12 @@ A handful of small files cut across every subsystem.
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
-  output string to a token budget. `Sections` holds a response as a
-  head, then sections of a heading and entries; `fit` keeps every
-  heading and the same number of each section's first entries, as many
-  as fit, and only when the headings alone do not fit, the first
-  sections. Each section that lost entries counts them, and the last
-  line (`left_out`) says what the budget left out and how to get it.
+  output string to a token budget.
   With no `budget`, both doors fit an answer to `DEFAULT_BUDGET` (24,000
   tokens, #422), as the longest prefix of the tool's own steps (see each
-  tool's fit). Some still differ. `tilth_read` cuts with `apply`,
-  `tilth_grok` fits its `Sections`, and `tilth_write` leaves out the
-  echo of the largest files (see Edit). On the CLI a file read and the
-  map are cut only when `--budget` is given, and `tilth grok` never is.
+  tool's fit). Two still differ: `tilth_read` cuts with `apply`, and
+  `tilth_write` leaves out the echo of the largest files (see Edit). On
+  the CLI a file read and the map are cut only when `--budget` is given.
   A response under the cap is the same bytes as without one.
 - **`git.rs`** — the one way tilth runs git, used by the diff and the
   overview. `Git::new(dir, command)` builds a command: options are
