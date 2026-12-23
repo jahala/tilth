@@ -96,27 +96,9 @@ pub mod __fuzz {
         crate::fit::fits(text, budget)
     }
 
-    /// The response `head` and `sections` (each a heading and its entries)
-    /// make, whole and as `Sections::fit` fits it to `budget`.
-    #[must_use]
-    pub fn fit_sections(
-        head: String,
-        sections: Vec<(String, Vec<String>)>,
-        budget: u64,
-    ) -> (String, String) {
-        use crate::budget::{Section, Sections};
-        let doc = Sections {
-            head,
-            sections: sections
-                .into_iter()
-                .map(|(heading, entries)| Section {
-                    heading,
-                    entries,
-                    indent: "  ",
-                })
-                .collect(),
-        };
-        (doc.render(), doc.fit(budget, "how."))
+    /// `fit::prefix`, whose steps the target makes up.
+    pub fn prefix(steps: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+        crate::fit::prefix(steps, fits)
     }
 }
 

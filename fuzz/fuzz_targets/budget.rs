@@ -1,26 +1,22 @@
 #![no_main]
-//! Fuzz the two budget fitters. For any text and any budget:
+//! Fuzz what cuts a response to its budget. For any budget:
 //!
-//! - `apply` keeps a prefix of its input and adds a note, and the whole
+//! - `apply` keeps a prefix of any text and adds a note, and the whole
 //!   fits unless it kept the first line alone: then that line and its note
 //!   are over the budget by themselves;
-//! - `Sections::fit` fits unless it kept the head alone, and every line it
-//!   shows is a whole line of the response or a line it adds to count what
-//!   it left out.
-
-use std::collections::HashSet;
+//! - `prefix` finds the most first steps of any sizes that fit, or none
+//!   when what prints before them does not.
 
 use libfuzzer_sys::fuzz_target;
-use tilth::__fuzz::{apply, fit_sections, fits};
+use tilth::__fuzz::{apply, fits, prefix};
 
 /// Where the note `apply` ends a cut with begins.
 const APPLY_NOTE: &str = "\n\n... truncated (";
 
-fuzz_target!(|input: (String, Vec<(String, Vec<String>)>, u16)| {
-    let (text, sections, budget) = input;
-    let budget = u64::from(budget);
-    check_apply(&text, budget);
-    check_fit(text, sections, budget);
+fuzz_target!(|input: (String, Vec<u16>, u16)| {
+    let (text, sizes, budget) = input;
+    check_apply(&text, u64::from(budget));
+    check_prefix(&sizes, u64::from(budget));
 });
 
 fn check_apply(text: &str, budget: u64) {
@@ -36,34 +32,17 @@ fn check_apply(text: &str, budget: u64) {
     );
 }
 
-fn check_fit(head: String, sections: Vec<(String, Vec<String>)>, budget: u64) {
-    let head = ending_in_a_break(head);
-    let sections = sections
-        .into_iter()
-        .map(|(heading, entries)| (ending_in_a_break(heading), entries))
-        .collect();
-    let (whole, out) = fit_sections(head.clone(), sections, budget);
-    let head_alone = out
-        .strip_prefix(&head)
-        .and_then(|rest| rest.strip_prefix('\n'))
-        .is_some_and(|note| !note.contains('\n'));
-    assert!(fits(&out, budget) || head_alone, "budget {budget}: {out:?}");
-    let shown: HashSet<&str> = whole.lines().collect();
-    let added = |line: &str| {
-        line.is_empty() || line.starts_with("  ... ") || line.starts_with("... truncated: ")
+/// The first of `sizes` is what prints with no step, and each other what a
+/// step adds, which may be nothing.
+fn check_prefix(sizes: &[u16], budget: u64) {
+    let Some(steps) = sizes.len().checked_sub(1) else {
+        return;
     };
-    for line in out.lines() {
-        assert!(
-            shown.contains(line) || added(line),
-            "budget {budget}: {line:?} is not a whole line of {whole:?}"
-        );
-    }
-}
-
-/// `text`, which `Sections` keeps whole, as its head and headings end.
-fn ending_in_a_break(mut text: String) -> String {
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text
+    let printed = |n: usize| sizes[..=n].iter().copied().map(u64::from).sum::<u64>();
+    let longest = (0..=steps).take_while(|&n| printed(n) <= budget).last();
+    assert_eq!(
+        prefix(steps, |n| printed(n) <= budget),
+        longest,
+        "budget {budget}: {sizes:?}"
+    );
 }

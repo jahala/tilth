@@ -8,7 +8,6 @@ use tilth_core::search::walk::WalkConfig;
 use tilth_core::{canonical, BloomFilterCache};
 
 use super::{assert_pinned, tool_answer, write_files};
-use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
 use crate::grok::{self, print::print};
 use crate::scope::{self, Scope};
@@ -25,10 +24,10 @@ fn pins() -> Vec<(&'static str, Value)> {
             json!({"target": "compute", "scope": "clac"}),
         ),
         ("full", json!({"target": "compute", "full": true})),
-        // Fault, named in #585: the 24,000-token cap keeps as many lines of
-        // each section, so `## callers (50 of 60)` stands over 30 callers,
-        // its "... and 40 more" counts lines, and the body loses its tail.
+        // Over the default budget, with rows past the caps too.
         ("cap", json!({"target": "huge", "full": true})),
+        ("budget200", json!({"target": "settle", "budget": 200})),
+        ("budget400", json!({"target": "settle", "budget": 400})),
     ]
 }
 
@@ -41,8 +40,9 @@ pub(super) fn names() -> impl Iterator<Item = String> {
 
 /// `compute`, called by a thin `wrapper` and seven jobs; two `render`s; a
 /// method `ping` called on a value of unknown type; a `flush` that a file
-/// over the size limit names; and `huge`, a JavaScript function of 300
-/// lines of 4-byte characters with 60 callers.
+/// over the size limit names; `settle`, with rows in every section and a
+/// body of 70 lines; and `huge`, a JavaScript function of 300 lines of
+/// 4-byte characters with 60 callers.
 fn checkout(root: &Path) {
     write_files(
         root,
@@ -80,6 +80,24 @@ fn checkout(root: &Path) {
     let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
     let big = "flush(buffer)\n".repeat(limit / 14 + 1);
     write_files(root, &[("store/big.py", big.as_bytes())]);
+    let mut settle = String::from("def opened(book):\n    return book\n\n\ndef closed(book):\n    return book\n\n\ndef settle(book):\n    total = opened(book)\n");
+    for i in 0..67 {
+        writeln!(settle, "    total += book[{i}]").unwrap();
+    }
+    settle.push_str("    return closed(total)\n");
+    let calls = |what: &str| -> String {
+        (0..4).fold("from books.settle import settle\n".to_owned(), |text, i| {
+            format!("{text}\n\ndef {what}_{i}(book):\n    settle(book)\n")
+        })
+    };
+    write_files(
+        root,
+        &[
+            ("books/settle.py", settle.as_bytes()),
+            ("books/days.py", calls("day").as_bytes()),
+            ("tests/test_settle.py", calls("test_settle").as_bytes()),
+        ],
+    );
     let wide = "𝄞".repeat(400);
     let mut huge = String::from("function huge(a) {\n");
     for i in 0..300 {
@@ -156,14 +174,19 @@ fn a_grok_answer_prints_the_same_after_its_checkout_is_gone() {
         grok::answer(&request, &BloomFilterCache::new(), walk, &config).unwrap()
     })
     .collect();
-    let print_all = || -> Vec<String> {
-        let budgets = [None, Some(DEFAULT_BUDGET), Some(400), Some(60)];
-        let prints = answers.iter().flat_map(|answer| {
-            budgets.into_iter().flat_map(|budget| {
-                [None, fallback.as_ref()].map(|fallback| print(answer, &root, fallback, budget))
-            })
-        });
-        prints.collect()
+    let mut requests = [None, fallback].map(|fallback| grok::Request {
+        fallback,
+        ..request(&root, "", false)
+    });
+    let mut print_all = || {
+        let mut prints = Vec::new();
+        for budget in [Some(u64::MAX), None, Some(400), Some(60)] {
+            for request in &mut requests {
+                request.budget = budget;
+                prints.extend(answers.iter().map(|answer| print(answer, request)));
+            }
+        }
+        prints
     };
     let before = print_all();
     for read in [
@@ -172,7 +195,7 @@ fn a_grok_answer_prints_the_same_after_its_checkout_is_gone() {
         "matched by the name `ping`",
         "was not searched: store/big.py",
         "scope \"clac\"",
-        "lines left out (budget: 24000)",
+        "left out (budget: 24000)",
     ] {
         assert!(
             before.iter().any(|text| text.contains(read)),
