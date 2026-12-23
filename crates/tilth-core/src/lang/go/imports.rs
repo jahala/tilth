@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    declared_name, text, unquote, Binding, Import, ImportRules, Reference, Resolver, Statements,
-    Target,
+    declared_name, module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding,
+    Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -19,8 +19,22 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: Some(Resolver { target, can_name }),
-    package: Some(|root, src| declared_name(root, "package_clause", src)),
+    module_name,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_clause", src),
+        members: Members::Directory {
+            // It takes a name that starts with `_` or `.` too, which the go
+            // tool ignores and `is_package_file` leaves out.
+            built: |name| {
+                let name = name.as_encoded_bytes();
+                name.ends_with(b".go") && !name.ends_with(b"_test.go")
+            },
+        },
+    }),
+    reexports: None,
+    private_names: None,
 };
 
 /// `import "m"` and `import ( "a"; x "b" )`, one module per spec.
@@ -123,6 +137,20 @@ fn is_package_file(name: &std::ffi::OsStr) -> bool {
         && name
             .to_str()
             .is_some_and(|name| !name.ends_with("_test.go") && !name.starts_with(['_', '.']))
+}
+
+/// The name an import gives `file`'s module: its package, by the last part
+/// of the package's import path.
+fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
+    let dir = file.parent()?;
+    let Some(module) = manifests.go_module(dir) else {
+        return module_by_stem(file, manifests);
+    };
+    if dir == module.root {
+        module.path.rsplit('/').next().map(str::to_string)
+    } else {
+        module_by_directory(file)
+    }
 }
 
 #[cfg(test)]

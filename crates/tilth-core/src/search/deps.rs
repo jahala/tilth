@@ -10,12 +10,12 @@ use std::sync::Mutex;
 
 use crate::error::TilthError;
 use crate::imports::{
-    can_be_imported, declared_package, imports_in_tree, is_external, references, resolves_imports,
-    Unit,
+    can_be_imported, declared_package, is_external, references, resolves_imports, Unit,
 };
-use crate::lang::import_rules::{Binding, CommonJsExport, Reference};
+use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::outline::outline_entries;
-use crate::lang::{detect_file_type_with_content, manifest_root};
+use crate::lang::spec::spec;
+use crate::lang::{detect_file_type, detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
@@ -314,15 +314,17 @@ pub fn analyze_deps(
     )?;
     let importer_of: HashMap<&Path, &Importer> =
         importers.iter().map(|i| (i.path.as_path(), i)).collect();
-    // Rust says in the source what another crate can name. Files of the
-    // target's Cargo package count as its crate, which keeps every call
-    // its other crates (tests, binaries) may make, and so does a file that
-    // declares the target as its module (through `#[path]`).
-    let crate_private = match (&parsed, lang) {
-        (Some(parsed), Lang::Rust) => crate_private_names(parsed.root(), parsed.text()),
-        _ => HashSet::new(),
-    };
-    let own_package = manifest_root(path, &[Lang::Rust]);
+    // Files under the target's own manifest count as its build package,
+    // which keeps every call its other crates (tests, binaries) may make, and
+    // so does a file that declares the target as its module (through
+    // `#[path]`).
+    let private_names = parsed
+        .as_ref()
+        .zip(spec(lang).imports.private_names)
+        .map_or_else(HashSet::new, |(parsed, names)| {
+            names(parsed.root(), parsed.text())
+        });
+    let own_package = manifest_root(path, &[lang]);
     // The names the target declares at its top level, which an import of
     // all of them binds: a call can be written through one, `Engine.start(e)`.
     let top_level: HashSet<&str> = entries
@@ -345,12 +347,12 @@ pub fn analyze_deps(
             let importer = importer_of.get(dep_path.as_path()).copied();
             let declares_target =
                 importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
-            let other_crate = !crate_private.is_empty()
+            let other_package = !private_names.is_empty()
                 && !declares_target
-                && manifest_root(&dep_path, &[Lang::Rust]) != own_package;
+                && manifest_root(&dep_path, &[lang]) != own_package;
             let mut calls: Vec<Call> = sites
                 .into_iter()
-                .filter(|(name, _)| !(other_crate && crate_private.contains(name)))
+                .filter(|(name, _)| !(other_package && private_names.contains(name)))
                 .map(|(name, m)| Call {
                     link: link(&m, importer, &top_level),
                     caller: m.caller,
@@ -439,20 +441,22 @@ pub fn analyze_deps(
     })
 }
 
-/// Whether `file` is in `package`, the one `target`, of `lang`, declares:
-/// for Go, in the target's directory; for Java, Kotlin and Scala, anywhere,
-/// since the three share packages on the JVM.
+/// Whether `file` is in `package`, the one `target`, of `lang`, declares: it
+/// declares the same one where a member of it can be (`Members`).
 fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
-    let jvm = |l: Lang| matches!(l, Lang::Java | Lang::Kotlin | Lang::Scala);
     let Ok(Some(content)) = crate::source::read_source(file) else {
         return false;
     };
     let FileType::Code(file_lang) = detect_file_type_with_content(file, &content) else {
         return false;
     };
-    let shares = match lang {
-        Lang::Go => file_lang == Lang::Go && file.parent() == target.parent(),
-        _ => jvm(lang) && jvm(file_lang),
+    let members = |lang: Lang| spec(lang).imports.package.as_ref().map(|p| &p.members);
+    let shares = match (members(lang), members(file_lang)) {
+        (Some(Members::Directory { .. }), Some(Members::Directory { .. })) => {
+            file_lang == lang && file.parent() == target.parent()
+        }
+        (Some(Members::Jvm), Some(Members::Jvm)) => true,
+        _ => false,
     };
     shares
         && Parsed::new(content, file_lang)
@@ -481,56 +485,6 @@ fn link(m: &CallerMatch, importer: Option<&Importer>, top_level: &HashSet<&str>)
     } else {
         Link::ByName
     }
-}
-
-/// The names the Rust syntax tree `root` of `content` gives only to items
-/// short of `pub`, which no other crate can name. The members of a trait,
-/// and of a trait's `impl`, are as visible as the trait, and a `pub use`
-/// makes the names it binds public. Empty when a `pub use` binds every
-/// name of a module (`*`).
-fn crate_private_names(root: tree_sitter::Node, content: &str) -> HashSet<String> {
-    let text = |node: tree_sitter::Node| node.utf8_text(content.as_bytes()).unwrap_or_default();
-    let (mut public, mut private) = (HashSet::new(), HashSet::new());
-    let mut nodes = vec![root];
-    while let Some(node) = nodes.pop() {
-        nodes.extend(node.named_children(&mut node.walk()));
-        let kind = node.kind();
-        if kind != "use_declaration" && !kind.ends_with("_item") {
-            continue;
-        }
-        let declared_pub = node
-            .named_children(&mut node.walk())
-            .any(|c| c.kind() == "visibility_modifier" && text(c) == "pub");
-        if kind == "use_declaration" && declared_pub {
-            let imports = imports_in_tree(node, content, Lang::Rust);
-            for binding in imports.into_iter().flat_map(|import| import.bindings) {
-                match binding {
-                    Binding::Source { name } | Binding::Member { name, .. } => {
-                        public.insert(name);
-                    }
-                    Binding::Glob => return HashSet::new(),
-                }
-            }
-            continue;
-        }
-        let Some(name) = node.child_by_field_name("name") else {
-            continue;
-        };
-        let in_trait = node
-            .parent()
-            .and_then(|body| body.parent())
-            .is_some_and(|owner| {
-                owner.kind() == "trait_item"
-                    || (owner.kind() == "impl_item" && owner.child_by_field_name("trait").is_some())
-            });
-        if declared_pub || in_trait {
-            public.insert(text(name).to_string());
-        } else {
-            private.insert(text(name).to_string());
-        }
-    }
-    private.retain(|name| !public.contains(name));
-    private
 }
 
 /// A file found to import one of the files it was searched for.
@@ -796,7 +750,7 @@ struct Wanted<'a> {
 /// name one.
 fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> ImportScan {
     let resolvable = matches!(
-        crate::lang::detect_file_type(file),
+        detect_file_type(file),
         FileType::Code(lang) if resolves_imports(lang)
     );
     if !resolvable {
@@ -860,7 +814,8 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     let mut statements = String::new();
     let (mut bindings, mut modules) = (Vec::new(), Vec::new());
     let mut via = None;
-    let barrel_file = is_reexporting_file(file);
+    let reexports = spec(lang).imports.reexports.as_ref();
+    let barrel_file = reexports.is_some_and(|rules| (rules.is_barrel)(file));
     let mut passes_on = if barrel_file {
         PassesOn::Names
     } else {
@@ -889,11 +844,11 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         // a CommonJS file's exports) carries the target to the file's own
         // importers; taking them (`import * as ns`) uses the target when
         // the file names it.
-        let star = star_statement(&statement, lang);
+        let takes = reexports.map_or_else(Takes::default, |rules| (rules.takes)(&statement));
         let commonjs = reference.commonjs_export();
-        let passes_every_name = star.is_some_and(|reexport| reexport || barrel_file)
+        let passes_every_name = (takes.every_name && (takes.exported || barrel_file))
             || commonjs.is_some_and(|export| export >= CommonJsExport::EveryName);
-        if !(keep(&statement) || passes_every_name || (star.is_some() && mentions_wanted)) {
+        if !(keep(&statement) || passes_every_name || (takes.every_name && mentions_wanted)) {
             continue;
         }
         lines.push(start_line);
@@ -904,7 +859,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
             Some(CommonJsExport::Module) => PassesOn::Module,
             Some(CommonJsExport::EveryName | CommonJsExport::OneName) => PassesOn::Names,
             // `export { x } from "./target"` passes the target on.
-            None if is_es_export(&statement, lang) => PassesOn::Names,
+            None if takes.exported => PassesOn::Names,
             None => PassesOn::Nothing,
         };
         passes_on = passes_on.max(passes);
@@ -931,63 +886,17 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     })
 }
 
-/// Whether `statement` is a JavaScript or TypeScript `export` statement.
-/// The keyword is a word: `exports.x = …` and `exporter = …` are not one.
-fn is_es_export(statement: &str, lang: Lang) -> bool {
-    matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
-        && statement
-            .trim_start()
-            .strip_prefix("export")
-            .is_some_and(|rest| {
-                !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
-            })
-}
-
-/// Whether `statement` takes every name a module exports: `Some(true)` for
-/// a JavaScript or TypeScript `export * from`, which passes them on, and
-/// `Some(false)` for `import * as ns from` or Python's `from m import *`.
-fn star_statement(statement: &str, lang: Lang) -> Option<bool> {
-    let text = statement.trim_start();
-    match lang {
-        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
-            let rest = |keyword: &str| {
-                text.strip_prefix(keyword)
-                    .is_some_and(|r| r.trim_start().starts_with('*'))
-            };
-            if rest("export") {
-                Some(true)
-            } else if rest("import") {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Lang::Python => text
-            .split_once(" import ")
-            .is_some_and(|(_, names)| names.trim() == "*")
-            .then_some(false),
-        _ => None,
-    }
-}
-
-/// A file whose role is to re-export its package: `index.ts`, `__init__.py`.
-fn is_reexporting_file(file: &Path) -> bool {
-    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "__init__.py"
-        || matches!(
-            name.rsplit_once('.'),
-            Some(("index", "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"))
-        )
-}
-
 /// The words an import of `path` contains one of: its module's name, and
 /// its file stem, by which a file beside a package's entry file can import
-/// it (`./index`). A Go import names a package, never a file.
+/// it (`./index`). An import that names a package never names a file.
 fn module_stems(path: &Path, manifests: &Manifests) -> Vec<String> {
+    let names_packages = import_rules_of(path)
+        .and_then(|rules| rules.package.as_ref())
+        .is_some_and(|package| matches!(package.members, Members::Directory { .. }));
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .filter(|_| path.extension().is_none_or(|e| e != "go"));
+        .filter(|_| !names_packages);
     let mut stems: Vec<String> = module_name(path, manifests)
         .into_iter()
         .chain(stem.map(str::to_string))
@@ -996,39 +905,17 @@ fn module_stems(path: &Path, manifests: &Manifests) -> Vec<String> {
     stems
 }
 
-/// The name an import gives `path`'s module: its file stem, or for a
-/// package's entry file (`mod.rs`, `index.ts`, `__init__.py`) its
-/// directory's name. The entry's own stem names no one package, and
-/// nearly every big file holds it as a word, as in `mod tests`. A Go file's
-/// module is its package, named by the last part of its import path, and
-/// a Rust library's root file is named by the library's name.
+/// The name an import gives `path`'s module (`ImportRules::module_name`).
 fn module_name(path: &Path, manifests: &Manifests) -> Option<String> {
-    let dir = path.parent()?;
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("go") => {
-            if let Some(module) = manifests.go_module(dir) {
-                return if dir == module.root {
-                    module.path.rsplit('/').next().map(str::to_string)
-                } else {
-                    dir.file_name()?.to_str().map(str::to_string)
-                };
-            }
-        }
-        Some("rs") => {
-            if let Some(library) = manifests.rust_library_name(path) {
-                return Some(library);
-            }
-        }
-        _ => {}
+    (import_rules_of(path)?.module_name)(path, manifests)
+}
+
+/// The import rules of the language `path` names.
+fn import_rules_of(path: &Path) -> Option<&'static ImportRules> {
+    match detect_file_type(path) {
+        FileType::Code(lang) => Some(&spec(lang).imports),
+        _ => None,
     }
-    let is_package_entry =
-        is_reexporting_file(path) || path.file_name().is_some_and(|n| n == "mod.rs");
-    let name = if is_package_entry {
-        dir.file_name()
-    } else {
-        path.file_stem()
-    };
-    name?.to_str().map(str::to_string)
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,7 +955,7 @@ fn is_placeholder_name(name: &str) -> bool {
 /// Returns true if the import source is a standard library module.
 /// Agents can't navigate into stdlib — showing these is noise.
 fn is_stdlib(source: &str, lang: crate::types::Lang) -> bool {
-    crate::lang::spec::spec(lang).stdlib.matches(source)
+    spec(lang).stdlib.matches(source)
 }
 
 /// Returns true if the string looks like a valid module/package path.
@@ -2724,7 +2611,7 @@ mod tests {
     /// them. A trait's methods are as public as the trait, and a `pub use`
     /// makes public the name of a private `mod` it re-exports a function of.
     #[test]
-    fn a_rust_name_short_of_pub_is_not_searched_in_other_crates() {
+    fn a_rust_name_short_of_pub_is_not_searched_in_other_packages() {
         let mut files = two_crates(
             "mod hostname;\nmod sink;\npub use crate::hostname::{hostname};\npub(crate) fn helper() {}\npub fn search() {}\npub struct Searcher;\nimpl Searcher {\n    fn tune(&self) {}\n    pub fn run(&self) {}\n}\npub trait Sink {\n    fn matched(&self);\n}\n",
             "fn go(s: &Searcher, k: &dyn Sink) {\n    sink();\n    helper();\n    hostname();\n    search();\n    s.tune();\n    s.run();\n    k.matched();\n}\n",

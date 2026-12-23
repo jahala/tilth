@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::lang::import_rules::{ImportRules, Reference, Resolver, Statements, Target};
+use crate::lang::import_rules::{
+    module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
+};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
 };
@@ -57,12 +59,16 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Lines,
     is_line: |line| line.starts_with("#include"),
     is_external,
+    source_in: source_by_shape,
     resolver: Some(Resolver {
         target: included_file,
         // An include names a header, never a source file.
         can_name: |file, _| file.extension().is_some_and(|e| e == "h" || e == "hpp"),
     }),
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 fn is_external(source: &str) -> bool {

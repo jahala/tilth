@@ -4,7 +4,8 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Members, Package, Reference, Statements,
 };
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
@@ -15,8 +16,15 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
-    package: Some(chained_package),
+    module_name: module_by_stem,
+    package: Some(Package {
+        declared: chained_package,
+        members: Members::Jvm,
+    }),
+    reexports: None,
+    private_names: None,
 };
 
 /// `import a.b, c.d` gives two paths; `import a.{b, c => d}` gives `a.b` and

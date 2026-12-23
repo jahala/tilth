@@ -7,7 +7,8 @@
 //! rejects.
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
+    Statements,
 };
 use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::{
@@ -145,8 +146,12 @@ const IMPORTS: ImportRules = ImportRules {
             .any(|directive| line.starts_with(directive))
     },
     is_external: |_| true,
+    source_in: directive_module,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `alias`, `import`, `use` and `require` name the module in their first
@@ -215,6 +220,18 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         let bound = bindings(&source);
         Import::new(node, at, source, bound).into()
     }));
+}
+
+/// The module a directive names, without its options.
+fn directive_module(statement: &str) -> &str {
+    DIRECTIVES
+        .iter()
+        .find_map(|directive| statement.strip_prefix(directive)?.strip_prefix(' '))
+        .map_or(statement, |rest| {
+            rest.split_once(',')
+                .map_or(rest, |(module, _)| module)
+                .trim()
+        })
 }
 
 /// Check if a tree-sitter node is an Elixir definition.

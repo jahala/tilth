@@ -3,7 +3,8 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, declared_name, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, declared_name, last_name, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
@@ -56,8 +57,15 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
-    package: Some(|root, src| declared_name(root, "package_declaration", src)),
+    module_name: module_by_stem,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_declaration", src),
+        members: Members::Jvm,
+    }),
+    reexports: None,
+    private_names: None,
 };
 
 /// Java and Kotlin: one dotted path per statement, a wildcard kept as `.*`.

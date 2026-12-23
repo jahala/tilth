@@ -3,7 +3,8 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Reference, Statements,
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
@@ -47,8 +48,12 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `use A\B;`, `use A\B as C, D\E;` and the group `use A\{B, C as D};`, one

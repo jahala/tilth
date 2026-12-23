@@ -1,6 +1,8 @@
 //! Kotlin language spec.
 
-use crate::lang::import_rules::{declared_name, ImportRules, Statements};
+use crate::lang::import_rules::{
+    declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
+};
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
@@ -46,6 +48,13 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
-    package: Some(|root, src| declared_name(root, "package_header", src)),
+    module_name: module_by_stem,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_header", src),
+        members: Members::Jvm,
+    }),
+    reexports: None,
+    private_names: None,
 };

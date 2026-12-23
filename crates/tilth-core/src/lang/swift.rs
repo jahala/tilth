@@ -1,7 +1,8 @@
 //! Swift language spec.
 
 use crate::lang::import_rules::{
-    compact, last_name, Binding, Import, ImportRules, Reference, Statements,
+    compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
+    Statements,
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
@@ -75,8 +76,12 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `import A` binds the module and every public name in it;

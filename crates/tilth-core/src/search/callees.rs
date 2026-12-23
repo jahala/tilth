@@ -1,8 +1,10 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use streaming_iterator::StreamingIterator;
 
+use crate::lang::import_rules::Members;
 use crate::lang::outline::{outline_entries, outline_language};
 use crate::lang::spec::{spec, LangSpec};
 use crate::lang::treesitter::compiled_query;
@@ -233,20 +235,27 @@ pub fn resolve_callees(
         resolution.take(&import_entries, &import_path);
     }
 
-    // 3. For Go: scan same-directory files (same package, no explicit imports)
-    if source.lang() == Lang::Go && !resolution.is_done() {
-        resolve_same_package(&mut resolution, source_path);
+    // 3. Check the other files of a package that is a directory: they share
+    // its names without an import
+    let package = spec(source.lang()).imports.package.as_ref();
+    if let Some(Members::Directory { built }) = package.map(|package| &package.members) {
+        if !resolution.is_done() {
+            resolve_same_package(&mut resolution, source_path, source.lang(), *built);
+        }
     }
 
     resolution.finish()
 }
 
-/// Go same-package resolution: scan .go files in the same directory.
-///
-/// Go packages are directory-scoped — all .go files in a directory share the
-/// same namespace without explicit imports. This resolves callees like
-/// `safeInt8` in `context.go` that are defined in `utils.go`.
-fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
+/// Match the remaining names against the files beside `source_path` that
+/// `built` says its package is built from, all of `lang`: `safeInt8`, called
+/// in Go's `context.go`, is defined in `utils.go`.
+fn resolve_same_package(
+    resolution: &mut Resolution<'_>,
+    source_path: &Path,
+    lang: Lang,
+    built: fn(&OsStr) -> bool,
+) {
     const MAX_FILES: usize = 20;
     // A tighter bound than `source::MAX_FILE_SIZE`: this scan parses up to
     // `MAX_FILES` siblings on every expansion, not one file a query names.
@@ -260,37 +269,33 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
         return;
     };
 
-    // Collect eligible .go files, sorted for deterministic order
-    let mut go_files: Vec<PathBuf> = entries
+    // The package's other files, sorted for deterministic order
+    let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .filter(|e| {
-            let path = e.path();
-            let name = e.file_name();
-            let name = name.as_encoded_bytes();
-            path != source_path
-                && name.ends_with(b".go")
-                && !name.ends_with(b"_test.go")
+            e.path() != source_path
+                && built(&e.file_name())
                 && e.metadata().is_ok_and(|m| m.len() <= MAX_SIBLING_SIZE)
         })
         .map(|e| e.path())
         .collect();
 
-    go_files.sort();
-    go_files.truncate(MAX_FILES);
+    files.sort();
+    files.truncate(MAX_FILES);
 
-    for go_path in go_files {
+    for path in files {
         if resolution.is_done() {
             break;
         }
 
-        let Ok(Some(content)) = crate::source::read_source(&go_path) else {
+        let Ok(Some(content)) = crate::source::read_source(&path) else {
             continue;
         };
 
-        let outline = Parsed::new(content, Lang::Go)
+        let outline = Parsed::new(content, lang)
             .as_ref()
             .map_or_else(Vec::new, outline_entries);
-        resolution.take(&outline, &go_path);
+        resolution.take(&outline, &path);
     }
 }
 

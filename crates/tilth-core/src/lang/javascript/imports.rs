@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    text, unquote, Binding, CommonJsExport, Import, ImportRules, Reference, Resolver, Statements,
-    Target,
+    module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding, CommonJsExport,
+    Import, ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
 };
 use crate::manifests::Manifests;
 
@@ -24,11 +24,24 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import ") || line.starts_with("import{"),
     is_external,
+    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         can_name: |_, _| true,
     }),
+    module_name: |file, manifests| {
+        if is_index(file) {
+            module_by_directory(file)
+        } else {
+            module_by_stem(file, manifests)
+        }
+    },
     package: None,
+    reexports: Some(ReExports {
+        is_barrel: is_index,
+        takes,
+    }),
+    private_names: None,
 };
 
 fn is_external(source: &str) -> bool {
@@ -409,6 +422,26 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
         .iter()
         .map(|extension| base.with_extension(extension))
         .find(|candidate| candidate.is_file())
+}
+
+/// Whether `file` is its directory's index, which an import of the
+/// directory names.
+fn is_index(file: &Path) -> bool {
+    file.file_stem().is_some_and(|stem| stem == "index")
+}
+
+/// `export … from "m"` passes on what it names, and `export *` and
+/// `import * as ns` take every name. `export` is a word: `exports.x = …` and
+/// `exporter = …` do not open with it.
+fn takes(statement: &str) -> Takes {
+    let statement = statement.trim_start();
+    let exported = statement.strip_prefix("export");
+    Takes {
+        every_name: exported
+            .or_else(|| statement.strip_prefix("import"))
+            .is_some_and(|rest| rest.trim_start().starts_with('*')),
+        exported: exported.is_some_and(|rest| !rest.starts_with(|c| super::NAMES.continues(c))),
+    }
 }
 
 #[cfg(test)]

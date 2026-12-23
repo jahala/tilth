@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
+    compact, module_by_directory, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
 };
 use crate::manifests::Manifests;
 
@@ -17,11 +18,24 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import ") || line.starts_with("from "),
     is_external: |source| !source.starts_with('.'),
+    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         can_name: |_, _| true,
     }),
+    module_name: |file, manifests| {
+        if is_init(file) {
+            module_by_directory(file)
+        } else {
+            module_by_stem(file, manifests)
+        }
+    },
     package: None,
+    reexports: Some(ReExports {
+        is_barrel: is_init,
+        takes,
+    }),
+    private_names: None,
 };
 
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
@@ -200,6 +214,22 @@ fn absolute_module_file(dir: &Path, source: &str) -> Option<PathBuf> {
             let as_pkg = base.join(&rel).join("__init__.py");
             as_pkg.is_file().then_some(as_pkg)
         })
+}
+
+/// Whether `file` is its package's `__init__.py`.
+fn is_init(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| name == "__init__.py")
+}
+
+/// `from m import *` takes every name. What it takes is passed on only by a
+/// package's `__init__.py`.
+fn takes(statement: &str) -> Takes {
+    Takes {
+        every_name: statement
+            .split_once(" import ")
+            .is_some_and(|(_, names)| names.trim() == "*"),
+        exported: false,
+    }
 }
 
 #[cfg(test)]

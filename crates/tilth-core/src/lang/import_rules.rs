@@ -2,6 +2,8 @@
 //! spec holds, the references its reader gives, and the node helpers the
 //! readers share.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
@@ -19,12 +21,25 @@ pub(crate) struct ImportRules {
     /// project (`imports::is_external`). Some imports it calls external are
     /// the project's own, which only the disk tells the `resolver`.
     pub(crate) is_external: fn(&str) -> bool,
+    /// The module a statement names, read from its text without the space
+    /// around it and a closing `;` (`outline::extract_import_source`).
+    pub(crate) source_in: fn(&str) -> &str,
     /// How an import finds what it names on disk. `None` where only a build
     /// system knows.
     pub(crate) resolver: Option<Resolver>,
-    /// The package a file declares, given its root and its text. `None` for
-    /// a language whose files declare none.
-    pub(crate) package: Option<fn(Node, &str) -> Option<String>>,
+    /// The name an import gives a file's module, which nearly every import
+    /// of the file spells.
+    pub(crate) module_name: fn(&Path, &Manifests) -> Option<String>,
+    /// The packages its files declare. `None` for a language whose files
+    /// declare none.
+    pub(crate) package: Option<Package>,
+    /// How a file passes on names it takes from another. `None` for a
+    /// language that has no statement for it, or where tilth reads none.
+    pub(crate) reexports: Option<ReExports>,
+    /// The names a file, given its root and its text, gives only to items no
+    /// other build package can name: one with a manifest of its own. `None`
+    /// for a language whose files do not say.
+    pub(crate) private_names: Option<fn(Node, &str) -> HashSet<String>>,
 }
 
 impl ImportRules {
@@ -33,9 +48,52 @@ impl ImportRules {
         statements: Statements::None,
         is_line: |_| false,
         is_external: |_| true,
+        source_in: source_by_shape,
         resolver: None,
+        module_name: module_by_stem,
         package: None,
+        reexports: None,
+        private_names: None,
     };
+}
+
+/// The packages the files of a language declare.
+pub(crate) struct Package {
+    /// The one a file declares, given its root and its text.
+    pub(crate) declared: fn(Node, &str) -> Option<String>,
+    /// Where the files that share it are.
+    pub(crate) members: Members,
+}
+
+/// Where the files of one package are.
+pub(crate) enum Members {
+    /// In one directory, all of one language. An import names the package,
+    /// never a file of it.
+    Directory {
+        /// Whether a file of the directory, by its name, holds definitions
+        /// that a call in another of its files can reach.
+        built: fn(&OsStr) -> bool,
+    },
+    /// Anywhere, in any language of the Java virtual machine.
+    Jvm,
+}
+
+/// How a language's files pass on names they take from others.
+pub(crate) struct ReExports {
+    /// Whether the file at this path stands for its directory, so it passes
+    /// on every name it takes.
+    pub(crate) is_barrel: fn(&Path) -> bool,
+    /// What a statement does with the names of its module, by its text.
+    pub(crate) takes: fn(&str) -> Takes,
+}
+
+/// What an import statement does with the names of its module.
+#[derive(Default)]
+pub(crate) struct Takes {
+    /// It takes them all and spells none of them.
+    pub(crate) every_name: bool,
+    /// It passes on those it takes, as names of its own file.
+    pub(crate) exported: bool,
 }
 
 /// How a language's import statements are found and read.
@@ -240,6 +298,43 @@ pub(crate) enum CommonJsExport {
     /// The module itself, so the file's exports are the module's:
     /// `module.exports = require("m")`, TypeScript's `export = require("m")`.
     Module,
+}
+
+/// The module a statement names, by the form of the statement: a Rust or PHP
+/// `use`, an `import` with or without a `from`, a Python `from`, and a C
+/// `#include`, whose quotes or angle brackets `is_external` reads. The last
+/// word of any other.
+pub(crate) fn source_by_shape(statement: &str) -> &str {
+    if let Some(path) = statement.strip_prefix("use ") {
+        let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
+        stem.trim().trim_end_matches("::")
+    } else if statement.starts_with("import") {
+        statement
+            .split_once("from ")
+            .map(|(_, source)| source)
+            .or_else(|| statement.strip_prefix("import "))
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(['"', '\'', ';'])
+    } else if let Some(module) = statement.strip_prefix("from ") {
+        module.split_whitespace().next().unwrap_or_default()
+    } else if let Some(file) = statement.strip_prefix("#include") {
+        file.trim()
+    } else {
+        statement.split_whitespace().last().unwrap_or(statement)
+    }
+}
+
+/// The name of a file's module where that is the file's stem.
+pub(crate) fn module_by_stem(file: &Path, _: &Manifests) -> Option<String> {
+    file.file_stem()?.to_str().map(str::to_string)
+}
+
+/// The name of a file's module where the file stands for its directory. Its
+/// own stem (`mod`, `index`) names no one module, and nearly every big file
+/// holds it as a word.
+pub(crate) fn module_by_directory(file: &Path) -> Option<String> {
+    file.parent()?.file_name()?.to_str().map(str::to_string)
 }
 
 pub(crate) fn text<'a>(node: Node, src: &'a str) -> &'a str {

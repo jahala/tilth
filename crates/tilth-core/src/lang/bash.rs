@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::lang::import_rules::{ImportRules, Reference, Resolver, Statements, Target};
+use crate::lang::import_rules::{
+    module_by_stem, ImportRules, Reference, Resolver, Statements, Target,
+};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
     DEFAULT_DEF_KINDS,
@@ -52,11 +54,15 @@ const IMPORTS: ImportRules = ImportRules {
             .is_some_and(|rest| rest.starts_with(char::is_whitespace))
     },
     is_external,
+    source_in: sourced_path,
     resolver: Some(Resolver {
         target: sourced_file,
         can_name: |_, _| true,
     }),
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// Whether `source` is no path relative to the script: a bare name, which the
@@ -177,9 +183,25 @@ fn leading_bash_command(mut node: tree_sitter::Node) -> Option<tree_sitter::Node
     (node.kind() == "command").then_some(node)
 }
 
+/// The path a `source` or `.` line names. Empty where a variable is part of
+/// it.
+fn sourced_path(statement: &str) -> &str {
+    let path = statement
+        .strip_prefix("source")
+        .or_else(|| statement.strip_prefix('.'))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(statement, str::trim_start);
+    if path.contains('$') {
+        ""
+    } else {
+        path.trim_matches(['"', '\''])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::imports::is_import_line;
+    use crate::lang::outline::extract_import_source;
     use crate::test_imports::{related, write_tree};
     use crate::types::Lang;
 
@@ -224,6 +246,44 @@ mod tests {
             ],
         );
         assert_eq!(related(tmp.path(), "main.sh"), ["lib/a.sh"]);
+    }
+
+    #[test]
+    fn bash_extract_import_source_source_keyword() {
+        let line = "source ./lib/utils.sh";
+        let result = extract_import_source(line, Some(Lang::Bash));
+        assert_eq!(result, "./lib/utils.sh");
+    }
+
+    #[test]
+    fn bash_extract_import_source_dot_keyword() {
+        let line = ". ./config.sh";
+        let result = extract_import_source(line, Some(Lang::Bash));
+        assert_eq!(result, "./config.sh");
+    }
+
+    #[test]
+    fn bash_extract_import_source_quoted() {
+        let line = r#"source "./lib/helpers.sh""#;
+        let result = extract_import_source(line, Some(Lang::Bash));
+        assert_eq!(result, "./lib/helpers.sh");
+    }
+
+    #[test]
+    fn bash_extract_import_source_variable_expanded_returns_empty() {
+        let line = r#"source "$DIR/lib.sh""#;
+        let result = extract_import_source(line, Some(Lang::Bash));
+        assert!(
+            result.is_empty(),
+            "variable-expanded source should return empty, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn bash_extract_import_source_tab_separated() {
+        // `source\t./lib.sh` (tab separator) must be parsed correctly.
+        let result = extract_import_source("source\t./lib/utils.sh", Some(Lang::Bash));
+        assert_eq!(result, "./lib/utils.sh");
     }
 }
 
