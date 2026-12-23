@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Instant, SystemTime};
 
-use clap::{CommandFactory, Parser};
+use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::{diag, scope};
@@ -199,9 +201,32 @@ enum Command {
     },
 }
 
+/// The command line `matches` holds. A command reads only the arguments after
+/// it, so one before it is an error, except `--respect-gitignore`, which sets
+/// how every walk goes.
+fn parse(matches: &ArgMatches) -> Result<Cli, clap::Error> {
+    if let Some(command) = matches.subcommand_name() {
+        let mut cli = Cli::command();
+        cli.build();
+        let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+        let unread = cli
+            .get_arguments()
+            .find(|arg| arg.get_id() != "respect_gitignore" && given(arg.get_id().as_str()));
+        if let Some(arg) = unread {
+            let message = format!(
+                "'{arg}' does nothing before the command '{command}'; \
+                 `tilth {command} --help` lists what goes after it"
+            );
+            return Err(cli.error(ErrorKind::ArgumentConflict, message));
+        }
+    }
+    Cli::from_arg_matches(matches)
+}
+
 #[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 fn main() {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = parse(&matches).unwrap_or_else(|e| e.exit());
 
     // A flag overrides its variable.
     let mut config = Config::from_env(env_var);
