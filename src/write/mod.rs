@@ -13,11 +13,13 @@ use std::sync::Arc;
 
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, shown, TilthError};
+use tilth_core::shown;
+
+use crate::error::Error;
 
 use self::edit::{Edit, FileEdits};
 use self::parse_check::ParseReport;
-use self::place::{Boundary, Crossed};
+use self::place::{Boundary, Crossed, Named};
 use crate::blast::Blast;
 use crate::timeout::TimeLimit;
 
@@ -40,6 +42,7 @@ pub(crate) struct Call {
 
 /// One file of a call.
 pub(crate) struct Entry {
+    /// Absolute, and not resolved: what messages call the file.
     pub(crate) path: PathBuf,
     /// The path as the call gave it.
     pub(crate) given: String,
@@ -68,9 +71,8 @@ pub(crate) struct Refused {
 /// What a call did, before it is printed. Each list is in the order of the
 /// call.
 pub(crate) struct Report {
-    /// The files with hash edits. `Err` is a path two of them resolve to:
-    /// then none of the call's hash edits was applied.
-    edits: Result<Vec<Outcome>, PathBuf>,
+    /// The files with hash edits.
+    edits: Vec<Outcome>,
     /// The other files, and every entry refused before its edits were read.
     direct: Vec<Outcome>,
 }
@@ -79,8 +81,8 @@ impl Report {
     /// Whether the call failed: no file was written or already held what
     /// was asked.
     pub(crate) fn is_error(&self) -> bool {
-        let edits = self.edits.iter().flatten();
-        edits
+        self.edits
+            .iter()
             .chain(&self.direct)
             .all(|outcome| matches!(outcome, Outcome::Failed { .. }))
     }
@@ -236,6 +238,12 @@ enum WriteError {
         dir: PathBuf,
         by_scope: bool,
     },
+    /// Another entry of the call names the same file: `files[index]`, which
+    /// calls it `given`.
+    Repeats {
+        index: usize,
+        given: String,
+    },
     /// The call has no boundary, and why.
     NoBoundary(String),
     /// Something is at the path, and the call did not say to replace it.
@@ -243,7 +251,15 @@ enum WriteError {
     Io(io::Error),
     /// Anchors that do not match the file.
     Mismatch(Vec<Mismatch>),
-    Edit(TilthError),
+    /// Two edits, given by their first and last line, share a line.
+    Overlap {
+        first: (usize, usize),
+        next: (usize, usize),
+    },
+    /// The file changed between the check of its anchors and the write.
+    Changed(PathBuf),
+    /// The file an edit is for could not be read or replaced.
+    Edit(Error),
 }
 
 /// Why one edit's anchors do not name lines of the file.
@@ -268,10 +284,11 @@ enum Mismatch {
 
 /// Write what `request` asks, and report what became of each file.
 ///
-/// Overwrites and appends land first, in the order given, each checked
-/// against the boundary when its turn comes: an earlier one can make the
-/// folder a later path goes through. Every hash edit is applied next, and
-/// only then are callers searched, within `limit`.
+/// Overwrites and appends land first, in the order given, each path
+/// resolved and checked against the boundary when its turn comes: an earlier
+/// one can make the folder a later path goes through. Every hash edit is
+/// applied next, and only then are callers searched, within `limit`. The
+/// entries of a file the call names twice are all refused.
 pub(crate) fn write(
     request: Request,
     bloom: &Arc<BloomFilterCache>,
@@ -281,7 +298,8 @@ pub(crate) fn write(
     let Request { entries, call } = request;
     let mut edits = Vec::new();
     let mut direct = Vec::new();
-    for entry in entries {
+    let named = Named::by(&entries);
+    for (index, entry) in entries.into_iter().enumerate() {
         let Entry { path, given, op } = match entry {
             Ok(entry) => entry,
             Err(Refused { label, reason }) => {
@@ -292,8 +310,9 @@ pub(crate) fn write(
                 continue;
             }
         };
-        let scope = match call.boundary.admit(&path) {
-            Ok(dir) => dir,
+        let admitted = call.boundary.admit(&path);
+        let place = match admitted.and_then(|place| named.once(index, place)) {
+            Ok(place) => place,
             Err(error) => {
                 direct.push(Outcome::failed(&path, error));
                 continue;
@@ -304,13 +323,15 @@ pub(crate) fn write(
                 path,
                 given,
                 edits: read,
-                scope,
+                place,
             }),
             Ok(Op::Overwrite { content, replace }) => {
-                direct.push(direct::overwrite(&path, &given, &content, replace, &call));
+                direct.push(direct::overwrite(
+                    &path, &given, &place, &content, replace, &call,
+                ));
             }
             Ok(Op::Append { content }) => {
-                direct.push(direct::append(&path, &given, &content, &call));
+                direct.push(direct::append(&path, &given, &place, &content, &call));
             }
             Err(reason) => {
                 direct.push(Outcome::failed(&path, WriteError::Refused(reason)));
@@ -321,9 +342,4 @@ pub(crate) fn write(
         edits: edit::apply_batch(&edits, &call, bloom, walk, limit),
         direct,
     }
-}
-
-/// The path a write to `path` landed at.
-fn landed(path: &Path) -> PathBuf {
-    canonical::path(path).unwrap_or_else(|_| path.to_path_buf())
 }

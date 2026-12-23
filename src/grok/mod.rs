@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use tilth_core::canonical;
 
 use crate::config::Config;
+use crate::error::{Error, QueryFault};
 use crate::scope::{Fallback, Scope};
-use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
 use tilth_core::lang::outline::outline_entries;
@@ -50,7 +50,7 @@ pub fn grok(
     bloom: &BloomFilterCache,
     walk: WalkConfig,
     config: &Config,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     answer(request, bloom, walk, config).map(|answer| print::print(&answer, request))
 }
 
@@ -60,7 +60,7 @@ pub(crate) fn answer(
     bloom: &BloomFilterCache,
     walk: WalkConfig,
     config: &Config,
-) -> Result<Answer, TilthError> {
+) -> Result<Answer, Error> {
     let caps = if request.full {
         GrokCaps::full()
     } else {
@@ -130,7 +130,7 @@ fn resolve_with_source(
     spec: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
     match parse_target_spec(spec) {
         TargetSpec::Symbol(name) => resolve_by_name(&name, walk, config),
         TargetSpec::PathLine { path, line } => {
@@ -152,7 +152,7 @@ fn resolve_by_name(
     name: &str,
     walk: Walk<'_>,
     config: &Config,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
@@ -160,16 +160,16 @@ fn resolve_by_name(
     let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
-        return Err(TilthError::NotFound {
+        return Err(Error::NotFound {
             path: PathBuf::from(name),
             suggestion,
         });
     };
     // A doc heading that names the symbol is no rival definition.
     let other_def_count = result.code_definitions.saturating_sub(1);
-    let range = top.range().ok_or_else(|| TilthError::ParseError {
+    let range = top.range().ok_or_else(|| Error::NoGrammar {
         path: top.path.clone(),
-        reason: format!("definition match for `{name}` had no def_range"),
+        name: name.to_owned(),
     })?;
     let def_name = top.name().unwrap_or(name).to_string();
     enrich_from_outline(
@@ -186,7 +186,7 @@ fn resolve_by_path_line(
     path: &Path,
     line: u32,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
     let (content, lang) = read_code_file(path, size_cap)?;
     let parsed = Parsed::new(content.clone(), lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
@@ -196,9 +196,9 @@ fn resolve_by_path_line(
         .as_ref()
         .and_then(|parsed| decorated_definition_line(parsed, line))
         .unwrap_or(line);
-    let entry = find_entry_at_line(&entries, line).ok_or_else(|| TilthError::NotFound {
+    let entry = find_entry_at_line(&entries, line).ok_or_else(|| Error::NoDefinitionAt {
         path: path.to_path_buf(),
-        suggestion: Some(format!("no definition encloses line {line}")),
+        line,
     })?;
     let target = target_from_entry(entry, path.to_path_buf(), 0);
     Ok((target, content, parsed))
@@ -207,41 +207,39 @@ fn resolve_by_path_line(
 /// Read `path` and detect its language. Errors if the file isn't a code file —
 /// grok requires source-level analysis, not a markdown / config / data file —
 /// or is over `cap` bytes.
-fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), TilthError> {
+fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
     // Stat before judging the extension: a missing path must report
     // file-not-found, not "not a code file", whatever its suffix.
-    let meta = fs::metadata(path).map_err(|e| TilthError::IoError {
+    let meta = fs::metadata(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
     let FileType::Code(lang) = detect_file_type(path) else {
-        return Err(TilthError::InvalidQuery {
+        return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
-            reason: "not a code file — grok needs source code".to_string(),
+            reason: QueryFault::NotCode,
         });
     };
     // The binary rule of `into_text` below looks only at the first 512B, so a clean head
     // followed by megabytes of garbage would still reach the lossy decode and
     // the outline parser. Refuse on size first, before reading any bytes.
     if meta.len() > cap {
-        return Err(TilthError::InvalidQuery {
+        return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
-            reason: format!(
-                "file too large for grok ({}B > {cap}B cap) — use tilth_search \"<symbol>\" for matches in this file",
-                meta.len()
-            ),
+            reason: QueryFault::TooLarge {
+                bytes: meta.len(),
+                cap,
+            },
         });
     }
-    let bytes = tilth_core::source::read(path).map_err(|e| TilthError::IoError {
+    let bytes = tilth_core::source::read(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
     let Some(mut content) = tilth_core::source::into_text(bytes) else {
-        return Err(TilthError::InvalidQuery {
+        return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
-            reason: "binary or non-text file (null bytes in first 512B) — grok needs source; \
-                     use tilth_search \"<symbol>\" for matches in this file"
-                .to_string(),
+            reason: QueryFault::Binary,
         });
     };
     let bom = content.len() - tilth_core::source::strip_bom(&content).len();
@@ -262,11 +260,11 @@ fn enrich_from_outline(
     query: &str,
     other_def_count: usize,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), TilthError> {
+) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
     // On the symbol route the user asked for `query`, not the path the search
     // resolved it to — a refusal must name their query, not our detour.
     let (content, lang) = read_code_file(&path, size_cap).map_err(|e| match e {
-        TilthError::InvalidQuery { reason, .. } => TilthError::InvalidQuery {
+        Error::InvalidQuery { reason, .. } => Error::InvalidQuery {
             query: query.to_string(),
             reason,
         },
@@ -552,7 +550,7 @@ fn gather(
     bloom: &BloomFilterCache,
     caps: GrokCaps,
     config: &Config,
-) -> Result<Answer, TilthError> {
+) -> Result<Answer, Error> {
     let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
@@ -949,7 +947,7 @@ mod tests {
 
     // -- qualified names ---------------------------------------------------
 
-    fn grok_target(dir: &Path, spec: &str) -> Result<ResolvedTarget, TilthError> {
+    fn grok_target(dir: &Path, spec: &str) -> Result<ResolvedTarget, Error> {
         let bloom = BloomFilterCache::default();
         gather(
             spec,
@@ -1108,7 +1106,7 @@ mod tests {
             "pub struct A;\nimpl A {\n    pub fn run(&self) {}\n}\npub fn run() {}\n",
         );
         match grok_target(tmp.path(), "Gamma::run").unwrap_err() {
-            TilthError::NotFound { path, suggestion } => {
+            Error::NotFound { path, suggestion } => {
                 assert_eq!(path, PathBuf::from("Gamma::run"));
                 assert_eq!(suggestion.as_deref(), Some("A::run (m.rs:3), run (m.rs:5)"));
             }
@@ -1515,7 +1513,7 @@ mod tests {
         let body = "fn alpha() {}\n";
         let path = write_fixture(tmp.path(), "src/a.rs", body);
         let err = resolve_by_path_line(&path, 99, Config::default().full_size_cap).unwrap_err();
-        assert!(matches!(err, TilthError::NotFound { .. }));
+        assert!(matches!(err, Error::NoDefinitionAt { line: 99, .. }));
     }
 
     #[test]
@@ -1523,7 +1521,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = write_fixture(tmp.path(), "notes.txt", "hello\n");
         let err = resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap_err();
-        assert!(matches!(err, TilthError::InvalidQuery { .. }));
+        assert!(matches!(err, Error::InvalidQuery { .. }));
     }
 
     #[test]
@@ -1536,7 +1534,7 @@ mod tests {
             let path = tmp.path().join(missing);
             let err = resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap_err();
             assert!(
-                matches!(err, TilthError::IoError { .. }),
+                matches!(err, Error::Io { .. }),
                 "{missing}: expected IoError, got {err}"
             );
         }
@@ -1556,9 +1554,9 @@ mod tests {
         fs::write(&path, b"fn alpha() {}\n\x00\x01\x02").unwrap();
         let err = resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap_err();
         match err {
-            TilthError::InvalidQuery { reason, .. } => {
+            Error::InvalidQuery { reason, .. } => {
                 assert_eq!(
-                    reason,
+                    reason.to_string(),
                     "binary or non-text file (null bytes in first 512B) — grok needs source; \
                      use tilth_search \"<symbol>\" for matches in this file"
                 );
@@ -1598,7 +1596,8 @@ mod tests {
         fs::write(&path, &body).unwrap();
         let err = resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap_err();
         match err {
-            TilthError::InvalidQuery { reason, .. } => {
+            Error::InvalidQuery { reason, .. } => {
+                let reason = reason.to_string();
                 assert!(
                     reason.contains("too large"),
                     "expected size refusal: {reason}"
@@ -1646,7 +1645,7 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            TilthError::InvalidQuery { query, .. } => assert_eq!(query, "alpha"),
+            Error::InvalidQuery { query, .. } => assert_eq!(query, "alpha"),
             other => panic!("expected InvalidQuery, got {other}"),
         }
     }

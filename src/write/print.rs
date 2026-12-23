@@ -5,7 +5,6 @@ use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 use tilth_core::shown;
-use tilth_core::TilthError;
 
 use super::parse_check::format_report;
 use super::place::Crossed;
@@ -93,34 +92,23 @@ impl Piece {
 /// files, not the order of the call.
 fn pieces(report: &Report) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    match &report.edits {
-        Ok(edits) => {
-            for outcome in edits {
-                let (whole, brief) = section(outcome);
-                push(&mut pieces, whole, brief);
-            }
-            // The edits' warnings print together, after the last of them.
-            let warnings: String = edits
-                .iter()
-                .filter_map(Outcome::crossed)
-                .map(warning)
-                .collect();
-            if !warnings.is_empty() {
-                pieces.push(Piece {
-                    before: "",
-                    whole: warnings,
-                    brief: None,
-                });
-            }
-        }
-        Err(path) => push(
-            &mut pieces,
-            format!(
-                "duplicate file path in batch: {} — group all edits for a file under one entry",
-                shown::path(path)
-            ),
-            None,
-        ),
+    for outcome in &report.edits {
+        let (whole, brief) = section(outcome);
+        push(&mut pieces, whole, brief);
+    }
+    // The edits' warnings print together, after the last of them.
+    let warnings: String = report
+        .edits
+        .iter()
+        .filter_map(Outcome::crossed)
+        .map(warning)
+        .collect();
+    if !warnings.is_empty() {
+        pieces.push(Piece {
+            before: "",
+            whole: warnings,
+            brief: None,
+        });
     }
     for outcome in &report.direct {
         let (whole, brief) = section(outcome);
@@ -283,16 +271,29 @@ fn failure(error: &WriteError) -> String {
                 shown::path(dir)
             )
         }
+        WriteError::Repeats { index, given } => format!(
+            "error: names the same file as files[{index}] ({}), so this entry was not \
+             applied; give each file one entry, with all its changes",
+            shown::path(given)
+        ),
         WriteError::NoBoundary(why) => {
             format!("error: scope unresolvable ({why}); refusing write")
         }
         WriteError::Exists(path) => {
             format!(
-                "error: {}",
-                TilthError::AlreadyExists { path: path.clone() }
+                "error: {} already exists — pass `overwrite: true` to replace it",
+                shown::path(path)
             )
         }
         WriteError::Io(e) => format!("error: {e}"),
+        WriteError::Overlap { first, next } => format!(
+            "invalid query \"lines {}-{} and {}-{}\": overlapping edit ranges in batch",
+            first.0, first.1, next.0, next.1
+        ),
+        WriteError::Changed(path) => format!(
+            "{} changed on disk while the edit was being applied — re-read the file and retry with the new hashes; nothing was written",
+            shown::path(path)
+        ),
         WriteError::Edit(e) => e.to_string(),
         WriteError::Mismatch(mismatches) => {
             let each: Vec<String> = mismatches.iter().map(mismatch).collect();
@@ -412,6 +413,23 @@ mod tests {
     use crate::write::{self, Call, Echo, Entry, Op, Refused, Request};
     use tilth_core::{BloomFilterCache, WalkConfig};
 
+    #[test]
+    fn an_edit_that_cannot_land_says_why() {
+        let overlap = WriteError::Overlap {
+            first: (2, 5),
+            next: (4, 4),
+        };
+        assert_eq!(
+            failure(&overlap),
+            "invalid query \"lines 2-5 and 4-4\": overlapping edit ranges in batch"
+        );
+        assert_eq!(
+            failure(&WriteError::Changed(PathBuf::from("/r/a"))),
+            "/r/a changed on disk while the edit was being applied — re-read the file and \
+             retry with the new hashes; nothing was written"
+        );
+    }
+
     fn lines(text: &str) -> Vec<Lines> {
         vec![Lines::numbered(1, text.lines())]
     }
@@ -457,7 +475,7 @@ mod tests {
     fn the_first_of_two_echoes_of_one_size_goes_first() {
         let text = "a line of the file\n".repeat(20);
         let report = Report {
-            edits: Ok(Vec::new()),
+            edits: Vec::new(),
             direct: ["/r/a", "/r/b", "/r/c"].map(|p| created(p, &text)).into(),
         };
         let whole = print(&report, u64::MAX);
@@ -481,7 +499,7 @@ mod tests {
         let long = edits("/r/long", 1, &"y\n".repeat(60));
         let short = ["1", "2", "3", "4", "5", "6"].map(|path| edits(path, 1, "x"));
         let report = Report {
-            edits: Ok([long].into_iter().chain(short).collect()),
+            edits: [long].into_iter().chain(short).collect(),
             direct: vec![created("/r/a", &text), created("/r/b", &text)],
         };
         let pieces = pieces(&report);
@@ -531,10 +549,10 @@ mod tests {
             outcome
         };
         let report = Report {
-            edits: Ok(vec![
+            edits: vec![
                 crossing(edits("/other/a", 1, "x"), "/other/a"),
                 Outcome::failed(Path::new("/r/b"), WriteError::Mismatch(Vec::new())),
-            ]),
+            ],
             direct: vec![
                 crossing(created("/other/c", "c\n"), "/other/c"),
                 created("/r/d", "d\n"),

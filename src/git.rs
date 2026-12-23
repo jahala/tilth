@@ -12,12 +12,13 @@
 //! git translates it; the variants come from what was asked and how git
 //! exited.
 
-use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use thiserror::Error;
 
 /// Settings pinned on every command. User config can otherwise blank out
 /// empty context lines, which the diff parser misreads as changed lines
@@ -257,43 +258,27 @@ pub(crate) fn merge_base(dir: &Path, a: &str, b: &str) -> Result<String, GitErro
 }
 
 /// Why a git command gave no result.
-#[derive(Debug)]
-pub(crate) enum GitError {
+#[derive(Debug, Error)]
+pub enum GitError {
     /// Git could not be started or read. A missing git is this, with
     /// `source.kind()` `NotFound`.
+    #[error("failed to run git {command}: {source}")]
     Io {
         command: &'static str,
         source: io::Error,
     },
     /// The directory is in no work tree, from [`toplevel`].
+    #[error("git rev-parse failed: {stderr}")]
     NotARepository { stderr: String },
     /// Git exited with a failure; `stderr` is what it said.
+    #[error("git {command} failed: {stderr}")]
     Failed {
         command: &'static str,
         stderr: String,
     },
     /// Git had not exited by its deadline and was stopped.
+    #[error("git {command} did not finish in time")]
     TimedOut { command: &'static str },
-}
-
-impl fmt::Display for GitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { command, source } => write!(f, "failed to run git {command}: {source}"),
-            Self::NotARepository { stderr } => write!(f, "git rev-parse failed: {stderr}"),
-            Self::Failed { command, stderr } => write!(f, "git {command} failed: {stderr}"),
-            Self::TimedOut { command } => write!(f, "git {command} did not finish in time"),
-        }
-    }
-}
-
-impl std::error::Error for GitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -442,6 +427,17 @@ pub(crate) mod tests {
             "{err:?}"
         );
         assert_eq!(err.to_string(), format!("git merge-base failed: {said}"));
+    }
+
+    #[test]
+    fn a_git_that_cannot_start_carries_the_system_s_error() {
+        use std::error::Error as _;
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let err = toplevel(&dir.path().join("gone")).unwrap_err();
+        let source = err.source().expect("an I/O error").to_string();
+        assert!(matches!(err, GitError::Io { .. }), "{err:?}");
+        let words = format!("failed to run git rev-parse: {source}");
+        assert_eq!(err.to_string(), words);
     }
 
     /// Exit code 1 fails unless the command reads it as success.

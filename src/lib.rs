@@ -7,6 +7,7 @@ pub mod config;
 pub mod deps;
 pub mod diag;
 pub mod diff;
+pub mod error;
 pub(crate) mod fit;
 pub(crate) mod format;
 pub(crate) mod git;
@@ -134,11 +135,11 @@ pub mod __fuzz {
     }
 }
 
+use crate::error::{Error, QueryFault};
 use classify::{classify, Classified};
 use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
 use tilth_core::search::walk::Walk;
-use tilth_core::TilthError;
 
 /// Matches a callers or several-name search shows the source of when the
 /// CLI is given no `--expand`.
@@ -170,7 +171,7 @@ pub fn run(
     walk: Walk<'_>,
     flags: Flags<'_>,
     cache: &OutlineCache,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     let classified = if flags.callers {
         Classified::Search(Find::Callers(Names::parse(query)?))
     } else {
@@ -204,9 +205,9 @@ pub fn run(
         }
         Classified::Glob(query) => {
             let pattern = globset::Glob::new(query)
-                .map_err(|e| TilthError::InvalidQuery {
+                .map_err(|e| Error::InvalidQuery {
                     query: query.to_string(),
-                    reason: e.to_string(),
+                    reason: QueryFault::Syntax(e.to_string()),
                 })?
                 .compile_matcher();
             // The query is the pattern, so the walk's own glob is not applied.

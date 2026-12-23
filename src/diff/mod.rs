@@ -1,3 +1,4 @@
+mod error;
 mod fit;
 pub mod format;
 pub mod matching;
@@ -13,15 +14,16 @@ use tilth_core::canonical;
 
 use rayon::prelude::*;
 
-use tilth_core::error::TilthError;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::shown;
 use tilth_core::source::OpenFile;
 use tilth_core::types::OutlineKind;
 
+use crate::error::Error;
 use crate::git::{self, Git, GitError};
 use crate::read;
 
+pub use self::error::{DiffError, Unread};
 pub use crate::budget::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
@@ -214,7 +216,7 @@ pub struct FileOverlay {
     pub is_generated: bool,
     pub is_binary: bool,
     /// Why the file has no symbols when a side of it could not be read.
-    pub read_error: Option<String>,
+    pub read_error: Option<Unread>,
     /// Git does not track the file yet: an uncommitted diff shows it as
     /// added.
     pub untracked: bool,
@@ -326,16 +328,13 @@ impl<'a> Ask<'a> {
         blast: Option<WalkConfig<'a>>,
         expand: usize,
         now: SystemTime,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DiffError> {
         // `source` and `log` name a revision or range and go to git as
         // arguments. One that starts with `-` would be read as an option, and
         // `--output=<path>` makes git overwrite that file.
-        for (name, value) in [("source", source), ("log", log)] {
+        for (argument, value) in [("source", source), ("log", log)] {
             if value.is_some_and(|v| v.starts_with('-')) {
-                return Err(format!(
-                    "{name} must not start with '-': name a revision or range such as \
-                     HEAD~1 or main..feature"
-                ));
+                return Err(DiffError::OptionLike { argument });
             }
         }
         let scope = scope.map(str::to_owned);
@@ -354,7 +353,7 @@ impl<'a> Ask<'a> {
             match (a, b, source) {
                 (Some(a), Some(b), _) => Source::Files(a.to_path_buf(), b.to_path_buf()),
                 (Some(_), None, _) | (None, Some(_), _) => {
-                    return Err("both --a and --b must be provided together".to_string());
+                    return Err(DiffError::HalfAPair);
                 }
                 (None, None, None | Some("uncommitted" | "working")) => Source::Uncommitted,
                 (None, None, Some("staged")) => Source::Staged,
@@ -375,11 +374,11 @@ impl<'a> Ask<'a> {
 /// the content of both sides come from the same two revisions: `X^!` and
 /// `X^-` are `X^..X`, and `X^-N` is `X^N..X`. `X^@` names every parent of
 /// `X` and no second side, so it is refused. Any other revision is kept.
-fn expand_parent_shorthand(rev: &str) -> Result<String, String> {
+fn expand_parent_shorthand(rev: &str) -> Result<String, DiffError> {
     if let Some(commit) = rev.strip_suffix("^@") {
-        return Err(format!(
-            "'{rev}' names every parent of a commit; use {commit}^! to see what the commit changed"
-        ));
+        return Err(DiffError::EveryParent {
+            commit: commit.to_owned(),
+        });
     }
     if let Some(commit) = rev.strip_suffix("^!") {
         return Ok(format!("{commit}^..{commit}"));
@@ -484,7 +483,7 @@ fn head_or_empty_tree(repo: &Path) -> Result<String, GitError> {
 /// Git runs inside `repo`. `sides` are `source`'s, from
 /// `resolve_sides`: an uncommitted diff compares the working tree with the
 /// old side they already name.
-fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, String> {
+fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, DiffError> {
     match source {
         Source::Patch(path) => {
             // A patch may come through a pipe, as `--patch <(git diff)`
@@ -493,8 +492,7 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, S
                 clippy::disallowed_methods,
                 reason = "by design: a patch may come through a pipe, so this read waits for its writer"
             )]
-            let content = std::fs::read_to_string(path)
-                .map_err(|e| format!("failed to read patch file: {e}"))?;
+            let content = std::fs::read_to_string(path).map_err(DiffError::UnreadPatch)?;
             return Ok(content);
         }
         // `git diff --no-index` exits 1 for a file it cannot access, the
@@ -502,7 +500,7 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, S
         // empty and read as "No changes." (#358). Each side opens first.
         Source::Files(fa, fb) => {
             for path in [fa, fb] {
-                open_side(&repo.join(path)).map_err(|e| e.to_string())?;
+                open_side(&repo.join(path))?;
             }
         }
         _ => {}
@@ -520,29 +518,25 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, S
         "--src-prefix=a/",
         "--dst-prefix=b/",
     ]);
-    let git = match source {
-        Source::Uncommitted => {
-            // working tree vs HEAD (unstaged + staged)
-            let Side::Rev(head) = &sides.old else {
-                return Err("an uncommitted diff compares with a revision".to_string());
-            };
-            git.revision(head)
-        }
-        Source::Staged => git.args(&["--staged"]),
-        Source::Rev(r) => git.revision(r),
+    let git = match (source, &sides.old) {
+        // working tree vs HEAD (unstaged + staged)
+        (Source::Uncommitted, Side::Rev(head)) => git.revision(head),
+        (Source::Staged, _) => git.args(&["--staged"]),
+        (Source::Rev(r), _) => git.revision(r),
         // `git diff --no-index` exits 1 when the files differ. Any other
         // failure is an error.
-        Source::Files(fa, fb) => git.args(&["--no-index"]).path(fa).path(fb).success_on(1),
-        // A patch was read above.
-        Source::Patch(_) => unreachable!(),
+        (Source::Files(fa, fb), _) => git.args(&["--no-index"]).path(fa).path(fb).success_on(1),
+        // A patch was read above, and `resolve_sides` gives an uncommitted
+        // diff a revision.
+        (Source::Patch(_) | Source::Uncommitted, _) => unreachable!(),
     };
-    git.run().map_err(|e| e.to_string())
+    Ok(git.run()?)
 }
 
 /// Open one side of a file pair the way a read opens it, so a side that is
 /// missing or unreadable fails with the read's error. A directory is left to
 /// git, which walks it.
-fn open_side(path: &Path) -> Result<(), TilthError> {
+fn open_side(path: &Path) -> Result<(), Error> {
     let meta = fs::metadata(path).map_err(|e| read::path_error(path, e))?;
     if !meta.is_dir() {
         OpenFile::open(path).map_err(|e| read::path_error(path, e))?;
@@ -579,23 +573,22 @@ struct Changes {
 
 /// The files `source` changed in `repo`, with moves matched across all of
 /// them. An uncommitted diff adds the untracked files `scope` names.
-fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Changes, String> {
-    let sides = resolve_sides(source, repo).map_err(|e| e.to_string())?;
+fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Changes, DiffError> {
+    let sides = resolve_sides(source, repo)?;
     let raw = run_git_diff(source, &sides, repo)?;
     let mut files = patch_overlays(&raw, &sides, repo);
     // A patch with text in it but no file header is not a clean result.
     if let Source::Patch(path) = source {
         if files.is_empty() && !raw.trim().is_empty() {
-            return Err(format!(
-                "{} names no file: a unified diff has a `--- ` and a `+++ ` line before each file's hunks",
-                shown::path(path)
-            ));
+            return Err(DiffError::NoFileInPatch {
+                patch: path.clone(),
+            });
         }
     }
     let mut untracked_left_out = 0;
     if *source == Source::Uncommitted {
         let named = |path: &Path| scope.is_none_or(|spec| spec.hit_path(path, None).is_some());
-        let untracked = untracked::untracked(repo, &sides, named).map_err(|e| e.to_string())?;
+        let untracked = untracked::untracked(repo, &sides, named)?;
         files.extend(untracked.files);
         untracked_left_out = untracked.left_out;
     }
@@ -607,7 +600,7 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
 }
 
 /// Answer `request` and print the answer.
-pub fn diff(request: &Request) -> Result<String, String> {
+pub fn diff(request: &Request) -> Result<String, DiffError> {
     answer(request).map(|answer| format::print(&answer, request.budget))
 }
 
@@ -625,7 +618,7 @@ pub fn diff(request: &Request) -> Result<String, String> {
 /// `expand` adds the patch lines of the first `expand` changed symbols below
 /// an overview. A file scope already shows every symbol's lines, so it does
 /// not take it.
-pub(crate) fn answer(request: &Request) -> Result<Answer, String> {
+pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     let Request { base, ask, .. } = request;
     let (from, scope, search, blast, expand) = match ask {
         Ask::Changes {
@@ -734,12 +727,10 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, String> {
 /// `base` (the caller's checkout) picks the repository. A scope
 /// that lies outside it names its own instead: a scope in another worktree
 /// diffs that worktree, and blast counts callers there (#321).
-fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), DiffError> {
     let top = git::toplevel(base);
     let Some((path, _)) = scope.map(split_function) else {
-        return top
-            .map(|t| (base.to_path_buf(), t))
-            .map_err(|e| e.to_string());
+        return Ok((base.to_path_buf(), top?));
     };
     let full = lexical_normalize(&base.join(path));
     if let Ok(t) = top {
@@ -750,7 +741,10 @@ fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), Stri
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
     let dir = full.ancestors().find(|a| a.is_dir()).unwrap_or(base);
-    let top = git::toplevel(dir).map_err(|e| format!("scope '{path}': {e}"))?;
+    let top = git::toplevel(dir).map_err(|source| DiffError::ScopeOutsideGit {
+        scope: path.to_owned(),
+        source,
+    })?;
     Ok((top.clone(), top))
 }
 
@@ -838,11 +832,11 @@ impl ScopeSpec {
     }
 
     /// The refusal of `dir:function`: a function is looked up in one file.
-    fn function_needs_a_file(&self, function: &str) -> String {
-        format!(
-            "'{}' is a directory; `{function}` needs a file scope such as path/to/file.rs:{function}",
-            self.raw
-        )
+    fn function_needs_a_file(&self, function: &str) -> DiffError {
+        DiffError::FunctionInDirectory {
+            scope: self.raw.clone(),
+            function: function.to_owned(),
+        }
     }
 
     fn hit(&self, overlay: &FileOverlay) -> Option<Hit> {
@@ -875,7 +869,7 @@ impl ScopeSpec {
     fn select<'a>(
         &self,
         overlays: impl Iterator<Item = &'a FileOverlay>,
-    ) -> Result<Selection, String> {
+    ) -> Result<Selection, DiffError> {
         let hits: Vec<(usize, Hit, &FileOverlay)> = overlays
             .enumerate()
             .filter_map(|(i, o)| self.hit(o).map(|h| (i, h, o)))
@@ -893,31 +887,25 @@ impl ScopeSpec {
             [(i, _, _)] => return Ok(Selection::File(*i)),
             [] => {}
             many => {
-                let names: Vec<String> = many
-                    .iter()
-                    .map(|(_, _, o)| shown::path(&o.path).to_string())
-                    .collect();
-                return Err(format!(
-                    "'{}' matches {} changed files: {}. Give the path from the repository root.",
-                    self.raw,
-                    names.len(),
-                    names.join(", ")
-                ));
+                return Err(DiffError::AmbiguousScope {
+                    scope: self.raw.clone(),
+                    matches: many.iter().map(|(_, _, o)| o.path.clone()).collect(),
+                });
             }
         }
         // With no repository top, an absolute scope matches no path, so its
         // existing on disk says nothing about the diff.
         if self.from_top.is_none() && self.suffix.is_none() {
-            return Err(format!(
-                "'{}' is an absolute path, and a patch or file-pair diff has no repository \
-                 to place it in. Give the path as the diff names it.",
-                self.raw
-            ));
+            return Err(DiffError::UnplacedScope {
+                scope: self.raw.clone(),
+            });
         }
         if self.exists || self.is_dir {
             return Ok(Selection::Nothing);
         }
-        Err(format!("'{}' not found in diff", self.raw))
+        Err(DiffError::NotInDiff {
+            scope: self.raw.clone(),
+        })
     }
 }
 
@@ -1111,7 +1099,12 @@ fn function(file: &FileOverlay, name: &str) -> Function {
 
 /// Log mode pipeline: run per-commit diffs into commit summaries, each
 /// commit's age counted to `now`.
-fn log(range: &str, base: &Path, scope: Option<&str>, now: SystemTime) -> Result<Answer, String> {
+fn log(
+    range: &str,
+    base: &Path,
+    scope: Option<&str>,
+    now: SystemTime,
+) -> Result<Answer, DiffError> {
     let (_, top) = checkout(base, scope)?;
     let repo = top.as_path();
     let scope = scope.map(|s| ScopeSpec::new(s, base, Some(repo)));
@@ -1131,8 +1124,7 @@ fn log(range: &str, base: &Path, scope: Option<&str>, now: SystemTime) -> Result
     let stdout = Git::new(repo, "log")
         .args(&["--format=%H%x00%P%x00%at%x00%an%x00%s"])
         .revision(range)
-        .run()
-        .map_err(|e| e.to_string())?;
+        .run()?;
     let mut summaries: Vec<CommitSummary> = Vec::new();
     let mut empty = None;
 
@@ -1154,7 +1146,7 @@ fn log(range: &str, base: &Path, scope: Option<&str>, now: SystemTime) -> Result
             p.to_string()
         } else {
             if empty.is_none() {
-                empty = Some(git::empty_tree(repo).map_err(|e| e.to_string())?);
+                empty = Some(git::empty_tree(repo)?);
             }
             empty.clone().unwrap_or_default()
         };
@@ -1291,7 +1283,7 @@ mod tests {
         blast: Option<WalkConfig>,
         expand: usize,
         budget: Option<u64>,
-    ) -> Result<String, String> {
+    ) -> Result<String, DiffError> {
         diff(&Request {
             base: base.to_path_buf(),
             budget,
@@ -1313,7 +1305,7 @@ mod tests {
         search: Option<&str>,
         blast: bool,
         budget: Option<u64>,
-    ) -> Result<String, String> {
+    ) -> Result<String, DiffError> {
         let blast = blast.then_some(WalkConfig::default());
         diff_from(source, dir, scope, search, blast, 0, budget)
     }
@@ -1665,10 +1657,9 @@ mod tests {
             false,
             None,
         );
-        assert!(result.is_err(), "expected error for missing file scope");
         assert!(
-            result.unwrap_err().contains("not found"),
-            "expected 'not found' in error"
+            matches!(&result, Err(DiffError::NotInDiff { scope }) if scope == "nonexistent.rs"),
+            "{result:?}"
         );
     }
 
@@ -1725,9 +1716,12 @@ diff --git a/src/main.rs b/src/main.rs
         let dir = tempfile::tempdir().unwrap();
         let patch = dir.path().join("notes.txt");
         fs::write(&patch, "these are notes, not a patch\n").unwrap();
-        let err =
-            diff_from(Source::Patch(patch), dir.path(), None, None, None, 0, None).unwrap_err();
-        assert!(err.contains("names no file"), "{err}");
+        let source = Source::Patch(patch.clone());
+        let err = diff_from(source, dir.path(), None, None, None, 0, None).unwrap_err();
+        assert!(
+            matches!(&err, DiffError::NoFileInPatch { patch: named } if *named == patch),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1799,14 +1793,15 @@ diff --git a/src/main.rs b/src/main.rs
         fs::write(dir.path().join("b.rs"), "fn b() {}\n").unwrap();
         let pair_error = |a: &str, b: &str| {
             let source = Source::Files(PathBuf::from(a), PathBuf::from(b));
-            diff_from(source, dir.path(), None, None, None, 0, None).unwrap_err()
+            match diff_from(source, dir.path(), None, None, None, 0, None) {
+                Err(DiffError::UnreadFile(Error::NotFound { path, suggestion })) => {
+                    (path, suggestion)
+                }
+                other => panic!("{other:?}"),
+            }
         };
-        let missing = |name: &str, suggestion: &str| {
-            format!(
-                "not found: {} — did you mean: {suggestion}",
-                shown::path(&dir.path().join(name))
-            )
-        };
+        let missing =
+            |name: &str, suggestion: &str| (dir.path().join(name), Some(suggestion.to_owned()));
 
         assert_eq!(pair_error("a.rx", "b.rs"), missing("a.rx", "a.rs"));
         assert_eq!(pair_error("a.rs", "b.rx"), missing("b.rx", "b.rs"));
@@ -1839,7 +1834,10 @@ diff --git a/src/main.rs b/src/main.rs
             None,
         )
         .unwrap_err();
-        assert_eq!(err, format!("{} [permission denied]", shown::path(&b)));
+        assert!(
+            matches!(&err, DiffError::UnreadFile(Error::PermissionDenied { path }) if *path == b),
+            "{err}"
+        );
     }
 
     /// A pair of directories reads each file from the side it lies in, so
@@ -1959,7 +1957,7 @@ diff --git a/src/main.rs b/src/main.rs
                     .filter(|c| !matches!(c.change, ChangeType::Unchanged))
                     .map(|c| c.name)
                     .collect();
-                (o.path, o.read_error, names)
+                (o.path, o.read_error.map(|e| e.to_string()), names)
             })
             .collect()
     }
@@ -2045,7 +2043,7 @@ diff --git a/src/main.rs b/src/main.rs
         b: Option<&str>,
         patch: Option<&str>,
         log: Option<&str>,
-    ) -> Result<Ask<'static>, String> {
+    ) -> Result<Ask<'static>, DiffError> {
         Ask::new(
             source,
             a.map(Path::new),
@@ -2061,7 +2059,7 @@ diff --git a/src/main.rs b/src/main.rs
     }
 
     /// Where the changes `ask` asks for come from.
-    fn from_of(ask: Result<Ask<'_>, String>) -> Source {
+    fn from_of(ask: Result<Ask<'_>, DiffError>) -> Source {
         match ask.unwrap() {
             Ask::Changes { from, .. } => from,
             log @ Ask::Log { .. } => panic!("expected changes, got {log:?}"),
@@ -2092,7 +2090,8 @@ diff --git a/src/main.rs b/src/main.rs
             from_of(ask(Some("staged"), Some("a.rs"), Some("b.rs"), None, None)),
             pair
         );
-        assert!(ask(None, Some("a.rs"), None, None, None).is_err());
+        let half = ask(None, Some("a.rs"), None, None, None);
+        assert!(matches!(half, Err(DiffError::HalfAPair)), "{half:?}");
         let patch = Source::Patch(PathBuf::from("x.patch"));
         assert_eq!(
             from_of(ask(
@@ -2234,8 +2233,8 @@ diff --git a/src/main.rs b/src/main.rs
         )
         .unwrap_err();
         assert!(
-            err.contains("no-such-ref"),
-            "error must carry git's own message: {err}"
+            matches!(&err, DiffError::Git(GitError::Failed { command: "diff", stderr }) if stderr.contains("no-such-ref")),
+            "error must carry git's own message: {err:?}"
         );
     }
 
@@ -2279,12 +2278,12 @@ diff --git a/src/main.rs b/src/main.rs
         }
     }
 
-    fn diff_at(root: &Path, source: Source, scope: Option<&str>) -> Result<String, String> {
+    fn diff_at(root: &Path, source: Source, scope: Option<&str>) -> Result<String, DiffError> {
         diff_from(source, root, scope, None, None, 0, None)
     }
 
     /// The log of `range` asked from `root`.
-    fn log_at(root: &Path, range: &str, scope: Option<&str>) -> Result<String, String> {
+    fn log_at(root: &Path, range: &str, scope: Option<&str>) -> Result<String, DiffError> {
         diff(&Request {
             base: root.to_path_buf(),
             budget: None,
@@ -2393,7 +2392,7 @@ diff --git a/src/main.rs b/src/main.rs
         let out = diff_at(dir.path(), Source::Uncommitted, Some("docs")).unwrap();
         assert!(out.contains("No changes"), "{out}");
         let err = diff_at(dir.path(), Source::Uncommitted, Some("nowhere")).unwrap_err();
-        assert!(err.contains("not found"), "{err}");
+        assert!(matches!(err, DiffError::NotInDiff { .. }), "{err}");
     }
 
     /// An absolute scope names its own checkout. A scope in another worktree
@@ -2481,7 +2480,10 @@ diff --git a/src/main.rs b/src/main.rs
         let scope = dir.path().join("src");
         let scope = scope.to_str().unwrap();
         let err = diff_at(dir.path(), Source::Patch(patch), Some(scope)).unwrap_err();
-        assert!(err.contains(scope) && err.contains("absolute"), "{err}");
+        assert!(
+            matches!(&err, DiffError::UnplacedScope { scope: named } if named == scope),
+            "{err}"
+        );
     }
 
     /// An absolute scope outside every repository has no diff to show, so it
@@ -2493,7 +2495,11 @@ diff --git a/src/main.rs b/src/main.rs
         let scope = outside.path().to_str().unwrap();
         let err = diff_at(launch.path(), Source::Uncommitted, Some(scope)).unwrap_err();
         assert!(
-            err.contains(scope) && err.contains("not a git repository"),
+            matches!(
+                &err,
+                DiffError::ScopeOutsideGit { scope: named, source: GitError::NotARepository { .. } }
+                    if named == scope
+            ),
             "{err}"
         );
     }
@@ -2512,8 +2518,9 @@ diff --git a/src/main.rs b/src/main.rs
             ],
         );
         let err = diff_at(dir.path(), Source::Uncommitted, Some("mod.rs")).unwrap_err();
+        let named = ["a/mod.rs", "b/mod.rs"].map(PathBuf::from);
         assert!(
-            err.contains("a/mod.rs") && err.contains("b/mod.rs"),
+            matches!(&err, DiffError::AmbiguousScope { matches, .. } if *matches == named),
             "{err}"
         );
         let out = diff_at(dir.path(), Source::Uncommitted, Some("a/mod.rs")).unwrap();
@@ -2836,7 +2843,10 @@ diff --git a/src/main.rs b/src/main.rs
         // `X^@` names every parent of X, which compares nothing with nothing
         // the way a two-sided diff does.
         let err = ask(Some("HEAD^@"), None, None, None, None).unwrap_err();
-        assert!(err.contains("^!"), "{err}");
+        assert!(
+            matches!(&err, DiffError::EveryParent { commit } if commit == "HEAD"),
+            "{err}"
+        );
     }
 
     /// Each changed symbol has its own allowance of call sites: the search
@@ -3010,7 +3020,10 @@ diff --git a/src/main.rs b/src/main.rs
         );
         assert!(out.contains("[~] beta") && !out.contains("alpha"), "{out}");
         let err = log_at(dir.path(), "HEAD~2..HEAD", Some("src/:beta")).unwrap_err();
-        assert!(err.contains("needs a file scope"), "{err}");
+        assert!(
+            matches!(err, DiffError::FunctionInDirectory { .. }),
+            "{err}"
+        );
     }
 
     /// `dir:function` is refused in log mode whether or not a commit of the
@@ -3026,7 +3039,10 @@ diff --git a/src/main.rs b/src/main.rs
         commit_all(dir.path(), "touch alpha");
         for scope in ["lib:beta", "lib/:beta"] {
             let err = log_at(dir.path(), "HEAD~1..HEAD", Some(scope)).unwrap_err();
-            assert!(err.contains("needs a file scope"), "{scope}: {err}");
+            assert!(
+                matches!(&err, DiffError::FunctionInDirectory { function, .. } if function == "beta"),
+                "{scope}: {err}"
+            );
         }
     }
 
@@ -3247,7 +3263,7 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(file.symbol_changes.is_empty(), "{file:#?}");
         assert!(file.other_lines.is_empty(), "{file:#?}");
         assert_eq!(
-            file.read_error.as_deref(),
+            file.read_error.as_ref().map(ToString::to_string).as_deref(),
             Some("larger than the 500 KB read limit")
         );
     }

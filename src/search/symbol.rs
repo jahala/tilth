@@ -14,12 +14,12 @@ use tilth_core::lang::treesitter::{
 };
 use tilth_core::search::walk::Walk;
 
+use crate::error::{Error, QueryFault};
 use crate::search::rank;
 use crate::types::{Hit, HitKind, OtherOwner, SearchResult};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::error::TilthError;
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::{heading_text, outline_language, parse_markdown};
 use tilth_core::search::scope::{
@@ -73,7 +73,7 @@ pub fn search(
     walk: Walk<'_>,
     context: Option<&Path>,
     full: bool,
-) -> Result<SearchResult, TilthError> {
+) -> Result<SearchResult, Error> {
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
     search_capped(query, walk, context, max_matches, max_matches)
 }
@@ -90,7 +90,7 @@ struct Wanted<'a> {
 
 /// Match `text` as a whole word. A boundary is asserted only next to a word
 /// character: `\b` cannot follow the `!` of Ruby's `save!`.
-pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, TilthError> {
+pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, Error> {
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let start = if is_word(text.chars().next()) {
         r"\b"
@@ -103,9 +103,9 @@ pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, Tilt
         ""
     };
     let word_pattern = format!("{start}{}{end}", regex_syntax::escape(text));
-    RegexMatcher::new(&word_pattern).map_err(|e| TilthError::InvalidQuery {
+    RegexMatcher::new(&word_pattern).map_err(|e| Error::InvalidQuery {
         query: query.to_string(),
-        reason: e.to_string(),
+        reason: QueryFault::Syntax(e.to_string()),
     })
 }
 
@@ -118,7 +118,7 @@ fn search_capped(
     context: Option<&Path>,
     max_matches: usize,
     keep: usize,
-) -> Result<SearchResult, TilthError> {
+) -> Result<SearchResult, Error> {
     let (owner, name) = split_qualified(query);
     let wanted = Wanted { query, name, owner };
     // The query's text, whose occurrences are its usages.
@@ -221,7 +221,7 @@ fn walk_scope(
     context: Option<&Path>,
     now: SystemTime,
     keep: usize,
-) -> Result<Walked, TilthError> {
+) -> Result<Walked, Error> {
     let found: Mutex<Walked> = Mutex::new(Walked {
         kept: Vec::new(),
         per_file: Vec::new(),
