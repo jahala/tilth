@@ -7,4 +7,39 @@ pub struct Engine {
     pub router: Box<dyn Router>,
 }
 
-... truncated (1073 tokens omitted, budget: 400)
+impl Engine {
+    /// Routes the context, then takes each step.
+    pub fn run(&self, ctx: &Context) {
+        self.router.route(ctx);
+        let step_0 = ctx.id + 0;
+        let step_1 = ctx.id + 1;
+        let step_2 = ctx.id + 2;
+        let step_3 = ctx.id + 3;
+        let step_4 = ctx.id + 4;
+        let step_5 = ctx.id + 5;
+        let step_6 = ctx.id + 6;
+        let step_7 = ctx.id + 7;
+        let step_8 = ctx.id + 8;
+        let step_9 = ctx.id + 9;
+        let step_10 = ctx.id + 10;
+        let step_11 = ctx.id + 11;
+        let step_12 = ctx.id + 12;
+        let step_13 = ctx.id + 13;
+        let step_14 = ctx.id + 14;
+        let step_15 = ctx.id + 15;
+        let step_16 = ctx.id + 16;
+        let step_17 = ctx.id + 17;
+        let step_18 = ctx.id + 18;
+        let step_19 = ctx.id + 19;
+        let step_20 = ctx.id + 20;
+        let step_21 = ctx.id + 21;
+        let step_22 = ctx.id + 22;
+        let step_23 = ctx.id + 23;
+        let step_24 = ctx.id + 24;
+        let step_25 = ctx.id + 25;
+        let step_26 = ctx.id + 26;
+        let step_27 = ctx.id + 27;
+        let step_28 = ctx.id + 28;
+        let step_29 = ctx.id + 29;
+
+... truncated: 90 lines left out (budget: 400). Read on with section "42-131".

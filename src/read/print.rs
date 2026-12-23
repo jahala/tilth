@@ -1,9 +1,11 @@
 //! Writes a read's answer to its budget. It takes the answer and reads
 //! nothing: every file was read once, into the answer, before.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::fit::{Holds, Lines, Text};
 use super::outline;
 use super::{
     outline_saves_enough, Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, View,
@@ -18,16 +20,43 @@ use tilth_core::{shown, Unit};
 /// import order.
 const RELATED_HINT_LIMIT: usize = 8;
 
+/// What a view prints, before the final cut of a read.
+pub(super) enum Printed<'a> {
+    /// Lines of the file, which a budget cuts by the line.
+    Text(Text<'a>),
+    /// Anything else, which a budget cuts by position.
+    Other(String),
+}
+
+impl Printed<'_> {
+    fn whole(self) -> String {
+        match self {
+            Self::Text(text) => text.whole(),
+            Self::Other(text) => text,
+        }
+    }
+}
+
 /// The text of a read of one file, as `show` asked for it, cut to `budget`,
 /// with the hint naming `units` where it asks for one.
 pub(super) fn one(answer: &FileAnswer, units: &[Unit], show: &Show, budget: Option<u64>) -> String {
-    match show {
-        // A fitted hint was taken out of the room the view was answered
+    let hint = match show {
+        Show::View { related, .. } => related_hint(units, related),
+        Show::Section { .. } | Show::Sections { .. } => String::new(),
+    };
+    match (view(answer, answer.room), budget) {
+        // The hint is the last thing a budget keeps: it prints under a whole
+        // text, where it fits.
+        (Printed::Text(text), Some(budget))
+            if text.len() + hint.len() > crate::fit::bytes(budget) =>
+        {
+            text.fit(budget)
+        }
+        // A fitted hint was taken out of the room an outline was answered
         // for, so the final cut never removes the note that says what a fit
         // left out.
-        Show::View { related, .. } => cut(body(answer) + &related_hint(units, related), budget),
-        Show::Section { .. } => cut(body(answer), budget),
-        Show::Sections { .. } => sections(answer, budget),
+        (Printed::Other(text), Some(budget)) => crate::budget::apply(&(text + &hint), budget),
+        (printed, _) => printed.whole() + &hint,
     }
 }
 
@@ -70,21 +99,7 @@ pub(super) fn batch(answer: &Batch, view: View, budget: Option<u64>) -> String {
             }
         }
     }
-    cut(results.join("\n\n"), budget)
-}
-
-/// Several line ranges, sharing `budget` in the order given.
-pub(super) fn sections(answer: &FileAnswer, budget: Option<u64>) -> String {
-    match &answer.body {
-        Body::Ranges { blocks, anchors } => {
-            ranges_within(&answer.head, blocks, *anchors, budget.unwrap_or(u64::MAX))
-        }
-        _ => body(answer),
-    }
-}
-
-/// `text` cut to `budget`, when there is one.
-fn cut(text: String, budget: Option<u64>) -> String {
+    let text = results.join("\n\n");
     match budget {
         Some(budget) => crate::budget::apply(&text, budget),
         None => text,
@@ -130,11 +145,6 @@ pub(super) fn related_hint(units: &[Unit], related: &Related) -> String {
     }
 }
 
-/// The view of one file in the room it was answered for.
-pub(super) fn body(answer: &FileAnswer) -> String {
-    view(answer, answer.room)
-}
-
 /// The view of one file within `budget`, or within the room it was
 /// answered for where that is more: what it holds was chosen for that room,
 /// and serves no smaller one.
@@ -145,38 +155,41 @@ fn within(answer: &FileAnswer, budget: Option<u64>) -> String {
             .zip(answer.room)
             .map(|(budget, room)| budget.max(room)),
     )
+    .whole()
 }
 
 /// The view of one file within `budget`: a file whose whole view does not
 /// fit gets its outline, cut to fit.
-fn view(answer: &FileAnswer, budget: Option<u64>) -> String {
+fn view(answer: &FileAnswer, budget: Option<u64>) -> Printed<'_> {
     let head = &answer.head;
     let path = head.path.as_path();
-    let fits = |view: &str| budget.is_none_or(|b| estimate_tokens(view.len() as u64) <= b);
+    let fits = |view: &Text| budget.is_none_or(|budget| view.fits(budget));
     match &answer.body {
-        Body::Listing(entries) => format!(
+        Body::Listing(entries) => Printed::Other(format!(
             "# {} ({} {})\n\n{}",
             shown::path(path),
             entries.len(),
             format::noun(entries.len(), "item", "items"),
             entries.join("\n")
-        ),
-        Body::Empty => empty_view(path),
-        Body::Binary { mime } => format::binary_header(path, head.bytes, mime),
-        Body::Bare(mode) => format::file_header(path, head.bytes, head.lines, *mode),
-        Body::Ranges { blocks, anchors } => ranges(head, blocks, *anchors),
-        Body::Whole(whole) => full_view(head, whole),
+        )),
+        Body::Empty => Printed::Other(empty_view(path)),
+        Body::Binary { mime } => Printed::Other(format::binary_header(path, head.bytes, mime)),
+        Body::Bare(mode) => {
+            Printed::Other(format::file_header(path, head.bytes, head.lines, *mode))
+        }
+        Body::Ranges { blocks, anchors } => Printed::Text(ranges(head, blocks, *anchors)),
+        Body::Whole(whole) => Printed::Text(full_view(head, whole)),
         Body::OverCap { cap, outline } => {
             let shown = outline::shown(&outline.view(), head.bytes, None);
-            full_skipped_view(head, *cap, &shown)
+            Printed::Other(full_skipped_view(head, *cap, &shown))
         }
         Body::Small { whole, outline } => {
             let view = full_view(head, whole);
             match outline {
                 Some(Outlined { outline, mode }) if !fits(&view) => {
-                    outline_view(head, *mode, &outline.view(), budget)
+                    Printed::Other(outline_view(head, *mode, &outline.view(), budget))
                 }
-                _ => view,
+                _ => Printed::Text(view),
             }
         }
         Body::Large {
@@ -191,13 +204,15 @@ fn view(answer: &FileAnswer, budget: Option<u64>) -> String {
             if let Some(whole) = whole.as_ref().filter(|_| !saves) {
                 let view = full_view(head, whole);
                 if fits(&view) {
-                    return view;
+                    return Printed::Text(view);
                 }
             }
-            outline_view(head, *mode, &shown, budget)
+            Printed::Other(outline_view(head, *mode, &shown, budget))
         }
-        Body::Signature { text, outline } => signature(head, text, outline.as_deref()),
-        Body::Stripped { text, skip } => stripped(head, text, skip),
+        Body::Signature { text, outline } => {
+            Printed::Text(signature(head, text, outline.as_deref()))
+        }
+        Body::Stripped { text, skip } => Printed::Text(stripped(head, text, skip)),
     }
 }
 
@@ -208,14 +223,15 @@ pub(super) fn empty_view(path: &Path) -> String {
 }
 
 /// The file whole, under its header.
-pub(super) fn full_view(head: &Head, whole: &Whole) -> String {
-    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Full);
-    if whole.anchors {
-        let numbered = format::hashlines(&whole.text, 1);
-        format!("{header}\n\n{numbered}")
+pub(super) fn full_view<'a>(head: &Head, whole: &'a Whole) -> Text<'a> {
+    let text = if whole.anchors {
+        format::hashlines(&whole.text, 1).into()
     } else {
-        format!("{header}\n\n{}", whole.text)
-    }
+        Cow::Borrowed(whole.text.as_str())
+    };
+    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Full);
+    let numbers = (1..=head.lines).collect();
+    Text::of(header, Holds::Line, text, numbers, head.lines)
 }
 
 /// `outline`, under a header in `mode`, as [`outline::shown`] shows it
@@ -273,84 +289,54 @@ fn lines(block: &Block, anchors: bool) -> String {
 
 /// Line ranges under one `[section]` header; when there is more than one,
 /// each block is preceded by a `─── lines X-Y ───` delimiter.
-fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> String {
+fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> Text<'static> {
     let header = section_header(head, blocks);
+    let numbers = |block: &Block| (block.start as u32..=block.end as u32).collect();
     if let [block] = blocks {
-        return format!("{header}\n\n{}", lines(block, anchors));
+        let text = lines(block, anchors).into();
+        let end = block.end as u32;
+        return Text::of(header, Holds::Line, text, numbers(block), end);
     }
-    let mut out = header;
-    for b in blocks {
-        let _ = write!(
-            out,
-            "\n\n─── lines {}-{} ───\n{}",
-            b.start,
-            b.end,
-            lines(b, anchors)
-        );
+    let blocks = blocks.iter().map(|block| Lines {
+        heading: format!("\n\n─── lines {}-{} ───\n", block.start, block.end),
+        text: lines(block, anchors).into(),
+        numbers: numbers(block),
+        end: block.end as u32,
+    });
+    Text {
+        head: header,
+        blocks: blocks.collect(),
+        holds: Holds::Line,
     }
-    out
-}
-
-/// [`ranges`] within a strict token budget shared across the blocks.
-///
-/// Blocks are emitted in user order. Once the remaining budget cannot hold a
-/// later block, that block is replaced with an omission marker while the marker
-/// itself still fits. If the first block alone exceeds the budget, the standard
-/// truncator cuts that first block and all later blocks are omitted.
-fn ranges_within(head: &Head, blocks: &[Block], anchors: bool, budget: u64) -> String {
-    let header = section_header(head, blocks);
-    if let [block] = blocks {
-        let single = format!("{header}\n\n{}", lines(block, anchors));
-        return crate::budget::apply(&single, budget);
-    }
-    let mut remaining = budget.saturating_sub(estimate_tokens(header.len() as u64));
-    let mut out = header;
-    for (i, b) in blocks.iter().enumerate() {
-        let chunk = format!(
-            "\n\n─── lines {}-{} ───\n{}",
-            b.start,
-            b.end,
-            lines(b, anchors)
-        );
-        let tokens = estimate_tokens(chunk.len() as u64);
-        if tokens <= remaining {
-            out.push_str(&chunk);
-            remaining -= tokens;
-            continue;
-        }
-        if i == 0 {
-            let single = format!("{out}{chunk}");
-            return crate::budget::apply(&single, budget);
-        }
-        let marker = format!(
-            "\n\n─── lines {}-{} ───\n... section omitted (budget exhausted) ...",
-            b.start, b.end
-        );
-        let marker_tokens = estimate_tokens(marker.len() as u64);
-        if marker_tokens > remaining {
-            break;
-        }
-        out.push_str(&marker);
-        remaining -= marker_tokens;
-    }
-    out
 }
 
 /// A code file's declaration lines, each with its hash anchor; the whole
 /// file, anchored, when it declares nothing.
-fn signature(head: &Head, text: &str, outline: Option<&tilth_core::Outline>) -> String {
-    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Signature);
-    let entries = outline.map_or(&[][..], |outline| &outline.entries);
-    let lines: Vec<&str> = text.lines().collect();
+fn signature(head: &Head, text: &str, outline: Option<&tilth_core::Outline>) -> Text<'static> {
+    let mut numbers = Vec::new();
     let mut body = String::new();
-    signature_entries(entries, &lines, &mut body);
-    if body.is_empty() {
+    if let Some(outline) = outline {
+        let lines: Vec<&str> = text.lines().collect();
+        declared(&outline.entries, &mut numbers);
+        numbers.retain(|&number| (1..=head.lines).contains(&number));
+        for &number in &numbers {
+            let line = lines[number as usize - 1];
+            body.push_str(&format::hashlines_of([line], number));
+        }
+    }
+    let mut holds = Holds::Declaration;
+    if numbers.is_empty() {
+        holds = Holds::Line;
+        numbers.extend(1..=head.lines);
         body = format::hashlines(text, 1);
     }
-    format!("{header}\n\n{}", body.trim_end())
+    body.truncate(body.trim_end().len());
+    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Signature);
+    Text::of(header, holds, body.into(), numbers, head.lines)
 }
 
-fn signature_entries(entries: &[OutlineEntry], lines: &[&str], out: &mut String) {
+/// The first line of each of `entries` and of their members.
+fn declared(entries: &[OutlineEntry], out: &mut Vec<u32>) {
     let mut previous_start = None;
     for entry in entries {
         // The specifiers of one export clause are entries on the same line;
@@ -359,37 +345,34 @@ fn signature_entries(entries: &[OutlineEntry], lines: &[&str], out: &mut String)
             continue;
         }
         previous_start = Some(entry.start_line);
-        let idx = entry.start_line.saturating_sub(1) as usize;
-        if let Some(line) = lines.get(idx) {
-            let hash = format::line_hash(line.as_bytes());
-            let _ = writeln!(out, "{}:{hash:03x}|{line}", entry.start_line);
-        }
-        signature_entries(&entry.children, lines, out);
+        out.push(entry.start_line);
+        declared(&entry.children, out);
     }
 }
 
 /// A code file's numbered lines but those in `skip`, under a note that
 /// counts them.
-fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> String {
+fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> Text<'static> {
     let total_lines = head.lines;
     let width = total_lines.max(1).to_string().len();
     let mut body = String::with_capacity(text.len());
-    let mut kept: u32 = 0;
-    for (i, line) in text.lines().enumerate() {
-        let line_num = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        if skip.contains(&line_num) {
-            continue;
+    let mut numbers = Vec::new();
+    for (number, line) in (1..).zip(text.lines()) {
+        if !skip.contains(&number) {
+            let _ = writeln!(body, "{number:>width$}  {line}");
+            numbers.push(number);
         }
-        let _ = writeln!(body, "{line_num:>width$}  {line}");
-        kept += 1;
     }
-    let stripped = total_lines.saturating_sub(kept);
+    body.truncate(body.trim_end().len());
+    let stripped = total_lines as usize - numbers.len();
     let header = format::file_header(&head.path, head.bytes, total_lines, ViewMode::Stripped);
     let note = format!(
         "// stripped {stripped} of {total_lines} {} (plain comments, debug logs, blank collapse) — non-editable view",
         format::noun(total_lines, "line", "lines")
     );
-    format!("{header}\n{note}\n\n{}", body.trim_end())
+    let end = numbers.last().copied().unwrap_or(0);
+    let head = format!("{header}\n{note}");
+    Text::of(head, Holds::Line, body.into(), numbers, end)
 }
 
 #[cfg(test)]
@@ -400,9 +383,9 @@ mod tests {
     use tilth_core::types::Lang;
 
     /// What the printer may take from the read module: the answer's types,
-    /// the outline module, and the pure rule OGATE shares with the answer.
-    /// Anything else of `super` may read.
-    const FROM_READ: [&str; 12] = [
+    /// the fit and outline modules, and the pure rule OGATE shares with the
+    /// answer. Anything else of `super` may read.
+    const FROM_READ: [&str; 13] = [
         "Batch",
         "Block",
         "Body",
@@ -413,20 +396,25 @@ mod tests {
         "Show",
         "View",
         "Whole",
+        "fit",
         "outline",
         "outline_saves_enough",
     ];
 
-    /// The code of print.rs before its tests.
+    /// The code of print.rs and fit.rs before their tests.
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the test reads the source it checks"
     )]
     fn printer_code() -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/read/print.rs");
-        let mut source = std::fs::read_to_string(path).unwrap();
-        source.truncate(source.find("#[cfg(test)]").unwrap());
-        source
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/read");
+        ["print.rs", "fit.rs"]
+            .map(|file| {
+                let mut source = std::fs::read_to_string(dir.join(file)).unwrap();
+                source.truncate(source.find("#[cfg(test)]").unwrap());
+                source
+            })
+            .concat()
     }
 
     /// The first segment of the path `node` names.
@@ -487,7 +475,7 @@ mod tests {
             .chain(["canonical", "Instant", "SystemTime"])
             .filter(|r| names.contains(r))
             .collect();
-        assert!(reads.is_empty(), "print.rs names {reads:?}");
+        assert!(reads.is_empty(), "the printer names {reads:?}");
     }
 
     /// The printer takes from the read module only the answer's types and
@@ -501,7 +489,7 @@ mod tests {
             .collect();
         assert!(
             taken.is_empty(),
-            "print.rs takes {taken:?} from the read module"
+            "the printer takes {taken:?} from the read module"
         );
     }
 
