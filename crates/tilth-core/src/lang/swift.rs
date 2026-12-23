@@ -4,7 +4,8 @@ use crate::lang::import_rules::{
     compact, last_name, Binding, Import, ImportRules, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
@@ -48,7 +49,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_swift::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::InQuery,
+    }),
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -56,7 +60,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
     tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,

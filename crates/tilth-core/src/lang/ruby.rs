@@ -188,7 +188,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &["Vagrantfile", "Rakefile"],
     grammar: Some(tree_sitter_ruby::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -199,7 +199,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
     tests: TESTS,
     definitions: DefinitionOps {

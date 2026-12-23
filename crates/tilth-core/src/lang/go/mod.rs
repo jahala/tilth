@@ -6,7 +6,9 @@ mod imports;
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::outline_language;
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS};
+use crate::lang::spec::{
+    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+};
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
 use crate::test_structure::called_tests;
@@ -116,7 +118,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_go::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::Receiver(method_receiver),
+    }),
     stdlib: StdlibRule::GoRoots(GO_STDLIB_ROOTS),
     manifests: &["go.mod"],
     definition_kinds: GO_DEFINITION_KINDS,
@@ -124,7 +129,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),
-    extract_receiver: Some(extract_go_receiver_name),
     callee_filter: None,
     tests: TESTS,
     definitions: DEFAULT_DEFS,
@@ -132,7 +136,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 /// The receiver name of the first method in the file: the `r` of
 /// `func (r *Type) Name()`.
-pub(crate) fn extract_go_receiver_name(parsed: &Parsed) -> Option<String> {
+fn method_receiver(parsed: &Parsed) -> Option<String> {
     const GO_RECV_QUERY: &str = "(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @recv)))";
 
     let grammar = outline_language(parsed.lang())?;

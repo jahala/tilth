@@ -101,7 +101,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_cpp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: CPP_DEFINITION_KINDS,
@@ -109,7 +109,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
     tests: TestRules::BY_DIRECTORY,
     definitions: DefinitionOps {

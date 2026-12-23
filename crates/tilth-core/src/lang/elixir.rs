@@ -102,7 +102,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_elixir::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
@@ -113,7 +113,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
     tests: TESTS,
     definitions: DefinitionOps {

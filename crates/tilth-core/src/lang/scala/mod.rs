@@ -6,7 +6,8 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -379,7 +380,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_scala::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::Named("this"),
+    }),
     stdlib: StdlibRule::None,
     manifests: &["build.sbt"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -390,7 +394,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &[],
     },
     strip_family: Some(StripFamily::JavaKotlinCSharp),
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
     tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,

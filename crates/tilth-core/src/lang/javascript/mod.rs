@@ -3,7 +3,8 @@
 pub(crate) mod imports;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 use crate::test_structure::called_tests;
 
@@ -13,9 +14,11 @@ pub(crate) const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (member_expression property: (property_identifier) @callee))\n",
 );
 
-/// Sibling (`this.x`) query shared by JavaScript, TypeScript, and TSX.
-pub(crate) const SIBLING_QUERY: &str =
-    "(member_expression object: (this) property: (property_identifier) @ref)\n";
+/// Sibling (`this.x`) rules shared by JavaScript, TypeScript, and TSX.
+pub(crate) const SIBLINGS: SiblingRules = SiblingRules {
+    query: "(member_expression object: (this) property: (property_identifier) @ref)\n",
+    own: OwnObject::InQuery,
+};
 
 /// Name rule shared by JavaScript, TypeScript, and TSX: `$` is a letter.
 pub(crate) const NAMES: NameRule = NameRule {
@@ -50,7 +53,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_javascript::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SIBLINGS),
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -58,7 +61,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: imports::IMPORTS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),
-    extract_receiver: None,
     callee_filter: None,
     tests: TESTS,
     definitions: DEFAULT_DEFS,

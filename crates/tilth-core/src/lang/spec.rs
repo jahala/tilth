@@ -34,10 +34,9 @@ pub struct LangSpec {
     pub grammar: Option<LanguageFn>,
     /// Tree-sitter query for callee extraction (`callee_query_str`).
     pub callee_query: Option<&'static str>,
-    /// Tree-sitter query for self/this sibling references (`search::siblings`):
-    /// `@ref` on the member, and `@obj` on the object where the pattern does
-    /// not fix it.
-    pub sibling_query: Option<&'static str>,
+    /// How a member of a type reaches the others (`search::siblings`). `None`
+    /// where tilth does not read it.
+    pub(crate) siblings: Option<SiblingRules>,
     /// How to recognise a stdlib import for this language (`is_stdlib`).
     pub stdlib: StdlibRule,
     /// Build-manifest filenames contributed by this language (`package_root`).
@@ -58,8 +57,6 @@ pub struct LangSpec {
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
-    /// Go-only: the method receiver name of a parsed file.
-    pub extract_receiver: Option<fn(&Parsed) -> Option<String>>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
     /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
@@ -164,6 +161,27 @@ pub enum StripFamily {
     JavaKotlinCSharp,
     CppC,
     Bash,
+}
+
+/// How a member of a type reaches the others: through the object it belongs
+/// to.
+pub(crate) struct SiblingRules {
+    /// Tree-sitter query for a member reached through an object: `@ref` on
+    /// the member, and `@obj` on the object where the pattern does not fix it.
+    pub(crate) query: &'static str,
+    /// Which object is the member's own.
+    pub(crate) own: OwnObject,
+}
+
+/// How a language names the object a member belongs to.
+pub(crate) enum OwnObject {
+    /// By a keyword the query fixes: `self`, `this`.
+    InQuery,
+    /// By a name the grammar reads as any other: Python's `self`.
+    Named(&'static str),
+    /// By the name a method of the file gives it, `None` in a file without a
+    /// method.
+    Receiver(fn(&Parsed) -> Option<String>),
 }
 
 /// Where a language's tests are, and how a test file lists them.
@@ -377,12 +395,13 @@ mod tests {
     }
 
     #[test]
-    fn only_go_extracts_a_receiver() {
+    fn only_go_names_its_own_object_by_a_receiver() {
         for &lang in Lang::ALL {
+            let own = spec(lang).siblings.as_ref().map(|siblings| &siblings.own);
             assert_eq!(
-                spec(lang).extract_receiver.is_some(),
+                matches!(own, Some(OwnObject::Receiver(_))),
                 matches!(lang, Lang::Go),
-                "{lang:?} receiver-extractor presence mismatch — only Go has method receivers"
+                "{lang:?} receiver presence mismatch — only Go has method receivers"
             );
         }
     }
@@ -480,7 +499,6 @@ mod tests {
 
         assert_eq!(spec(Lang::Go).extensions, &["go"]);
         assert_eq!(spec(Lang::Go).manifests, &["go.mod"]);
-        assert!(spec(Lang::Go).extract_receiver.is_some());
 
         assert_eq!(spec(Lang::Python).extensions, &["py", "pyi"]);
         assert_eq!(

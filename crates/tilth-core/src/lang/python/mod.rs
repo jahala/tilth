@@ -3,8 +3,8 @@
 mod imports;
 
 use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    DefinitionOps, LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{assigned_name, extract_definition_name};
 use crate::test_structure::called_tests;
@@ -78,7 +78,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     filenames: &[],
     grammar: Some(tree_sitter_python::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::Named("self"),
+    }),
     stdlib: StdlibRule::PythonSegment(STDLIB_MODULES),
     manifests: &["pyproject.toml", "setup.py"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -86,7 +89,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Python),
-    extract_receiver: None,
     callee_filter: None,
     tests: TESTS,
     definitions: DefinitionOps {
