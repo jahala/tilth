@@ -224,28 +224,24 @@ fn what_happened(file: &FileOverlay) -> String {
 ///   -  49| removed line (old-file line number)
 ///      50| context line
 ///
-/// ## [ ] unchanged_name (L100-120, unchanged)
-///
 /// ## outside symbols
 ///   +   3| use std::io;
 /// ```
 ///
-/// Over `budget`, what did not change is left out first: the headings of the
-/// unchanged symbols, then the lines outside symbols ([`Item`]).
+/// Over `budget`, the lines outside symbols are left out first ([`Item`]).
 fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Option<u64>) -> String {
     let scope = Path::new(".");
     let rel_path = rel(&overlay.path, scope);
 
     let mut sections: Vec<Section> = overlay
-        .symbol_changes
-        .iter()
+        .changed_symbols()
         .map(|change| change_section(&change.qualified_name(), change))
         .collect();
 
     // Lines no symbol holds: all of a text file, or imports and comments
-    // between symbols. A file with no symbols needs no heading for them.
+    // between symbols. With no symbol above them they need no heading.
     if !overlay.other_lines.is_empty() {
-        let (heading, holds) = if overlay.symbol_changes.is_empty() {
+        let (heading, holds) = if sections.is_empty() {
             ("\n", Item::Line)
         } else {
             ("\n## outside symbols\n", Item::Outside)
@@ -522,26 +518,15 @@ fn change_type_label(change: &ChangeType) -> &'static str {
     }
 }
 
-/// One symbol's section, under `name`: its heading, any signature change,
-/// and its patch lines, of which an unchanged symbol has none.
+/// One changed symbol's section, under `name`: its heading, any signature
+/// change, and its patch lines.
 fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (line, end_line) = change.span();
     let marker = format_marker(&change.change, &change.match_confidence);
     let label = change_type_label(&change.change);
-    let (heading, names) = if matches!(change.change, ChangeType::Unchanged) {
-        (
-            format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n"),
-            Item::Unchanged,
-        )
-    } else {
-        (
-            format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
-            Item::Symbol,
-        )
-    };
     Section {
-        heading,
-        names: Some(names),
+        heading: format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
+        names: Some(Item::Symbol),
         holds: Item::Line,
         parts: vec![Part::plain(change_lines(change))],
     }
@@ -897,20 +882,17 @@ mod tests {
         assert!(out.contains("foo(x: i64)"), "missing new sig:\n{out}");
     }
 
-    // 13. File detail — [ ] marker for unchanged symbols
+    // 13. File detail — an unchanged symbol is not shown
     #[test]
-    fn test_file_detail_unchanged_context() {
+    fn test_file_detail_unchanged_hidden() {
         let changes = vec![
             make_change("fn_changed", ChangeType::BodyChanged),
             make_change("fn_unchanged", ChangeType::Unchanged),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
         let out = format_file_detail(&overlay, &[], None);
-        assert!(
-            out.contains("[ ] fn_unchanged"),
-            "missing unchanged marker:\n{out}"
-        );
-        assert!(out.contains("unchanged"), "missing unchanged label:\n{out}");
+        assert!(out.contains("fn_changed"), "{out}");
+        assert!(!out.contains("unchanged"), "{out}");
     }
 
     // 14. Function detail — correct name and content
@@ -1154,7 +1136,6 @@ mod tests {
             (Item::Symbol, words('s', [1, 3, 4])),
             (Item::Line, words('l', (0..17).chain(22..29))),
             (Item::Outside, words('l', 17..22)),
-            (Item::Unchanged, words('s', [0, 2])),
         ];
         (answer, holds)
     }
@@ -1264,25 +1245,21 @@ mod tests {
     }
 
     /// In one file's diff no budget keeps a line outside the symbols while
-    /// the change of a symbol lacks one, nor the heading of an unchanged
-    /// symbol while any line is left out.
+    /// the change of a symbol lacks one, and none names an unchanged symbol.
     #[test]
-    fn a_file_keeps_its_change_before_what_did_not_change() {
+    fn a_file_keeps_its_symbols_before_the_lines_outside_them() {
         let (answer, _) = generated_file();
         let whole = print(&answer, None);
-        let changed = [words('s', [1, 3, 4]), words('l', 0..17)].concat();
-        let ranks = [changed, words('l', 17..22), words('s', [0, 2])];
+        let symbols = [words('s', [1, 3, 4]), words('l', 0..17)].concat();
+        let (outside, unchanged) = (words('l', 17..22), words('s', [0, 2]));
         for budget in 1..=estimate_tokens(whole.len() as u64) {
             let out = print(&answer, Some(budget));
-            for pair in ranks.windows(2) {
-                assert!(
-                    pair[0].iter().all(|word| holds(&out, word))
-                        || !pair[1].iter().any(|word| holds(&out, word)),
-                    "{:?} before {:?} at {budget}:\n{out}",
-                    pair[1],
-                    pair[0]
-                );
-            }
+            let shows = |word: &String| holds(&out, word);
+            assert!(
+                symbols.iter().all(shows) || !outside.iter().any(shows),
+                "a line outside before a symbol at {budget}:\n{out}"
+            );
+            assert!(!unchanged.iter().any(shows), "at {budget}:\n{out}");
         }
     }
 

@@ -47,8 +47,8 @@ fn pins() -> Vec<(&'static str, Value)> {
             json!({"source": "one..two", "blast": true, "budget": 100}),
         ),
         ("file", one_to_two("src/shapes.rs", None)),
-        // The changed symbols and their lines come before the headings of the
-        // unchanged ones.
+        // The changed symbols and their lines come before the lines outside
+        // them.
         ("file_budget120", one_to_two("src/shapes.rs", Some(120))),
         ("function", one_to_two("src/shapes.rs:area", None)),
         (

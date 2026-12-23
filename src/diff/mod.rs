@@ -2735,7 +2735,7 @@ diff --git a/src/main.rs b/src/main.rs
     }
 
     /// A hunk's context lines inside an unchanged symbol belong to that
-    /// symbol, which shows no lines, so they never reach another block.
+    /// symbol, which is not shown, so they never reach another block.
     #[test]
     fn context_inside_an_unchanged_symbol_stays_with_it() {
         let dir = repo_with(&[(
@@ -2751,7 +2751,7 @@ diff --git a/src/main.rs b/src/main.rs
         );
         commit_all(dir.path(), "edit alpha, add gamma");
         let out = diff_at(dir.path(), last_commit(), Some("src/a.rs")).unwrap();
-        assert!(out.contains("## [ ] beta (L5-7, unchanged)"), "{out}");
+        assert!(!out.contains("beta"), "{out}");
         let outside = &out[out.find("## outside symbols").expect(&out)..];
         assert_eq!(
             outside, "## outside symbols\n      4| \n  +   8| \n",
@@ -2768,7 +2768,7 @@ diff --git a/src/main.rs b/src/main.rs
         write_files(dir.path(), &[("src/a.ts", &class.replace("v1", "v2"))]);
         commit_all(dir.path(), "edit the comment");
         let out = diff_at(dir.path(), last_commit(), Some("src/a.ts")).unwrap();
-        assert!(out.contains("## [ ] A::run (L3-5, unchanged)"), "{out}");
+        assert!(!out.contains("run"), "{out}");
         assert!(out.contains("+   2|   // v2"), "{out}");
         assert!(!out.contains("return 1;"), "{out}");
     }
@@ -3545,5 +3545,18 @@ diff --git a/src/main.rs b/src/main.rs
 
         let notes = diff_from(last_commit(), dir.path(), None, Some("two"), None, 0, None).unwrap();
         assert!(notes.contains(" — 1 file (~"), "{notes}");
+    }
+
+    /// One file's diff names the symbols that changed and no other.
+    #[test]
+    fn a_file_s_diff_leaves_out_its_unchanged_symbols() {
+        let source =
+            |n: u8| format!("use std::io;\n\nconst KEPT: u8 = 1;\n\nfn edited() {{\n    {n}\n}}\n");
+        let dir = repo_with(&[("src/a.rs", &source(1))]);
+        write_files(dir.path(), &[("src/a.rs", &source(2))]);
+        let out = diff_at(dir.path(), Source::Uncommitted, Some("src/a.rs")).unwrap();
+        let headings: Vec<&str> = out.lines().filter(|l| l.starts_with("## ")).collect();
+        assert_eq!(headings, ["## [~] edited — body changed (L5-7)"], "{out}");
+        assert!(!out.contains("unchanged"), "{out}");
     }
 }
