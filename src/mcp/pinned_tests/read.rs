@@ -12,7 +12,7 @@ use tilth_core::{canonical, shown};
 use super::{assert_pinned, tool, tool_answer, write_files, Pin};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
-/// Every pinned `tilth_read` call. Four show a fault #585 names, so the
+/// Every pinned `tilth_read` call. Three show a fault #585 names, so the
 /// pull request that fixes it changes them.
 fn pins() -> Vec<Pin> {
     let read = |what, args| tool(what, "tilth_read", args);
@@ -31,8 +31,6 @@ fn pins() -> Vec<Pin> {
             "batch_missing",
             json!({"paths": ["core/context.rs", "core/contxt.rs"]}),
         ),
-        // Fault: the first range overflows, and the later ones vanish
-        // unnamed.
         read(
             "sections_overflow",
             json!({"path": "core/engine.rs", "sections": ["1-100", "110-112", "128-131"], "budget": 300}),
@@ -44,6 +42,10 @@ fn pins() -> Vec<Pin> {
         read(
             "signature_budget85",
             json!({"path": "core/engine.rs", "mode": "signature", "budget": 85}),
+        ),
+        read(
+            "signature_budget92",
+            json!({"path": "core/engine.rs", "mode": "signature", "budget": 92}),
         ),
         read(
             "stripped_budget200",

@@ -1,4 +1,5 @@
 pub(crate) mod ends;
+mod fit;
 pub mod outline;
 mod print;
 mod views;
@@ -56,7 +57,8 @@ pub(crate) enum Request {
 pub(crate) enum Show {
     /// The whole file, and the "Related:" hint under it as `related` says.
     View { view: View, related: Related },
-    /// One line range or heading, whatever its size, cut by the budget.
+    /// One line range or heading, whatever its size: its first lines that
+    /// fit the budget.
     /// `anchors` prefixes each line with its hash anchor, for `tilth_write`.
     Section { range: String, anchors: bool },
     /// Up to 20 line ranges or headings, sharing the budget in the order given.
@@ -79,8 +81,8 @@ pub(crate) enum View {
 }
 
 impl View {
-    /// Whether the view is fitted to the budget. Signature and stripped
-    /// show whole, and only the final cut shortens them.
+    /// Whether the room chooses what the view shows. Signature and stripped
+    /// hold the same lines in any room, and only the final cut shortens them.
     const fn is_fitted(self) -> bool {
         matches!(self, Self::Auto { .. } | Self::Full { .. })
     }
@@ -583,7 +585,7 @@ fn answer_file(
         }
         if over_cap.is_none()
             && small
-            && room.is_none_or(|room| crate::fit::fits(&print::full_view(&head, &whole), room))
+            && room.is_none_or(|room| print::full_view(&head, &whole).fits(room))
         {
             break 'body Body::Small {
                 whole,
@@ -1287,20 +1289,25 @@ pub(crate) mod tests {
         )
     }
 
-    /// The line ranges `ranges` of `path`, as a `section` read shows them.
+    /// The line ranges `ranges` of `path`, as a `sections` read shows them.
     fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, TilthError> {
-        answer_ranges(path, ranges, anchors).map(|answer| print::body(&answer))
+        read_ranges_with_budget(path, ranges, anchors, u64::MAX)
     }
 
-    /// The line ranges `ranges` of `path`, as a `sections` read shows them
-    /// within `budget`.
+    /// [`read_ranges`] within `budget`.
     fn read_ranges_with_budget(
         path: &Path,
         ranges: &[&str],
         anchors: bool,
         budget: u64,
     ) -> Result<String, TilthError> {
-        answer_ranges(path, ranges, anchors).map(|answer| print::sections(&answer, Some(budget)))
+        let show = Show::Sections {
+            ranges: ranges.iter().map(ToString::to_string).collect(),
+            anchors,
+        };
+        let path = path.to_path_buf();
+        let budget = Some(budget);
+        read(&Request::One { path, show, budget }, &OutlineCache::new())
     }
 
     /// The full-read cap a run gets by default.
@@ -1736,7 +1743,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn budgeted_passes_through_when_budget_ample() {
+    fn a_range_list_that_fits_prints_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
@@ -1746,7 +1753,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn budgeted_omits_later_sections_when_exhausted() {
+    fn a_cut_range_list_names_each_range_it_does_not_show() {
         use std::fmt::Write as _;
         let big_line = "x".repeat(200);
         let body = (0..30).fold(String::new(), |mut s, _| {
@@ -1761,13 +1768,10 @@ pub(crate) mod tests {
             read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
 
         assert!(out.contains("─── lines 1-3 ───"), "first marker: {out}");
+        assert!(out.contains(&format!("3  {big_line}\n")), "{out}");
         assert!(
-            out.contains("─── lines 10-12 ───\n... section omitted (budget exhausted) ..."),
-            "second omitted: {out}"
-        );
-        assert!(
-            out.contains("─── lines 20-22 ───\n... section omitted (budget exhausted) ..."),
-            "third omitted: {out}"
+            out.ends_with("Read on with sections [\"10-12\", \"20-22\"]."),
+            "{out}"
         );
         assert!(
             estimate_tokens(out.len() as u64) <= budget,
@@ -1777,7 +1781,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn budgeted_truncates_first_section_when_too_large() {
+    fn a_cut_range_names_the_rest_of_it() {
         use std::fmt::Write as _;
         let body = (0..200).fold(String::new(), |mut s, i| {
             let _ = writeln!(s, "line-{i}-padding-padding-padding");
@@ -1788,9 +1792,11 @@ pub(crate) mod tests {
         std::fs::write(&path, &body).unwrap();
         let budget = 100u64;
         let out = read_ranges_with_budget(&path, &["1-150"], false, budget).unwrap();
+        assert!(out.contains("\n  1  line-0-"), "{out}");
+        let next = 1 + out.lines().filter(|l| l.contains("  line-")).count();
         assert!(
-            out.contains("... truncated"),
-            "expected truncation sentinel: {out}"
+            out.ends_with(&format!("Read on with section \"{next}-150\".")),
+            "{out}"
         );
         assert!(
             estimate_tokens(out.len() as u64) <= budget,
@@ -1800,7 +1806,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn budgeted_preserves_user_order_until_exhaustion() {
+    fn a_cut_range_list_keeps_the_order_asked() {
         use std::fmt::Write as _;
         let big_line = "y".repeat(200);
         let body = (0..30).fold(String::new(), |mut s, _| {
@@ -1813,16 +1819,10 @@ pub(crate) mod tests {
         let budget = 240u64;
         let out =
             read_ranges_with_budget(&path, &["20-22", "1-3", "10-12"], false, budget).unwrap();
-        let pos_first = out.find("─── lines 20-22 ───").expect("first marker");
-        let pos_second = out.find("─── lines 1-3 ───").expect("second marker");
-        let pos_third = out.find("─── lines 10-12 ───").expect("third marker");
+        assert!(out.contains(&format!("22  {big_line}\n")), "{out}");
         assert!(
-            pos_first < pos_second && pos_second < pos_third,
-            "order: {out}"
-        );
-        assert!(
-            out.contains("─── lines 10-12 ───\n... section omitted (budget exhausted) ..."),
-            "third must be omitted: {out}"
+            out.ends_with("Read on with sections [\"1-3\", \"10-12\"]."),
+            "{out}"
         );
         assert!(
             estimate_tokens(out.len() as u64) <= budget,
@@ -1832,7 +1832,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn budgeted_never_exceeds_budget_even_when_markers_do_not_fit() {
+    fn a_cut_range_list_fits_its_budget() {
         use std::fmt::Write as _;
         let big_line = "z".repeat(50);
         let body = (0..30).fold(String::new(), |mut s, _| {
