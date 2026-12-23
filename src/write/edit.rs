@@ -9,7 +9,7 @@ use dashmap::DashMap;
 use rayon::prelude::*;
 
 use crate::format;
-use crate::search::blast::BlastQuery;
+use crate::search::blast::{Blast, BlastQuery};
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
 use tilth_core::error::TilthError;
@@ -693,7 +693,7 @@ pub fn apply_batch(
     for (outcome, blast) in outcomes.into_iter().zip(blasts) {
         match outcome {
             Ok(file) => {
-                sections.push(file.section(blast.as_deref()));
+                sections.push(file.section(blast.as_ref()));
                 applied.push(file.path);
             }
             Err(full) => sections.push(WriteReport { full, brief: None }),
@@ -719,14 +719,14 @@ struct AppliedFile {
 
 impl AppliedFile {
     /// The file's `## <path>` section, ending in its blast radius.
-    fn section(&self, blast: Option<&str>) -> WriteReport {
+    fn section(&self, blast: Option<&Blast>) -> WriteReport {
         // Echo the resolved absolute path in the success header so a write
         // that landed in a different worktree than the agent intended is
         // visible.
         let abs = canonical::path(&self.path).unwrap_or_else(|_| self.path.clone());
         let heading = format!("## {}", shown::path(&abs));
         let with = |body: &str| {
-            let body = format!("{body}{}", blast.unwrap_or_default());
+            let body = format!("{body}{}", blast.map(Blast::to_string).unwrap_or_default());
             if body.is_empty() {
                 heading.clone()
             } else {
