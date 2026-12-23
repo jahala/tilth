@@ -30,7 +30,8 @@ crates/tilth-core/src/
   imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through parsed::tree(), which gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607); clippy.toml forbids tree_sitter::Parser::new elsewhere.
+  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through parsed::tree(), which gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607); A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands. clippy.toml forbids tree_sitter::Parser::new elsewhere.
+  conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, and the ranges a parse reads without them.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.

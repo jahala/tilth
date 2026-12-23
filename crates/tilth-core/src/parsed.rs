@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
+use crate::conflict::{self, Sides};
 use crate::lang::outline::outline_language;
 use crate::types::Lang;
 
@@ -50,17 +51,77 @@ fn is_deeper_than(levels: usize, tree: &tree_sitter::Tree) -> bool {
     }
 }
 
+/// The bytes of `tree`'s text that its grammar could not read, and one for
+/// each token it misses.
+fn unread(tree: &tree_sitter::Tree) -> usize {
+    let mut bytes = 0;
+    let mut nodes = vec![tree.root_node()];
+    while let Some(node) = nodes.pop() {
+        if node.is_error() || node.is_missing() {
+            bytes += node.byte_range().len().max(1);
+        } else if node.has_error() {
+            nodes.extend(node.children(&mut node.walk()));
+        }
+    }
+    bytes
+}
+
 /// `text` parsed with `grammar`. `None` for a parse that fails, for one that
 /// takes more work than `work_bound` allows, as a grammar's error recovery
 /// can on broken input, and for a tree of more than `MAX_LEVELS` levels.
+///
+/// Where the grammar cannot read a text that holds merge conflicts, the
+/// tree is of the text without their markers, with both sides of each, or
+/// else ours or theirs alone: the first that leaves the least unread. Every
+/// node keeps its place in `text`, so one that spans a conflict spans its
+/// markers too.
 #[must_use]
 pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::Tree> {
+    let read = |ranges: &[tree_sitter::Range]| {
+        let tree = tree_of(grammar, text, ranges)?;
+        Some((unread(&tree), tree))
+    };
+    let mut best = read(&[]);
+    if !matches!(best, Some((0, _))) {
+        let conflicts = conflict::find(text);
+        for sides in [Sides::Both, Sides::Ours, Sides::Theirs] {
+            if conflicts.is_empty() || matches!(best, Some((0, _))) {
+                break;
+            }
+            let other = read(&conflict::code_ranges(&conflicts, sides));
+            best = best
+                .into_iter()
+                .chain(other)
+                .min_by_key(|(unread, _)| *unread);
+        }
+    }
+    best.map(|(_, tree)| tree)
+}
+
+/// `text` parsed with `grammar` without its conflict markers, as [`tree`]
+/// does, for a grammar that reads any text and so gives no sign that the
+/// markers misled it.
+pub(crate) fn tree_without_markers(
+    grammar: &tree_sitter::Language,
+    text: &str,
+) -> Option<tree_sitter::Tree> {
+    let ranges = conflict::code_ranges(&conflict::find(text), Sides::Both);
+    tree_of(grammar, text, &ranges)
+}
+
+/// The tree of the `ranges` of `text`, or of all of it when there are none.
+fn tree_of(
+    grammar: &tree_sitter::Language,
+    text: &str,
+    ranges: &[tree_sitter::Range],
+) -> Option<tree_sitter::Tree> {
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the one parser, which bounds its work"
     )]
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(grammar).ok()?;
+    parser.set_included_ranges(ranges).ok()?;
     let bytes = text.as_bytes();
     let bound = work_bound(bytes.len());
     let spent = Cell::new(0);
@@ -115,6 +176,20 @@ impl Parsed {
     #[must_use]
     pub fn lang(&self) -> Lang {
         self.lang
+    }
+
+    /// The lines of the text, by the rows of the tree. A line the parse left
+    /// out, as [`tree`] does a conflict's markers, is empty.
+    pub(crate) fn lines(&self) -> Vec<&str> {
+        let ranges = self.tree.included_ranges();
+        let is_read = |row| {
+            let at = ranges.partition_point(|range| range.end_point.row <= row);
+            ranges.get(at).is_some_and(|r| r.start_point.row <= row)
+        };
+        let lines = self.text.lines().enumerate();
+        lines
+            .map(|(row, line)| if is_read(row) { line } else { "" })
+            .collect()
     }
 
     /// The root of the tree.

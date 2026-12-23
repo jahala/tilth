@@ -36,6 +36,8 @@ Each passes: every parse is bounded by the work it does
 - **`oom-rust-imports-9kb`**: 9 KB of Rust (`globset/src/serde_impl.rs` in
   the ripgrep tree). Parsed as Kotlin, it took 154 seconds and 4.5 GB
   before the bound.
+- **`conflict-diff3`**: a Python class with a `diff3` merge conflict in a
+  method, whose markers and base text the parse leaves out (#616).
 - **`runaway-kotlin`**: the CI finding from #584. 57 bytes on which the
   Kotlin grammar took 37 seconds and 3.9 GB before the bound.
 

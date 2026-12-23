@@ -1,0 +1,12 @@
+class A:
+    def one(self):
+<<<<<<< HEAD
+        return "é"
+||||||| 1a2b3c4
+        return 0
+=======
+        return 2
+>>>>>>> topic
+
+    def two(self):
+        return 2
