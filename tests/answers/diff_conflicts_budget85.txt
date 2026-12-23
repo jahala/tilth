@@ -1,9 +1,14 @@
-# Diff: uncommitted — 1 file, 1 modified, 0 added (~59 tokens)
+# Diff: uncommitted — 1 file, 1 modified, 0 added (~88 tokens)
 
 ## src/shapes.rs (2 symbols)
-  [~]      perimeter                                L12  (body, 3→11 lines)
-  [-]      diagonal                                 L16  (deleted, 3 lines)
+  ... and 2 more
 
 # Conflicts: 1 in src/shapes.rs
 
-... truncated (21 tokens omitted, budget: 85)
+## perimeter (L13)
+  OURS:
+    ... and 1 more
+  THEIRS:
+    ... and 1 more
+
+... truncated: 2 symbols and 2 lines left out (budget: 85). Narrow with search or scope, or pass a larger budget.

@@ -1450,17 +1450,20 @@ again after deleting the repository it came from, and another fails if
     `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds a `fit::Doc`, a head and
     sections, and `Doc::fit` cuts it to the budget. The steps of every
     mode have one order, that of `fit::Item`: the warnings, the headings
-    that name a commit, a file or a symbol, then the lines under them, one
-    of each section before a second of any. The longest prefix that fits
+    that name a commit, a file, a conflict or a changed symbol, then the
+    lines under them, one of each section before a second of any, then the
+    lines outside symbols, and last the headings of unchanged symbols. A
+    conflict's step is one line of each of its two sides, and both sides
+    print a label and a count, so neither is read without the other. The
+    longest prefix that fits
     is kept, so a larger budget keeps all a smaller one kept. The head and
     the last line, which counts by kind what was left out, print under any
     budget. A section cut short counts its rest ("and 3 more"), unless the
     rest is no longer than that count: then the rest prints.
     `--expand N` adds, below the overview's warnings, the file-detail
     section of the first N changed symbols that hold patch lines of their
-    own, chosen while answering. `format_conflicts` then appends each file's conflict blocks after
-    the fit; when there are any, the whole text is cut once more by
-    position to the budget (`budget::apply` in `format::with_conflicts`).
+    own, chosen while answering. The conflicts print last
+    (`format::conflict_sections`).
 
 Matching walks hash maps, so `match_symbols` sorts its result by file
 position; the same diff prints the same bytes every run.

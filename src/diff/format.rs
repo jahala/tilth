@@ -5,9 +5,9 @@ use crate::format::{noun, rel};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
 
-use super::fit::{Doc, Item, Section};
+use super::fit::{Doc, Item, Part, Section};
 use super::{
-    Answer, ChangeType, CommitSummary, Conflict, DiffLine, DiffLineKind, FileOverlay, Function,
+    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, FileOverlay, Function,
     MatchConfidence, Nothing, SymbolChange, Warning,
 };
 
@@ -18,32 +18,22 @@ use super::{
 /// The text of `answer`, fitted to `budget`. It reads nothing: no file, no
 /// git, no clock.
 pub(crate) fn print(answer: &Answer, budget: Option<u64>) -> String {
-    let (text, files) = match answer {
-        Answer::Nothing(nothing) => return nothing_line(nothing),
+    match answer {
+        Answer::Nothing(nothing) => nothing_line(nothing),
         Answer::Overview {
             label,
             files,
             warnings,
             expanded,
-        } => (
-            format_overview(files, warnings, label, expanded, budget),
-            files.as_slice(),
-        ),
-        Answer::File { file, warnings } => (
-            format_file_detail(file, warnings, budget),
-            std::slice::from_ref(file),
-        ),
-        Answer::Function { file, function } => (
-            format_function_detail(file, function, budget),
-            std::slice::from_ref(file),
-        ),
+        } => format_overview(files, warnings, label, expanded, budget),
+        Answer::File { file, warnings } => format_file_detail(file, warnings, budget),
+        Answer::Function { file, function } => format_function_detail(file, function, budget),
         Answer::Log {
             range,
             commits,
             now,
-        } => return format_log(commits, range, *now, budget),
-    };
-    with_conflicts(text, files, budget)
+        } => format_log(commits, range, *now, budget),
+    }
 }
 
 fn nothing_line(nothing: &Nothing) -> String {
@@ -52,22 +42,6 @@ fn nothing_line(nothing: &Nothing) -> String {
         Nothing::InScope(scope) => format!("No changes in {scope}."),
         Nothing::Matching(term) => format!("No changes matching '{term}'."),
         Nothing::Commits => "No commits found.".to_string(),
-    }
-}
-
-/// `text` and the conflict blocks of `files` after it. Those blocks join
-/// after the fit, so with any of them the whole text is cut again to
-/// `budget` by position.
-fn with_conflicts(mut text: String, files: &[FileOverlay], budget: Option<u64>) -> String {
-    let mut any = false;
-    for file in files.iter().filter(|f| !f.conflicts.is_empty()) {
-        text.push('\n');
-        text.push_str(&format_conflicts(&file.conflicts, &file.path));
-        any = true;
-    }
-    match budget {
-        Some(budget) if any => crate::budget::apply(&text, budget),
-        _ => text,
     }
 }
 
@@ -92,11 +66,11 @@ fn with_conflicts(mut text: String, files: &[FileOverlay], budget: Option<u64>) 
 /// ```
 ///
 /// The sections at the end belong to the `expanded` symbols, after the
-/// warnings.
+/// warnings; the files' conflicts follow them ([`conflict_sections`]).
 ///
-/// Over `budget`, the warnings come first, then every file's heading, then
-/// the symbol lines and last the patch lines, a line of each section at a
-/// time ([`Doc::fit`]).
+/// Over `budget`, the warnings come first, then every file's heading, each
+/// conflict's, the symbol lines, and last the lines of the expanded symbols
+/// and the conflicts, a line of each section at a time ([`Doc::fit`]).
 fn format_overview(
     overlays: &[FileOverlay],
     warnings: &[Warning],
@@ -151,6 +125,7 @@ fn format_overview(
             ..change_section(&name, change)
         }
     }));
+    sections.extend(overlays.iter().flat_map(conflict_sections));
     let mut doc = Doc {
         head: header(None),
         sections,
@@ -193,7 +168,7 @@ fn file_section(overlay: &FileOverlay, scope: &Path) -> Section {
         heading: format!("\n## {rel_path} ({about})\n"),
         names: Some(Item::File),
         holds: Item::Symbol,
-        lines,
+        parts: vec![Part::plain(lines)],
     }
 }
 
@@ -215,6 +190,9 @@ fn file_section(overlay: &FileOverlay, scope: &Path) -> Section {
 /// ## outside symbols
 ///   +   3| use std::io;
 /// ```
+///
+/// Over `budget`, what did not change is left out first: the headings of the
+/// unchanged symbols, then the lines outside symbols ([`Item`]).
 fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Option<u64>) -> String {
     let scope = Path::new(".");
     let rel_path = rel(&overlay.path, scope);
@@ -241,19 +219,20 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
     // Lines no symbol holds: all of a text file, or imports and comments
     // between symbols. A file with no symbols needs no heading for them.
     if !overlay.other_lines.is_empty() {
-        let heading = if overlay.symbol_changes.is_empty() {
-            "\n"
+        let (heading, holds) = if overlay.symbol_changes.is_empty() {
+            ("\n", Item::Line)
         } else {
-            "\n## outside symbols\n"
+            ("\n## outside symbols\n", Item::Outside)
         };
         sections.push(Section {
             heading: heading.to_string(),
             names: None,
-            holds: Item::Line,
-            lines: patch_lines(&overlay.other_lines).collect(),
+            holds,
+            parts: vec![Part::plain(patch_lines(&overlay.other_lines).collect())],
         });
     }
     sections.extend(warnings_section(warnings));
+    sections.extend(conflict_sections(overlay));
 
     let doc = Doc {
         head: format!(
@@ -273,7 +252,9 @@ fn format_function_detail(
     function: &Function,
     budget: Option<u64>,
 ) -> String {
-    let change = match function {
+    let path = shown::path(&overlay.path);
+    let mut sections = Vec::new();
+    let (head, how) = match function {
         Function::NotFound(fn_name) => {
             let why = overlay
                 .read_error
@@ -281,12 +262,32 @@ fn format_function_detail(
                 .map_or_else(String::new, |error| {
                     format!(" (symbols unavailable: {error})")
                 });
-            return format!(
-                "# Diff: {} — `{fn_name}` not found in diff{why}",
-                shown::path(&overlay.path)
-            );
+            (
+                format!("# Diff: {path} — `{fn_name}` not found in diff{why}"),
+                "Pass a larger budget.".to_string(),
+            )
         }
-        Function::Found(i) => &overlay.symbol_changes[*i],
+        Function::Found(i) => {
+            let change = &overlay.symbol_changes[*i];
+            let marker = format_marker(&change.change, &change.match_confidence);
+            let label = change_type_label(&change.change);
+            let (line, end_line) = change.span();
+            let name = change.qualified_name();
+            sections.push(Section {
+                heading: String::new(),
+                names: None,
+                holds: Item::Line,
+                parts: vec![Part::plain(change_lines(change))],
+            });
+            (
+                format!(
+                    "# Diff: {path} — {marker} {name} (L{line}-{end_line})\n  {name} ({label})\n"
+                ),
+                format!(
+                    "Read L{line}-{end_line} of {path} with tilth_read, or pass a larger budget."
+                ),
+            )
+        }
         Function::Ambiguous {
             name: fn_name,
             matches,
@@ -295,37 +296,21 @@ fn format_function_detail(
                 .iter()
                 .map(|&i| overlay.symbol_changes[i].qualified_name())
                 .collect();
-            return format!(
-                "# Diff: {} — `{fn_name}` is ambiguous: {}. Name one as path:Type::{fn_name}",
-                shown::path(&overlay.path),
-                names.join(", ")
-            );
+            (
+                format!(
+                    "# Diff: {path} — `{fn_name}` is ambiguous: {}. Name one as path:Type::{fn_name}",
+                    names.join(", ")
+                ),
+                "Pass a larger budget.".to_string(),
+            )
         }
     };
-
-    let marker = format_marker(&change.change, &change.match_confidence);
-    let label = change_type_label(&change.change);
-    let (line, end_line) = change.span();
-    let name = change.qualified_name();
-
-    let path = shown::path(&overlay.path);
-    let doc = Doc {
-        head: format!(
-            "# Diff: {path} — {marker} {name} (L{line}-{end_line})\n  {name} ({label})\n"
-        ),
-        sections: vec![Section {
-            heading: String::new(),
-            names: None,
-            holds: Item::Line,
-            lines: change_lines(change),
-        }],
-    };
-    let how =
-        format!("Read L{line}-{end_line} of {path} with tilth_read, or pass a larger budget.");
-    doc.fit(budget, &how)
+    sections.extend(conflict_sections(overlay));
+    Doc { head, sections }.fit(budget, &how)
 }
 
-/// Format merge conflict blocks for a file.
+/// A section for each merge conflict of `file`. The first one's heading also
+/// names the file and counts its conflicts.
 ///
 /// Layout:
 /// ```text
@@ -337,28 +322,29 @@ fn format_function_detail(
 ///   THEIRS:
 ///     ...
 /// ```
-fn format_conflicts(conflicts: &[Conflict], path: &Path) -> String {
-    let scope = Path::new(".");
-    let rel_path = rel(path, scope);
-
-    let mut out = String::new();
-    let _ = writeln!(out, "# Conflicts: {} in {rel_path}", conflicts.len());
-
-    for conflict in conflicts {
-        let fn_label = conflict.enclosing_fn.as_deref().unwrap_or("<top level>");
-        let cline = conflict.line;
-        let _ = writeln!(out, "\n## {fn_label} (L{cline})");
-        let _ = writeln!(out, "  OURS:");
-        for l in conflict.ours.lines() {
-            let _ = writeln!(out, "    {l}");
+fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
+    let side = |label, text: &str| Part {
+        label,
+        lines: text.lines().map(|line| format!("    {line}")).collect(),
+    };
+    file.conflicts.iter().enumerate().map(move |(i, conflict)| {
+        let mut heading = String::new();
+        if i == 0 {
+            let path = rel(&file.path, Path::new("."));
+            let _ = writeln!(heading, "\n# Conflicts: {} in {path}", file.conflicts.len());
         }
-        let _ = writeln!(out, "  THEIRS:");
-        for l in conflict.theirs.lines() {
-            let _ = writeln!(out, "    {l}");
+        let name = conflict.enclosing_fn.as_deref().unwrap_or("<top level>");
+        let _ = writeln!(heading, "\n## {name} (L{})", conflict.line);
+        Section {
+            heading,
+            names: Some(Item::Conflict),
+            holds: Item::Line,
+            parts: vec![
+                side("  OURS:\n", &conflict.ours),
+                side("  THEIRS:\n", &conflict.theirs),
+            ],
         }
-    }
-
-    out
+    })
 }
 
 /// Format a git log range as a structured summary.
@@ -396,11 +382,13 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
                 ),
                 names: Some(Item::Commit),
                 holds: Item::File,
-                lines: summary
-                    .overlays
-                    .iter()
-                    .filter_map(|overlay| log_line(overlay, path_scope))
-                    .collect(),
+                parts: vec![Part::plain(
+                    summary
+                        .overlays
+                        .iter()
+                        .filter_map(|overlay| log_line(overlay, path_scope))
+                        .collect(),
+                )],
             }
         })
         .collect();
@@ -530,15 +518,22 @@ fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (line, end_line) = change.span();
     let marker = format_marker(&change.change, &change.match_confidence);
     let label = change_type_label(&change.change);
+    let (heading, names) = if matches!(change.change, ChangeType::Unchanged) {
+        (
+            format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n"),
+            Item::Unchanged,
+        )
+    } else {
+        (
+            format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
+            Item::Symbol,
+        )
+    };
     Section {
-        heading: if matches!(change.change, ChangeType::Unchanged) {
-            format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n")
-        } else {
-            format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n")
-        },
-        names: Some(Item::Symbol),
+        heading,
+        names: Some(names),
         holds: Item::Line,
-        lines: change_lines(change),
+        parts: vec![Part::plain(change_lines(change))],
     }
 }
 
@@ -577,7 +572,7 @@ fn warnings_section(warnings: &[Warning]) -> Option<Section> {
         heading: "\n".to_string(),
         names: None,
         holds: Item::Warning,
-        lines,
+        parts: vec![Part::plain(lines)],
     })
 }
 
@@ -987,9 +982,13 @@ mod tests {
             theirs: "let x = 2;".to_string(),
             enclosing_fn: Some("compute".to_string()),
         }];
-        let path = PathBuf::from("src/lib.rs");
-        let out = format_conflicts(&conflicts, &path);
-        assert!(out.starts_with("# Conflicts:"), "bad header:\n{out}");
+        let mut overlay = make_overlay("src/lib.rs", vec![]);
+        overlay.conflicts = conflicts;
+        let out = format_file_detail(&overlay, &[], None);
+        assert!(
+            out.contains("\n# Conflicts: 1 in src/lib.rs\n"),
+            "bad header:\n{out}"
+        );
         assert!(out.contains("compute"), "missing fn name:\n{out}");
         assert!(out.contains("L42"), "missing line number:\n{out}");
         assert!(out.contains("OURS:"), "missing OURS:\n{out}");
@@ -1023,8 +1022,8 @@ mod tests {
     }
 
     /// An answer, and the words that stand in its text for each kind of thing
-    /// it holds, under the noun the left-out line has for the kind.
-    type Generated = (Answer, Vec<(&'static str, Vec<String>)>);
+    /// it holds.
+    type Generated = (Answer, Vec<(Item, Vec<String>)>);
 
     /// The words `letter` and a number, for each of `numbers`.
     fn words(letter: char, numbers: impl IntoIterator<Item = usize>) -> Vec<String> {
@@ -1034,10 +1033,12 @@ mod tests {
             .collect()
     }
 
-    /// Makes symbols `s0`, `s1` and so on, and patch lines `l0`, `l1`.
+    /// Makes symbols `s0`, `s1` and so on, conflicts `k0`, `k1`, and lines
+    /// `l0`, `l1`.
     #[derive(Default)]
     struct Maker {
         symbols: usize,
+        conflicts: usize,
         lines: usize,
     }
 
@@ -1049,14 +1050,31 @@ mod tests {
             change
         }
 
-        /// Two lines of three are shorter than the line that would count one.
+        fn conflict(&mut self, ours: usize, theirs: usize) -> Conflict {
+            let name = format!("k{}", self.conflicts);
+            self.conflicts += 1;
+            Conflict {
+                line: 1,
+                ours: self.text(ours).join("\n"),
+                theirs: self.text(theirs).join("\n"),
+                enclosing_fn: Some(name),
+            }
+        }
+
         fn patch(&mut self, n: usize) -> Vec<DiffLine> {
+            let text = self.text(n).into_iter();
+            text.map(|text| line(DiffLineKind::Added, 1, &text))
+                .collect()
+        }
+
+        /// Two lines of three are shorter than the line that would count one.
+        fn text(&mut self, n: usize) -> Vec<String> {
             let numbers = self.lines..self.lines + n;
             self.lines += n;
             numbers
                 .map(|n| {
                     let rest = if n % 3 == 1 { " = compute(value);" } else { "" };
-                    line(DiffLineKind::Added, 1, &format!("l{n}{rest}"))
+                    format!("l{n}{rest}")
                 })
                 .collect()
         }
@@ -1073,7 +1091,8 @@ mod tests {
             .collect()
     }
 
-    /// Seven files of no, one and many symbols, three symbols expanded.
+    /// Seven files of no, one and many symbols, three symbols expanded, and
+    /// three conflicts in two of the files.
     fn generated_overview() -> Generated {
         let mut make = Maker::default();
         let mut files: Vec<FileOverlay> = [3, 0, 1, 7, 2, 0, 5]
@@ -1085,6 +1104,8 @@ mod tests {
             })
             .collect();
         files[1].is_binary = true;
+        files[3].conflicts = vec![make.conflict(1, 9), make.conflict(0, 4)];
+        files[6].conflicts = vec![make.conflict(5, 5)];
         let answer = Answer::Overview {
             label: "HEAD".to_string(),
             files,
@@ -1092,16 +1113,22 @@ mod tests {
             expanded: vec![(0, 0), (0, 2), (3, 1)],
         };
         let holds = vec![
-            ("warning", words('w', 0..3)),
-            ("file", words('f', 0..7)),
-            ("symbol", words('s', 0..18)),
-            // The expanded symbols are s0, s2 and s5.
-            ("line", words('l', (0..3).chain(6..9).chain(15..18))),
+            (Item::Warning, words('w', 0..3)),
+            (Item::File, words('f', 0..7)),
+            (Item::Conflict, words('k', 0..3)),
+            (Item::Symbol, words('s', 0..18)),
+            // The expanded symbols are s0, s2 and s5; the lines from l54 on
+            // are the conflicts'.
+            (
+                Item::Line,
+                words('l', (0..3).chain(6..9).chain(15..18).chain(54..78)),
+            ),
         ];
         (answer, holds)
     }
 
-    /// Five symbols, two of them unchanged, and lines outside them.
+    /// Five symbols, two of them unchanged, lines outside them, and a
+    /// conflict.
     fn generated_file() -> Generated {
         let mut make = Maker::default();
         let changes = vec![
@@ -1113,25 +1140,37 @@ mod tests {
         ];
         let mut file = make_overlay("src/lib.rs", changes);
         file.other_lines = make.patch(5);
+        file.conflicts = vec![make.conflict(3, 4)];
         let answer = Answer::File {
             file,
             warnings: blasts(2),
         };
         let holds = vec![
-            ("warning", words('w', 0..2)),
-            ("symbol", words('s', 0..5)),
-            ("line", words('l', 0..22)),
+            (Item::Warning, words('w', 0..2)),
+            (Item::Conflict, words('k', 0..1)),
+            (Item::Symbol, words('s', [1, 3, 4])),
+            (Item::Line, words('l', (0..17).chain(22..29))),
+            (Item::Outside, words('l', 17..22)),
+            (Item::Unchanged, words('s', [0, 2])),
         ];
         (answer, holds)
     }
 
-    fn generated_function() -> Generated {
-        let change = Maker::default().change(ChangeType::BodyChanged, 30);
-        let answer = Answer::Function {
-            file: make_overlay("src/lib.rs", vec![change]),
-            function: Function::Found(0),
+    /// One function of a file with a conflict, or a name the file lacks.
+    fn generated_function(function: Function) -> Generated {
+        let mut make = Maker::default();
+        let mut file = make_overlay("src/lib.rs", vec![make.change(ChangeType::BodyChanged, 30)]);
+        file.conflicts = vec![make.conflict(6, 2)];
+        let lines = if matches!(function, Function::Found(_)) {
+            0..38
+        } else {
+            30..38
         };
-        (answer, vec![("line", words('l', 0..30))])
+        let holds = vec![
+            (Item::Conflict, words('k', 0..1)),
+            (Item::Line, words('l', lines)),
+        ];
+        (Answer::Function { file, function }, holds)
     }
 
     /// Five commits of no, one and several files.
@@ -1158,17 +1197,18 @@ mod tests {
             now: 60,
         };
         let holds = vec![
-            ("commit", words('c', 100_000..100_005)),
-            ("file", words('f', 0..14)),
+            (Item::Commit, words('c', 100_000..100_005)),
+            (Item::File, words('f', 0..14)),
         ];
         (answer, holds)
     }
 
-    fn generated() -> [Generated; 4] {
+    fn generated() -> [Generated; 5] {
         [
             generated_overview(),
             generated_file(),
-            generated_function(),
+            generated_function(Function::Found(0)),
+            generated_function(Function::NotFound("gone".to_string())),
             generated_log(),
         ]
     }
@@ -1194,13 +1234,15 @@ mod tests {
             .any(|w| w == word)
     }
 
-    /// The number before `noun`, singular or plural, in a left-out line.
-    fn counted_as(note: &str, noun: &str) -> usize {
-        let words: Vec<&str> = note.split([' ', ',']).collect();
-        words
-            .windows(2)
-            .find(|pair| pair[1].strip_suffix('s').unwrap_or(pair[1]) == noun)
-            .map_or(0, |pair| pair[0].parse().unwrap())
+    /// How many of `item` are left out, by the words `what` of the last line.
+    fn counted_as(what: &str, item: Item) -> usize {
+        let (one, many) = item.noun();
+        what.split(", ")
+            .flat_map(|part| part.split(" and "))
+            .filter_map(|part| part.split_once(' '))
+            .map(|(n, named)| (n.parse().unwrap(), named))
+            .find(|&(n, named)| named == noun(n, one, many))
+            .map_or(0, |(n, _)| n)
     }
 
     #[test]
@@ -1218,13 +1260,67 @@ mod tests {
         });
     }
 
+    /// In one file's diff no budget keeps a line outside the symbols while
+    /// the change of a symbol lacks one, nor the heading of an unchanged
+    /// symbol while any line is left out.
+    #[test]
+    fn a_file_keeps_its_change_before_what_did_not_change() {
+        let (answer, _) = generated_file();
+        let whole = print(&answer, None);
+        let changed = [words('s', [1, 3, 4]), words('l', 0..17)].concat();
+        let ranks = [changed, words('l', 17..22), words('s', [0, 2])];
+        for budget in 1..=estimate_tokens(whole.len() as u64) {
+            let out = print(&answer, Some(budget));
+            for pair in ranks.windows(2) {
+                assert!(
+                    pair[0].iter().all(|word| holds(&out, word))
+                        || !pair[1].iter().any(|word| holds(&out, word)),
+                    "{:?} before {:?} at {budget}:\n{out}",
+                    pair[1],
+                    pair[0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_conflict_is_named_before_any_symbol() {
+        each_fit(|(_, held), _, budget, out| {
+            let shown = |item: Item| {
+                let words = held.iter().filter(move |(of, _)| *of == item);
+                words.flat_map(|(_, words)| words).map(|w| holds(out, w))
+            };
+            assert!(
+                shown(Item::Conflict).all(|shown| shown) || !shown(Item::Symbol).any(|shown| shown),
+                "a symbol before a conflict at {budget}:\n{out}"
+            );
+        });
+    }
+
+    /// The overview's header counts the tokens of everything under it.
+    #[test]
+    fn the_header_counts_the_whole_answer() {
+        let whole = print(&generated_overview().0, None);
+        let (open, close) = (whole.find(" (~").unwrap(), whole.find(" tokens)").unwrap());
+        let bare = whole.len() - (close + " tokens)".len() - open);
+        let said: u64 = whole[open + " (~".len()..close].parse().unwrap();
+        assert_eq!(said, estimate_tokens(bare as u64), "{whole}");
+    }
+
     /// A cut answer stops where its next line does not fit: the room it
-    /// leaves is less than its longest line and a line that counts the rest.
+    /// leaves is less than its longest line and what counts the rest, which
+    /// for a conflict is its heading and a count for each side.
     #[test]
     fn a_cut_answer_leaves_no_room_for_its_next_line() {
         each_fit(|_, whole, budget, out| {
             let longest = whole.lines().map(str::len).max().unwrap();
-            let step = longest + "\n\n  ... and 99 more\n".len();
+            let count = "\n    ... and 99 more\n";
+            let step = if whole.contains("# Conflicts: ") {
+                let conflict = "\n# Conflicts: 1 in src/lib.rs\n\n## k0 (L1)\n  OURS:\n  THEIRS:\n";
+                conflict.len().max(longest) + 2 * count.len()
+            } else {
+                longest + count.len()
+            };
             let unused = crate::fit::bytes(budget).saturating_sub(out.len());
             assert!(
                 out == whole || unused < step,
@@ -1237,9 +1333,11 @@ mod tests {
     fn a_cut_answer_fits_or_is_its_floor() {
         each_fit(|_, whole, budget, out| {
             let floor = out
-                .split_once("\n\n... truncated: ")
+                .split_once("\n... truncated: ")
                 .is_some_and(|(head, note)| {
-                    whole.starts_with(head) && !head.contains("\n\n") && !note.contains('\n')
+                    whole.starts_with(head)
+                        && !head.trim_end().contains("\n\n")
+                        && !note.contains('\n')
                 });
             assert!(
                 crate::fit::fits(out, budget) || floor,
@@ -1281,9 +1379,13 @@ mod tests {
             };
             let (what, _) = note.split_once(" left out").unwrap();
             assert!(!what.is_empty() && !note.contains('\n'), "{out}");
-            for (noun, all) in held {
+            for (item, all) in held {
                 let hidden = all.iter().filter(|word| !holds(text, word)).count();
-                assert_eq!(counted_as(what, noun), hidden, "{noun} at {budget}:\n{out}");
+                assert_eq!(
+                    counted_as(what, *item),
+                    hidden,
+                    "{item:?} at {budget}:\n{out}"
+                );
             }
         });
     }
@@ -1299,34 +1401,46 @@ mod tests {
         assert_eq!(print(&answer, Some(1)), print(&answer, None));
     }
 
-    /// Under a heading, "and N more" counts the lines of that section the
-    /// text does not show, and a section with every line has no such count.
+    /// The parts of a printed answer: each under its heading or, for a side
+    /// of a conflict, its label too; with the lines it shows and the number
+    /// of "and N more".
+    fn parts(text: &str) -> Vec<(String, usize, usize)> {
+        let mut parts: Vec<(String, usize, usize)> = Vec::new();
+        for section in text.split("\n\n") {
+            let mut lines = section.lines();
+            let heading = lines.next().unwrap_or_default();
+            parts.push((heading.to_string(), 0, 0));
+            for line in lines {
+                let more = line.trim_start().strip_prefix("... and ");
+                if matches!(line, "  OURS:" | "  THEIRS:") {
+                    parts.push((format!("{heading}{line}"), 0, 0));
+                } else if let Some(more) = more.and_then(|more| more.strip_suffix(" more")) {
+                    parts.last_mut().unwrap().2 = more.parse().unwrap();
+                } else {
+                    parts.last_mut().unwrap().1 += 1;
+                }
+            }
+        }
+        parts
+    }
+
+    /// "and N more" counts the lines of its part the text does not show, and
+    /// a part with every line has no such count. A conflict shows both its
+    /// sides, so one is never read without the other's count.
     #[test]
-    fn each_section_counts_the_lines_it_does_not_show() {
+    fn each_part_counts_the_lines_it_does_not_show() {
         each_fit(|_, whole, budget, out| {
-            let text = out.split("\n\n... truncated: ").next().unwrap();
-            for section in text.split("\n\n") {
-                let first = section.lines().next().unwrap();
-                let all = whole
-                    .split("\n\n")
-                    .find(|s| s.lines().next() == Some(first))
-                    .unwrap_or_else(|| panic!("no section {first:?} in:\n{whole}"));
-                let more = section
-                    .lines()
-                    .last()
-                    .and_then(|l| l.trim_start().strip_prefix("... and "))
-                    .and_then(|l| l.strip_suffix(" more"))
-                    .map(|n| n.parse::<usize>().unwrap());
-                if first.starts_with("# ") && more.is_none() {
-                    // The head, which the left-out line alone follows.
+            let (text, whole) = (out.split("\n... truncated: ").next().unwrap(), parts(whole));
+            let printed = parts(text);
+            let sides = |label: &str| printed.iter().filter(|(p, ..)| p.ends_with(label)).count();
+            assert_eq!(sides("  OURS:"), sides("  THEIRS:"), "at {budget}:\n{out}");
+            for (part, shown, more) in &printed {
+                if part.starts_with("# ") && *more == 0 {
+                    // The head, which the left-out line alone may follow.
                     continue;
                 }
-                let shown = section.lines().count() - usize::from(more.is_some());
-                assert_eq!(
-                    more,
-                    Some(all.lines().count() - shown).filter(|&n| n > 0),
-                    "{first:?} at {budget}:\n{out}"
-                );
+                let (_, all, _) = whole.iter().find(|(p, ..)| p == part).unwrap();
+                assert_eq!(shown + more, *all, "{part:?} at {budget}:\n{out}");
             }
         });
     }
