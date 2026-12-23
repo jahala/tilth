@@ -190,4 +190,29 @@ mod tests {
             assert_eq!(related(root, importer), ["a/b/target.ts"], "{importer}");
         }
     }
+    #[test]
+    fn each_language_tells_which_of_its_files_an_import_can_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(tmp.path(), &[("mod/go.mod", "module example.com/m\n")]);
+        for (file, lang, named) in [
+            ("a.rs", Lang::Rust, true),
+            ("a.ts", Lang::TypeScript, true),
+            ("a.tsx", Lang::Tsx, true),
+            ("a.js", Lang::JavaScript, true),
+            ("a.py", Lang::Python, true),
+            ("a.sh", Lang::Bash, true),
+            ("a.h", Lang::C, true),
+            ("a.c", Lang::C, false),
+            ("a.hpp", Lang::Cpp, true),
+            ("a.cpp", Lang::Cpp, false),
+            ("mod/a.go", Lang::Go, true),
+            ("mod/a_test.go", Lang::Go, false),
+            ("a.go", Lang::Go, false),
+            ("A.java", Lang::Java, false),
+        ] {
+            let path = tmp.path().join(file);
+            let can_be = can_be_imported(&path, lang, &Manifests::default());
+            assert_eq!(can_be, named, "{file}");
+        }
+    }
 }

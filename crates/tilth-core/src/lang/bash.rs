@@ -64,6 +64,7 @@ fn sourced_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Tar
 #[cfg(test)]
 mod tests {
     use crate::imports::is_import_line;
+    use crate::test_imports::{related, write_tree};
     use crate::types::Lang;
 
     #[test]
@@ -89,5 +90,23 @@ mod tests {
             !is_import_line(".bashrc", Lang::Bash),
             ".bashrc must not be detected as an import line"
         );
+    }
+    /// The shell looks a bare name up on its `PATH`, so only a path relative
+    /// to the script names a file beside it.
+    #[test]
+    fn a_relative_source_names_its_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("lib/a.sh", ""),
+                ("b.sh", ""),
+                (
+                    "main.sh",
+                    "source ./lib/a.sh\nsource b.sh\n. ./missing.sh\n",
+                ),
+            ],
+        );
+        assert_eq!(related(tmp.path(), "main.sh"), ["lib/a.sh"]);
     }
 }

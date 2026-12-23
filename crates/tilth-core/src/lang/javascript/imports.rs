@@ -739,4 +739,15 @@ mod tests {
             &[("./t", vec![member("T", "T")]), ("./x", vec![whole("x")])],
         );
     }
+    /// A bare specifier names an installed package, never the file of that
+    /// name beside the importer.
+    #[test]
+    fn a_bare_specifier_names_no_file_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[("ledger.js", ""), ("app.js", "import \"ledger\";\n")],
+        );
+        assert_eq!(related(tmp.path(), "app.js"), [""; 0]);
+    }
 }

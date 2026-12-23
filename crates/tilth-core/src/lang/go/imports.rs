@@ -128,7 +128,10 @@ fn is_package_file(name: &std::ffi::OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_imports::{assert_binds, whole};
+    use crate::canonical;
+    use crate::imports::{resolve_units, Unit};
+    use crate::parsed::parse;
+    use crate::test_imports::{assert_binds, related, whole, write_tree};
     use crate::types::Lang;
 
     #[test]
@@ -155,6 +158,33 @@ mod tests {
                 ("github.com/a/b/v2", vec![whole("b")]),
                 ("github.com/mattn/go-isatty", vec![whole("isatty")]),
             ],
+        );
+    }
+    /// A package is the files the go tool builds, so its tests and the files
+    /// it ignores are none of it, and a directory of those alone is no
+    /// package.
+    #[test]
+    fn a_go_package_holds_only_the_files_the_go_tool_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let main = "package main\n\nimport (\n\t\"example.com/m/a\"\n\t\"example.com/m/b\"\n)\n";
+        write_tree(
+            &root,
+            &[
+                ("go.mod", "module example.com/m\n"),
+                ("main.go", main),
+                ("a/z.go", ""),
+                ("a/a.go", ""),
+                ("a/a_test.go", ""),
+                ("a/_old.go", ""),
+                ("a/.a.go", ""),
+                ("b/b_test.go", ""),
+            ],
+        );
+        assert_eq!(related(&root, "main.go"), ["a/a.go", "a/z.go"]);
+        assert_eq!(
+            resolve_units(&root.join("main.go"), &parse(main, Lang::Go)),
+            [Unit::Package(root.join("a"))]
         );
     }
 }

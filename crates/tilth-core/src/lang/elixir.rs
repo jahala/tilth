@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn elixir_alias_binds_its_last_name_and_import_everything() {
         let elixir = "alias A.B\nalias A.C, as: D\nalias A.{E, F}\nimport G\n\
-                      import H, only: [f: 1]\nrequire I\nuse J\n";
+                      import H, only: [f: 1]\nrequire I\nuse J\nimport K, except: [f: 1]\n";
         assert_binds(
             elixir,
             Lang::Elixir,
@@ -330,6 +330,7 @@ mod tests {
                 ("H", vec![]),
                 ("I", vec![]),
                 ("J", vec![]),
+                ("K", vec![]),
             ],
         );
     }
