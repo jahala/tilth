@@ -1,5 +1,4 @@
 mod answer;
-pub mod blast;
 pub mod callers;
 pub mod content;
 mod enrich;
@@ -9,7 +8,6 @@ pub(crate) mod print;
 pub mod rank;
 #[cfg(test)]
 pub(crate) mod spec_tests;
-pub mod strip;
 pub mod symbol;
 pub mod truncate;
 pub(crate) mod window;
@@ -19,15 +17,13 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::format;
+use crate::format::{self, names_phrase, rel, skipped_files_note, FILES_SHOWN};
 use crate::read;
 use crate::types::SearchResult;
 use tilth_core::cache::OutlineCache;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
-
-use crate::format::rel;
 
 /// A definition whose body a response shows: its file and the first line of
 /// its range.
@@ -112,48 +108,6 @@ pub(crate) fn owner_candidates(
         )
     });
     format::capped_list(listed, SHOWN)
-}
-
-/// How many files a note names before it counts the rest.
-const FILES_SHOWN: usize = 5;
-
-/// The sentence that names the files a walk skipped for size although they
-/// contain `held`, relative to `scope`: "1 file over 500 KB contains `run`
-/// and was not searched: big.rs". `None` when there are none. Each caller
-/// sets the sentence in its own output.
-pub(crate) fn skipped_files_note(skipped: &[PathBuf], held: &str, scope: &Path) -> Option<String> {
-    if skipped.is_empty() {
-        return None;
-    }
-    let files = format::capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN);
-    let (count, contains, was) = match skipped.len() {
-        1 => ("1 file".to_string(), "contains", "was"),
-        n => (format!("{n} files"), "contain", "were"),
-    };
-    Some(format!(
-        "{count} over {} {contains} {held} and {was} not searched: {files}",
-        tilth_core::source::max_file_size_label(),
-    ))
-}
-
-/// `names`, sorted, as a phrase in backticks: "`a`", "`a` or `b`",
-/// "`a`, `b` or `c`", and past three, "`a`, `b`, `c` or 2 other names".
-pub(crate) fn names_phrase<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    const SHOWN: usize = 3;
-    let mut names: Vec<&str> = names.into_iter().collect();
-    names.sort_unstable();
-    names.dedup();
-    let mut quoted: Vec<String> = names.iter().take(SHOWN).map(|n| format!("`{n}`")).collect();
-    let last = match names.len().saturating_sub(SHOWN) {
-        0 => quoted.pop(),
-        1 => Some("1 other name".to_string()),
-        others => Some(format!("{others} other names")),
-    };
-    match last {
-        Some(last) if quoted.is_empty() => last,
-        Some(last) => format!("{} or {last}", quoted.join(", ")),
-        None => String::new(),
-    }
 }
 
 /// Get `file_lines` estimate and mtime from metadata. One `stat()` per file.
@@ -1349,24 +1303,6 @@ mod tests {
             assert!(out.contains(&note), "the skipped file must be named: {out}");
             assert!(!out.contains("other_big.rs"), "{out}");
         }
-    }
-
-    /// The names a skipped file was checked for read as one phrase, and a
-    /// long list ends in a count.
-    #[test]
-    fn names_read_as_one_phrase() {
-        assert_eq!(names_phrase([]), "");
-        assert_eq!(names_phrase(["a"]), "`a`");
-        assert_eq!(names_phrase(["b", "a", "b"]), "`a` or `b`");
-        assert_eq!(names_phrase(["c", "a", "b"]), "`a`, `b` or `c`");
-        assert_eq!(
-            names_phrase(["a", "b", "c", "d"]),
-            "`a`, `b`, `c` or 1 other name"
-        );
-        assert_eq!(
-            names_phrase(["a", "b", "c", "d", "e"]),
-            "`a`, `b`, `c` or 2 other names"
-        );
     }
 
     /// A qualified query's notes say what they know. A big file was named as

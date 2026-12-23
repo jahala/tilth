@@ -1,5 +1,10 @@
 //! PHP language spec.
 
+use tree_sitter::Node;
+
+use crate::lang::import_rules::{
+    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+};
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
 
 const CALLEE_QUERY: &str = concat!(
@@ -22,6 +27,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["composer.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
     extract_receiver: None,
@@ -29,3 +35,104 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     test_site: None,
     definitions: DEFAULT_DEFS,
 };
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(namespace_use_declaration) @statement",
+        max_depth: None,
+        read: read_use,
+    },
+    is_line: |_| false,
+    is_external: |_| true,
+    resolver: None,
+    package: None,
+};
+
+/// `use A\B;`, `use A\B as C, D\E;` and the group `use A\{B, C as D};`, one
+/// module per clause, its alias left out. A group's members sit under its
+/// prefix. `use function` and `use const` import a function or a constant by
+/// its qualified name, which is read the same way. A clause binds its alias
+/// or the name's last segment.
+fn read_use(node: Node, src: &str, out: &mut Vec<Reference>) {
+    fn clause_name(clause: Node) -> Option<Node> {
+        let mut cursor = clause.walk();
+        let found = clause
+            .named_children(&mut cursor)
+            .find(|c| matches!(c.kind(), "qualified_name" | "name"));
+        // `use A\B as C`: the alias is a `name` too, after the module.
+        found.filter(|n| clause.child_by_field_name("alias") != Some(*n))
+    }
+
+    let prefix = {
+        let mut cursor = node.walk();
+        let found = node
+            .named_children(&mut cursor)
+            .find(|c| c.kind() == "namespace_name");
+        found.map(|p| compact(p, src))
+    };
+    // A group's clauses sit in its body; plain clauses on the statement.
+    let holder = node.child_by_field_name("body").unwrap_or(node);
+    let mut cursor = holder.walk();
+    let clauses: Vec<Node> = holder.named_children(&mut cursor).collect();
+    for clause in clauses {
+        if clause.kind() != "namespace_use_clause" {
+            continue;
+        }
+        let Some(name) = clause_name(clause) else {
+            continue;
+        };
+        let name = compact(name, src);
+        let name = name.trim_start_matches('\\');
+        let source = prefix.as_deref().map_or_else(
+            || name.to_string(),
+            |prefix| join_path(prefix.trim_start_matches('\\'), name, "\\"),
+        );
+        let binding = clause.child_by_field_name("alias").map_or_else(
+            || last_name(&source, "\\"),
+            |alias| Binding::source(text(alias, src)),
+        );
+        out.push(Import::new(node, clause, source, vec![binding]).into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    /// A group names each member under its prefix, and no alias is part of a
+    /// source. Read off the line, the group was `App\Models\` and the alias
+    /// stayed on.
+    #[test]
+    fn php_imports_name_each_module_without_aliases() {
+        let php = "<?php\nuse App\\Models\\{User, Post as P};\nuse Foo\\Bar as Baz, Qux;\nuse function Foo\\helper;\n$s = 'use Not\\Real;';\nclass A {}\n";
+        assert_eq!(
+            sources(php, Lang::Php),
+            [
+                "App\\Models\\User",
+                "App\\Models\\Post",
+                "Foo\\Bar",
+                "Qux",
+                "Foo\\helper"
+            ]
+        );
+    }
+
+    #[test]
+    fn php_use_binds_its_last_name_or_alias() {
+        let php =
+            "<?php\nuse A\\B;\nuse A\\C as D, E\\F;\nuse G\\{H, I as J};\nuse function K\\f;\n";
+        assert_binds(
+            php,
+            Lang::Php,
+            &[
+                ("A\\B", vec![whole("B")]),
+                ("A\\C", vec![whole("D")]),
+                ("E\\F", vec![whole("F")]),
+                ("G\\H", vec![whole("H")]),
+                ("G\\I", vec![whole("J")]),
+                ("K\\f", vec![whole("f")]),
+            ],
+        );
+    }
+}

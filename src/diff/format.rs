@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::format::{noun, rel};
+use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
 
@@ -596,8 +596,8 @@ fn warning_line(warning: &Warning) -> Option<String> {
             names,
             under,
         } => {
-            let held = crate::search::names_phrase(names.iter().map(String::as_str));
-            let note = crate::search::skipped_files_note(files, &held, under)?;
+            let held = names_phrase(names.iter().map(String::as_str));
+            let note = skipped_files_note(files, &held, under)?;
             format!("blast: {note}")
         }
         Warning::UntrackedLeftOut(n) => format!(

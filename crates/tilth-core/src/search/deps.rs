@@ -11,8 +11,9 @@ use std::sync::Mutex;
 use crate::error::TilthError;
 use crate::imports::{
     can_be_imported, declared_package, imports_in_tree, is_external, references, resolves_imports,
-    Binding, CommonJsExport, Reference, Unit,
+    Unit,
 };
+use crate::lang::import_rules::{Binding, CommonJsExport, Reference};
 use crate::lang::outline::outline_entries;
 use crate::lang::{detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;

@@ -53,10 +53,12 @@ crates/tilth-core/src/
 │                    line cap) + parses (Parsed) keyed by path, both
 │                    checked by mtime, + code outlines (Outline) keyed
 │                    by path, checked by the text they were made from
-├── canonical.rs     canonical::path, the one way a path is resolved: on
-│                    Windows it spells `\\?\C:\…` as `C:\…` wherever
-│                    that names the same file, so git can open it and
-│                    it prints as a path Windows takes back
+├── canonical.rs     canonical::path, the one way a path is resolved on
+│                    disk: on Windows it spells `\\?\C:\…` as `C:\…`
+│                    wherever that names the same file, so git can open
+│                    it and it prints as a path Windows takes back.
+│                    normalize_path collapses `.` and `..` by the text
+│                    alone
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
 │                    goes through its one parser, bounded by the work it
@@ -65,7 +67,13 @@ crates/tilth-core/src/
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
-├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
+├── imports/         Imports as data. Never asks which language it reads:
+│   │                each language's ImportRules answers
+│   ├── mod.rs           extract_imports: the walk over a file's import
+│   │                    statements, one Import per module named, with
+│   │                    its bindings; import lines; declared packages
+│   └── resolve.rs       From references to the files and packages
+│                        (Unit) they name
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
 │                    per value
@@ -103,7 +111,12 @@ crates/tilth-core/src/
 │
 ├── lang/            Language detection + tree-sitter wrapper
 │   ├── mod.rs           detect_file_type, package_root, FileType ↔ Lang
-│   ├── spec.rs          Per-language spec table, one `<lang>.rs` per language
+│   ├── spec.rs          Per-language spec table, one `<lang>.rs` per
+│   │                    language, or `<lang>/` where its import rules
+│   │                    have a file of their own
+│   ├── import_rules.rs  ImportRules, how a language's files name other
+│   │                    modules; Import and the other data its reader
+│   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Binary / generated / minified detection
 │   ├── treesitter.rs    DEFINITION_KINDS, extract_definition_name,
 │   │                    compiled_query (the compiled-`Query` cache)
@@ -143,7 +156,11 @@ src/
 ├── classify.rs      CLI query string → Classified (precedence ladder)
 ├── types.rs         Binary types: ViewMode, Hit, HitKind,
 │                    SearchResult, FacetKind, FacetTotals
-├── format.rs        Output headers, line numbering, hashlines
+├── format.rs        Output headers, line numbering, hashlines, the
+│                    wording several tools print
+├── strip.rs         Which lines of a source text are noise: plain
+│                    comments, debug logs, repeated blank lines
+├── blast.rs         The callers an edit may have broken
 ├── git.rs           The one git runner: Git, GitError
 ├── fit.rs           What every fit shares: fits, the left-out line, prefix,
 │                    longest
@@ -188,11 +205,9 @@ src/
 │   │                    usages_cross
 │   ├── truncate.rs      Diverse-line selection inside long expanded bodies
 │   ├── window.rs        A long line as a window around its first hit
-│   ├── strip.rs         Cognitive-load stripping in expanded source
-│   ├── callers.rs       Caller search (`tilth_search kind:callers`)
-│   │                    up to its answer: ranking, each expanded
-│   │                    caller's source, the 2nd hop
-│   └── blast.rs         Symbol-level blast radius
+│   └── callers.rs       Caller search (`tilth_search kind:callers`)
+│                        up to its answer: ranking, each expanded
+│                        caller's source, the 2nd hop
 │
 ├── read/            Read engine
 │   ├── mod.rs           Request (One, Batch; Show, View, Related);
@@ -245,6 +260,24 @@ src/
     └── fit.rs           Cuts that output to a budget: the order its items
                          are kept in
 ```
+
+## The order of the modules (`tests/layers.rs`)
+
+A module of the program uses only the modules below it, and the modules
+of one line do not use each other. The order is `PROGRAM` in
+`tests/layers.rs`, with the reason for each line beside it: what tilth
+says and measures with, then the cut of an answer, then the tools, then
+the doors.
+
+So a tool can be read, tested and changed with what lies below it in
+mind and nothing else. What two tools share goes below both: wording to
+`format`, a cut to `fit`. What needs two tools goes above both, as
+`blast` does with `diff` and `search`.
+
+The test reads each module's production code through its syntax tree,
+`use` lines and paths alike. It fails with the file, the line and the
+module named, when a path does not go down the order, and when a module
+is missing from it. A new module gets its place there.
 
 ## Two entry surfaces
 
@@ -398,7 +431,7 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   finished, and names the directory it describes. It describes what the
   server knows at `initialize`: `--scope` when given, else the project
   the server was launched in, when the launch directory is inside a
-  checkout (`lib::in_a_checkout`: a `.git` or a package manifest at or
+  checkout (`scope::in_a_checkout`: a `.git` or a package manifest at or
   above it, other than `/` and the home directory). Launched outside any
   project, there is no overview, even when the client names a root later.
   No tool result carries it (#437).
@@ -782,7 +815,7 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
   matches outrank distant ones (the MCP `context` argument feeds this).
 - `recency` — recently-modified files outrank stale ones.
 
-### Faceting and truncation (`facets.rs`, `truncate.rs`, `strip.rs`)
+### Faceting and truncation (`facets.rs`, `truncate.rs`, `src/strip.rs`)
 
 `facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
@@ -802,7 +835,7 @@ display behaviors worth knowing:
   (`... and 14 more definitions. Narrow with scope.`); the global
   "more matches" tail is suppressed when faceting is active.
 
-`strip.rs` ("cognitive load stripping") prunes line-level noise from
+`src/strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,
 consecutive blank lines — to fit more useful content in the same
 budget. Per-language rules follow each language's `StripFamily` in
@@ -822,7 +855,7 @@ length and the count of further hits:
 `…xxx needle xxx… [6011 chars, 2 more matches]`. A line with no hit, or
 a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
-### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `blast.rs`)
+### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `src/blast.rs`)
 
 These produce derived views from the same walker + tree-sitter
 machinery:
@@ -980,7 +1013,7 @@ machinery:
   under any budget. The external-dep stdlib heuristic (`is_stdlib`) is
   per-language; module-path validation (`is_valid_module_path`) avoids
   treating relative paths as packages.
-- **Blast** (`blast.rs`) — symbol-level blast radius, printed after
+- **Blast** (`src/blast.rs`) — symbol-level blast radius, printed after
   an edit-mode write and counted by `tilth_diff --blast`. A write lists
   the callers of each function that existed before it and whose
   signature it changed, or that it removed or renamed (by its old
@@ -1244,9 +1277,20 @@ compiler tells you every site to update:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition and declaration kinds, callee and sibling queries, and its
-  `StripFamily`.
+  definition and declaration kinds, callee and sibling queries, its
+  `StripFamily`, and its `ImportRules`.
+- State the import rules in the same file, or in `lang/<lang>/imports.rs`
+  where they would bury the table entry. `statements` is the query that
+  finds an import statement and the function that reads one into
+  `Reference`s; `is_line` and `is_external` judge a line and a source by
+  their text; `resolver` finds the files or the package an import names,
+  and says which files an import can name; `package` reads the package a
+  file declares. A part the language lacks is `None`, and
+  `ImportRules::NONE` is a language whose imports tilth does not read.
+  Every field must be given, so the build fails until each is decided.
 - Add the arm to `lang::spec::spec`.
+- Add the language's rows to the table tests in `imports/mod.rs` and
+  `imports/resolve.rs`.
 
 The set today is 19 `Lang` values: Rust, TypeScript, TSX, JavaScript,
 Python, Go, Java, Scala, C, C++, Ruby, PHP, Swift, Kotlin, C#, Elixir,
@@ -1647,7 +1691,7 @@ or `MISSING` nodes the edit introduced: `parse_check.rs` compares the
 file's errors before and after, so errors already there stay silent.
 
 `apply_batch` applies every file's edits first, takes a
-`search::blast::blast_query` for each file it wrote from the text before
+`blast::blast_query` for each file it wrote from the text before
 and after, then walks them all with `blast_within` and puts each `Blast`
 in its file's outcome. It searches the file's package, or, for a file
 outside any package, the call's write boundary (its `scope`, else its
@@ -1803,7 +1847,9 @@ A handful of small files cut across every subsystem.
   picks the noun after every count in tilth's output, so a count of
   one reads `1 line`. `and_more(total, limit)` ends a list cut to its
   first `limit` with `and N more`, and `capped_list` sets a comma list
-  that way, as in `a, b, and 3 more`.
+  that way, as in `a, b, and 3 more`. `skipped_files_note` is the one
+  sentence for the files a walk skipped for size, and `names_phrase` the
+  names it looked for in them.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
   output string to a token budget.
   Only the map uses it.
@@ -1888,7 +1934,7 @@ Concrete "if you wanted to change X, edit Y":
 
 - **Add a new language.** `Lang` arm and `Lang::ALL` entry in
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
-  definition kinds, queries, `StripFamily`) → its arm in
+  definition kinds, queries, `StripFamily`, `ImportRules`) → its arm in
   `lang::spec::spec`. The compiler will tell you what else needs
   touching (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in

@@ -17,7 +17,7 @@ on:
       - "crates/tilth-core/src/parsed.rs"
       - "crates/tilth-core/src/test_structure.rs"
       # strip target
-      - "src/search/strip.rs"
+      - "src/strip.rs"
       # diff_parse target
       - "src/diff/parse.rs"
       # edit target

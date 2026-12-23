@@ -1,0 +1,304 @@
+//! How a language's files name other modules: the record each language's
+//! spec holds, the references its reader gives, and the node helpers the
+//! readers share.
+
+use std::path::{Path, PathBuf};
+
+use tree_sitter::Node;
+
+use crate::manifests::Manifests;
+
+/// How a language's files name other modules, and which files those are.
+pub(crate) struct ImportRules {
+    /// How its import statements are found and read.
+    pub(crate) statements: Statements,
+    /// Whether a line, without its indent, opens an import statement
+    /// (`imports::is_import_line`).
+    pub(crate) is_line: fn(&str) -> bool,
+    /// Whether an import's source, read alone, names code outside the
+    /// project (`imports::is_external`). Some imports it calls external are
+    /// the project's own, which only the disk tells the `resolver`.
+    pub(crate) is_external: fn(&str) -> bool,
+    /// How an import finds what it names on disk. `None` where only a build
+    /// system knows.
+    pub(crate) resolver: Option<Resolver>,
+    /// The package a file declares, given its root and its text. `None` for
+    /// a language whose files declare none.
+    pub(crate) package: Option<fn(Node, &str) -> Option<String>>,
+}
+
+impl ImportRules {
+    /// The rules of a language whose imports tilth does not read.
+    pub(crate) const NONE: Self = Self {
+        statements: Statements::None,
+        is_line: |_| false,
+        is_external: |_| true,
+        resolver: None,
+        package: None,
+    };
+}
+
+/// How a language's import statements are found and read.
+pub(crate) enum Statements {
+    /// tilth reads none.
+    None,
+    /// Each line `is_line` accepts names one file.
+    Lines,
+    /// The syntax tree holds them, for a language whose statement can name
+    /// several modules, span lines, or carry an alias or modifier that is
+    /// not part of the module.
+    Tree {
+        /// Matches the nodes that can be a statement.
+        query: &'static str,
+        /// The deepest level below the root a match may start at, for a
+        /// grammar that allows imports only at the top of a file. `None`
+        /// looks at every level.
+        max_depth: Option<u32>,
+        /// Adds each module a matched node names to the references. A node
+        /// that is no import after all adds none.
+        read: fn(Node, &str, &mut Vec<Reference>),
+    },
+}
+
+/// How a language's imports find what they name on disk.
+pub(crate) struct Resolver {
+    /// What a reference in the file at this path names. `None` when that is
+    /// not the project's, or not there.
+    pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
+    /// Whether an import can name the file of the language at this path.
+    pub(crate) can_name: fn(&Path, &Manifests) -> bool,
+}
+
+/// What a reference names on disk.
+pub(crate) enum Target {
+    /// Files, in the order the statement names them.
+    Files(Vec<PathBuf>),
+    /// A directory whose files the language builds as one, and those files,
+    /// of which there is at least one.
+    Package { dir: PathBuf, files: Vec<PathBuf> },
+}
+
+impl From<PathBuf> for Target {
+    fn from(file: PathBuf) -> Self {
+        Self::Files(vec![file])
+    }
+}
+
+/// One module an import statement names.
+///
+/// A statement can name several modules: a Go `import ( … )` block, a Rust
+/// `use a::{b, c}` group, Python's `import os, json`, a Scala
+/// `import a.{b, c}`, an Elixir `alias A.{B, C}`. Each module is its own
+/// `Import`, on the line that names it, and carries the lines of the
+/// statement it sits in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    /// The module as the file spells it, without an alias: `example.com/m/core`,
+    /// `crate::seams::git`, `json`, `./core`, `"util.h"`. `is_external` reads it.
+    pub source: String,
+    /// The 1-based line on which the statement names this module.
+    pub line: u32,
+    /// The 1-based first line of the statement.
+    pub start_line: u32,
+    /// The 1-based last line of the statement, inclusive.
+    pub end_line: u32,
+    /// The names the import binds in the file, in source order. Empty for an
+    /// import that binds none: a side-effect `import "./x"`, Go's
+    /// `import _ "m"`, a re-export `export { a } from "m"`.
+    pub bindings: Vec<Binding>,
+}
+
+impl Import {
+    /// The import of `source`, which `statement` names at its node `at`.
+    pub(crate) fn new(statement: Node, at: Node, source: String, bindings: Vec<Binding>) -> Self {
+        Self {
+            source,
+            line: line_of(at),
+            start_line: line_of(statement),
+            end_line: last_line_of(statement),
+            bindings,
+        }
+    }
+}
+
+/// A name an import binds in the importing file, and what it stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binding {
+    /// `name` stands for what the import's source names: a module
+    /// (`import json`, Go's `import "a/b"`, `import * as m from "m"`), or
+    /// the item a path ends in (Rust's `use a::B as C` binds `C`). Python's
+    /// `import a.b` binds `a`, the package the file reaches `a.b` through.
+    Source { name: String },
+    /// `name` stands for `member`, a name the source module exports:
+    /// `from m import a as b`, `import { a as b } from "m"`. A default
+    /// import binds the member `default`.
+    Member { name: String, member: String },
+    /// Every public name of what the source names: `from m import *`,
+    /// `use m::*`, Go's `import . "m"`, a C `#include`.
+    Glob,
+}
+
+impl Binding {
+    pub(crate) fn source(name: &str) -> Self {
+        Self::Source {
+            name: name.to_string(),
+        }
+    }
+
+    pub(crate) fn member(name: &str, member: &str) -> Self {
+        Self::Member {
+            name: name.to_string(),
+            member: member.to_string(),
+        }
+    }
+}
+
+/// A Rust `mod name;`: a module whose code is in a file of its own, which
+/// the declaring file makes part of its crate. By Rust's rules the file is
+/// `name.rs` or `name/mod.rs` in the declaring module's directory, or the
+/// one a `#[path = "…"]` attribute names. An inline `mod name { … }` is no
+/// declaration of this kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModDecl {
+    /// The module's name as the file spells it: `engine`, `r#type`.
+    pub name: String,
+    /// The file a `#[path = "…"]` attribute on the declaration names, as
+    /// written.
+    pub path_attr: Option<String>,
+    /// The inline modules (`mod a { … }`) the declaration sits in,
+    /// outermost first. Empty at a file's top level.
+    pub within: Vec<String>,
+    /// The 1-based line on which the declaration names the module.
+    pub line: u32,
+}
+
+/// One module a file names, with what resolving it to a file needs.
+pub(crate) enum Reference {
+    /// An import, with the Rust inline modules its statement sits in,
+    /// outermost first (empty at a file's top level and in other
+    /// languages), and what the file exports of the module through
+    /// `module.exports`.
+    Import {
+        import: Import,
+        within: Vec<String>,
+        exports: Option<CommonJsExport>,
+    },
+    /// A Rust `mod` declaration.
+    Mod(ModDecl),
+}
+
+impl From<Import> for Reference {
+    /// An import at its file's top level, none of which the file exports.
+    fn from(import: Import) -> Self {
+        Self::Import {
+            import,
+            within: Vec::new(),
+            exports: None,
+        }
+    }
+}
+
+impl Reference {
+    /// The import, unless this is a `mod` declaration.
+    pub(crate) fn import(&self) -> Option<&Import> {
+        match self {
+            Self::Import { import, .. } => Some(import),
+            Self::Mod(_) => None,
+        }
+    }
+
+    /// The 1-based first and last lines of the statement or declaration.
+    pub(crate) fn lines(&self) -> (u32, u32) {
+        match self {
+            Self::Import { import, .. } => (import.start_line, import.end_line),
+            Self::Mod(decl) => (decl.line, decl.line),
+        }
+    }
+
+    /// What the file exports of the module, when it assigns the module's
+    /// `require` to `module.exports` or to a property of the exports.
+    pub(crate) fn commonjs_export(&self) -> Option<CommonJsExport> {
+        match self {
+            Self::Import { exports, .. } => *exports,
+            Self::Mod(_) => None,
+        }
+    }
+}
+
+/// What a file exports, through `module.exports`, of a module it
+/// requires, ordered from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CommonJsExport {
+    /// One name: `exports.x = require("m")`, `module.exports = require("m").x`,
+    /// `module.exports = { x: require("m").x }`.
+    OneName,
+    /// Every name the module exports, among the file's own:
+    /// `module.exports = { ...require("m"), x }`,
+    /// `Object.assign(module.exports, require("m"))`.
+    EveryName,
+    /// The module itself, so the file's exports are the module's:
+    /// `module.exports = require("m")`, TypeScript's `export = require("m")`.
+    Module,
+}
+
+pub(crate) fn text<'a>(node: Node, src: &'a str) -> &'a str {
+    &src[node.byte_range()]
+}
+
+/// A path's text with the whitespace a formatter may put inside it removed.
+pub(crate) fn compact(node: Node, src: &str) -> String {
+    text(node, src).split_whitespace().collect()
+}
+
+/// A string literal's content.
+pub(crate) fn unquote(node: Node, src: &str) -> String {
+    text(node, src)
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .to_string()
+}
+
+pub(crate) fn join_path(prefix: &str, rest: &str, separator: &str) -> String {
+    if prefix.is_empty() {
+        rest.to_string()
+    } else if rest.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}{separator}{rest}")
+    }
+}
+
+/// The binding of the last name of a `separator`-joined path, which an
+/// import of the path binds without an alias.
+pub(crate) fn last_name(path: &str, separator: &str) -> Binding {
+    Binding::source(path.rsplit(separator).next().unwrap_or(path))
+}
+
+pub(crate) fn line_of(node: Node) -> u32 {
+    node.start_position().row as u32 + 1
+}
+
+/// The last line a node covers; a node that ends at the start of a line
+/// (after its newline) ends on the line before.
+fn last_line_of(node: Node) -> u32 {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row as u32
+    } else {
+        end.row as u32 + 1
+    }
+}
+
+/// The name of the first `declaration` under `root`: its one child that is
+/// not an annotation.
+pub(crate) fn declared_name(root: Node, declaration: &str, src: &str) -> Option<String> {
+    let mut cursor = root.walk();
+    let clause = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == declaration)?;
+    let mut cursor = clause.walk();
+    let name = clause
+        .named_children(&mut cursor)
+        .find(|n| !n.kind().ends_with("annotation"))?;
+    Some(compact(name, src))
+}

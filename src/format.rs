@@ -1,5 +1,5 @@
 use std::fmt::{Display, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::types::{estimate_tokens, ViewMode};
 use tilth_core::{shown, Unit};
@@ -36,6 +36,48 @@ pub(crate) fn capped_list(
     let mut parts: Vec<String> = items.take(limit).map(|item| item.to_string()).collect();
     parts.extend(and_more(total, limit));
     parts.join(", ")
+}
+
+/// `names`, sorted, as a phrase in backticks: "`a`", "`a` or `b`",
+/// "`a`, `b` or `c`", and past three, "`a`, `b`, `c` or 2 other names".
+pub(crate) fn names_phrase<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    const SHOWN: usize = 3;
+    let mut names: Vec<&str> = names.into_iter().collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut quoted: Vec<String> = names.iter().take(SHOWN).map(|n| format!("`{n}`")).collect();
+    let last = match names.len().saturating_sub(SHOWN) {
+        0 => quoted.pop(),
+        1 => Some("1 other name".to_string()),
+        others => Some(format!("{others} other names")),
+    };
+    match last {
+        Some(last) if quoted.is_empty() => last,
+        Some(last) => format!("{} or {last}", quoted.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// How many files a note names before it counts the rest.
+pub(crate) const FILES_SHOWN: usize = 5;
+
+/// The sentence that names the files a walk skipped for size although they
+/// contain `held`, relative to `scope`: "1 file over 500 KB contains `run`
+/// and was not searched: big.rs". `None` when there are none. Each caller
+/// sets the sentence in its own output.
+pub(crate) fn skipped_files_note(skipped: &[PathBuf], held: &str, scope: &Path) -> Option<String> {
+    if skipped.is_empty() {
+        return None;
+    }
+    let files = capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN);
+    let (count, contains, was) = match skipped.len() {
+        1 => ("1 file".to_string(), "contains", "was"),
+        n => (format!("{n} files"), "contain", "were"),
+    };
+    Some(format!(
+        "{count} over {} {contains} {held} and {was} not searched: {files}",
+        tilth_core::source::max_file_size_label(),
+    ))
 }
 
 /// Build the standard header line:
@@ -97,6 +139,28 @@ pub fn binary_header(path: &Path, byte_len: u64, mime: &str) -> String {
 pub(crate) fn binary_summary(byte_len: u64, mime: &str) -> String {
     let size_str = format_size(byte_len);
     format!("binary, {size_str}, {mime}")
+}
+
+/// Guess MIME type from extension for binary file headers.
+pub(crate) fn mime_from_ext(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("gz" | "tgz") => "application/gzip",
+        Some("tar") => "application/x-tar",
+        Some("wasm") => "application/wasm",
+        Some("woff" | "woff2") => "font/woff2",
+        Some("ttf" | "otf") => "font/ttf",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Build header for search results. `by_qualified_text` says the usages are
@@ -265,6 +329,24 @@ mod tests {
         assert_eq!(capped_list(["a", "b"].iter(), 2), "a, b");
         assert_eq!(capped_list(["a"].iter(), 0), "and 1 more");
         assert_eq!(capped_list(std::iter::empty::<&str>(), 2), "");
+    }
+
+    /// The names a skipped file was checked for read as one phrase, and a
+    /// long list ends in a count.
+    #[test]
+    fn names_read_as_one_phrase() {
+        assert_eq!(names_phrase([]), "");
+        assert_eq!(names_phrase(["a"]), "`a`");
+        assert_eq!(names_phrase(["b", "a", "b"]), "`a` or `b`");
+        assert_eq!(names_phrase(["c", "a", "b"]), "`a`, `b` or `c`");
+        assert_eq!(
+            names_phrase(["a", "b", "c", "d"]),
+            "`a`, `b`, `c` or 1 other name"
+        );
+        assert_eq!(
+            names_phrase(["a", "b", "c", "d", "e"]),
+            "`a`, `b`, `c` or 2 other names"
+        );
     }
 
     #[test]

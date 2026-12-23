@@ -49,7 +49,7 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
     // A non-editable view, so it reads like search does: without the mark.
     text.drain(..text.len() - strip_bom(&text).len());
     let total_lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
-    let skip = crate::search::strip::strip_noise(&text, path, Some((1, total_lines)));
+    let skip = crate::strip::strip_noise(&text, path, Some((1, total_lines)));
     Ok(answered(
         path,
         byte_len,

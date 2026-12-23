@@ -9,7 +9,7 @@ use super::fit::{self, count, Step};
 use super::{Answer, Body, Request};
 use crate::budget::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
-use crate::format::{and_more, noun, rel};
+use crate::format::{and_more, names_phrase, noun, rel, skipped_files_note};
 use crate::search::callers::matched_by_name_note;
 use crate::search::window;
 use tilth_core::types::OutlineKind;
@@ -57,9 +57,9 @@ impl Page<'_> {
         self.siblings(&mut out);
         self.tests(&mut out);
         // The walk looked for the target's bare name, whatever qualified it.
-        let held = crate::search::names_phrase([self.answer.target.name.as_str()]);
+        let held = names_phrase([self.answer.target.name.as_str()]);
         let skipped = &self.answer.skipped_large;
-        if let Some(note) = crate::search::skipped_files_note(skipped, &held, self.scope()) {
+        if let Some(note) = skipped_files_note(skipped, &held, self.scope()) {
             let _ = writeln!(out, "\n\n> {note}");
         }
         if !self.left.is_empty() {

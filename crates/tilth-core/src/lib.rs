@@ -35,6 +35,8 @@ pub mod shown;
 #[doc(hidden)]
 pub mod source;
 #[cfg(test)]
+mod test_imports;
+#[cfg(test)]
 mod test_paths;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
@@ -47,9 +49,10 @@ pub mod types;
 pub use error::TilthError;
 pub use imports::{
     extract_imports, is_external, is_import_line, resolve_related_files, resolve_units,
-    rust_mod_declarations, Binding, Import, ModDecl, Unit,
+    rust_mod_declarations, Unit,
 };
 pub use index::bloom::BloomFilterCache;
+pub use lang::import_rules::{Binding, Import, ModDecl};
 pub use lang::outline::{extract_import_source, outline_entries, Outline};
 pub use lang::{detect_file_type, detect_file_type_with_content};
 pub use parsed::Parsed;

@@ -1,5 +1,7 @@
 //! JavaScript language spec. Shares callee/sibling queries with TS/TSX.
 
+pub(crate) mod imports;
+
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -34,6 +36,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["package.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: JS_DECLARATION_KINDS,
+    imports: imports::IMPORTS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,

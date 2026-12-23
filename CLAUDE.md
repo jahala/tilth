@@ -11,11 +11,12 @@ crates/tilth-core/src/
   lib.rs               Public API: the re-exports at the crate root. Every module is #[doc(hidden)] and shared with the binary.
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
-    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
+    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, import rules, stdlib rule, name rule).
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, the resolver, the declared package. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
-    <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
+    <lang>.rs          One spec per language, with its import rules. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
     walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
@@ -27,20 +28,22 @@ crates/tilth-core/src/
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
-  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
+  imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
+    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external().
+    resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through the one parser in it (tree(), tree_as_written()), which gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, and the ranges a parse reads without them.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
-  canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
+  canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
   error.rs             TilthError, with exit codes.
 src/
   main.rs              CLI entry (clap). Builds the one Config, runs one function per command or mode, prints its Output, and turns a Failure into words on stderr and the exit code.
   lib.rs               Public API: run() classifies a CLI query, then reads the file, lists the glob or calls search::answer.
-  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. Also anchor_path, NO_ROOT and the did-you-mean hint.
+  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. Also anchor_path, NO_ROOT, in_a_checkout and the did-you-mean hint.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
@@ -104,16 +107,16 @@ src/
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
     facets.rs          Faceted result grouping (definitions, usages, implementations).
-    strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
     answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
-    blast.rs           Blast radius: the callers of definitions touched by edits, as data (Blast), and its text.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
-  format.rs            Output formatting helpers.
+  strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
+  blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
+  format.rs            Output formatting helpers, and the wording several tools print.
   fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest).
   budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
@@ -128,6 +131,8 @@ scripts/fixtures/      setup_repos.py clones four real-world repos at pinned com
 prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md). Embedded into the binary at compile time and regenerated into AGENTS.md.
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
+
+A module of `src/` uses only the modules below it. `tests/layers.rs` holds the order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 ## Languages supported
 

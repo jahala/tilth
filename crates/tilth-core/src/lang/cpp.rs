@@ -104,6 +104,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: CPP_DEFINITION_KINDS,
     declaration_kinds: CPP_DECLARATION_KINDS,
+    imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
