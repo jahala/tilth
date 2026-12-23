@@ -7,7 +7,7 @@ use tilth_core::canonical;
 use rayon::prelude::*;
 
 use crate::diff::matching::{build_diff_symbols, match_symbols};
-use crate::diff::ChangeType;
+use crate::diff::{ChangeType, BLAST_STOP_AFTER};
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
@@ -275,12 +275,6 @@ pub(crate) fn blast_within(
         })
         .collect()
 }
-
-/// Call sites of one touched symbol after which a blast walk stops looking
-/// for it. Blast runs on every write that touches a definition, so it must
-/// stay fast on a huge tree; past this many sites a symbol's counts are
-/// labelled lower bounds.
-pub(crate) const BLAST_STOP_AFTER: usize = 50;
 
 /// `n` as a count, prefixed "at least" when the walk stopped early.
 fn lower_bound(n: usize, partial: bool) -> String {
