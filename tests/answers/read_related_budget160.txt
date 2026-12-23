@@ -5,7 +5,12 @@
 [138-269]    fn report_01
 [272-403]    fn report_02
 [406-537]    fn report_03
+[540-671]    fn report_04
+[674-805]    fn report_05
+[808-939]    fn report_06
+[942-1073]   fn report_07
+[1076-1207]  fn report_08
+[1210-1341]  fn report_09
+[1344-1475]  fn report_10
 
-> Outline shortened: signatures and docs left out; 5 of 13 entries shown. Read lines with section: "4-135".
-
-> Related: TREE/jobs/queue.py
+> Outline shortened: signatures and docs left out; 12 of 13 entries shown. Read lines with section: "4-135".

@@ -179,7 +179,7 @@ pub fn run(
                 },
                 (None, None) => read::Show::View {
                     view: read::View::Auto { anchors: false },
-                    related: read::Related::Appended(walk.scope.to_path_buf()),
+                    related: read::Related::RelativeTo(walk.scope.to_path_buf()),
                 },
             };
             let request = read::Request::One {

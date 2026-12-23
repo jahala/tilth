@@ -13,9 +13,10 @@ use tilth_core::Parsed;
 
 use code::Detail;
 
-use crate::fit::prefix;
+use crate::fit::fits;
 use crate::format::noun;
 use crate::read::ends::{Ends, Shape};
+use crate::read::fit;
 
 const OUTLINE_CAP: usize = 100; // max outline lines for huge files
 
@@ -174,22 +175,26 @@ impl Outline<'_> {
 /// the fixture repositories, 15 keeps most signatures and every name.
 const SHARE_PERCENT: u64 = 15;
 
-/// `outline`, of a file of `byte_len` bytes, as a read shows it in `room`
-/// tokens. A code outline keeps the most [`Detail`] that fits in
-/// [`SHARE_PERCENT`] of the file and in `room`, down to names, which `room`
-/// cuts by whole entries from the end. Any other outline is cut by whole
-/// lines. A closing line says what was left out and how to read lines.
-pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
-    let fits = |text: &str| room.is_none_or(|room| crate::fit::fits(text, room));
+/// `outline`, of a file of `byte_len` bytes, under `head`, as a read shows
+/// it in `budget` tokens. A code outline keeps the most [`Detail`] that fits
+/// in [`SHARE_PERCENT`] of the file and in `budget`, down to names, which
+/// `budget` cuts by whole entries from the end. Any other outline is cut by
+/// whole lines. A closing line says what was left out and how to read lines;
+/// it and `head` print under any budget.
+pub fn shown(head: &str, outline: &Outline, byte_len: u64, budget: u64) -> String {
     let rows = match outline {
         Outline::Code(rows) => rows,
-        Outline::Text(text) if fits(text) => return (*text).to_owned(),
         Outline::Text(text) => {
+            let whole = format!("{head}\n\n{text}");
+            if fits(&whole, budget) {
+                return whole;
+            }
             let lines: Vec<&str> = text.lines().collect();
             let total = lines.len();
             let unit = noun(total, "line", "lines");
-            let closing = |kept| closing_line(&[format!("{kept} of {total} {unit} shown")], &[]);
-            return fitted(total, |kept| lines[..kept].join("\n"), closing, fits);
+            return fit::rows(head, &lines, budget, |kept| {
+                closing_line(&[format!("{kept} of {total} {unit} shown")], &[])
+            });
         }
     };
     let total = rows.list.len();
@@ -218,8 +223,8 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
     };
     let share = byte_len.saturating_mul(SHARE_PERCENT) / 100;
     let whole = |detail, body: &str| {
-        let view = format!("{body}{}", closing(detail, total));
-        (body.len() as u64 <= share && fits(&view)).then_some(view)
+        let view = format!("{head}\n\n{body}{}", closing(detail, total));
+        (body.len() as u64 <= share && fits(&view, budget)).then_some(view)
     };
     if let Some(view) = whole(Detail::Full, &rows.full)
         .or_else(|| whole(Detail::Signatures, &rows.render(Detail::Signatures)))
@@ -227,24 +232,7 @@ pub fn shown(outline: &Outline, byte_len: u64, room: Option<u64>) -> String {
         return view;
     }
     let names: Vec<String> = rows.lines(Detail::Names).collect();
-    let body = |kept| names[..kept].join("\n");
-    fitted(total, body, |kept| closing(Detail::Names, kept), fits)
-}
-
-/// The first `kept` of `total` items, as `body` renders them, then the
-/// `closing` line for them: all of them when that fits, else the most that do.
-fn fitted(
-    total: usize,
-    body: impl Fn(usize) -> String,
-    closing: impl Fn(usize) -> String,
-    fits: impl Fn(&str) -> bool,
-) -> String {
-    let shown = |kept| body(kept) + &closing(kept);
-    let whole = shown(total);
-    if fits(&whole) {
-        return whole;
-    }
-    shown(prefix(total, |kept| fits(&shown(kept))).unwrap_or(0))
+    fit::rows(head, &names, budget, |kept| closing(Detail::Names, kept))
 }
 
 /// The line that closes an outline: what it `left_out`, then how to read
@@ -305,7 +293,7 @@ mod tests {
             let _ = writeln!(s, "log line {i} with some text in it");
             s
         });
-        let cut = shown(&Outline::Text(&view), 0, Some(200));
+        let cut = shown("# app.log", &Outline::Text(&view), 0, 200);
         assert!(!cut.contains("shortened: ."), "{cut}");
         let shown = cut.lines().filter(|l| l.starts_with("log line")).count();
         assert!(
@@ -326,7 +314,7 @@ mod tests {
             s
         });
         view.push_str(&"> a closing note that is not an entry. ".repeat(20));
-        let cut = shown(&Outline::Text(&view), 0, Some(120));
+        let cut = shown("# a.rs", &Outline::Text(&view), 0, 120);
         assert!(!cut.contains("shortened: ."), "{cut}");
         assert!(cut.contains("[19] fn f19()"), "{cut}");
         assert!(cut.contains("20 of 21 lines shown"), "{cut}");
@@ -406,7 +394,7 @@ mod tests {
             super::OUTLINE_CAP,
             Some(std::sync::Arc::new(declared)),
         );
-        let view = shown(&outline.view(), src.len() as u64, None);
+        let view = shown("# fake.rs", &outline.view(), src.len() as u64, u64::MAX);
         let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
         assert_eq!(
             closing,

@@ -12,8 +12,7 @@ use tilth_core::{canonical, shown};
 use super::{assert_pinned, tool, tool_answer, write_files, Pin};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
-/// Every pinned `tilth_read` call. Three show a fault #585 names, so the
-/// pull request that fixes it changes them.
+/// Every pinned `tilth_read` call.
 fn pins() -> Vec<Pin> {
     let read = |what, args| tool(what, "tilth_read", args);
     let batch = |budget: u64| {
@@ -23,8 +22,7 @@ fn pins() -> Vec<Pin> {
         })
     };
     vec![
-        // Fault: the batch is fitted, then cut again by position, so the
-        // last files are gone and not named.
+        // Not even the headers fit: the last line names the files left out.
         read("batch_budget200", batch(200)),
         read("batch_budget800", batch(800)),
         read(
@@ -51,14 +49,12 @@ fn pins() -> Vec<Pin> {
             "stripped_budget200",
             json!({"path": "core/engine.rs", "mode": "stripped", "budget": 200}),
         ),
-        // Fault: the outline's closing line, which says what it left out,
-        // is cut away.
+        // The header and the closing line, over the budget.
         read(
             "outline_budget60",
             json!({"path": "docs/guide.md", "budget": 60}),
         ),
-        // Fault: the hint naming the related files is cut away with the
-        // outline's closing line; at 160 both show.
+        // The hint naming the related files fits under neither outline.
         read(
             "related_budget100",
             json!({"path": "jobs/report.py", "budget": 100}),
@@ -208,12 +204,12 @@ fn a_read_answer_prints_the_same_after_its_tree_is_gone() {
             "empty.txt",
         ] {
             for v in [auto, full, View::Signature, View::Stripped] {
-                requests.push(one(path, view(v, Related::Fitted), budget));
+                requests.push(one(path, view(v, Related::AsRead), budget));
             }
         }
         requests.push(one(
             "big.js",
-            view(auto, Related::Appended(root.clone())),
+            view(auto, Related::RelativeTo(root.clone())),
             budget,
         ));
         let range = |range: &str| Show::Section {

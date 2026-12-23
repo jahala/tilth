@@ -145,7 +145,7 @@ src/
 ├── git.rs           The one git runner: Git, GitError
 ├── fit.rs           What every fit shares: fits, the left-out line, prefix,
 │                    longest
-├── budget.rs        DEFAULT_BUDGET, and the older cut by position: apply
+├── budget.rs        DEFAULT_BUDGET, and the map's cut by position: apply
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
@@ -189,8 +189,9 @@ src/
 │   │                    fallback
 │   ├── print.rs         Writes an Answer to its budget; reads nothing
 │   │                    (a test in it holds that)
-│   ├── fit.rs           Cuts the text a read of one file asked for to
-│   │                    its budget, and names the lines left out
+│   ├── fit.rs           Cuts what a read prints of one file to its
+│   │                    budget: a text by its lines, naming those left
+│   │                    out, an outline or a listing by its rows
 │   ├── views.rs         The signature and stripped views, as answers
 │   ├── ends.rs          A text's first and last lines and line count,
 │   │                    from memory or a stream
@@ -1028,7 +1029,7 @@ only `One` with `Auto`, `Full` (`--full`, or a piped read) or `Section`.
 `read::read` is `answer`, then `print`. `answer` reads each file once
 into a `FileAnswer`: its header facts, its `Body` (the text where the
 whole file may show, the outline, the line ranges, or why there is
-nothing to show) and the room it was answered for; a lone read's answer
+nothing to show); a lone read's answer
 adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it or `read/fit.rs` names a read, another that fails if either takes from
@@ -1038,33 +1039,37 @@ and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
 answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
 
-A view prints either lines of the file (`full`, `stripped`, `signature`,
-the ranges) or something made from it, such as an outline. In a read of
-one file, the lines are a `fit::Text`, a head and blocks of lines that
-know their numbers in the file, and `Text::fit` keeps the longest prefix
-that fits, in the order asked. The head and the last line print under any
-budget. The last line names the lines left out as the argument that reads
+A view prints as one `print::Printed`: lines of the file (`full`,
+`stripped`, `signature`, the ranges), an outline, the whole file or else its
+outline, a directory's listing, or a line no budget shortens (an empty
+file, a binary, an error). `Printed::fit` cuts each to a budget: the longest
+prefix that fits, between a head and a last line that print under any
+budget, so a larger budget shows every line or entry a smaller one did.
+Nothing cuts a read after it.
+
+Lines are a `fit::Text`, a head and blocks of lines that know their numbers
+in the file, kept in the order asked (`Text::kept`). The last line names the lines left out as the argument that reads
 them, `section "25-131"` or `sections ["25-100", "110-112"]`: the rest of
 a range shown in part, and each range after it. A signature view says
 from which line on declarations are left out. When the next line would
 not show in a read from it on, being the first and not shown or longer
 than the whole budget, the last line gives a budget that shows it and the
-lines to read after it. The related hint prints under a whole text only.
+lines to read after it. An outline is cut by `outline::shown` (step 9
+below) and a listing by whole entries, counting the rest.
 
-The other cuts, and where each happens: the outline fit (`outline::shown`)
-and OGATE's choice between the whole file and its outline happen in
-`print::view`; a batch's fair share (`print::fair_share`) in
-`print::batch`, which prints each file of the batch again at its share
-from the answer it holds; and one `budget::apply` by position at the end
-of a batch and of a read that prints no lines of the file, in
-`print::batch` and `print::one`.
+A batch over its budget gives each file a fair share (`print::fair_share`):
+small files stay whole, and what they leave is split evenly between the
+bigger ones, none under its floor, its head and last line. Each file then
+prints what a read of it alone prints in that share, which its last line
+gives as the budget; under lines of a file, where the header may be far
+above, that line also names the file. The share never shrinks as the budget
+grows (a unit test holds it). When not even the floors fit, whole files are
+left out from the end and one last line names them, as the `paths` of the
+next call; the first file always stays.
 
-A small file holds its outline only when the room it is answered for
-needs one: the budget, less a fitted hint, or for a batch the least
-share a file can get (an even split), so a small file that fits is never
-parsed. The answer keeps that room, and the printer prints it in no less
-(`print::within`): a lone read prints in exactly that room, and a batch
-file's fair share is never under the even split (a unit test holds it). The decision tree `answer_file` follows, in order (`full_cap` is
+A small file gets its outline (`FileAnswer::add_outline`) only when the
+read, or the batch, does not fit its budget whole, so a small file that fits
+is never parsed. The decision tree `answer_file` follows, in order (`full_cap` is
 `Some(cap)` for a full read and bounds it at `cap` bytes):
 
 1. `metadata` and open errors → typed `TilthError::NotFound` /
@@ -1120,8 +1125,8 @@ file's fair share is never under the even split (a unit test holds it). The deci
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
    (with `format::hashlines` when the request asks for anchors, the
-   text as it is otherwise). Without `--full`, a full view over the caller's budget
-   goes on to the outline instead.
+   text as it is otherwise). Without `--full`, a file over the caller's
+   budget shows its outline instead.
 9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
    `FileType`: a code file's rows (`code::Rows`) over the `Outline`
    cached by `OutlineCache::outline`, so a repeated read parses nothing,
@@ -1187,10 +1192,13 @@ gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
 does the resolution: it returns every local import as a `Unit`: a file,
 or the package a Go import names, which the hint shows as its directory
 (`binding/`, which a read lists). The hint names the first
-`RELATED_HINT_LIMIT` (8) and counts the rest (`and 4 more`). The doors
-differ (#585, section 4): MCP fits the hint within the budget and names
-paths as shown (`Related::Fitted`); the CLI appends it after the fit,
-relative to its scope, and not to a full read (`Related::Appended`).
+`RELATED_HINT_LIMIT` (8) and counts the rest (`and 4 more`). It prints
+last, only where it fits under what the read shows, and never under a cut
+text, which ends with the call that reads on; the imports are looked up
+only where the budget leaves it room (`print::takes_hint`). MCP names paths
+as it read them (`Related::AsRead`); the CLI names them relative to its
+scope (`Related::RelativeTo`), and gives a full read no hint, since its
+output may feed another program.
 Callee resolution reads the same imports as files.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
@@ -1732,10 +1740,10 @@ A handful of small files cut across every subsystem.
   that way, as in `a, b, and 3 more`.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
   output string to a token budget.
+  Only the map uses it.
   With no `budget`, both doors fit an answer to `DEFAULT_BUDGET` (24,000
   tokens, #422), as the longest prefix of the tool's own steps (see each
-  tool's fit). Two still differ: `tilth_read` cuts a batch and an
-  outline with `apply`, and `tilth_write` leaves out the echo of the
+  tool's fit). One still differs: `tilth_write` leaves out the echo of the
   largest files (see Edit). On the CLI a file read and the map are cut
   only when `--budget` is given.
   A response under the cap is the same bytes as without one.
