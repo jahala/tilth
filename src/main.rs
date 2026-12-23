@@ -39,7 +39,7 @@ struct Cli {
     #[arg(long)]
     section: Option<String>,
 
-    /// Max tokens in response. Reduces detail to fit. A search or --deps with
+    /// Max tokens in response. Reduces detail to fit. A search, diff or --deps with
     /// no --budget is fitted to 24000 tokens; other commands have no default.
     #[arg(long)]
     budget: Option<u64>,
@@ -171,8 +171,8 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         expand: usize,
 
-        /// Max tokens in response.
-        #[arg(long, default_value_t = 10000)]
+        /// Max tokens in response; 0 for no limit.
+        #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
         budget: u64,
     },
     /// Show the project fingerprint (what MCP init would inject).

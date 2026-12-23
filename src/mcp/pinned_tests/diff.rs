@@ -13,7 +13,7 @@ use crate::diff::{self, format, Ask, Source};
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
 
-/// Every pinned diff: what it reaches, and the call's arguments. Four show
+/// Every pinned diff: what it reaches, and the call's arguments. Two show
 /// a fault #585 names, so the pull request that fixes it changes them.
 fn pins() -> Vec<(&'static str, Value)> {
     let one_to_two = |scope: &str, budget: Option<u64>| {
@@ -33,8 +33,7 @@ fn pins() -> Vec<(&'static str, Value)> {
             "overview_blast",
             json!({"source": "one..two", "blast": true}),
         ),
-        // Fault: one more line per file does not fit, so no symbol line
-        // shows at either budget, though the second has room for several.
+        // Room for the symbol lines of some files and not of others.
         (
             "overview_budget160",
             json!({"source": "two..wide", "budget": 160}),
@@ -43,8 +42,7 @@ fn pins() -> Vec<(&'static str, Value)> {
             "overview_budget260",
             json!({"source": "two..wide", "budget": 260}),
         ),
-        // Fault: the warnings `blast` asked for are fitted like a file's
-        // lines, and dropped.
+        // Less room than every file's heading takes: the warning comes first.
         (
             "overview_blast_budget100",
             json!({"source": "one..two", "blast": true, "budget": 100}),
