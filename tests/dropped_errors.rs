@@ -126,15 +126,19 @@ const INITIALIZE: &str =
 /// `tilth overview` used to fingerprint the empty path and blame the
 /// project ("No project fingerprint could be generated.").
 #[test]
-fn overview_reports_an_unreadable_working_directory() {
+fn a_command_reports_an_unreadable_working_directory() {
     let tmp = tempfile::tempdir().expect("create temp dir");
-    let out = run_in_removed_dir(tmp.path(), &["overview"], "");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("cannot read the current directory"),
-        "the cause must be named, got: {stderr}"
-    );
+    for command in ["overview", "diff"] {
+        let out = run_in_removed_dir(tmp.path(), &[command], "");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+        assert!(
+            stderr.starts_with(&format!(
+                "{command} error: cannot read the current directory"
+            )),
+            "the cause must be named, got: {stderr}"
+        );
+    }
 }
 
 /// The MCP server used to start without a word when it could not read its
