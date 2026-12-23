@@ -109,13 +109,14 @@ crates/tilth-core/src/
 │                        type, used by both `callers` annotation and
 │                        the search-time `[in foo]` suffix
 │
-├── lang/            Language detection + tree-sitter wrapper
+├── lang/            Language detection + tree-sitter wrapper, and all that
+│   │                is true of one language alone
 │   ├── mod.rs           detect_file_type, package_root, FileType ↔ Lang
 │   ├── spec.rs          Per-language spec table, one `<lang>.rs` per
 │   │                    language, or `<lang>/` where its import rules
 │   │                    have a file of their own
 │   ├── import_rules.rs  ImportRules, how a language's files name other
-│   │                    modules; Import and the other data its reader
+│   │                    modules, share a package and pass names on; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Binary / generated / minified detection
 │   ├── treesitter.rs    DEFINITION_KINDS, extract_definition_name,
@@ -259,11 +260,11 @@ src/
                          are kept in
 ```
 
-## The order of the modules (`tests/layers.rs`)
+## The order of the modules (`tests/structure/layers.rs`)
 
 A module of the program uses only the modules below it, and the modules
 of one line do not use each other. The order is `PROGRAM` in
-`tests/layers.rs`, with the reason for each line beside it: what tilth
+`tests/structure/layers.rs`, with the reason for each line beside it: what tilth
 says and measures with, then the cut of an answer, then the tools, then
 the doors.
 
@@ -1266,8 +1267,16 @@ Callee resolution reads the same imports as files.
 ## Language layer (`crates/tilth-core/src/lang/`)
 
 `Lang` and `FileType` are carried through the type system so downstream
-code never re-detects file kind. Adding a language is mechanical — the
-compiler tells you every site to update:
+code never re-detects file kind. What is true of one language is written
+in that language's file, and shared code reads it from the table
+`lang::spec::spec` hands out: it asks what the language answers, never
+which language it is. `tests/structure/languages.rs` reads the production
+code of both crates and fails, with the file and the line, on a `Lang::X`
+outside the languages' own files and that one dispatch. The test lists
+the items that still name a language, with the rule each holds: besides
+`Lang::ALL`, those that say what defines a name, which #544 moves next.
+
+So a new language is its own file and the lines that point at it:
 
 - Add an arm to the `Lang` enum (`tilth-core`'s `types.rs`) and to
   `Lang::ALL` beside it; a test fails to compile until the list holds
@@ -1275,18 +1284,27 @@ compiler tells you every site to update:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition and declaration kinds, callee and sibling queries, its
-  `StripFamily`, and its `ImportRules`.
+  definition and declaration kinds, the callee query with its filter and
+  the keywords that parse as calls, how a member names its own object
+  (`SiblingRules`), its `StripFamily`, where its tests are (`TestRules`:
+  the names of test files, tests inside application files, the cases of a
+  test file), the words its outline prints (`OutlineWords`), and its
+  `ImportRules`. An answer most languages share has a name, as
+  `TestRules::BY_DIRECTORY` and `OutlineWords::COMMON` do.
 - State the import rules in the same file, or in `lang/<lang>/imports.rs`
   where they would bury the table entry. `statements` is the query that
   finds an import statement and the function that reads one into
   `Reference`s; `is_line` and `is_external` judge a line and a source by
-  their text; `resolver` finds the files or the package an import names,
-  and says which files an import can name; `package` reads the package a
-  file declares. A part the language lacks is `None`, and
-  `ImportRules::NONE` is a language whose imports tilth does not read.
-  Every field must be given, so the build fails until each is decided.
-- Add the arm to `lang::spec::spec`.
+  their text, and `source_in` finds the module in a statement's text;
+  `resolver` finds the files or the package an import names, and says
+  which files an import can name; `module_name` is the name an import
+  gives a file; `package` reads the package a file declares and says
+  where the files that share it are; `reexports` says how a file passes
+  on names it takes; `private_names` are those no other build package can
+  name. A part the language lacks is `None`, and `ImportRules::NONE` is a
+  language whose imports tilth does not read.
+- Add the arm to `lang::spec::spec`. Every field of a spec must be given,
+  so the build fails until each is decided.
 - Add the language's rows to the table tests in `imports/mod.rs` and
   `imports/resolve.rs`.
 
@@ -1312,8 +1330,9 @@ definitions to symbol search alone: an enclosing-scope label or a
 caller's owner never names one. Beside it, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
 `PASS_THROUGH_KINDS` and `FUNCTION_KINDS` say how definitions nest.
 
-`.h` is the one extension two languages share. `detect_file_type` reads
-it as C; `detect_file_type_with_content` (and `refine_lang`, for a
+`.h` is the one extension two languages share. C's spec claims it and
+says when a header is C++ (`by_content`). `detect_file_type` reads it as
+C; `detect_file_type_with_content` (and `refine_lang`, for a
 caller that already holds the path's language) reads a header that
 holds C++ syntax as C++. An `extern "C" { ... }` block alone does not
 count: portable C headers guard one for C++ includers. Every site that
@@ -1923,9 +1942,9 @@ Concrete "if you wanted to change X, edit Y":
 
 - **Add a new language.** `Lang` arm and `Lang::ALL` entry in
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
-  definition kinds, queries, `StripFamily`, `ImportRules`) → its arm in
-  `lang::spec::spec`. The compiler will tell you what else needs
-  touching (see the Language layer section above).
+  definition kinds, queries, tests, words, `ImportRules`) → its arm in
+  `lang::spec::spec`. No shared code changes: a test fails when it names
+  a language (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in
   `classify::classify` (place by precedence) → its arm in
   `search::answer` → handler in `search/`.

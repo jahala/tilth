@@ -307,8 +307,9 @@ pub(crate) enum CommonJsExport {
 pub(crate) fn source_by_shape(statement: &str) -> &str {
     if let Some(path) = statement.strip_prefix("use ") {
         let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
-        stem.trim().trim_end_matches("::")
-    } else if statement.starts_with("import") {
+        return stem.trim().trim_end_matches("::");
+    }
+    if statement.starts_with("import") {
         statement
             .split_once("from ")
             .map(|(_, source)| source)

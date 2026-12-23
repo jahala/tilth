@@ -1,5 +1,5 @@
-//! Go language spec. Diverges on: stdlib rule, method-receiver extraction and
-//! definition kinds.
+//! Go language spec. Diverges on: stdlib rule, definition kinds, packages of
+//! one directory, and methods that name their object by a receiver.
 
 mod imports;
 

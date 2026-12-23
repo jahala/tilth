@@ -1,4 +1,4 @@
-//! C language spec.
+//! C language spec, and when a header it claims is C++.
 
 use std::path::Path;
 

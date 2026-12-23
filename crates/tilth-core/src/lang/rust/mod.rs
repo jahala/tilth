@@ -1,5 +1,5 @@
 //! Rust language spec. Diverges on: stdlib prefix rule, lifetime ticks,
-//! callee filtering, test-site detection.
+//! callee filtering, tests in application files, names private to a crate.
 
 mod imports;
 

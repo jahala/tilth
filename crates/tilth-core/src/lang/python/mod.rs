@@ -1,4 +1,5 @@
-//! Python language spec. Diverges on: stdlib first-segment rule (`.` separator).
+//! Python language spec. Diverges on: stdlib first-segment rule (`.` separator),
+//! `self` as a name like any other.
 
 mod imports;
 

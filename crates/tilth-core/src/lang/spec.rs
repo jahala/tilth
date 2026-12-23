@@ -1,10 +1,12 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
-//! `spec(lang)`. A few rules of the outline, the enclosing scope, the deps and
-//! the siblings still match on `Lang` themselves.
+//! `spec(lang)`, the one place that tells languages apart: shared code asks the
+//! table and never which language it reads. `tests/structure/languages.rs` of
+//! the binary's crate holds that, and lists the definition rules that still
+//! match on `Lang` (#544).
 //!
-//! Shared, language-agnostic behavior (the default definition kinds, default
-//! definition-name extraction and weight) lives once as `DEFAULT_*` items; only
-//! the languages that diverge carry their own values.
+//! An answer several languages share is a named constant or function here
+//! (`DEFAULT_DEFS`, `TestRules::BY_DIRECTORY`, `OutlineWords::COMMON`); each
+//! language's file holds what is its own.
 
 use std::path::Path;
 
@@ -274,8 +276,7 @@ pub const DEFAULT_DEFS: DefinitionOps = DefinitionOps {
     weight: default_defs_weight,
 };
 
-/// The single surviving full-`Lang` dispatch. Every other former `match lang`
-/// reads a field on the returned spec.
+/// The table of `lang`.
 #[must_use]
 pub fn spec(lang: Lang) -> &'static LangSpec {
     use crate::lang;

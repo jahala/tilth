@@ -1273,6 +1273,7 @@ fn elixir_extract_doc_string(node: tree_sitter::Node, lines: &[&str]) -> Option<
 /// `use std::fs;`, `react` for `import X from "react"`, `collections` for
 /// `from collections import X`. Without a `lang`, the statement's own form
 /// decides, and Elixir's `use` reads as Rust's.
+#[must_use]
 pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
     let source_in = lang.map_or(source_by_shape as fn(&str) -> &str, |lang| {
         spec(lang).imports.source_in

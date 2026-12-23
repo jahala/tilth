@@ -1,4 +1,4 @@
-//! Bash language spec.
+//! Bash language spec, and the cases of a Bats test file.
 
 use std::path::Path;
 
