@@ -136,69 +136,75 @@ enum Command {
         edit: bool,
     },
     /// Show structural diff with function-level change summaries.
-    Diff {
-        /// Diff source: uncommitted (default), staged, or a git ref (e.g. HEAD~1, main..feat).
-        #[arg(default_value = "uncommitted")]
-        source: String,
-
-        /// Restrict diff to a specific file or directory.
-        #[arg(long)]
-        scope: Option<String>,
-
-        /// First file for file-to-file diff (requires --b).
-        #[arg(long)]
-        a: Option<PathBuf>,
-
-        /// Second file for file-to-file diff (requires --a).
-        #[arg(long)]
-        b: Option<PathBuf>,
-
-        /// Path to a .patch file to parse.
-        #[arg(long)]
-        patch: Option<PathBuf>,
-
-        /// Git log range for per-commit summaries (e.g. HEAD~5..HEAD).
-        #[arg(long)]
-        log: Option<String>,
-
-        /// Filter output to symbols or files matching this substring.
-        #[arg(long)]
-        search: Option<String>,
-
-        /// Show blast-radius warnings for signature-changed symbols.
-        #[arg(long)]
-        blast: bool,
-
-        /// Show the changed lines of the first N changed symbols below the overview.
-        #[arg(long, default_value_t = 0)]
-        expand: usize,
-
-        /// Max tokens in response; 0 for no limit.
-        #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
-        budget: u64,
-    },
+    Diff(DiffArgs),
     /// Show the project fingerprint (what MCP init would inject).
     Overview,
     /// Grok a symbol — one call returns def + doc + callees + callers + siblings + tests.
     ///
     /// Target accepts: bare symbol (`parse_unified_diff`), path:line
     /// (`src/diff/parse.rs:7`), or qualified name (`Type::method`).
-    Grok {
-        /// Symbol name or path:line.
-        target: String,
+    Grok(GrokArgs),
+}
 
-        /// Restrict search to a subdirectory.
-        #[arg(long, default_value = ".")]
-        scope: PathBuf,
+#[derive(clap::Args)]
+struct DiffArgs {
+    /// Diff source: uncommitted (default), staged, or a git ref (e.g. HEAD~1, main..feat).
+    #[arg(default_value = "uncommitted")]
+    source: String,
 
-        /// Widen output caps (more callers, callees, siblings, tests).
-        #[arg(long)]
-        full: bool,
+    /// Restrict diff to a specific file or directory.
+    #[arg(long)]
+    scope: Option<String>,
 
-        /// Max tokens in response. Reduces detail to fit: 24000 when not given.
-        #[arg(long)]
-        budget: Option<u64>,
-    },
+    /// First file for file-to-file diff (requires --b).
+    #[arg(long)]
+    a: Option<PathBuf>,
+
+    /// Second file for file-to-file diff (requires --a).
+    #[arg(long)]
+    b: Option<PathBuf>,
+
+    /// Path to a .patch file to parse.
+    #[arg(long)]
+    patch: Option<PathBuf>,
+
+    /// Git log range for per-commit summaries (e.g. HEAD~5..HEAD).
+    #[arg(long)]
+    log: Option<String>,
+
+    /// Filter output to symbols or files matching this substring.
+    #[arg(long)]
+    search: Option<String>,
+
+    /// Show blast-radius warnings for signature-changed symbols.
+    #[arg(long)]
+    blast: bool,
+
+    /// Show the changed lines of the first N changed symbols below the overview.
+    #[arg(long, default_value_t = 0)]
+    expand: usize,
+
+    /// Max tokens in response; 0 for no limit.
+    #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
+    budget: u64,
+}
+
+#[derive(clap::Args)]
+struct GrokArgs {
+    /// Symbol name or path:line.
+    target: String,
+
+    /// Restrict search to a subdirectory.
+    #[arg(long, default_value = ".")]
+    scope: PathBuf,
+
+    /// Widen output caps (more callers, callees, siblings, tests).
+    #[arg(long)]
+    full: bool,
+
+    /// Max tokens in response. Reduces detail to fit: 24000 when not given.
+    #[arg(long)]
+    budget: Option<u64>,
 }
 
 /// The command line `matches` holds. A command reads only the arguments after
@@ -276,12 +282,12 @@ fn main() {
                 }
                 write_stdout(&overview.text);
             }
-            Command::Grok {
+            Command::Grok(GrokArgs {
                 target,
                 scope,
                 full,
                 budget,
-            } => {
+            }) => {
                 let request = tilth::grok::Request {
                     target,
                     scope: scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e)),
@@ -297,7 +303,7 @@ fn main() {
                     }
                 }
             }
-            Command::Diff {
+            Command::Diff(DiffArgs {
                 source,
                 scope,
                 a,
@@ -308,7 +314,7 @@ fn main() {
                 blast,
                 expand,
                 budget,
-            } => {
+            }) => {
                 let ask = match tilth::diff::Ask::new(
                     Some(&source),
                     a.as_deref(),
