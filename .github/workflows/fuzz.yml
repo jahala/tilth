@@ -21,7 +21,7 @@ on:
       # diff_parse target
       - "src/diff/parse.rs"
       # edit target
-      - "src/edit.rs"
+      - "src/write/**"
       # budget target
       - "src/budget.rs"
   workflow_dispatch:
