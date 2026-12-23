@@ -25,6 +25,5 @@
  22          let step_10 = ctx.id + 10;
  23          let step_11 = ctx.id + 11;
  24          let step_12 = ctx.id + 12;
- 25          let step_13 = ctx.id + 13;
 
-... truncated (751 tokens omitted, budget: 300)
+... truncated: 83 lines left out (budget: 300). Read on with sections ["25-100", "110-112", "128-131"].
