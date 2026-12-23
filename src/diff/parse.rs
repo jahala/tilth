@@ -14,7 +14,7 @@ pub(crate) fn is_generated(path: &Path) -> bool {
 /// Parse a unified diff into a list of `FileDiff`s. A file starts at a
 /// `diff --git` line, as git writes it, or at a `--- `/`+++ ` header pair
 /// followed by a hunk, as `diff -u` writes it.
-#[expect(clippy::too_many_lines, reason = "the diff model is rebuilt in #312")]
+#[expect(clippy::too_many_lines, reason = "split by responsibility in #544")]
 pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
     if raw.is_empty() {
         return Vec::new();

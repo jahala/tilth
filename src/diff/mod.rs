@@ -3378,7 +3378,7 @@ diff --git a/src/main.rs b/src/main.rs
         );
     }
 
-    // ── what a changed file says of itself (#312) ────────────────────────────
+    // ── what a changed file says of itself ───────────────────────────────────
 
     /// A commit that changes one file of each kind, and a working tree with
     /// two untracked files and one no side of which is UTF-8.

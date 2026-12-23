@@ -180,7 +180,7 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     let disk = repo.join(path);
     #[expect(
         clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #312"
+        reason = "the structural diff reads strictly until #536"
     )]
     let Ok(content) = tilth_core::source::read_to_string(&disk) else {
         return Vec::new();
@@ -327,7 +327,7 @@ fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
     let path_str = path.to_string_lossy();
     #[expect(
         clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #312"
+        reason = "the structural diff reads strictly until #536"
     )]
     let read = |file: &Path| {
         tilth_core::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {

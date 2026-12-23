@@ -1220,7 +1220,7 @@ searched, parsed and shown, and a binary one is skipped by all of them.
 A section read shows any file's lines as asked. The hash-anchored edit
 reads strictly (`source::read_to_string`), because it writes the file
 back: it refuses a file that is not UTF-8 rather than turn its bytes
-into U+FFFD. The structural diff (until #312) reads strictly too. The
+into U+FFFD. The structural diff (until #536) reads strictly too. The
 overwrite and append modes show a file's earlier content by the one
 rule in their echo and diff, and never write that text back: an append
 adds the call's bytes after the file's own, and an overwrite writes the
@@ -1566,12 +1566,14 @@ again after deleting the repository it came from, and another fails if
    innermost symbol of any kind, so an unchanged symbol keeps its own
    context out of sight. Lines no symbol takes, and all lines of a
    non-code file, stay in `other_lines`. The overlay's `+N/−M` counts
-   (`LineCounts`) come from the patch itself; a binary file has none. Each side reads the file by the path the
-   patch names on that side; in a file pair that path starts at the
-   side's own root. When a side cannot be read, the file keeps its lines
-   and has no symbols, and the formatters say why (`read_error`).
+   (`LineCounts`) come from the patch itself; a binary file has none.
+   Each side reads the file by the path the patch names on that side; in
+   a file pair that path starts at the side's own root. When a side
+   cannot be read, the file keeps its lines and has no symbols, and the
+   formatters say why (`read_error`).
 6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
-   the working tree, uncommitted or from a revision, adds each file git neither tracks nor ignores
+   the working tree, uncommitted or from a revision, adds each file git
+   neither tracks nor ignores
    (`git ls-files --others --exclude-standard`), as an added file whose
    every line is new; the overview's `git status --untracked-files=all`
    counts the same files. Only those the scope names are taken, the first
@@ -1619,7 +1621,8 @@ again after deleting the repository it came from, and another fails if
     lines under them, one of each section before a second of any, and last
     the lines outside symbols. A conflict's step is one line of each of its
     two sides, and both sides print a label and a count, so neither is read
-    without the other. The longest prefix that fits is kept, so a larger budget keeps all a smaller one kept. The head and
+    without the other. The longest prefix that fits is kept, so a larger
+    budget keeps all a smaller one kept. The head and
     the last line, which counts by kind what was left out, print under any
     budget. A section cut short counts its rest ("and 3 more"), unless the
     rest is no longer than that count: then the rest prints.
