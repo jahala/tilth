@@ -55,7 +55,8 @@ pub(crate) enum Request {
 
 /// What a read of one file shows.
 pub(crate) enum Show {
-    /// The whole file, and the "Related:" hint under it as `related` says.
+    /// The whole file, and the "Related:" hint where it fits under what the
+    /// view shows.
     View { view: View, related: Related },
     /// One line range or heading, whatever its size: its first lines that
     /// fit the budget.
@@ -80,32 +81,20 @@ pub(crate) enum View {
     Stripped,
 }
 
-impl View {
-    /// Whether the room chooses what the view shows. Signature and stripped
-    /// hold the same lines in any room, and only the final cut shortens them.
-    const fn is_fitted(self) -> bool {
-        matches!(self, Self::Auto { .. } | Self::Full { .. })
-    }
-}
-
-/// Whether and how the "Related:" hint goes under an outlined read. The
-/// doors differ here (#585, section 4), until one rule is settled.
+/// How the "Related:" hint names the files a file imports, if the read asks
+/// for one.
+#[derive(PartialEq, Eq)]
 pub(crate) enum Related {
     Off,
-    /// Within the budget, each file as [`shown::path`] prints it (MCP).
-    Fitted,
-    /// After the fit, each file relative to this scope (CLI).
-    Appended(PathBuf),
+    /// By the path they were found at.
+    AsRead,
+    RelativeTo(PathBuf),
 }
 
 /// What a read found in one file, before it is printed.
 pub(crate) struct FileAnswer {
     head: Head,
     body: Body,
-    /// The fewest tokens the answer was made to print in, and so the fewest
-    /// it prints in: what it holds serves that room and any larger one.
-    /// `None` when it was made to print whole, or prints the same anywhere.
-    room: Option<u64>,
 }
 
 /// What a header says of the file.
@@ -133,7 +122,7 @@ enum Body {
         blocks: Vec<Block>,
         anchors: bool,
     },
-    /// A full read within its cap: the whole file at any budget.
+    /// A full read within its cap: the file's lines at any budget.
     Whole(Whole),
     /// A full read over its cap: the outline, under a banner.
     OverCap {
@@ -141,7 +130,7 @@ enum Body {
         outline: FileOutline,
     },
     /// A file small enough to show whole where it fits, and its outline
-    /// when the room the answer was asked for needs it.
+    /// where a smart view does not: see [`FileAnswer::add_outline`].
     Small {
         whole: Whole,
         outline: Option<Outlined>,
@@ -192,14 +181,14 @@ pub(crate) struct Batch {
 pub(crate) enum Answer<'r> {
     One {
         file: FileAnswer,
-        /// The local imports the "Related:" hint names, in import order.
+        /// The local imports the "Related:" hint names, in import order;
+        /// none where the budget leaves the hint no room.
         related: Vec<Unit>,
         show: &'r Show,
         budget: Option<u64>,
     },
     Batch {
         batch: Batch,
-        view: View,
         budget: Option<u64>,
     },
 }
@@ -218,15 +207,24 @@ pub(crate) fn answer<'r>(
 ) -> Result<Answer<'r>, TilthError> {
     Ok(match request {
         Request::One { path, show, budget } => {
-            let related = match show {
-                Show::View {
-                    related: Related::Fitted | Related::Appended(_),
-                    ..
-                } => related_units(path, cache),
-                _ => Vec::new(),
-            };
+            let mut file = answer_one(path, show, cache)?;
+            let mut related = Vec::new();
+            if let Show::View {
+                view,
+                related: hint,
+            } = show
+            {
+                let over = |budget| !print::fits(&file, budget);
+                if file.is_small(*view) && budget.is_some_and(over) {
+                    file.add_outline(cache);
+                }
+                let room = |budget| print::takes_hint(&file, budget);
+                if *hint != Related::Off && budget.is_none_or(room) {
+                    related = related_units(path, cache);
+                }
+            }
             Answer::One {
-                file: answer_one(path, show, *budget, &related, cache)?,
+                file,
                 related,
                 show,
                 budget: *budget,
@@ -239,7 +237,6 @@ pub(crate) fn answer<'r>(
             deadline,
         } => Answer::Batch {
             batch: answer_batch(paths, *view, *budget, *deadline, cache),
-            view: *view,
             budget: *budget,
         },
     })
@@ -254,36 +251,14 @@ pub(crate) fn print(answer: &Answer) -> String {
             show,
             budget,
         } => print::one(file, related, show, *budget),
-        Answer::Batch {
-            batch,
-            view,
-            budget,
-        } => print::batch(batch, *view, *budget),
+        Answer::Batch { batch, budget } => print::batch(batch, *budget),
     }
 }
 
-/// Read one file once, into what `show` needs to print within `budget`
-/// beside the hint naming `related`.
-fn answer_one(
-    path: &Path,
-    show: &Show,
-    budget: Option<u64>,
-    related: &[Unit],
-    cache: &OutlineCache,
-) -> Result<FileAnswer, TilthError> {
+/// Read one file once, into what `show` needs to print.
+fn answer_one(path: &Path, show: &Show, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
     match show {
-        Show::View { view, related: how } => {
-            // The room the view prints in: the budget, less the hint's share
-            // where the hint is fitted within it.
-            let room = budget.filter(|_| view.is_fitted()).map(|b| match how {
-                Related::Fitted => {
-                    let hint = print::related_hint(related, how);
-                    b.saturating_sub(estimate_tokens(hint.len() as u64))
-                }
-                Related::Off | Related::Appended(_) => b,
-            });
-            answer_view(path, *view, room, cache)
-        }
+        Show::View { view, .. } => answer_view(path, *view, cache),
         Show::Section { range, anchors } => answer_section(path, range, *anchors),
         Show::Sections { ranges, anchors } => {
             let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
@@ -292,7 +267,8 @@ fn answer_one(
     }
 }
 
-/// Read each file of a batch once, until `deadline`.
+/// Read each file of a batch once, until `deadline`, into what it needs to
+/// print in any share of `budget`.
 fn answer_batch(
     paths: &[PathBuf],
     view: View,
@@ -300,11 +276,6 @@ fn answer_batch(
     deadline: Option<Instant>,
     cache: &OutlineCache,
 ) -> Batch {
-    // A file of a batch prints in its fair share at the least, which is
-    // never under an even split of the budget.
-    let room = budget
-        .filter(|_| view.is_fitted())
-        .map(|b| (b / paths.len().max(1) as u64).saturating_sub(1));
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         // The deadline is checked between files, so a single massive file can
@@ -313,41 +284,69 @@ fn answer_batch(
         if deadline.is_some_and(|end| Instant::now() > end) {
             break;
         }
-        files.push(answer_view(path, view, room, cache).map_err(|e| (path.clone(), e)));
+        files.push(answer_view(path, view, cache).map_err(|e| (path.clone(), e)));
     }
-    Batch {
-        files,
-        asked: paths.len(),
+    let asked = paths.len();
+    let mut batch = Batch { files, asked };
+    let over = |budget| !print::batch_fits(&batch, budget);
+    let small = |file: &FileAnswer| file.is_small(view);
+    if batch.files.iter().flatten().any(small) && budget.is_some_and(over) {
+        for file in batch.files.iter_mut().flatten() {
+            file.add_outline(cache);
+        }
     }
+    batch
 }
 
-/// Read `path` once, into what `view` needs to print in any room from
-/// `room` up; `None` prints it whole.
-fn answer_view(
-    path: &Path,
-    view: View,
-    room: Option<u64>,
-    cache: &OutlineCache,
-) -> Result<FileAnswer, TilthError> {
+/// Read `path` once, into what `view` prints.
+fn answer_view(path: &Path, view: View, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
     match view {
-        View::Auto { anchors } => answer_file(path, None, anchors, room, cache),
-        View::Full { cap, anchors } => answer_file(path, Some(cap), anchors, room, cache),
+        View::Auto { anchors } => answer_file(path, None, anchors, cache),
+        View::Full { cap, anchors } => answer_file(path, Some(cap), anchors, cache),
         View::Signature => views::signature(path, cache),
         View::Stripped => views::stripped(path, cache),
     }
 }
 
-/// The answer `body` of `path`, made to print whole.
+/// The answer `body` of `path`.
 fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
     let head = Head {
         path: path.to_path_buf(),
         bytes,
         lines,
     };
-    FileAnswer {
-        head,
-        body,
-        room: None,
+    FileAnswer { head, body }
+}
+
+impl FileAnswer {
+    /// Whether the file shows whole in `view` for being small, so may need
+    /// an outline to show where it does not fit. Only a smart view chooses.
+    fn is_small(&self, view: View) -> bool {
+        matches!((&self.body, view), (Body::Small { .. }, View::Auto { .. }))
+    }
+
+    /// Gives a small file, which was read to show whole, the outline that
+    /// shows where a budget does not hold it.
+    fn add_outline(&mut self, cache: &OutlineCache) {
+        let Body::Small { whole, outline } = &mut self.body else {
+            return;
+        };
+        let path = &self.head.path;
+        let file_type = detect_file_type_with_content(path, &whole.text);
+        let text = strip_bom(&whole.text);
+        let code = declared(cache, path, file_type, text);
+        let of = FileOutline::of(path, file_type, text, usize::MAX, code);
+        *outline = Some(Outlined::of(file_type, of));
+    }
+}
+
+impl Outlined {
+    fn of(file_type: FileType, outline: FileOutline) -> Self {
+        let mode = match file_type {
+            FileType::StructuredData => ViewMode::Keys,
+            _ => ViewMode::Outline,
+        };
+        Self { outline, mode }
     }
 }
 
@@ -405,10 +404,9 @@ fn read_text(path: &Path) -> Result<Option<(String, u64)>, TilthError> {
 }
 
 /// The default view of `path`, for the signature and stripped views of a
-/// file they do not reshape: one that is not code, or has no text. It
-/// prints whole, so it is answered for no room.
+/// file they do not reshape: one that is not code, or has no text.
 fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
-    answer_file(path, None, false, None, cache)
+    answer_file(path, None, false, cache)
 }
 
 /// OGATE: whether `outline` is meaningfully smaller than the `tokens` of the
@@ -425,10 +423,6 @@ fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
 /// ([`Config::full_size_cap`](crate::config::Config::full_size_cap)); a
 /// file over the cap gets its outline under a banner instead. `None` lets
 /// the smart view choose.
-///
-/// `room` is the fewest tokens the answer is printed in. A small file holds
-/// its outline only when its full view does not fit there; with no room it
-/// always shows whole.
 #[expect(
     clippy::too_many_lines,
     reason = "reading goes through one Source in #308"
@@ -437,14 +431,9 @@ fn answer_file(
     path: &Path,
     full_cap: Option<u64>,
     anchors: bool,
-    room: Option<u64>,
     cache: &OutlineCache,
 ) -> Result<FileAnswer, TilthError> {
     let full = full_cap.is_some();
-    let in_room = |bytes, lines, body| FileAnswer {
-        room,
-        ..answered(path, bytes, lines, body)
-    };
     if let Some(answer) = without_lines(path)? {
         return Ok(answer);
     }
@@ -468,7 +457,7 @@ fn answer_file(
     let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
     if detection::is_binary(&head) {
         let mime = format::mime_from_ext(path);
-        return Ok(in_room(byte_len, 0, Body::Binary { mime }));
+        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     }
 
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -492,7 +481,7 @@ fn answer_file(
             ControlFlow::Continue(())
         })
         .map_err(|e| path_error(path, e))?;
-        return Ok(in_room(byte_len, counter.lines(), Body::Bare(mode)));
+        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)));
     }
 
     // A log, CSV or unknown-type file that gets its outline shows only its
@@ -532,7 +521,7 @@ fn answer_file(
                 if let Some(cap) = full_cap {
                     let outline = FileOutline::Text(outline.into());
                     let body = Body::OverCap { cap, outline };
-                    return Ok(in_room(byte_len, line_count, body));
+                    return Ok(answered(path, byte_len, line_count, body));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let outline = Outlined {
@@ -543,7 +532,7 @@ fn answer_file(
                         outline,
                         whole: None,
                     };
-                    return Ok(in_room(byte_len, line_count, body));
+                    return Ok(answered(path, byte_len, line_count, body));
                 }
                 // OGATE prefers the full view, which needs the lines these
                 // ends left out: the file is read whole below, and outlined
@@ -562,7 +551,7 @@ fn answer_file(
     // rewritten since the head was read.
     let Some(content) = tilth_core::source::into_text(bytes) else {
         let mime = format::mime_from_ext(path);
-        return Ok(in_room(byte_len, 0, Body::Binary { mime }));
+        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     };
     // Decoding leaves every line break where it was.
     let head = Head {
@@ -572,21 +561,15 @@ fn answer_file(
     };
     let body = 'body: {
         let over_cap = full_cap.filter(|&cap| byte_len > cap);
-        let small = tokens <= TOKEN_THRESHOLD;
         let whole = Whole {
             text: content,
             anchors,
         };
-        // Full mode or small file → the full content (skip smart view), unless
-        // a small file's full view overflows the room: cut there, it showed the
-        // first functions and hid the rest.
+        // Full mode or small file → the full content (skip smart view).
         if over_cap.is_none() && full {
             break 'body Body::Whole(whole);
         }
-        if over_cap.is_none()
-            && small
-            && room.is_none_or(|room| print::full_view(&head, &whole).fits(room))
-        {
+        if over_cap.is_none() && tokens <= TOKEN_THRESHOLD {
             break 'body Body::Small {
                 whole,
                 outline: None,
@@ -604,10 +587,7 @@ fn answer_file(
         // does; the full view prints the bytes as they are, because its hash
         // anchors must match what `tilth_write` reads from disk.
         let text = strip_bom(&whole.text);
-        let code = match file_type {
-            FileType::Code(lang) => cache.outline(path, text, lang),
-            _ => None,
-        };
+        let code = declared(cache, path, file_type, text);
         let outline = outline_of(cache, path, mtime, file_type, text, capped, code);
 
         // Guard: a full read of a very large file. Its outline + warning instead
@@ -615,26 +595,25 @@ fn answer_file(
         if let Some(cap) = over_cap {
             break 'body Body::OverCap { cap, outline };
         }
-        let outline = Outlined {
-            outline,
-            mode: match file_type {
-                FileType::StructuredData => ViewMode::Keys,
-                _ => ViewMode::Outline,
-            },
-        };
-        if small {
-            Body::Small {
-                whole,
-                outline: Some(outline),
-            }
-        } else {
-            Body::Large {
-                outline,
-                whole: Some(whole),
-            }
+        Body::Large {
+            outline: Outlined::of(file_type, outline),
+            whole: Some(whole),
         }
     };
-    Ok(FileAnswer { head, body, room })
+    Ok(FileAnswer { head, body })
+}
+
+/// What `text`, the file at `path`, declares, when it is code.
+fn declared(
+    cache: &OutlineCache,
+    path: &Path,
+    file_type: FileType,
+    text: &str,
+) -> Option<Arc<tilth_core::Outline>> {
+    match file_type {
+        FileType::Code(lang) => cache.outline(path, text, lang),
+        _ => None,
+    }
 }
 
 /// The outline of `text`, the file at `path`: a code file's from `code`,
@@ -1244,6 +1223,13 @@ pub(crate) mod tests {
         read(&Request::One { path, show, budget }, cache)
     }
 
+    /// `answer`, made for a budget that cuts it, as it prints in `limit`.
+    pub(super) fn print_within(answer: &mut Answer, limit: Option<u64>) -> String {
+        let (Answer::One { budget, .. } | Answer::Batch { budget, .. }) = answer;
+        *budget = limit;
+        print(answer)
+    }
+
     /// The line range or heading `range` of `path`, through the request both
     /// doors build.
     fn read_section(
@@ -1296,9 +1282,17 @@ pub(crate) mod tests {
     #[test]
     fn fair_share_caps_only_the_files_over_it() {
         use print::fair_share;
-        assert_eq!(fair_share(&[5_000, 100, 100], 24_000), None);
-        assert_eq!(fair_share(&[30_000, 100], 24_000), Some(23_900));
-        assert_eq!(fair_share(&[20_000, 100, 20_000], 24_000), Some(11_950));
+        let small = (40, 100);
+        assert_eq!(fair_share(&[(60, 5_000), small], 24_000), Some(5_000));
+        assert_eq!(fair_share(&[(60, 30_000), small], 24_000), Some(23_900));
+        let big = (60, 20_000);
+        assert_eq!(fair_share(&[big, small, big], 24_000), Some(11_950));
+        // The least of each comes first: 100 of 160 leaves the others 30.
+        assert_eq!(
+            fair_share(&[(100, 900), (10, 900), (10, 900)], 160),
+            Some(30)
+        );
+        assert_eq!(fair_share(&[big, small, big], 159), None);
     }
 
     /// A batch the deadline stops says how far it got, word for word.
@@ -1320,25 +1314,69 @@ pub(crate) mod tests {
         );
     }
 
-    /// A batch file is answered for the even split of the budget and
-    /// printed in its fair share: the share is never under the split, so a
-    /// file never prints in less than the room it was answered for.
+    /// The line on the deadline prints under any budget, and is counted in it.
     #[test]
-    fn fair_share_is_never_under_the_even_split() {
+    fn a_stopped_batch_says_so_in_any_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = ["a.rs", "b.rs"].map(|name| dir.path().join(name)).into();
+        for path in &paths {
+            std::fs::write(path, "fn one() {}\n".repeat(60)).unwrap();
+        }
+        let request = Request::Batch {
+            paths,
+            view: View::Stripped,
+            budget: Some(1),
+            deadline: None,
+        };
+        let mut answer = answer(&request, &OutlineCache::new()).unwrap();
+        if let Answer::Batch { batch, .. } = &mut answer {
+            batch.asked = 5;
+        }
+        let whole = print_within(&mut answer, None);
+        for budget in 1..=estimate_tokens(whole.len() as u64) {
+            let out = print_within(&mut answer, Some(budget));
+            assert!(out.contains("deadline exceeded after 2/5 files"), "{out}");
+            let cut = out.contains("1 file left out");
+            assert!(cut || crate::fit::fits(&out, budget), "{budget}:\n{out}");
+        }
+    }
+
+    /// What a file of a batch may take never shrinks as the budget grows,
+    /// whatever the sizes beside it, and is the most that fits.
+    #[test]
+    fn a_fair_share_never_shrinks_as_the_budget_grows() {
         use print::fair_share;
         let mut seed: u64 = 605;
-        for budget in [0, 1, 59, 300, 4_000, 24_000] {
-            for files in 1..=20 {
-                for _ in 0..200 {
-                    let sizes: Vec<u64> = (0..files)
-                        .map(|_| {
-                            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                            (seed >> 33) % (2 * budget / files + 3)
-                        })
-                        .collect();
-                    if let Some(share) = fair_share(&sizes, budget) {
-                        assert!(share >= budget / files, "{sizes:?} in {budget}: {share}");
+        let mut random = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for files in 1..=20 {
+            for _ in 0..20 {
+                let costs: Vec<(u64, u64)> = (0..files)
+                    .map(|_| (random(60), random(300)))
+                    .map(|(least, more)| (least, least + more))
+                    .collect();
+                let total = |share: u64| -> u64 {
+                    let costs = costs.iter();
+                    costs.map(|&(least, most)| share.clamp(least, most)).sum()
+                };
+                let mut before = None;
+                for budget in 0..=total(u64::MAX) {
+                    let share = fair_share(&costs, budget);
+                    assert!(share >= before, "{costs:?} in {budget}");
+                    match share {
+                        Some(share) => {
+                            assert!(total(share) <= budget, "{costs:?} in {budget}");
+                            let more = total(share + 1);
+                            assert!(
+                                more > budget || more == total(share),
+                                "{costs:?} in {budget}"
+                            );
+                        }
+                        None => assert!(total(0) > budget, "{costs:?} in {budget}"),
                     }
+                    before = share;
                 }
             }
         }
@@ -2376,7 +2414,8 @@ pub(crate) mod tests {
                     bytes: len,
                     lines,
                 };
-                print::full_skipped_view(&head, full_cap(), &outline)
+                let head = print::full_skipped_head(&head, full_cap());
+                format!("{head}\n\n{outline}")
             } else {
                 let header = format::file_header(&path, len, lines, ViewMode::Outline);
                 format!("{header}\n\n{outline}")
@@ -2429,13 +2468,9 @@ pub(crate) mod tests {
             let text = strip_bom(&content);
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, usize::MAX);
-            let head = Head {
-                path: path.clone(),
-                bytes: len,
-                lines,
-            };
+            let header = format::file_header(&path, len, lines, ViewMode::Outline);
             let outline = outline::Outline::Text(&outline);
-            let expected = print::outline_view(&head, ViewMode::Outline, &outline, Some(budget));
+            let expected = outline::shown(&header, &outline, len, budget);
             assert_eq!(out, expected, "{name}, budget");
         }
     }
@@ -2925,6 +2960,131 @@ pub(crate) mod tests {
             let last = out.lines().last().unwrap();
             assert!(last.contains(" section"), "{name}: {last}");
         }
+    }
+
+    /// At every budget up to the whole view, an outline of every kind fits,
+    /// or is its header and its closing line, a blank line apart; and a
+    /// larger budget shows every entry a smaller one did.
+    #[test]
+    fn at_every_budget_an_outline_ends_with_its_closing_line() {
+        let markdown = |i| format!("## Section {i}\n\n{}\n", "Some words. ".repeat(40));
+        let test = |i| {
+            format!(
+                "test(\"case {i}\", () => {{\n{}}});\n",
+                "  run();\n".repeat(80)
+            )
+        };
+        let of = |count, text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<String>();
+        let code = go_methods(12).src;
+        let auto = View::Auto { anchors: false };
+        let capped = View::Full {
+            cap: 100,
+            anchors: false,
+        };
+        let cases = [
+            ("a.go", code.clone(), auto),
+            ("a.go", code, capped),
+            ("a.md", of(60, &markdown), auto),
+            ("a.md", of(60, &markdown), View::Stripped),
+            (
+                "a.yaml",
+                of(60, &|i| {
+                    format!("key_{i}: {}\n", "a long value ".repeat(40))
+                }),
+                auto,
+            ),
+            (
+                "a.log",
+                of(900, &|i| format!("a log line of some length, {i}\n")),
+                View::Signature,
+            ),
+            ("a.csv", of(3_000, &|i| format!("{i},{i},{i}\n")), auto),
+            ("a.test.ts", of(40, &test), auto),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OutlineCache::new();
+        for (name, src, view) in cases {
+            let path = dir.path().join(name);
+            std::fs::write(&path, src).unwrap();
+            let is_code = matches!(detect_file_type(&path), FileType::Code(_));
+            let entries = |out: &str| -> Vec<String> {
+                let lines = out
+                    .lines()
+                    .skip(1)
+                    .filter(|l| !l.is_empty() && !l.starts_with("> "));
+                // A code entry's text depends on the detail, its range does not.
+                let entry = |line: &str| match line.split_once(']') {
+                    Some((range, _)) if is_code => Some(range.to_owned()),
+                    None if is_code => None,
+                    _ => Some(line.to_owned()),
+                };
+                lines.filter_map(entry).collect()
+            };
+            let related = Related::Off;
+            let show = Show::View { view, related };
+            let budget = Some(1);
+            let request = Request::One { path, show, budget };
+            let mut answer = answer(&request, &cache).unwrap();
+            let whole = print_within(&mut answer, None);
+            let head = 1 + usize::from(whole.contains("> **full read skipped**"));
+            let mut before = Vec::new();
+            for budget in 1.. {
+                let out = print_within(&mut answer, Some(budget));
+                if out == whole {
+                    break;
+                }
+                let context = || format!("{name} in {budget}:\n{out}");
+                assert!(!crate::fit::fits(&whole, budget), "{}", context());
+                let (above, closing) = out.rsplit_once("\n\n").unwrap();
+                assert!(
+                    closing.starts_with("> Outline shortened: "),
+                    "{}",
+                    context()
+                );
+                assert!(!above.ends_with("\n\n"), "{}", context());
+                let now = entries(&out);
+                if !crate::fit::fits(&out, budget) {
+                    let printed = out.lines().filter(|line| !line.is_empty()).count();
+                    assert_eq!(printed, head + 1, "{}", context());
+                }
+                assert!(now.starts_with(&before), "{}", context());
+                before = now;
+            }
+        }
+    }
+
+    /// A folder of more entries than the budget holds lists the first of
+    /// them and counts the rest.
+    #[test]
+    fn a_long_listing_is_cut_by_whole_entries_and_counts_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..300 {
+            std::fs::write(dir.path().join(format!("entry_{i}.txt")), "").unwrap();
+        }
+        let list = |budget| {
+            let auto = View::Auto { anchors: false };
+            read_whole(dir.path(), auto, budget, &OutlineCache::new()).unwrap()
+        };
+        let whole = list(None);
+        let mut before = 0;
+        for budget in (1..).step_by(7) {
+            let out = list(Some(budget));
+            if out == whole {
+                break;
+            }
+            let last = out.lines().last().unwrap();
+            let left = last.strip_prefix("... truncated: ").expect(last);
+            let left: usize = left.split(' ').next().unwrap().parse().unwrap();
+            let shown = out
+                .lines()
+                .filter(|line| line.starts_with("  entry_"))
+                .count();
+            assert_eq!(shown + left, 300, "{out}");
+            assert!(shown >= before, "{out}");
+            assert!(shown == 0 || crate::fit::fits(&out, budget), "{out}");
+            before = shown;
+        }
+        assert!(before > 250, "{before}");
     }
 
     /// The closing call names ranges the outline shows, never one the budget

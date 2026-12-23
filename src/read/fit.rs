@@ -1,11 +1,12 @@
-//! Cuts the text a read was asked for to its budget. The steps are its lines,
-//! in the order asked, and the longest prefix that fits is kept, so a larger
-//! budget keeps every line a smaller one kept. It reads nothing.
+//! Cuts what a read prints of one file to its budget: the text it was asked
+//! for by its lines, in the order asked, and an outline or a listing by its
+//! rows. The longest prefix that fits is kept, so a larger budget keeps every
+//! line a smaller one kept. It reads nothing.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::iter::once;
 
-use crate::fit::{bytes, counted, left_out};
+use crate::fit::{bytes, counted, left_out, longest};
 use crate::types::estimate_tokens;
 
 /// The text a read was asked for, before a budget cuts it.
@@ -80,12 +81,11 @@ impl<'a> Text<'a> {
         out
     }
 
-    /// The whole text when it fits; otherwise the head, the most lines that
-    /// fit, and a last line that names the lines left out and how to read
-    /// them. The head and that line print however small the budget.
-    pub(super) fn fit(&self, budget: u64) -> String {
-        if self.fits(budget) || self.total() == 0 {
-            return self.whole();
+    /// The most first lines that fit `budget` between the head and the last
+    /// line of [`cut`](Self::cut); all of them where the whole text fits.
+    pub(super) fn kept(&self, budget: u64) -> usize {
+        if self.fits(budget) {
+            return self.total();
         }
         let room = bytes(budget);
         // Where the head and the first n lines end, for each n in the room.
@@ -101,13 +101,22 @@ impl<'a> Text<'a> {
         // The closing line shrinks as ranges leave it, by more than a short
         // line adds, so the search goes down from the most lines and not by
         // halves, as `fit::prefix` would.
-        let kept = (0..ends.len())
+        (0..ends.len())
             .rev()
-            .find(|&kept| ends[kept] + self.closing(kept, budget).len() <= room)
-            .unwrap_or(0);
+            .find(|&kept| ends[kept] + self.closing(kept, budget, "").len() <= room)
+            .unwrap_or(0)
+    }
+
+    /// The head, the first `kept` lines, and a last line that says what
+    /// `budget` left out `of` the text and how to read it. The whole text
+    /// when `kept` is all of it.
+    pub(super) fn cut(&self, kept: usize, budget: u64, of: &str) -> String {
+        if kept == self.total() {
+            return self.whole();
+        }
         let mut out = self.head.clone();
         out.extend(self.lines().take(kept).flatten());
-        out.push_str(&self.closing(kept, budget));
+        out.push_str(&self.closing(kept, budget, of));
         out
     }
 
@@ -128,22 +137,22 @@ impl<'a> Text<'a> {
     /// a read from it on would fail to show again, being first and not shown
     /// or longer than the whole budget, needs a larger budget or is passed
     /// over.
-    fn closing(&self, kept: usize, budget: u64) -> String {
+    fn closing(&self, kept: usize, budget: u64, of: &str) -> String {
         let stuck = kept == 0 || self.line_len(kept) > bytes(budget);
-        self.closing_with(kept, budget, stuck.then(|| self.needs(kept)))
+        self.closing_with(kept, budget, of, stuck.then(|| self.needs(kept)))
     }
 
     /// The [`closing`](Self::closing) that says what budget the next line
     /// needs, if any.
-    fn closing_with(&self, kept: usize, budget: u64, need: Option<u64>) -> String {
+    fn closing_with(&self, kept: usize, budget: u64, of: &str, need: Option<u64>) -> String {
         let rest = self.rest(kept);
         let next = rest.first().map_or(0, |&(line, _)| line);
         let count = self.total() - kept;
         let what = match self.holds {
-            Holds::Line => counted([(count, ("line", "lines"))]),
+            Holds::Line => counted([(count, ("line", "lines"))]) + of,
             Holds::Declaration => {
                 let count = counted([(count, ("declaration", "declarations"))]);
-                format!("{count} from line {next} on")
+                format!("{count}{of} from line {next} on")
             }
         };
         let how = match (need, self.holds) {
@@ -167,7 +176,7 @@ impl<'a> Text<'a> {
     /// with its numbers at their widest, which leaves room for the longer
     /// header and the line numbers of a `section` read.
     fn needs(&self, kept: usize) -> u64 {
-        let closing = self.closing_with(kept + 1, u64::MAX, Some(u64::MAX));
+        let closing = self.closing_with(kept + 1, u64::MAX, "", Some(u64::MAX));
         estimate_tokens((self.head.len() + self.line_len(kept) + closing.len()) as u64)
     }
 
@@ -194,33 +203,58 @@ impl<'a> Text<'a> {
     }
 }
 
+/// `head`, a blank line, and the most first `rows`, a line each, that fit
+/// `budget` above what `closing` ends them with; the head and that closing
+/// alone when no row does.
+pub(super) fn rows<S: Borrow<str>>(
+    head: &str,
+    rows: &[S],
+    budget: u64,
+    closing: impl Fn(usize) -> String,
+) -> String {
+    let bare = |kept: usize| match &rows[..kept] {
+        [] => head.to_owned(),
+        rows => format!("{head}\n\n{}", rows.join("\n")),
+    };
+    longest(rows.len(), budget, bare, |kept| bare(kept) + &closing(kept))
+}
+
 /// `ranges` as the argument that reads them, at either door.
 fn section(ranges: &[(u32, u32)]) -> String {
     let ranges: Vec<String> = ranges
         .iter()
         .map(|(start, end)| {
             if start == end {
-                format!("\"{start}\"")
+                start.to_string()
             } else {
-                format!("\"{start}-{end}\"")
+                format!("{start}-{end}")
             }
         })
         .collect();
-    match ranges.as_slice() {
-        [range] => format!("section {range}"),
-        ranges => format!("sections [{}]", ranges.join(", ")),
+    argument("section", "sections", &ranges)
+}
+
+/// `values` as the argument that takes them: `one` for a single value, `many`
+/// for a list.
+pub(super) fn argument(one: &str, many: &str, values: &[String]) -> String {
+    match values {
+        [value] => format!("{one} \"{value}\""),
+        values => format!("{many} [\"{}\"]", values.join("\", \"")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
-    use std::path::{Path, PathBuf};
+    use std::iter::once;
+    use std::path::PathBuf;
 
-    use super::super::{read, Related, Request, Show, View};
+    use super::super::tests::print_within;
+    use super::super::{answer, print, read, Answer, Related, Request, Show, View};
     use super::{bytes, Holds, Lines, Text};
     use crate::fit::fits;
     use tilth_core::cache::OutlineCache;
+    use tilth_core::shown;
 
     /// Reads of one file, of `lines` lines.
     struct File {
@@ -233,6 +267,8 @@ mod tests {
     /// What a cut text says of the lines it does not show.
     #[derive(Debug, Default)]
     struct Left {
+        /// The budget that cut it.
+        budget: u64,
         /// The next line and the budget it needs.
         needs: Option<(u32, u64)>,
         /// The ranges to read after it, or from the next line on.
@@ -246,6 +282,8 @@ mod tests {
             let Some((_, how)) = last.split_once(" left out (budget: ") else {
                 return Self::default();
             };
+            let (budget, _) = how.split_once(')').unwrap();
+            let budget = budget.parse().unwrap();
             let needs = how.split_once("Line ").map(|(_, line)| {
                 let (line, need) = line.split_once(" needs a budget of ").unwrap();
                 let digits = need.find([';', '.']).unwrap();
@@ -261,7 +299,11 @@ mod tests {
                 (from.parse().unwrap(), to.parse().unwrap())
             });
             let ranges = ranges.collect();
-            Self { needs, ranges }
+            Self {
+                budget,
+                needs,
+                ranges,
+            }
         }
 
         /// The lines it names, in order.
@@ -289,9 +331,16 @@ mod tests {
         }
 
         fn of(text: &str, lines: u32) -> Self {
+            let file = Self::missing();
+            std::fs::write(&file.path, text).unwrap();
+            Self { lines, ..file }
+        }
+
+        /// A path that names no file.
+        fn missing() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("a.rs");
-            std::fs::write(&path, text).unwrap();
+            let lines = 0;
             Self {
                 path,
                 lines,
@@ -337,6 +386,21 @@ mod tests {
     }
 
     impl Shown {
+        const ALL: [Self; 4] = [Self::Full, Self::Anchored, Self::Stripped, Self::Signature];
+
+        fn view(self) -> View {
+            let full = |anchors| View::Full {
+                cap: u64::MAX,
+                anchors,
+            };
+            match self {
+                Self::Full => full(false),
+                Self::Anchored => full(true),
+                Self::Stripped => View::Stripped,
+                Self::Signature => View::Signature,
+            }
+        }
+
         fn shows(self, line: u32) -> bool {
             matches!(self, Self::Full | Self::Anchored) || !is_comment(line)
         }
@@ -347,16 +411,7 @@ mod tests {
             let (ranges, anchors) = match self {
                 Self::Lines(ranges, anchors) => (ranges, *anchors),
                 Self::Whole(view) => {
-                    let full = |anchors| View::Full {
-                        cap: u64::MAX,
-                        anchors,
-                    };
-                    let view = match view {
-                        Shown::Full => full(false),
-                        Shown::Anchored => full(true),
-                        Shown::Stripped => View::Stripped,
-                        Shown::Signature => View::Signature,
-                    };
+                    let view = view.view();
                     let related = Related::Off;
                     return Show::View { view, related };
                 }
@@ -443,26 +498,27 @@ mod tests {
         }
     }
 
-    /// Reads what each answer names, until one names nothing. A line that
+    /// The lines `out` shows of `file`, then those shown by reading in
+    /// `budget` what each answer names, until one names nothing. A line that
     /// needs a larger budget is read alone in it.
-    fn read_on(file: &File, ask: &Ask, budget: u64) -> Vec<u32> {
+    fn read_on(file: &File, mut out: String, budget: u64) -> Vec<u32> {
         let mut lines = Vec::new();
-        let mut next = Some(ask.clone());
-        while let Some(ask) = next {
-            let out = file.read(ask.show(), budget);
+        loop {
             let left = Left::of(&out);
             let mut read = shown(&out);
             if let Some((line, need)) = left.needs {
-                assert!(need > budget, "{ask:?} in {budget}:\n{out}");
+                assert!(need > left.budget, "{budget}:\n{out}");
                 let alone = file.read(Ask::Lines(vec![(line, line)], false).show(), need);
                 assert_eq!(shown(&alone), [line], "{alone}");
                 read.push(line);
             }
-            assert!(!read.is_empty(), "{ask:?} in {budget}:\n{out}");
+            assert!(!read.is_empty(), "{budget}:\n{out}");
             lines.extend(read);
-            next = (!left.ranges.is_empty()).then_some(Ask::Lines(left.ranges, false));
+            if left.ranges.is_empty() {
+                return lines;
+            }
+            out = file.read(Ask::Lines(left.ranges, false).show(), budget);
         }
-        lines
     }
 
     /// Reading what each answer names ends with every line asked for read
@@ -481,7 +537,7 @@ mod tests {
         for file in pads.map(|pad| File::new(62, pad)) {
             for ask in Ask::every(file.lines) {
                 for budget in [20, 120, 200, 400, 1_000, 4_000] {
-                    let mut lines = read_on(&file, &ask, budget);
+                    let mut lines = read_on(&file, file.read(ask.show(), budget), budget);
                     if let Ask::Whole(view) = ask {
                         lines.retain(|&n| view.shows(n));
                     }
@@ -530,7 +586,7 @@ mod tests {
         };
         let len = |kept: usize, budget| {
             let lines: usize = text.lines().take(kept).flatten().map(str::len).sum();
-            text.head.len() + lines + text.closing(kept, budget).len()
+            text.head.len() + lines + text.closing(kept, budget, "").len()
         };
         let whole = crate::types::estimate_tokens(text.len() as u64);
         let mut shrank = false;
@@ -538,14 +594,15 @@ mod tests {
             let longest = (0..text.total()).rfind(|&kept| len(kept, budget) <= bytes(budget));
             let kept = longest.unwrap_or(0);
             shrank |= kept > 0 && len(0, budget) > bytes(budget);
-            let out = text.fit(budget);
+            let out = text.cut(text.kept(budget), budget, "");
             assert_eq!(out.len(), len(kept, budget), "{budget}: {out}");
         }
         assert!(shrank, "a longer prefix fits where the empty one does not");
     }
 
     /// The hint under a full read prints only where the whole text and the
-    /// hint fit, so a cut text ends with the lines it leaves out.
+    /// hint fit, so a cut text ends with the lines it leaves out, and the
+    /// imports are not looked up for it.
     #[test]
     fn a_hint_never_takes_the_room_of_a_line() {
         let dir = tempfile::tempdir().unwrap();
@@ -553,22 +610,240 @@ mod tests {
         let path = dir.path().join("a.js");
         let text = format!("import {{ b }} from \"./b\";\n{}", "b();\n".repeat(6_000));
         std::fs::write(&path, &text).unwrap();
-        let answer = |path: &Path, budget| {
+        // What a full read prints, and how many imports it looked up.
+        let full = |budget| {
             let view = View::Full {
                 cap: u64::MAX,
                 anchors: false,
             };
-            let related = Related::Fitted;
-            let path = path.to_path_buf();
+            let related = Related::AsRead;
+            let path = path.clone();
             let show = Show::View { view, related };
-            read(&Request::One { path, show, budget }, &OutlineCache::new()).unwrap()
+            let request = Request::One { path, show, budget };
+            let answer = answer(&request, &OutlineCache::new()).unwrap();
+            let Answer::One { related, .. } = &answer else {
+                unreachable!("one file was asked for");
+            };
+            (print(&answer), related.len())
         };
-        let whole = answer(&path, None);
+        let (whole, _) = full(None);
         let (without, _) = whole.split_once("\n\n> Related: ").unwrap();
         let tokens = |text: &str| crate::types::estimate_tokens(text.len() as u64);
-        assert_eq!(answer(&path, Some(tokens(&whole))), whole);
-        assert_eq!(answer(&path, Some(tokens(&whole) - 1)), without);
-        let cut = answer(&path, Some(tokens(without) - 1));
+        assert_eq!(full(Some(tokens(&whole))), (whole.clone(), 1));
+        assert_eq!(full(Some(tokens(&whole) - 1)).0, without);
+        let (cut, imports) = full(Some(tokens(without) - 1));
         assert!(cut.ends_with("-6001\"."), "{}", &cut[cut.len() - 200..]);
+        assert_eq!(imports, 0, "a hint that cannot print is not worked out");
+    }
+
+    /// `count` files: a missing one, one with a line longer than most
+    /// budgets, a binary, an empty one, and others of uneven sizes.
+    fn files(count: usize) -> Vec<File> {
+        let long = |n| if n == 3 { 1_500 } else { 5 };
+        let kinds = [
+            || File::new(9, uneven),
+            File::missing,
+            || File::of("\0", 0),
+            || File::of("", 0),
+        ];
+        let kinds = kinds.into_iter().map(|file| file());
+        let more = (0..).map(|n| File::new(3 + n % 8, uneven));
+        once(File::new(6, long))
+            .chain(kinds)
+            .chain(more)
+            .take(count)
+            .collect()
+    }
+
+    fn batch(files: &[&File], view: View, budget: Option<u64>) -> Request {
+        Request::Batch {
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            view,
+            budget,
+            deadline: None,
+        }
+    }
+
+    /// The part of `out` on each of the first of `files`, and how many of
+    /// the others its last line names, in order.
+    fn parts<'a>(out: &'a str, files: &[&File]) -> (Vec<&'a str>, usize) {
+        let header = |file: &&File| format!("# {}", shown::path(&file.path));
+        let starts = files.iter().map_while(|file| out.find(&header(file)));
+        let mut starts: Vec<usize> = starts.collect();
+        let shown = starts.len();
+        let last = out.rfind('\n').map_or(0, |at| at + 1);
+        let paths = files[shown..].iter();
+        let paths: Vec<String> = paths.map(|f| shown::path(&f.path).to_string()).collect();
+        let named = paths.iter().take_while(|path| {
+            let quoted = format!("\"{path}\"");
+            out[last..].contains(&quoted)
+        });
+        let named = named.count();
+        starts.push(if named > 0 { last } else { out.len() });
+        let parts = starts.windows(2).map(|at| out[at[0]..at[1]].trim_end());
+        (parts.collect(), named)
+    }
+
+    /// The functions a view that is an outline or the whole file shows.
+    fn functions(out: &str) -> Vec<u32> {
+        let names = out.lines().filter_map(|line| line.split_once("fn f"));
+        let digits = |name: &str| {
+            name.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        };
+        let mut functions: Vec<u32> = names.filter_map(|(_, name)| digits(name)).collect();
+        // An outline at full detail names each again in its signature.
+        functions.dedup();
+        functions
+    }
+
+    /// At every budget up to the whole batch: every file asked for is shown
+    /// or named; the answer fits, or is the floor of the first file and the
+    /// names of the others; and it shows the files a smaller budget showed,
+    /// and the lines or entries of each.
+    #[test]
+    fn at_every_budget_a_batch_shows_or_names_every_file() {
+        let auto = View::Auto { anchors: false };
+        let views = Shown::ALL.map(Shown::view).into_iter().chain([auto]);
+        let files = files(20);
+        for view in views {
+            for count in [2, 5, 20] {
+                let files: Vec<&File> = files[..count].iter().collect();
+                let request = batch(&files, view, Some(1));
+                let mut answer = answer(&request, &OutlineCache::new()).unwrap();
+                let whole = print_within(&mut answer, None);
+                let mut before = vec![Vec::new()];
+                // Every budget takes seconds for the 20.
+                let step = if count == 20 { 7 } else { 1 };
+                for budget in (1..).step_by(step) {
+                    let out = print_within(&mut answer, Some(budget));
+                    let (parts, named) = parts(&out, &files);
+                    assert_eq!(parts.len() + named, count, "{budget}:\n{out}");
+                    let lines = |part: &&str| {
+                        if view == auto {
+                            functions(part)
+                        } else {
+                            shown(part)
+                        }
+                    };
+                    let lines: Vec<Vec<u32>> = parts.iter().map(lines).collect();
+                    if !fits(&out, budget) {
+                        let floor = lines.len() == 1 && lines[0].is_empty();
+                        assert!(floor, "{budget}:\n{out}");
+                    }
+                    assert!(lines.len() >= before.len(), "{budget}:\n{out}");
+                    for (now, before) in lines.iter().zip(&before) {
+                        assert!(now.starts_with(before), "{budget}:\n{out}");
+                    }
+                    if out == whole {
+                        break;
+                    }
+                    assert!(!fits(&whole, budget), "{budget}:\n{out}");
+                    before = lines;
+                }
+            }
+        }
+    }
+
+    /// Reading what a batch names, the rest of a file by its lines and the
+    /// files left out by the next batch, reads every line of every file once.
+    #[test]
+    fn reading_what_a_batch_names_reads_every_line_of_every_file_once() {
+        let files = files(20);
+        for view in Shown::ALL {
+            for budget in [20, 120, 400, 1_000, 4_000] {
+                let mut rest: Vec<&File> = files.iter().collect();
+                while !rest.is_empty() {
+                    let request = batch(&rest, view.view(), Some(budget));
+                    let out = read(&request, &OutlineCache::new()).unwrap();
+                    let (parts, named) = parts(&out, &rest);
+                    assert_eq!(parts.len() + named, rest.len(), "{budget}:\n{out}");
+                    let read: Vec<&File> = rest.drain(..parts.len()).collect();
+                    assert!(!read.is_empty(), "{budget}:\n{out}");
+                    let with_lines = parts.iter().zip(read).filter(|(_, file)| file.lines > 0);
+                    for (part, file) in with_lines {
+                        let mut lines = read_on(file, (*part).to_owned(), budget);
+                        lines.retain(|&n| view.shows(n));
+                        assert_eq!(lines, file.asked(&Ask::Whole(view)), "{budget}:\n{out}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A file of a batch shows what a read of it alone shows in the budget
+    /// its last line names; that line also names the file, under lines of it.
+    #[test]
+    fn a_file_of_a_batch_shows_what_a_read_of_it_alone_shows_in_its_share() {
+        let files = files(8);
+        let files: Vec<&File> = files.iter().collect();
+        let mut compared = 0;
+        for view in Shown::ALL {
+            for budget in (500..1_500).step_by(3) {
+                let request = batch(&files, view.view(), Some(budget));
+                let out = read(&request, &OutlineCache::new()).unwrap();
+                for (part, file) in parts(&out, &files).0.iter().zip(&files) {
+                    let Some((_, share)) = part.rsplit_once("(budget: ") else {
+                        continue;
+                    };
+                    if shown(part).is_empty() {
+                        continue;
+                    }
+                    let share = share.split(')').next().unwrap().parse().unwrap();
+                    let alone = file.read(Ask::Whole(view).show(), share);
+                    let of = format!(" of {}", shown::path(&file.path));
+                    assert!(part.contains(&of), "{budget}:\n{out}");
+                    assert_eq!(part.replace(&of, ""), alone, "{budget}:\n{out}");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 100, "{compared}");
+    }
+
+    /// At every budget an outline shows what it shows without a hint, and the
+    /// hint prints exactly where it fits under that.
+    #[test]
+    fn a_hint_never_takes_the_room_of_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.js"), "export const b = 1;\n").unwrap();
+        let path = dir.path().join("a.js");
+        let function = |i| {
+            let body = format!("  b(\"{}\");\n", "x".repeat(8_000));
+            format!("/** Runs {i}. */\nexport function run{i}(a, b) {{\n{body}}}\n")
+        };
+        let functions: String = (0..4).map(function).collect();
+        std::fs::write(&path, format!("import {{ b }} from \"./b\";\n{functions}")).unwrap();
+        let cache = OutlineCache::new();
+        let request = |related, budget| {
+            let path = path.clone();
+            let view = View::Auto { anchors: false };
+            let show = Show::View { view, related };
+            Request::One { path, show, budget }
+        };
+        let text = |related, budget| read(&request(related, budget), &cache).unwrap();
+        for relative in [false, true] {
+            let hint = || {
+                if relative {
+                    Related::RelativeTo(dir.path().to_path_buf())
+                } else {
+                    Related::AsRead
+                }
+            };
+            let whole = text(hint(), None);
+            let (_, line) = whole.split_once("\n\n> Related: ").unwrap();
+            for budget in 1.. {
+                let out = text(hint(), Some(budget));
+                let without = text(Related::Off, Some(budget));
+                let with = format!("{without}\n\n> Related: {line}");
+                let expected = if fits(&with, budget) { with } else { without };
+                assert_eq!(out, expected, "{budget}");
+                if out == whole {
+                    break;
+                }
+            }
+        }
     }
 }
