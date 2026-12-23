@@ -4,6 +4,7 @@ pub mod content;
 mod enrich;
 pub mod facets;
 mod fit;
+mod locations;
 pub(crate) mod print;
 pub mod rank;
 #[cfg(test)]
@@ -346,7 +347,8 @@ fn several_symbols(
         .map(|name| symbol::search(name, walk, context, full))
         .collect::<Result<Vec<_>, _>>()?;
     let mut reader = enrich::Reader::new(slots, cache, bloom);
-    let parts = found.iter().map(|result| reader.several(result)).collect();
+    let mut parts: Vec<_> = found.iter().map(|result| reader.several(result)).collect();
+    locations::add(&mut parts);
     let room = crate::fit::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
     let parts = fit::parts(parts, room, budget, |part| printed(part).len());
     Ok(parts
@@ -379,14 +381,13 @@ fn single(
         print::footer(&mut out);
         out
     };
-    let part = enrich::enrich(found, query, cache, bloom);
+    let mut parts = vec![enrich::enrich(found, query, cache, bloom)];
+    locations::add(&mut parts);
     let room = crate::fit::bytes(query.budget);
-    fit::parts(vec![part], room, query.budget, |part| {
-        with_footer(part).len()
-    })
-    .iter()
-    .map(with_footer)
-    .collect()
+    fit::parts(parts, room, query.budget, |part| with_footer(part).len())
+        .iter()
+        .map(with_footer)
+        .collect()
 }
 
 /// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
@@ -835,10 +836,9 @@ mod tests {
     }
 
     /// Content/regex results carry no per-facet totals, so on the faceted
-    /// path (>5 matches) neither the facet headings nor their per-facet
-    /// hidden tails can disclose the display cap. 15 hits must render as
-    /// "10 of 15 matches" plus the global tail — not a bare "10" that reads
-    /// as the whole truth.
+    /// path (>5 matches) the facet headings cannot disclose the display cap.
+    /// 15 hits must render as "10 of 15 matches" plus the list of all 15 —
+    /// not a bare "10" that reads as the whole truth.
     #[test]
     fn content_search_discloses_the_display_cap() {
         let tmp = tempfile::tempdir().unwrap();
@@ -862,8 +862,8 @@ mod tests {
             "header must disclose the display cap: {out}"
         );
         assert!(
-            out.contains("... and 5 more matches"),
-            "faceted content results must emit the global hidden tail: {out}"
+            out.contains("\n\n## Every location\na.rs:1-5\nb.rs:1-5\nc.rs:1-5\n"),
+            "faceted content results must say where the hidden ones are: {out}"
         );
     }
 
@@ -906,11 +906,11 @@ mod tests {
     }
     /// Two things the disclosure must get right on the SYMBOL path, which
     /// carries real per-facet totals: every per-query section header states its
-    /// own cap (including the multi-symbol one), and the global "more matches"
-    /// tail stays off — a symbol facet already says "more usages", and printing
-    /// both would count the same hidden matches twice.
+    /// own cap (including the multi-symbol one), and the truncated facet says
+    /// how many it holds. One list says where they are, and no line counts
+    /// the hidden matches a second time.
     #[test]
-    fn capped_symbol_results_disclose_in_the_header_and_never_globally() {
+    fn capped_symbol_results_disclose_in_the_header_the_facet_and_one_list() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("def.rs"),
@@ -937,12 +937,13 @@ mod tests {
             "capped symbol header must disclose the cap: {single}"
         );
         assert!(
-            single.contains("more usages. Narrow with scope."),
-            "the truncated facet must still carry its own tail: {single}"
+            single.contains("## Usages — other (9/14)"),
+            "the truncated facet must still carry its own count: {single}"
         );
+        assert_eq!(single.matches("## Every location").count(), 1, "{single}");
         assert!(
-            !single.contains("more matches."),
-            "the global tail belongs to content/regex results only: {single}"
+            !single.contains(" more "),
+            "the list replaces the line that counts what is hidden: {single}"
         );
 
         let multi = answer_to(

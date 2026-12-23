@@ -9,7 +9,7 @@ use grep_regex::RegexMatcher;
 use tilth_core::search::callees::ResolvedCalleeNode;
 use tilth_core::search::callers::Caller;
 
-use crate::types::{FacetKind, Hit, SearchResult};
+use crate::types::{FacetKind, FileMatches, Hit, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
 
 /// The answer to one name, text or pattern.
@@ -18,6 +18,8 @@ pub(super) struct Part<'a> {
     pub facts: &'a SearchResult,
     pub overview: Option<Overview>,
     pub layout: Layout<'a>,
+    /// Where every match is; `None` when the entries show them all.
+    pub locations: Option<Locations>,
     /// What the fit left out; `None` when the whole part fits.
     pub left_out: Option<LeftOut>,
 }
@@ -27,6 +29,8 @@ pub(super) struct Part<'a> {
 pub(super) struct LeftOut {
     /// Hits, or call sites, not shown.
     pub hits: usize,
+    /// Rows of the location list not shown.
+    pub rows: usize,
     /// Bodies, or callers' sources, not shown.
     pub bodies: usize,
     /// File overviews and second hops not shown.
@@ -36,15 +40,48 @@ pub(super) struct LeftOut {
 
 impl LeftOut {
     /// What a cut that shows `kept` leaves out of `whole`, each counted as
-    /// hits, bodies and sections; `None` when it leaves out nothing.
-    pub(super) fn of(whole: [usize; 3], kept: [usize; 3], budget: u64) -> Option<Self> {
-        let [hits, bodies, sections] = std::array::from_fn(|i| whole[i] - kept[i]);
+    /// hits, rows, bodies and sections; `None` when it leaves out nothing.
+    pub(super) fn of(whole: [usize; 4], kept: [usize; 4], budget: u64) -> Option<Self> {
+        let [hits, rows, bodies, sections] = std::array::from_fn(|i| whole[i] - kept[i]);
         (whole != kept).then_some(Self {
             hits,
+            rows,
             bodies,
             sections,
             budget,
         })
+    }
+}
+
+/// Where the matches of a search are, a row per file.
+#[derive(Clone)]
+pub(super) struct Locations {
+    pub rows: Rows,
+    /// How many of the rows the answer shows: all of them, or the first few
+    /// a budget keeps.
+    pub kept: usize,
+}
+
+/// The rows of a location list, in the first of these forms that fits its
+/// allowance.
+#[derive(Clone)]
+pub(super) enum Rows {
+    /// Every location, in path order.
+    Lines(Arc<[FileMatches]>),
+    /// The files with the most matches and how many each has, ties in path
+    /// order, and how many files and matches come after them.
+    Counts {
+        first: Arc<[(PathBuf, usize)]>,
+        more_files: usize,
+        more_matches: usize,
+    },
+}
+
+impl Locations {
+    /// The list as `kept` rows of it, or none when that is none.
+    pub(super) fn first(&self, kept: usize) -> Option<Self> {
+        let rows = self.rows.clone();
+        (kept > 0).then_some(Self { rows, kept })
     }
 }
 
@@ -109,12 +146,13 @@ impl Entry<'_> {
 }
 
 impl Part<'_> {
-    /// The hits, bodies and sections the part shows.
-    pub(super) fn counts(&self) -> [usize; 3] {
+    /// The hits, location rows, bodies and sections the part shows.
+    pub(super) fn counts(&self) -> [usize; 4] {
         let entries = || self.layout.entries();
         let hits = entries().map(Entry::hits).sum();
         let bodies = entries().filter(|entry| entry.has_body()).count();
-        [hits, bodies, usize::from(self.overview.is_some())]
+        let rows = self.locations.as_ref().map_or(0, |list| list.kept);
+        [hits, rows, bodies, usize::from(self.overview.is_some())]
     }
 }
 
@@ -236,16 +274,25 @@ pub(super) struct CallSites<'a> {
     pub marker: RegexMatcher,
     /// The first sites in rank order.
     pub sites: Vec<Site>,
+    /// Where every call site is; `None` when `sites` holds them all.
+    pub locations: Option<Locations>,
     pub impact: Option<Impact>,
     /// What the fit left out; `None` when the whole part fits.
     pub left_out: Option<LeftOut>,
 }
 
 impl CallSites<'_> {
-    /// The call sites, callers' sources and second hops the part shows.
-    pub(super) fn counts(&self) -> [usize; 3] {
+    /// The call sites, location rows, callers' sources and second hops the
+    /// part shows.
+    pub(super) fn counts(&self) -> [usize; 4] {
+        let rows = self.locations.as_ref().map_or(0, |list| list.kept);
         let fences = self.sites.iter().filter(|s| s.fence.is_some()).count();
-        [self.sites.len(), fences, usize::from(self.impact.is_some())]
+        [
+            self.sites.len(),
+            rows,
+            fences,
+            usize::from(self.impact.is_some()),
+        ]
     }
 }
 

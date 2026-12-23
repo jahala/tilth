@@ -26,6 +26,6 @@
 ### pkg_00/use_007.rs:3 [usage in function use_7_0]
 -> [3]   pub fn use_7_0(ctx: &Context) -> u32 {
 
-... truncated: 2 matches and 2 expansions left out (budget: 300). Raise budget, or narrow with scope.
+... truncated: 2 matches, 176 location rows and 2 expansions left out (budget: 300). Raise it.
 
-(~287 tokens)
+(~285 tokens)

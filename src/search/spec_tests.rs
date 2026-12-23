@@ -1,4 +1,4 @@
-//! What a search answer must be at every budget (#553), as six properties
+//! What a search answer must be at every budget (#553), as seven properties
 //! of the printed text. Each is read from the answer alone, so it holds
 //! whatever builds the answer.
 
@@ -200,7 +200,7 @@ impl Query {
     }
 }
 
-pub(crate) const QUERIES: [Query; 9] = [
+pub(crate) const QUERIES: [Query; 10] = [
     Query::new("Context", Kind::Symbol),
     Query {
         full: true,
@@ -215,6 +215,8 @@ pub(crate) const QUERIES: [Query; 9] = [
     // it text to both doors.
     Query::new("Context::new()", Kind::Text),
     Query::new(r"fn use_\d+_0", Kind::Regex),
+    // 40 matches: its list holds every location, where the ones above count.
+    Query::new(r"fn context_\d+", Kind::Regex),
     Query::new("new", Kind::Callers),
     Query::new("new,route", Kind::Callers),
 ];
@@ -252,16 +254,20 @@ struct Answer<'a> {
 /// One name's part of an answer: its header and the hits under it.
 struct Part<'a> {
     name: &'a str,
-    /// How many hits the header says the part shows.
+    /// How many hits the header says the part shows, and how many there are.
     claimed: usize,
+    total: usize,
     headings: Vec<Heading<'a>>,
     entries: Vec<Entry<'a>>,
     /// The fences and `[shown above]` pointers the part shows.
     bodies: usize,
     /// The file overviews and second hops the part shows.
     sections: usize,
-    /// The hits, bodies and sections its `... truncated:` line counts.
-    left_out: Option<[usize; 3]>,
+    /// Its location list's heading and rows, when it has one.
+    list: Option<(&'a str, Vec<&'a str>)>,
+    /// The hits, location rows, bodies and sections its `... truncated:`
+    /// line counts.
+    left_out: Option<[usize; 4]>,
 }
 
 /// A facet heading, with what it claims and what stands under it.
@@ -317,6 +323,7 @@ impl Answer<'_> {
 fn read(answer: &str) -> Answer<'_> {
     let mut read = Answer::default();
     let mut in_fence = false;
+    let mut in_list = false;
     for line in answer.lines() {
         if let Some(label) = line.strip_prefix("```") {
             if !in_fence {
@@ -334,14 +341,31 @@ fn read(answer: &str) -> Answer<'_> {
         if in_fence {
             continue;
         }
-        if let Some((name, claimed)) = header(line) {
+        if let Some(part) = read.parts.last_mut() {
+            if list_heading(line) {
+                part.list = Some((line, Vec::new()));
+                in_list = true;
+                continue;
+            }
+            in_list &= !line.is_empty();
+            if let (true, Some((_, rows))) = (in_list, &mut part.list) {
+                // The line that says how to see more is no row.
+                if !line.contains("Narrow with scope or glob") {
+                    rows.push(line);
+                }
+                continue;
+            }
+        }
+        if let Some((name, claimed, total)) = header(line) {
             read.parts.push(Part {
                 name,
                 claimed,
+                total,
                 headings: Vec::new(),
                 entries: Vec::new(),
                 bodies: 0,
                 sections: 0,
+                list: None,
                 left_out: None,
             });
         } else if let Some(target) = shown_above(line) {
@@ -373,15 +397,30 @@ fn read(answer: &str) -> Answer<'_> {
 
 /// A part's header, `# Search: "q" in … — k of T matches …` or
 /// `# Callers of "q" in … — T call sites`: the name, and how many hits it
-/// says are shown (`k`, or `T` when all are, or none).
-fn header(line: &str) -> Option<(&str, usize)> {
+/// says are shown (`k`, or `T` when all are, or none) and were found.
+fn header(line: &str) -> Option<(&str, usize, usize)> {
     let rest = line
         .strip_prefix("# Search: \"")
         .or_else(|| line.strip_prefix("# Callers of \""))?;
     let (name, rest) = rest.split_once('"')?;
     let (_, count) = rest.rsplit_once(" — ")?;
-    let shown = count.split(' ').next()?.parse().unwrap_or(0);
-    Some((name, shown))
+    let mut words = count.split(' ');
+    let shown = words.next()?.parse().unwrap_or(0);
+    let total = match words.next() {
+        Some("of") => words.next()?.parse().ok()?,
+        _ => shown,
+    };
+    Some((name, shown, total))
+}
+
+/// Whether `line` opens a location list, in any of its forms.
+fn list_heading(line: &str) -> bool {
+    ["Every location", "Locations in", "Files by", "First "]
+        .iter()
+        .any(|form| {
+            line.strip_prefix("## ")
+                .is_some_and(|text| text.starts_with(form))
+        })
 }
 
 /// A facet heading, `## Definitions (2)` or `## Usages — other (1/1454)`:
@@ -431,17 +470,18 @@ fn entry(line: &str) -> Option<Entry<'_>> {
 }
 
 /// `... truncated: 9 matches, 2 expansions and 1 section left out …`: the
-/// hits, bodies and sections it counts.
-fn left_out(line: &str) -> Option<[usize; 3]> {
+/// hits, location rows, bodies and sections it counts.
+fn left_out(line: &str) -> Option<[usize; 4]> {
     let (what, _) = line
         .strip_prefix("... truncated: ")?
         .split_once(" left out")?;
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     for item in what.split(", ").flat_map(|item| item.split(" and ")) {
         let (n, noun) = item.split_once(' ')?;
         let kind = match noun {
-            "expansion" | "expansions" => 1,
-            "section" | "sections" => 2,
+            "location row" | "location rows" => 1,
+            "expansion" | "expansions" => 2,
+            "section" | "sections" => 3,
             _ => 0,
         };
         counts[kind] += n.parse::<usize>().ok()?;
@@ -449,11 +489,16 @@ fn left_out(line: &str) -> Option<[usize; 3]> {
     Some(counts)
 }
 
+/// The first and last line of `a-b` or `a`.
+fn span_of(run: &str) -> Option<(u32, u32)> {
+    let (start, end) = run.split_once('-').unwrap_or((run, run));
+    Some((start.parse().ok()?, end.parse().ok()?))
+}
+
 /// How many lines `a-b` or `a` spans.
 fn span_len(run: &str) -> Option<usize> {
-    let (start, end) = run.split_once('-').unwrap_or((run, run));
-    let (start, end): (usize, usize) = (start.parse().ok()?, end.parse().ok()?);
-    Some(end.checked_sub(start)? + 1)
+    let (start, end) = span_of(run)?;
+    Some(end.checked_sub(start)? as usize + 1)
 }
 
 /// `[shown above] path:12-40 text`: the range it points up at.
@@ -484,7 +529,10 @@ fn p1_fits(answer: &str, budget: Option<u64>) -> Vec<String> {
     let budget = budget.unwrap_or(DEFAULT_BUDGET);
     let read = read(answer);
     let floor = read.parts.iter().all(|part| {
-        part.entries.is_empty() && part.bodies + part.sections == 0 && part.left_out.is_some()
+        part.entries.is_empty()
+            && part.list.is_none()
+            && part.bodies + part.sections == 0
+            && part.left_out.is_some()
     });
     if fits(answer, budget) || floor {
         return Vec::new();
@@ -520,13 +568,25 @@ fn p2_counts(answer: &str) -> Vec<String> {
     found
 }
 
-/// P3: the hits shown, and those shown with a fence, at a budget are among
-/// those at a larger one.
+/// Each row of a location list in `answer`, under its name.
+fn rows(answer: &str) -> HashSet<String> {
+    let parts = read(answer).parts;
+    let rows = parts.iter().filter_map(|part| {
+        let (_, rows) = part.list.as_ref()?;
+        Some(rows.iter().map(|row| format!("`{}` {row}", part.name)))
+    });
+    rows.flatten().collect()
+}
+
+/// P3: the hits shown, those shown with a fence, and the rows of a location
+/// list at a budget are among those at a larger one.
 fn p3_grows(smaller: &str, larger: &str) -> Vec<String> {
     let (shown, fenced) = read(smaller).shown();
     let (more_shown, more_fenced) = read(larger).shown();
+    let (rows, more_rows) = (rows(smaller), rows(larger));
     let mut lost: Vec<String> = shown
         .difference(&more_shown)
+        .chain(rows.difference(&more_rows))
         .map(|hit| format!("loses {hit}"))
         .chain(
             fenced
@@ -571,8 +631,8 @@ fn p5_points_up(answer: &str) -> Vec<String> {
         .collect()
 }
 
-/// P6: each part's `... truncated:` line counts the hits, bodies and
-/// sections the whole answer's part shows and this one does not, and a part
+/// P6: each part's `... truncated:` line counts the hits, location rows,
+/// bodies and sections the whole answer's part shows and this one does not, and a part
 /// without one shows all the whole one does.
 fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
     let whole = read(whole).parts;
@@ -582,9 +642,13 @@ fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
             found.push(format!("`{}` is not in the whole answer", part.name));
             continue;
         };
-        let shown = |p: &Part<'_>| [p.entries.iter().map(|e| e.hits).sum(), p.bodies, p.sections];
+        let shown = |p: &Part<'_>| {
+            let hits = p.entries.iter().map(|e| e.hits).sum();
+            let rows = p.list.as_ref().map_or(0, |(_, rows)| rows.len());
+            [hits, rows, p.bodies, p.sections]
+        };
         let (kept, all_shown) = (shown(&part), shown(all));
-        let expected: [usize; 3] = std::array::from_fn(|i| all_shown[i] - kept[i]);
+        let expected: [usize; 4] = std::array::from_fn(|i| all_shown[i] - kept[i]);
         if part.left_out.unwrap_or_default() != expected {
             found.push(format!(
                 "`{}` says {:?} left out of {all_shown:?}, shows {kept:?}",
@@ -593,6 +657,84 @@ fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// P7: a part that shows fewer hits than it found lists where they are,
+/// unless a budget cut it, and one that shows them all lists nothing. The list's heading is true of its rows: "every location" stands
+/// over lines, as many as there are hits and each hit shown among them, and
+/// counts add up to the hits when it names every file. The lists of one
+/// answer cost at most 1,000 tokens.
+fn p7_lists(answer: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut bytes = 0;
+    for part in read(answer).parts {
+        let name = part.name;
+        let Some((heading, rows)) = &part.list else {
+            // P6 holds that a cut part counts the rows it left out.
+            if part.claimed < part.total && part.left_out.is_none() {
+                found.push(format!("`{name}` does not say where its hits are"));
+            }
+            continue;
+        };
+        bytes += heading.len() + rows.iter().map(|row| row.len() + 1).sum::<usize>();
+        if part.left_out.is_none() && part.claimed == part.total {
+            found.push(format!("`{name}` lists what it shows"));
+        }
+        if !heading_is_true(heading, rows, part.total) {
+            found.push(format!("`{name}`: `{heading}` over {rows:?}"));
+        }
+        if heading.starts_with(EVERY) {
+            let listed: Vec<_> = rows.iter().flat_map(|row| places(row)).collect();
+            for entry in &part.entries {
+                for (from, to) in entry.lines.iter().filter_map(|run| span_of(run)) {
+                    if !listed
+                        .iter()
+                        .any(|&(path, start, end)| path == entry.path && start <= to && from <= end)
+                    {
+                        found.push(format!("{}:{from} is shown, not listed", entry.path));
+                    }
+                }
+            }
+        }
+    }
+    if estimate_tokens(bytes as u64) > 1_000 {
+        found.push(format!("the lists take {bytes} bytes"));
+    }
+    found
+}
+
+const EVERY: &str = "## Every location";
+
+/// Whether `rows` are what `heading` says of them, in a part of `total`
+/// hits, no two of them on one line.
+fn heading_is_true(heading: &str, rows: &[&str], total: usize) -> bool {
+    let lines = rows.iter().flat_map(|row| places(row));
+    let lines: u32 = lines.map(|(_, start, end)| end + 1 - start).sum();
+    let counts: Vec<usize> = rows.iter().filter_map(|row| count(row)).collect();
+    let all_count = counts.len() == rows.len();
+    if let Some((_, first)) = heading.split_once("irst ") {
+        let kept = first.split(' ').next().and_then(|n| n.parse().ok());
+        return kept == Some(rows.len()) && all_count == heading.contains(" by number of ");
+    }
+    if heading.starts_with(EVERY) {
+        counts.is_empty() && lines as usize == total
+    } else {
+        all_count && counts.iter().sum::<usize>() == total
+    }
+}
+
+/// A list row `path:12,40-42` as its path and each run of lines.
+fn places(row: &str) -> Vec<(&str, u32, u32)> {
+    let Some((path, lines)) = row.rsplit_once(':') else {
+        return Vec::new();
+    };
+    let runs = lines.split(',').filter_map(span_of);
+    runs.map(|(start, end)| (path, start, end)).collect()
+}
+
+/// A list row `path (37)`: how many hits the file has.
+fn count(row: &str) -> Option<usize> {
+    row.strip_suffix(')')?.rsplit_once(" (")?.1.parse().ok()
 }
 
 /// The sweep's `expand`: the MCP default, which the reproductions of #553 used.
@@ -740,6 +882,11 @@ fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
     };
     assert!(QUERIES.iter().all(|q| !whole(*q).contains("... truncated")));
     each_run("P6", |run| p6_left_out(&run.answer, whole(run.query)));
+}
+
+#[test]
+fn p7_a_part_that_does_not_show_every_hit_says_where_they_are() {
+    each_run("P7", |run| p7_lists(&run.answer));
 }
 
 /// Below its floor, a CLI answer is each name's header and the fit's line

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// What the output contains — shown in the header bracket.
@@ -126,6 +127,21 @@ impl Hit {
     }
 }
 
+/// The lines of one file a search matched, rising. A line that holds two
+/// matches is in `lines` twice.
+#[derive(Debug, Clone)]
+pub struct FileMatches {
+    pub path: PathBuf,
+    pub lines: Vec<u32>,
+}
+
+impl FileMatches {
+    /// How many matches `files` hold.
+    pub fn total(files: &[Self]) -> usize {
+        files.iter().map(|file| file.lines.len()).sum()
+    }
+}
+
 /// Assembled search results before formatting.
 #[derive(Debug)]
 pub struct SearchResult {
@@ -135,7 +151,10 @@ pub struct SearchResult {
     /// What the search covered, as its header names it: `scope`, or the
     /// one file in it that a file scope names.
     pub searched: PathBuf,
+    /// The first matches, in rank order.
     pub matches: Vec<Hit>,
+    /// Where every match is, in path order.
+    pub places: Arc<[FileMatches]>,
     pub total_found: usize,
     pub definitions: usize,
     /// The definitions in code files: `definitions` without the Markdown

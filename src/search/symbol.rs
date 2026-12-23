@@ -15,7 +15,7 @@ use tilth_core::lang::treesitter::{
 use tilth_core::search::walk::Walk;
 
 use crate::search::rank;
-use crate::types::{Hit, HitKind, OtherOwner, SearchResult};
+use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
@@ -136,7 +136,6 @@ fn search_capped(
         .filter(|f| f.in_code)
         .map(|f| f.definitions)
         .sum();
-    let total: usize = walked.per_file.iter().map(|f| f.total).sum();
     let mut merged = walked.kept;
     let mut skipped_large = walked.skipped_large;
     skipped_large.sort();
@@ -147,8 +146,13 @@ fn search_capped(
     other_owners.sort();
     display_order(&mut merged, name, walk.scope, context, now);
 
-    let file_facets: Vec<super::facets::FileFacets> =
-        walked.per_file.into_iter().map(|f| f.facets).collect();
+    let (file_facets, mut places): (Vec<_>, Vec<_>) = walked
+        .per_file
+        .into_iter()
+        .map(|f| (f.facets, f.places))
+        .unzip();
+    places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let total = FileMatches::total(&places);
     let facet_totals =
         super::facets::totals(&file_facets, merged.iter().find(|m| m.is_definition()));
 
@@ -159,6 +163,7 @@ fn search_capped(
         scope: walk.scope.to_path_buf(),
         searched: walk.searched().to_path_buf(),
         matches: merged,
+        places: places.into(),
         total_found: total,
         definitions,
         code_definitions,
@@ -176,7 +181,7 @@ fn search_capped(
 
 /// What the walk found in one file, beyond the matches it kept.
 struct FileCount {
-    total: usize,
+    places: FileMatches,
     definitions: usize,
     /// The file is code, so its definitions are not doc headings.
     in_code: bool,
@@ -267,8 +272,13 @@ fn walk_scope(
                 !m.is_definition()
                     || defined.insert((m.line, m.range(), m.name().map(str::to_owned)))
             });
+            let mut lines: Vec<u32> = file_matches.iter().map(|m| m.line).collect();
+            lines.sort_unstable();
             let count = FileCount {
-                total: file_matches.len(),
+                places: FileMatches {
+                    path: path.to_path_buf(),
+                    lines,
+                },
                 definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
                 in_code: matches!(
                     tilth_core::lang::detect_file_type(path),

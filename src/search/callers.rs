@@ -10,8 +10,10 @@ use std::sync::Mutex;
 use super::answer::{
     CallSites, CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed,
 };
+use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
-use crate::search::Query;
+use crate::search::{print, Query};
+use crate::types::FileMatches;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{
     find_callers_and_owners, find_callers_batch, Caller, CallerMatch,
@@ -31,8 +33,8 @@ const FULL_MAX_MATCHES: usize = 100;
 /// One target's call sites over the whole walk.
 #[derive(Default)]
 struct TargetSites {
-    /// Every call site, counted.
-    total: usize,
+    /// Where every call site is.
+    places: Vec<FileMatches>,
     /// Every distinct definition a site sits in.
     caller_names: HashSet<SymbolPath>,
     /// Every distinct owner a site's syntax names (see
@@ -76,7 +78,13 @@ fn collect_sites(
         let mut by_target: HashMap<String, TargetSites> = HashMap::new();
         for (target, m) in sites {
             let entry = by_target.entry(target).or_default();
-            entry.total += 1;
+            match entry.places.last_mut() {
+                Some(file) => file.lines.push(m.line),
+                None => entry.places.push(FileMatches {
+                    path: m.path.clone(),
+                    lines: vec![m.line],
+                }),
+            }
             if let Caller::Definition(path) = &m.caller {
                 entry.caller_names.insert(path.clone());
             }
@@ -92,7 +100,7 @@ fn collect_sites(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (target, file) in by_target {
             let entry = merged.entry(target).or_default();
-            entry.total += file.total;
+            entry.places.extend(file.places);
             entry.caller_names.extend(file.caller_names);
             entry.named_owners.extend(file.named_owners);
             entry.kept.extend(file.kept);
@@ -100,9 +108,12 @@ fn collect_sites(
             entry.kept.truncate(keep);
         }
     })?;
-    let merged = merged
+    let mut merged = merged
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for found in merged.values_mut() {
+        found.places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    }
     Ok((merged, walked.skipped_large))
 }
 
@@ -174,7 +185,7 @@ pub(super) fn answer<'a>(
     let names: HashSet<String> = targets.iter().map(|t| called_name(t).to_string()).collect();
     let (by_target, skipped) = collect_sites(&names, walk, bloom, context, keep)?;
     // Two targets can share a name (`A.run,B.run`), so each reads its sites.
-    let parts = targets
+    let mut parts: Vec<CallerPart<'a>> = targets
         .iter()
         .map(|&target| {
             let name = called_name(target);
@@ -185,6 +196,20 @@ pub(super) fn answer<'a>(
             part(target, sites, walk, bloom, expand)
         })
         .collect::<Result<_, _>>()?;
+    let found: Vec<Found> = targets
+        .iter()
+        .map(|target| by_target.get(called_name(target)))
+        .map(|sites| Found {
+            places: sites.map_or_else(Default::default, |s| s.places.clone().into()),
+            shown: sites.map_or(0, |s| s.kept.len()),
+        })
+        .collect();
+    let lists = locations::lists(&found, walk.scope, print::CALL_SITES);
+    for (part, list) in parts.iter_mut().zip(lists) {
+        if let CallerPart::Sites(sites) = part {
+            sites.locations = list;
+        }
+    }
     Ok(Callers {
         searched: walk.searched(),
         root: walk.scope,
@@ -217,10 +242,11 @@ fn part<'a>(
         .collect();
     Ok(CallerPart::Sites(CallSites {
         target,
-        total: found.total,
+        total: FileMatches::total(&found.places),
         by_name: found.matched_by_name(target),
         marker: word_matcher(target, called_name(target))?,
         sites,
+        locations: None,
         impact: impact(&found.caller_names, &found.kept, walk, bloom),
         left_out: None,
     }))
@@ -555,7 +581,7 @@ mod tests {
     }
 
     /// A list cut short must say so: 12 call sites with 10 shown said
-    /// nothing about the other two.
+    /// nothing about the other two. The list says where all 12 are.
     #[test]
     fn a_capped_caller_list_says_how_many_are_not_shown() {
         let dir = tempfile::tempdir().unwrap();
@@ -571,8 +597,11 @@ mod tests {
             false,
         );
         assert!(out.contains("— 10 of 12 call sites"), "{out}");
-        assert!(out.contains("... and 2 more call sites."), "{out}");
-        assert_eq!(out.matches("\n## ").count(), 10);
+        assert!(
+            out.contains("\n\n## Every location\nlib.rs:2-13\n"),
+            "{out}"
+        );
+        assert_eq!(out.matches("\n## lib.rs:").count(), 10);
     }
 
     /// A call on a line longer than the line width shows as a window around
