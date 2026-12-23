@@ -3,9 +3,12 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: (name) @callee)\n",
@@ -20,9 +23,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "PHP",
     extensions: &["php", "phtml"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_php::LANGUAGE_PHP),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -30,9 +34,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
-    extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 
@@ -44,8 +49,12 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `use A\B;`, `use A\B as C, D\E;` and the group `use A\{B, C as D};`, one

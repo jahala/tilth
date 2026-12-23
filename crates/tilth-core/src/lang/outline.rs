@@ -6,14 +6,15 @@ use crate::lang::treesitter::{
 use std::path::Path;
 
 use crate::imports::extract_imports;
-use crate::lang::import_rules::Import;
+use crate::lang::import_rules::{source_by_shape, Import};
+use crate::lang::spec::spec;
 use crate::parsed::Parsed;
 use crate::test_structure::{test_entries, TestEntry};
 use crate::types::{is_test_file, Lang, OutlineEntry, OutlineKind};
 
 /// Get the tree-sitter Language for a given Lang variant.
 pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
-    crate::lang::spec::spec(lang).grammar.map(Into::into)
+    spec(lang).grammar.map(Into::into)
 }
 
 /// Parse markdown content into a tree-sitter block tree.
@@ -1268,88 +1269,16 @@ fn elixir_extract_doc_string(node: tree_sitter::Node, lines: &[&str]) -> Option<
     None
 }
 
-/// Extract the source module name from an import statement text.
-/// Handles: `use std::fs;` → `std::fs`, `import X from "react"` → `react`,
-/// `from collections import X` → `collections`
-///
-/// The `lang` parameter is needed to disambiguate `use` (Rust path vs Elixir module)
-/// and `import` (JS/TS `from` syntax vs Elixir/Python/Go bare module name).
-pub fn extract_import_source(text: &str, lang: Option<crate::types::Lang>) -> String {
-    let trimmed = text.trim().trim_end_matches(';');
-
-    // Bash: `source ./lib.sh`, `. ./lib.sh`, or tab-separated variants
-    if lang == Some(crate::types::Lang::Bash) {
-        let after = trimmed
-            .strip_prefix("source")
-            .or_else(|| trimmed.strip_prefix('.'))
-            .filter(|rest| rest.starts_with(char::is_whitespace))
-            .map_or(trimmed, str::trim_start);
-        // Skip variable-expanded paths (contain `$`)
-        if after.contains('$') {
-            return String::new();
-        }
-        return after.trim_matches(|c| c == '"' || c == '\'').to_string();
-    }
-
-    // Elixir: `use GenServer`, `import Kernel`, `alias Foo.Bar`, `require Logger`
-    // Must be checked before the Rust `use` and JS `import` branches.
-    if lang == Some(crate::types::Lang::Elixir) {
-        for prefix in &["use ", "import ", "alias ", "require "] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                return rest.split(',').next().unwrap_or(rest).trim().to_string();
-            }
-        }
-        return trimmed.to_string();
-    }
-
-    // Rust: `use foo::bar` → `foo::bar`
-    if let Some(rest) = trimmed.strip_prefix("use ") {
-        return rest
-            .split('{')
-            .next()
-            .unwrap_or(rest)
-            .trim()
-            .trim_end_matches("::")
-            .to_string();
-    }
-
-    // JS/TS: `import ... from "source"` or `import "source"`
-    if trimmed.starts_with("import") {
-        if let Some(from_pos) = trimmed.find("from ") {
-            let source = &trimmed[from_pos + 5..];
-            return source
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'' || c == ';')
-                .to_string();
-        }
-        // Direct import: `import "source"`
-        let after = trimmed.strip_prefix("import ").unwrap_or("");
-        return after
-            .trim()
-            .trim_matches(|c| c == '"' || c == '\'' || c == ';')
-            .to_string();
-    }
-
-    // Python: `from module import ...` or `import module`
-    if let Some(rest) = trimmed.strip_prefix("from ") {
-        return rest.split_whitespace().next().unwrap_or("").to_string();
-    }
-    if let Some(rest) = trimmed.strip_prefix("import ") {
-        return rest.split_whitespace().next().unwrap_or("").to_string();
-    }
-
-    // C/C++: #include "file.h" or #include <header>
-    if let Some(rest) = trimmed.strip_prefix("#include") {
-        return rest.trim().to_string(); // preserves quotes/angles for external detection
-    }
-
-    // Go: `import "source"` — already handled above via "import"
-    // Fallback: first meaningful token
-    trimmed
-        .split_whitespace()
-        .last()
-        .unwrap_or(trimmed)
-        .to_string()
+/// The module an import statement names, read from its text: `std::fs` for
+/// `use std::fs;`, `react` for `import X from "react"`, `collections` for
+/// `from collections import X`. Without a `lang`, the statement's own form
+/// decides, and Elixir's `use` reads as Rust's.
+#[must_use]
+pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
+    let source_in = lang.map_or(source_by_shape as fn(&str) -> &str, |lang| {
+        spec(lang).imports.source_in
+    });
+    source_in(text.trim().trim_end_matches(';')).to_string()
 }
 
 /// The definitions `parsed` declares at its top level, each with its members.
@@ -1481,7 +1410,7 @@ mod markdown_helper_tests {
 
 #[cfg(test)]
 mod bash_outline_tests {
-    use super::{entries_of, extract_import_source};
+    use super::entries_of;
     use crate::parsed::parse;
     use crate::search::callees::extract_callee_names;
     use crate::types::{Lang, OutlineKind};
@@ -1610,37 +1539,6 @@ main() {
     }
 
     #[test]
-    fn bash_extract_import_source_source_keyword() {
-        let line = "source ./lib/utils.sh";
-        let result = extract_import_source(line, Some(Lang::Bash));
-        assert_eq!(result, "./lib/utils.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_dot_keyword() {
-        let line = ". ./config.sh";
-        let result = extract_import_source(line, Some(Lang::Bash));
-        assert_eq!(result, "./config.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_quoted() {
-        let line = r#"source "./lib/helpers.sh""#;
-        let result = extract_import_source(line, Some(Lang::Bash));
-        assert_eq!(result, "./lib/helpers.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_variable_expanded_returns_empty() {
-        let line = r#"source "$DIR/lib.sh""#;
-        let result = extract_import_source(line, Some(Lang::Bash));
-        assert!(
-            result.is_empty(),
-            "variable-expanded source should return empty, got: {result:?}"
-        );
-    }
-
-    #[test]
     fn bash_subscript_assignment_surfaces_base_name() {
         // `ARR[0]=hello` should appear as `ARR` (Variable), not `ARR[0]`.
         let entries = entries_of("ARR[0]=hello\n", Lang::Bash);
@@ -1659,13 +1557,6 @@ main() {
             OutlineKind::Variable,
             "ARR should be OutlineKind::Variable"
         );
-    }
-
-    #[test]
-    fn bash_extract_import_source_tab_separated() {
-        // `source\t./lib.sh` (tab separator) must be parsed correctly.
-        let result = extract_import_source("source\t./lib/utils.sh", Some(Lang::Bash));
-        assert_eq!(result, "./lib/utils.sh");
     }
 }
 
@@ -1977,7 +1868,7 @@ mod signature_tests {
 
 #[cfg(test)]
 mod outline_tree_tests {
-    use super::entries_of;
+    use super::{entries_of, extract_import_source};
     use crate::lang::c::C_DEFINITIONS_FIXTURE;
     use crate::lang::cpp::CPP_DEFINITIONS_FIXTURE;
     use crate::types::{Lang, OutlineEntry, OutlineKind};
@@ -2437,6 +2328,43 @@ type (
         let expected = vec![leaf("gen", Function, 1, 3), leaf("more", Function, 4, 6)];
         for lang in [Lang::JavaScript, Lang::TypeScript] {
             assert_eq!(tree(entries_of(src, lang)), expected, "{lang:?}");
+        }
+    }
+
+    /// The form of a statement tells what it names, but for Elixir's `use`
+    /// and `import`, which only the language tells from Rust's and Python's.
+    #[test]
+    fn a_statements_text_names_its_module() {
+        for (lang, statement, module) in [
+            (Some(Lang::Rust), "use std::fs;", "std::fs"),
+            (Some(Lang::Rust), "use std::{fs, io};", "std"),
+            (
+                Some(Lang::Php),
+                "use App\\Models\\User;",
+                "App\\Models\\User",
+            ),
+            (Some(Lang::Tsx), "import X from \"react\";", "react"),
+            (Some(Lang::JavaScript), "import './side';", "./side"),
+            (Some(Lang::Java), "import java.util.List;", "java.util.List"),
+            (Some(Lang::Python), "from a.b import c, d", "a.b"),
+            (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),
+            (Some(Lang::C), "#include<stdio.h>", "<stdio.h>"),
+            (Some(Lang::Cpp), "#include \"a.hpp\"", "\"a.hpp\""),
+            (Some(Lang::CSharp), "using System.Text;", "System.Text"),
+            (
+                Some(Lang::Elixir),
+                "use Plug.Builder, init: 1",
+                "Plug.Builder",
+            ),
+            (Some(Lang::Elixir), "import A.B", "A.B"),
+            (Some(Lang::Elixir), "require Logger", "Logger"),
+            (None, "use a::b;", "a::b"),
+        ] {
+            assert_eq!(
+                extract_import_source(statement, lang),
+                module,
+                "{lang:?} {statement}"
+            );
         }
     }
 }

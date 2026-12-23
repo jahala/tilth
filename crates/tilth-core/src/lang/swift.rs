@@ -1,9 +1,13 @@
 //! Swift language spec.
 
 use crate::lang::import_rules::{
-    compact, last_name, Binding, Import, ImportRules, Reference, Statements,
+    compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
+    Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
+};
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -44,9 +48,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
     extensions: &["swift"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_swift::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::InQuery,
+    }),
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -54,9 +62,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 
@@ -68,8 +77,12 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `import A` binds the module and every public name in it;

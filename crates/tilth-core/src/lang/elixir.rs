@@ -7,12 +7,14 @@
 //! rejects.
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
+    Statements,
 };
-use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule};
+use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -87,13 +89,32 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, extension| {
+        (stem.ends_with("_test") && extension == "exs").then_some("*_test.exs")
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
+/// The directives that name a module, which are `call` nodes too.
+const DIRECTIVES: &[&str] = &["alias", "import", "use", "require"];
+
+/// Whether a `call` of `name` defines something or names a module.
+fn is_keyword(name: &str) -> bool {
+    ELIXIR_DEFINITION_TARGETS.contains(&name)
+        || DIRECTIVES.contains(&name)
+        || name == "defoverridable"
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_elixir::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
@@ -104,9 +125,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    is_callee_keyword: is_keyword,
+    tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: extract_elixir_definition_name,
         weight: elixir_definition_weight,
@@ -125,8 +147,12 @@ const IMPORTS: ImportRules = ImportRules {
             .any(|directive| line.starts_with(directive))
     },
     is_external: |_| true,
+    source_in: directive_module,
     resolver: None,
+    module_name: module_by_stem,
     package: None,
+    reexports: None,
+    private_names: None,
 };
 
 /// `alias`, `import`, `use` and `require` name the module in their first
@@ -139,8 +165,7 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         return;
     };
     let directive = text(target, src);
-    if target.kind() != "identifier" || !matches!(directive, "alias" | "import" | "use" | "require")
-    {
+    if target.kind() != "identifier" || !DIRECTIVES.contains(&directive) {
         return;
     }
     let mut cursor = node.walk();
@@ -196,6 +221,18 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         let bound = bindings(&source);
         Import::new(node, at, source, bound).into()
     }));
+}
+
+/// The module a directive names, without its options.
+fn directive_module(statement: &str) -> &str {
+    DIRECTIVES
+        .iter()
+        .find_map(|directive| statement.strip_prefix(directive)?.strip_prefix(' '))
+        .map_or(statement, |rest| {
+            rest.split_once(',')
+                .map_or(rest, |(module, _)| module)
+                .trim()
+        })
 }
 
 /// Check if a tree-sitter node is an Elixir definition.

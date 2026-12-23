@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::format;
 use tilth_core::lang::outline::extract_import_source;
+use tilth_core::lang::spec::spec;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 use tilth_core::{Import, Outline, Parsed};
 
@@ -200,45 +201,20 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         format!("[{}-{}]", entry.start_line, entry.end_line)
     };
 
+    let words = &spec(lang).words;
     let kind_label = match entry.kind {
-        OutlineKind::Function => {
-            if lang == Lang::Scala {
-                "def"
-            } else if lang == Lang::Kotlin {
-                "fun"
-            } else {
-                "fn"
-            }
-        }
+        OutlineKind::Function => words.function,
         OutlineKind::Class => "class",
         OutlineKind::Struct => "struct",
-        OutlineKind::Interface => {
-            if lang == Lang::Scala {
-                "trait"
-            } else {
-                "interface"
-            }
-        }
+        OutlineKind::Interface => words.interface,
         OutlineKind::TypeAlias => "type",
         OutlineKind::Enum => "enum",
         OutlineKind::Constant => "const",
         OutlineKind::ImmutableVariable => "val",
-        OutlineKind::Variable => {
-            if lang == Lang::Scala || lang == Lang::Go {
-                "var"
-            } else {
-                "let"
-            }
-        }
+        OutlineKind::Variable => words.variable,
         OutlineKind::Export => "export",
         OutlineKind::Property => "prop",
-        OutlineKind::Module => {
-            if lang == Lang::Scala || lang == Lang::Kotlin {
-                "object"
-            } else {
-                "mod"
-            }
-        }
+        OutlineKind::Module => words.module,
         OutlineKind::Import => "import",
     };
 
@@ -323,6 +299,45 @@ type UserId = String
         assert!(outline.contains("def load"));
         assert!(outline.contains("def connect"));
         assert!(outline.contains("def create"));
+    }
+
+    /// The words of an outline are the language's own, so a row reads as its
+    /// source does.
+    #[test]
+    fn each_language_prints_its_own_words() {
+        for (lang, source, rows) in [
+            (
+                Lang::Rust,
+                "mod m {\n    fn f() {}\n}\ntrait T {}\n",
+                &["mod m", "fn f", "interface T"][..],
+            ),
+            (Lang::TypeScript, "let v = 1;\n", &["let v"]),
+            (
+                Lang::Go,
+                "package p\n\nvar v = 1\n\nfunc f() {}\n",
+                &["var v", "fn f"],
+            ),
+            (
+                Lang::Kotlin,
+                "object O {\n    fun f() {}\n}\n",
+                &["object O", "fun f"],
+            ),
+            (
+                Lang::Scala,
+                "object O {\n  var v = 1\n  def f() = 1\n}\ntrait T\n",
+                &["object O", "var v", "def f", "trait T"],
+            ),
+        ] {
+            let outline = outline(source, lang, 1000);
+            for row in rows {
+                assert!(
+                    outline
+                        .lines()
+                        .any(|line| line.ends_with(&format!(" {row}"))),
+                    "{lang:?} {row}: {outline}"
+                );
+            }
+        }
     }
 
     /// The import summary names each module a statement imports. Read off

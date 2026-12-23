@@ -51,13 +51,6 @@ pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
     only_imports(references(parsed))
 }
 
-/// [`extract_imports`] under `root`, a node of a tree parsed from
-/// `content` with `lang`'s grammar.
-#[must_use]
-pub(crate) fn imports_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Import> {
-    only_imports(references_in_tree(root, content, lang))
-}
-
 /// The imports among `references`.
 fn only_imports(references: Vec<Reference>) -> Vec<Import> {
     references
@@ -141,8 +134,8 @@ pub fn is_external(source: &str, lang: Lang) -> bool {
 
 /// The package `parsed` declares, where its language's files declare one.
 pub(crate) fn declared_package(parsed: &Parsed) -> Option<String> {
-    let package = spec(parsed.lang()).imports.package?;
-    package(parsed.root(), parsed.text())
+    let package = spec(parsed.lang()).imports.package.as_ref()?;
+    (package.declared)(parsed.root(), parsed.text())
 }
 
 #[cfg(test)]

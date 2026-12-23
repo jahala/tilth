@@ -1,9 +1,12 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use streaming_iterator::StreamingIterator;
 
+use crate::lang::import_rules::Members;
 use crate::lang::outline::{outline_entries, outline_language};
+use crate::lang::spec::{spec, LangSpec};
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry};
@@ -48,7 +51,11 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
 
     let content_bytes = parsed.text().as_bytes();
 
-    let callee_filter = crate::lang::spec::spec(lang).callee_filter;
+    let LangSpec {
+        callee_filter,
+        is_callee_keyword,
+        ..
+    } = *spec(lang);
 
     let Some(query) = compiled_query(&ts_lang, query_str) else {
         return Vec::new();
@@ -87,8 +94,11 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
                 continue;
             }
 
-            // Some patterns match more than a call (see `callee_filter`).
-            if callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes)) {
+            // Some patterns match more than a call (see `callee_filter`), and
+            // some keywords parse as one.
+            if is_callee_keyword(text)
+                || callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes))
+            {
                 continue;
             }
 
@@ -96,43 +106,7 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
         }
     }
 
-    let mut names: Vec<String> = names.into_iter().collect();
-
-    // Elixir: the callee query `(call target: (identifier) @callee)` also captures
-    // definition keywords (def, defmodule, etc.) and import keywords (use, import,
-    // alias, require) since those are all `call` nodes. Filter them out.
-    if lang == Lang::Elixir {
-        names.retain(|n| !is_elixir_keyword(n));
-    }
-
-    names
-}
-
-/// Keywords that should not appear as callee names in Elixir.
-/// These are definition and import forms that are syntactically `call` nodes.
-/// Superset of `ELIXIR_DEFINITION_TARGETS` (elixir.rs) plus import keywords
-/// (`use`, `import`, `alias`, `require`) and `defoverridable`.
-fn is_elixir_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "def"
-            | "defp"
-            | "defmodule"
-            | "defmacro"
-            | "defmacrop"
-            | "defguard"
-            | "defguardp"
-            | "defdelegate"
-            | "defstruct"
-            | "defexception"
-            | "defprotocol"
-            | "defimpl"
-            | "defoverridable"
-            | "use"
-            | "import"
-            | "alias"
-            | "require"
-    )
+    names.into_iter().collect()
 }
 
 /// Callee names on their way to definitions. A name resolves to the first
@@ -261,20 +235,27 @@ pub fn resolve_callees(
         resolution.take(&import_entries, &import_path);
     }
 
-    // 3. For Go: scan same-directory files (same package, no explicit imports)
-    if source.lang() == Lang::Go && !resolution.is_done() {
-        resolve_same_package(&mut resolution, source_path);
+    // 3. Check the other files of a package that is a directory: they share
+    // its names without an import
+    let package = spec(source.lang()).imports.package.as_ref();
+    if let Some(Members::Directory { built }) = package.map(|package| &package.members) {
+        if !resolution.is_done() {
+            resolve_same_package(&mut resolution, source_path, source.lang(), *built);
+        }
     }
 
     resolution.finish()
 }
 
-/// Go same-package resolution: scan .go files in the same directory.
-///
-/// Go packages are directory-scoped — all .go files in a directory share the
-/// same namespace without explicit imports. This resolves callees like
-/// `safeInt8` in `context.go` that are defined in `utils.go`.
-fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
+/// Match the remaining names against the files beside `source_path` that
+/// `built` says its package is built from, all of `lang`: `safeInt8`, called
+/// in Go's `context.go`, is defined in `utils.go`.
+fn resolve_same_package(
+    resolution: &mut Resolution<'_>,
+    source_path: &Path,
+    lang: Lang,
+    built: fn(&OsStr) -> bool,
+) {
     const MAX_FILES: usize = 20;
     // A tighter bound than `source::MAX_FILE_SIZE`: this scan parses up to
     // `MAX_FILES` siblings on every expansion, not one file a query names.
@@ -288,37 +269,33 @@ fn resolve_same_package(resolution: &mut Resolution<'_>, source_path: &Path) {
         return;
     };
 
-    // Collect eligible .go files, sorted for deterministic order
-    let mut go_files: Vec<PathBuf> = entries
+    // The package's other files, sorted for deterministic order
+    let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .filter(|e| {
-            let path = e.path();
-            let name = e.file_name();
-            let name = name.as_encoded_bytes();
-            path != source_path
-                && name.ends_with(b".go")
-                && !name.ends_with(b"_test.go")
+            e.path() != source_path
+                && built(&e.file_name())
                 && e.metadata().is_ok_and(|m| m.len() <= MAX_SIBLING_SIZE)
         })
         .map(|e| e.path())
         .collect();
 
-    go_files.sort();
-    go_files.truncate(MAX_FILES);
+    files.sort();
+    files.truncate(MAX_FILES);
 
-    for go_path in go_files {
+    for path in files {
         if resolution.is_done() {
             break;
         }
 
-        let Ok(Some(content)) = crate::source::read_source(&go_path) else {
+        let Ok(Some(content)) = crate::source::read_source(&path) else {
             continue;
         };
 
-        let outline = Parsed::new(content, Lang::Go)
+        let outline = Parsed::new(content, lang)
             .as_ref()
             .map_or_else(Vec::new, outline_entries);
-        resolution.take(&outline, &go_path);
+        resolution.take(&outline, &path);
     }
 }
 
@@ -650,6 +627,36 @@ end
             !names.contains(&"defmodule".to_string()),
             "definition keyword 'defmodule' should be filtered, got: {names:?}"
         );
+    }
+
+    /// What defines something or names a module in Elixir is a `call` too,
+    /// and no callee of the code around it.
+    #[test]
+    fn an_elixir_keyword_is_not_a_callee() {
+        let elixir = "defmodule A do\n  use B\n  import C\n  alias D.E\n  require F\n  defoverridable run: 1\n  defstruct [:a]\n  setup()\nend\n";
+        let names = extract_callee_names(&parse(elixir, Lang::Elixir), None);
+        assert_eq!(names, ["setup"]);
+    }
+
+    /// A Go file reaches the functions of the other files of its directory
+    /// without an import. The package is not built from its tests, nor from
+    /// a file of another kind.
+    #[test]
+    fn go_callees_are_found_in_the_files_the_package_is_built_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        let source = "package p\n\nfunc run() {\n\tbuilt()\n\ttested()\n\tnoted()\n}\n";
+        write("a.go", source);
+        write("b.go", "package p\n\nfunc built() {}\n");
+        write("b_test.go", "package p\n\nfunc tested() {}\n");
+        write("b.txt", "package p\n\nfunc noted() {}\n");
+        let parsed = parse(source, Lang::Go);
+        let names = extract_callee_names(&parsed, None);
+        assert_eq!(names, ["built", "noted", "tested"]);
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let found = resolve_callees(&names, &tmp.path().join("a.go"), &parsed, &bloom);
+        let found: Vec<&str> = found.iter().map(|callee| callee.name.as_str()).collect();
+        assert_eq!(found, ["built"]);
     }
 
     #[test]

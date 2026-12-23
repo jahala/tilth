@@ -1,0 +1,10 @@
+//! What each part of the two crates may name, held on their production code.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: tests read the files they check directly"
+)]
+
+mod languages;
+mod layers;
+mod source;

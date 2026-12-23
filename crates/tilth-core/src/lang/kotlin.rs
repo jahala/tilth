@@ -1,9 +1,12 @@
 //! Kotlin language spec.
 
-use crate::lang::import_rules::{declared_name, ImportRules, Statements};
+use crate::lang::import_rules::{
+    declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
+};
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = concat!(
@@ -15,9 +18,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Kotlin",
     extensions: &["kt", "kts"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_kotlin_ng::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -25,9 +29,14 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
-    extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords {
+        function: "fun",
+        module: "object",
+        ..OutlineWords::COMMON
+    },
     definitions: DEFAULT_DEFS,
 };
 
@@ -39,6 +48,13 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
-    package: Some(|root, src| declared_name(root, "package_header", src)),
+    module_name: module_by_stem,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_header", src),
+        members: Members::Jvm,
+    }),
+    reexports: None,
+    private_names: None,
 };

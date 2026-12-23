@@ -4,10 +4,10 @@
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::{outline_entries, outline_language};
-use crate::lang::spec::spec;
+use crate::lang::spec::{spec, OwnObject};
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
-use crate::types::{Lang, OutlineEntry, OutlineKind};
+use crate::types::{OutlineEntry, OutlineKind};
 
 /// A sibling field or method resolved from the same parent struct/class/impl.
 #[derive(Debug, Clone)]
@@ -38,11 +38,10 @@ pub fn resolve_siblings(parsed: &Parsed, line: u32, range: (u32, u32)) -> Vec<Re
 /// `range`, sorted and deduplicated.
 fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
     let lang = parsed.lang();
-    let (Some(grammar), Some(query_str)) = (outline_language(lang), spec(lang).sibling_query)
-    else {
+    let (Some(grammar), Some(rules)) = (outline_language(lang), &spec(lang).siblings) else {
         return Vec::new();
     };
-    let Some(query) = compiled_query(&grammar, query_str) else {
+    let Some(query) = compiled_query(&grammar, rules.query) else {
         return Vec::new();
     };
     let Some(ref_idx) = query.capture_index_for_name("ref") else {
@@ -50,15 +49,14 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
     };
     // Where the query captures the `@obj` a member is accessed on, only the
     // language's own object counts: `self.x`, not `other.x`.
-    let receiver = match spec(lang).extract_receiver.map(|extract| extract(parsed)) {
-        // A Go file with no method has no receiver to reach a member through.
-        Some(None) => return Vec::new(),
-        found => found.flatten(),
-    };
-    let own = match lang {
-        Lang::Python => Some("self"),
-        Lang::Scala => Some("this"),
-        _ => receiver.as_deref(),
+    let own = match rules.own {
+        OwnObject::InQuery => None,
+        OwnObject::Named(name) => Some(name.to_owned()),
+        OwnObject::Receiver(name) => match name(parsed) {
+            // A file with no method has no receiver to reach a member through.
+            None => return Vec::new(),
+            receiver => receiver,
+        },
     };
     let obj_idx = query.capture_index_for_name("obj");
 
@@ -67,7 +65,7 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
     let mut matches = cursor.matches(query, parsed.root(), bytes);
     let mut names = Vec::new();
     while let Some(m) = matches.next() {
-        if let (Some(own), Some(obj_idx)) = (own, obj_idx) {
+        if let (Some(own), Some(obj_idx)) = (&own, obj_idx) {
             let on_own = m
                 .captures()
                 .iter()
@@ -118,6 +116,7 @@ fn resolve(names: &[String], children: &[OutlineEntry]) -> Vec<ResolvedSibling> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Lang;
 
     fn child(kind: OutlineKind, name: &str, sig: Option<&str>, line: u32) -> OutlineEntry {
         OutlineEntry {
@@ -159,6 +158,13 @@ mod tests {
     fn python_siblings_count_self_and_not_another_object() {
         let src = "class C:\n    def run(self, other):\n        self.step()\n        other.halt()\n\n    def step(self):\n        pass\n\n    def halt(self):\n        pass\n";
         assert_eq!(siblings_of(src, Lang::Python, "run"), ["step"]);
+    }
+
+    /// `this` is no keyword to the Scala grammar, so the rule compares it.
+    #[test]
+    fn scala_siblings_count_this_and_not_another_object() {
+        let src = "class C {\n  def run(other: C): Unit = {\n    this.step()\n    other.halt()\n  }\n\n  def step(): Unit = {}\n\n  def halt(): Unit = {}\n}\n";
+        assert_eq!(siblings_of(src, Lang::Scala, "run"), ["step"]);
     }
 
     #[test]

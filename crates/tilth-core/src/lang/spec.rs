@@ -1,10 +1,14 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
-//! `spec(lang)`. A few rules of the outline, the enclosing scope, the deps and
-//! the siblings still match on `Lang` themselves.
+//! `spec(lang)`, the one place that tells languages apart: shared code asks the
+//! table and never which language it reads. `tests/structure/languages.rs` of
+//! the binary's crate holds that, and lists the definition rules that still
+//! match on `Lang` (#544).
 //!
-//! Shared, language-agnostic behavior (the default definition kinds, default
-//! definition-name extraction and weight) lives once as `DEFAULT_*` items; only
-//! the languages that diverge carry their own values.
+//! An answer several languages share is a named constant or function here
+//! (`DEFAULT_DEFS`, `TestRules::BY_DIRECTORY`, `OutlineWords::COMMON`); each
+//! language's file holds what is its own.
+
+use std::path::Path;
 
 use tree_sitter_language::LanguageFn;
 
@@ -14,11 +18,8 @@ use crate::lang::treesitter::{
     extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
 };
 use crate::parsed::Parsed;
+use crate::test_structure::{called_tests, TestEntry};
 use crate::types::Lang;
-
-/// Signature of [`LangSpec::test_site`]: the captured node and the file's
-/// bytes.
-pub type TestSiteFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -32,15 +33,17 @@ pub struct LangSpec {
     pub extensions: &'static [&'static str],
     /// Bare filenames that map to this language (`file_type_from_name`).
     pub filenames: &'static [&'static str],
+    /// The language of a file these name, by its path and text
+    /// (`refine_lang`). `None` where no other language shares a name.
+    pub(crate) by_content: Option<fn(&Path, &str) -> Lang>,
     /// Tree-sitter grammar, or `None` for languages without a shipped grammar
     /// (Dockerfile / Make). `outline_language` does `.map(Into::into)`.
     pub grammar: Option<LanguageFn>,
     /// Tree-sitter query for callee extraction (`callee_query_str`).
     pub callee_query: Option<&'static str>,
-    /// Tree-sitter query for self/this sibling references (`search::siblings`):
-    /// `@ref` on the member, and `@obj` on the object where the pattern does
-    /// not fix it.
-    pub sibling_query: Option<&'static str>,
+    /// How a member of a type reaches the others (`search::siblings`). `None`
+    /// where tilth does not read it.
+    pub(crate) siblings: Option<SiblingRules>,
     /// How to recognise a stdlib import for this language (`is_stdlib`).
     pub stdlib: StdlibRule,
     /// Build-manifest filenames contributed by this language (`package_root`).
@@ -61,8 +64,6 @@ pub struct LangSpec {
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
-    /// Go-only: the method receiver name of a parsed file.
-    pub extract_receiver: Option<fn(&Parsed) -> Option<String>>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
     /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
@@ -70,11 +71,13 @@ pub struct LangSpec {
     /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
     /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
-    /// Rust-only: whether a call site is test code by its source alone (a
-    /// `#[test]` function or a `#[cfg(test)]` module) in a file that is not
-    /// a test file. Languages that keep tests in test files, which
-    /// `is_test_file` names, leave this `None`.
-    pub test_site: Option<TestSiteFn>,
+    /// Whether a name is a keyword whose use parses as a call, which a list
+    /// of callees leaves out. A search for its callers still finds it.
+    pub(crate) is_callee_keyword: fn(&str) -> bool,
+    /// Where its tests are, and how a test file lists them.
+    pub tests: TestRules,
+    /// The words an outline prints before a name.
+    pub words: OutlineWords,
     /// Definition-name extraction + weight (Elixir overrides the defaults).
     pub definitions: DefinitionOps,
 }
@@ -172,6 +175,80 @@ pub enum StripFamily {
     Bash,
 }
 
+/// How a member of a type reaches the others: through the object it belongs
+/// to.
+pub(crate) struct SiblingRules {
+    /// Tree-sitter query for a member reached through an object: `@ref` on
+    /// the member, and `@obj` on the object where the pattern does not fix it.
+    pub(crate) query: &'static str,
+    /// Which object is the member's own.
+    pub(crate) own: OwnObject,
+}
+
+/// How a language names the object a member belongs to.
+pub(crate) enum OwnObject {
+    /// By a keyword the query fixes: `self`, `this`.
+    InQuery,
+    /// By a name the grammar reads as any other: Python's `self`.
+    Named(&'static str),
+    /// By the name a method of the file gives it, `None` in a file without a
+    /// method.
+    Receiver(fn(&Parsed) -> Option<String>),
+}
+
+/// Where a language's tests are, and how a test file lists them.
+pub struct TestRules {
+    /// The test convention a file follows by the stem and the extension of
+    /// its name, as a pattern: `*_test.go`. A test directory is read apart
+    /// (`types::test_dir`).
+    pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
+    /// How a file that is no test file holds tests. `None` for a language
+    /// that keeps them in test files.
+    pub in_source: Option<InSourceTests>,
+    /// The suites and cases of a test file (`test_structure::test_entries`).
+    pub(crate) entries: fn(&Parsed) -> Vec<TestEntry>,
+}
+
+impl TestRules {
+    /// The rules of a language whose tooling finds tests by directory alone.
+    pub(crate) const BY_DIRECTORY: Self = Self {
+        file_name: |_, _| None,
+        in_source: None,
+        entries: called_tests,
+    };
+}
+
+/// How a language marks test code inside an application file.
+pub struct InSourceTests {
+    /// The text a file with tests of its own holds.
+    pub marker: &'static str,
+    /// Whether a node of a file with these bytes is in test code.
+    pub(crate) holds: fn(&tree_sitter::Node, &[u8]) -> bool,
+}
+
+/// The words an outline prints before the names of the definitions that
+/// languages call differently.
+pub struct OutlineWords {
+    /// A function or method.
+    pub function: &'static str,
+    /// An interface or trait.
+    pub interface: &'static str,
+    /// A variable that can be assigned again.
+    pub variable: &'static str,
+    /// A module, or an object that groups definitions as one does.
+    pub module: &'static str,
+}
+
+impl OutlineWords {
+    /// tilth's own words, for a language that keeps none of its own.
+    pub const COMMON: Self = Self {
+        function: "fn",
+        interface: "interface",
+        variable: "let",
+        module: "mod",
+    };
+}
+
 /// Definition-name extraction + semantic weight for a language. The default
 /// (`DEFAULT_DEFS`) walks standard field names; Elixir overrides both because
 /// its definitions are `call` nodes.
@@ -199,8 +276,7 @@ pub const DEFAULT_DEFS: DefinitionOps = DefinitionOps {
     weight: default_defs_weight,
 };
 
-/// The single surviving full-`Lang` dispatch. Every other former `match lang`
-/// reads a field on the returned spec.
+/// The table of `lang`.
 #[must_use]
 pub fn spec(lang: Lang) -> &'static LangSpec {
     use crate::lang;
@@ -353,12 +429,13 @@ mod tests {
     }
 
     #[test]
-    fn only_go_extracts_a_receiver() {
+    fn only_go_names_its_own_object_by_a_receiver() {
         for &lang in Lang::ALL {
+            let own = spec(lang).siblings.as_ref().map(|siblings| &siblings.own);
             assert_eq!(
-                spec(lang).extract_receiver.is_some(),
+                matches!(own, Some(OwnObject::Receiver(_))),
                 matches!(lang, Lang::Go),
-                "{lang:?} receiver-extractor presence mismatch — only Go has method receivers"
+                "{lang:?} receiver presence mismatch — only Go has method receivers"
             );
         }
     }
@@ -380,12 +457,12 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_detects_test_sites() {
+    fn only_rust_keeps_tests_in_application_files() {
         for &lang in Lang::ALL {
             assert_eq!(
-                spec(lang).test_site.is_some(),
+                spec(lang).tests.in_source.is_some(),
                 matches!(lang, Lang::Rust),
-                "{lang:?} test-site detector presence mismatch — only Rust marks \
+                "{lang:?} in-source tests presence mismatch — only Rust marks \
                  test code by attribute inside an application file"
             );
         }
@@ -456,7 +533,6 @@ mod tests {
 
         assert_eq!(spec(Lang::Go).extensions, &["go"]);
         assert_eq!(spec(Lang::Go).manifests, &["go.mod"]);
-        assert!(spec(Lang::Go).extract_receiver.is_some());
 
         assert_eq!(spec(Lang::Python).extensions, &["py", "pyi"]);
         assert_eq!(

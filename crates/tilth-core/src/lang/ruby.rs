@@ -5,9 +5,11 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{assigned_name, extract_definition_name};
+use crate::test_structure::called_tests;
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -169,13 +171,26 @@ fn definition_name(node: Node, lines: &[&str]) -> Option<String> {
     }
 }
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, _| {
+        if stem.ends_with("_spec") {
+            Some("*_spec.rb")
+        } else {
+            stem.ends_with("_test").then_some("*_test.rb")
+        }
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
     extensions: &["rb"],
     filenames: &["Vagrantfile", "Rakefile"],
+    by_content: None,
     grammar: Some(tree_sitter_ruby::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -186,9 +201,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &['?', '!'],
     },
     strip_family: None,
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: definition_name,
         weight: DEFAULT_DEFS.weight,

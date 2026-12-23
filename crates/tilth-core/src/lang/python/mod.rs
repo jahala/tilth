@@ -1,11 +1,14 @@
-//! Python language spec. Diverges on: stdlib first-segment rule (`.` separator).
+//! Python language spec. Diverges on: stdlib first-segment rule (`.` separator),
+//! `self` as a name like any other.
 
 mod imports;
 
 use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    DefinitionOps, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{assigned_name, extract_definition_name};
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call function: (identifier) @callee)\n",
@@ -56,13 +59,31 @@ fn definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     }
 }
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, _| {
+        if stem.starts_with("test_") {
+            Some("test_*.py")
+        } else if stem.ends_with("_test") {
+            Some("*_test.py")
+        } else {
+            (stem == "conftest").then_some("conftest.py")
+        }
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Python",
     extensions: &["py", "pyi"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_python::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::Named("self"),
+    }),
     stdlib: StdlibRule::PythonSegment(STDLIB_MODULES),
     manifests: &["pyproject.toml", "setup.py"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -70,9 +91,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Python),
-    extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: definition_name,
         weight: DEFAULT_DEFS.weight,

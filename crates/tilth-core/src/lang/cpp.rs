@@ -1,6 +1,9 @@
 //! C++ language spec.
 
-use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{
+    DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS,
+};
 use crate::lang::treesitter::{
     extract_definition_name, is_bodiless_declaration, BODILESS_MEMBER_WEIGHT, PASS_THROUGH_KINDS,
 };
@@ -97,9 +100,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C++",
     extensions: &["cpp", "hpp", "cc", "cxx"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_cpp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: None,
+    siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
     definition_kinds: CPP_DEFINITION_KINDS,
@@ -107,9 +111,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
-    extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: definition_name,
         weight: definition_weight,

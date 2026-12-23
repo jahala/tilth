@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    declared_name, text, unquote, Binding, Import, ImportRules, Reference, Resolver, Statements,
-    Target,
+    declared_name, module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding,
+    Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -19,8 +19,22 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: Some(Resolver { target, can_name }),
-    package: Some(|root, src| declared_name(root, "package_clause", src)),
+    module_name,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_clause", src),
+        members: Members::Directory {
+            // It takes a name that starts with `_` or `.` too, which the go
+            // tool ignores and `is_package_file` leaves out.
+            built: |name| {
+                let name = name.as_encoded_bytes();
+                name.ends_with(b".go") && !name.ends_with(b"_test.go")
+            },
+        },
+    }),
+    reexports: None,
+    private_names: None,
 };
 
 /// `import "m"` and `import ( "a"; x "b" )`, one module per spec.
@@ -125,6 +139,20 @@ fn is_package_file(name: &std::ffi::OsStr) -> bool {
             .is_some_and(|name| !name.ends_with("_test.go") && !name.starts_with(['_', '.']))
 }
 
+/// The name an import gives `file`'s module: its package, by the last part
+/// of the package's import path.
+fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
+    let dir = file.parent()?;
+    let Some(module) = manifests.go_module(dir) else {
+        return module_by_stem(file, manifests);
+    };
+    if dir == module.root {
+        module.path.rsplit('/').next().map(str::to_string)
+    } else {
+        module_by_directory(file)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +214,20 @@ mod tests {
             resolve_units(&root.join("main.go"), &parse(main, Lang::Go)),
             [Unit::Package(root.join("a"))]
         );
+    }
+
+    /// An import path ends in the package's directory, or at the module's
+    /// root in the last part of the module's path. No import reaches a file
+    /// outside a module, whose name is all there is.
+    #[test]
+    fn a_go_file_is_known_by_its_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let name = |file: &str| module_name(&root.join(file), &Manifests::default());
+        assert_eq!(name("a.go").as_deref(), Some("a"));
+        assert_eq!(name("core/a.go").as_deref(), Some("a"));
+        write_tree(&root, &[("go.mod", "module example.com/kit\n")]);
+        assert_eq!(name("a.go").as_deref(), Some("kit"));
+        assert_eq!(name("core/a.go").as_deref(), Some("core"));
     }
 }

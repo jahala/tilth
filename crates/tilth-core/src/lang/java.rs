@@ -3,10 +3,12 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, declared_name, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+    compact, declared_name, last_name, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
@@ -24,9 +26,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Java",
     extensions: &["java"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_java::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    sibling_query: Some(SIBLING_QUERY),
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::InQuery,
+    }),
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     definition_kinds: DEFAULT_DEF_KINDS,
@@ -37,9 +43,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         marks: &[],
     },
     strip_family: Some(StripFamily::JavaKotlinCSharp),
-    extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    is_callee_keyword: |_| false,
+    tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 
@@ -51,8 +58,15 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    source_in: source_by_shape,
     resolver: None,
-    package: Some(|root, src| declared_name(root, "package_declaration", src)),
+    module_name: module_by_stem,
+    package: Some(Package {
+        declared: |root, src| declared_name(root, "package_declaration", src),
+        members: Members::Jvm,
+    }),
+    reexports: None,
+    private_names: None,
 };
 
 /// Java and Kotlin: one dotted path per statement, a wildcard kept as `.*`.

@@ -1,12 +1,13 @@
 //! How Rust names other modules: `use` paths and `mod` declarations.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, line_of, text, unquote, Binding, Import, ImportRules, ModDecl,
-    Reference, Resolver, Statements, Target,
+    compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
+    text, unquote, Binding, Import, ImportRules, ModDecl, Reference, Resolver, Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -22,11 +23,15 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             || source.starts_with("self::")
             || source.starts_with("super::"))
     },
+    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         can_name: |_, _| true,
     }),
+    module_name,
     package: None,
+    reexports: None,
+    private_names: Some(crate_private_names),
 };
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it
@@ -36,17 +41,22 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         out.extend(mod_declaration(node, src).map(Reference::Mod));
         return;
     }
-    let Some(tree) = node.child_by_field_name("argument") else {
-        return;
-    };
-    let mut imports = Vec::new();
-    use_tree(tree, "", node, src, &mut imports);
     let within = inline_modules(node, src);
-    out.extend(imports.into_iter().map(|import| Reference::Import {
+    let imports = used_paths(node, src).into_iter();
+    out.extend(imports.map(|import| Reference::Import {
         import,
         within: within.clone(),
         exports: None,
     }));
+}
+
+/// The paths a `use` declaration names.
+fn used_paths(declaration: Node, src: &str) -> Vec<Import> {
+    let mut imports = Vec::new();
+    if let Some(tree) = declaration.child_by_field_name("argument") {
+        use_tree(tree, "", declaration, src, &mut imports);
+    }
+    imports
 }
 
 /// Expand a use tree into one path per leaf. `crate::{core, seams::git}`
@@ -337,6 +347,66 @@ fn find_src_ancestor(start: &Path) -> Option<&Path> {
         }
         current = current.parent()?;
     }
+}
+
+/// The name an import gives `file`'s module: the library's for a library's
+/// root file, and the directory's for a `mod.rs`.
+fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
+    manifests.rust_library_name(file).or_else(|| {
+        if file.file_name().is_some_and(|name| name == "mod.rs") {
+            module_by_directory(file)
+        } else {
+            module_by_stem(file, manifests)
+        }
+    })
+}
+
+/// The names a file gives only to items short of `pub`, which no other crate
+/// can name. The members of a trait, and of a trait's `impl`, are as visible
+/// as the trait, and a `pub use` makes the names it binds public. Empty when
+/// a `pub use` binds every name of a module (`*`).
+fn crate_private_names(root: Node, src: &str) -> HashSet<String> {
+    let (mut public, mut private) = (HashSet::new(), HashSet::new());
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        nodes.extend(node.named_children(&mut node.walk()));
+        let kind = node.kind();
+        if kind != "use_declaration" && !kind.ends_with("_item") {
+            continue;
+        }
+        let declared_pub = node
+            .named_children(&mut node.walk())
+            .any(|c| c.kind() == "visibility_modifier" && text(c, src) == "pub");
+        if kind == "use_declaration" && declared_pub {
+            let imports = used_paths(node, src);
+            for binding in imports.into_iter().flat_map(|import| import.bindings) {
+                match binding {
+                    Binding::Source { name } | Binding::Member { name, .. } => {
+                        public.insert(name);
+                    }
+                    Binding::Glob => return HashSet::new(),
+                }
+            }
+            continue;
+        }
+        let Some(name) = node.child_by_field_name("name") else {
+            continue;
+        };
+        let in_trait = node
+            .parent()
+            .and_then(|body| body.parent())
+            .is_some_and(|owner| {
+                owner.kind() == "trait_item"
+                    || (owner.kind() == "impl_item" && owner.child_by_field_name("trait").is_some())
+            });
+        if declared_pub || in_trait {
+            public.insert(text(name, src).to_string());
+        } else {
+            private.insert(text(name, src).to_string());
+        }
+    }
+    private.retain(|name| !public.contains(name));
+    private
 }
 
 #[cfg(test)]

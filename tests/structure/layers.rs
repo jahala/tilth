@@ -6,23 +6,12 @@
 //! `main.rs` is a crate of its own above the library, so the compiler holds
 //! it there.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "by design: tests read the files they check directly"
-)]
-
-use std::path::Path;
-
-use tilth_core::lang::outline::outline_language;
-use tilth_core::Lang;
+use crate::source::{files, production, Token, ROOT};
 
 /// A crate's modules, a line of them at a time, from the bottom up. A module
 /// uses those of the lines before its own; those of one line do not use each
 /// other.
 type Order = &'static [&'static [&'static str]];
-
-/// The module that is a crate's root file.
-const ROOT: &str = "lib";
 
 /// What several tools share stands below them all, and a tool on the first line
 /// of tools its uses allow.
@@ -46,57 +35,8 @@ const PROGRAM: Order = &[
     &[ROOT],
 ];
 
-/// The source directory of each crate with an order.
-const CRATES: &[(&str, Order)] = &[("src", PROGRAM)];
-
-/// A word or sign of a file's code.
-struct Token<'a> {
-    text: &'a str,
-    line: usize,
-    /// How many modules it is in, the crate's root not counted.
-    depth: usize,
-}
-
-/// The production code of a file whose top level is `depth` modules deep:
-/// no comment, no literal and no `#[cfg(test)]` item.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
-    fn collect<'a>(
-        node: tree_sitter::Node,
-        depth: usize,
-        source: &'a str,
-        code: &mut Vec<Token<'a>>,
-    ) {
-        if node.child_count() == 0 {
-            code.push(Token {
-                text: &source[node.byte_range()],
-                line: node.start_position().row + 1,
-                depth,
-            });
-        }
-        let depth = depth + usize::from(node.kind() == "mod_item");
-        let mut for_tests = false;
-        for child in node.children(&mut node.walk()) {
-            let kind = child.kind();
-            if kind == "attribute_item" {
-                for_tests |= &source[child.byte_range()] == "#[cfg(test)]";
-            } else if !kind.ends_with("comment") && !kind.ends_with("literal") {
-                if !for_tests {
-                    collect(child, depth, source, code);
-                }
-                for_tests = false;
-            }
-        }
-    }
-    let rust = outline_language(Lang::Rust).expect("Rust has a grammar");
-    let tree = tilth_core::parsed::tree(&rust, source).expect("the file parses");
-    let mut code = Vec::new();
-    collect(tree.root_node(), depth, source, &mut code);
-    code
-}
+/// The root file of each crate with an order.
+const CRATES: &[(&str, Order)] = &[("src/lib.rs", PROGRAM)];
 
 /// What `code` names at the crate's root: `a` and `b` of `crate::{a::f, b}`,
 /// and `a` of a `super::a` whose `super` is the root.
@@ -135,65 +75,33 @@ fn named_at_root<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
     names
 }
 
-/// The modules `code` declares whose code is in a file of its own.
-fn declared<'a>(code: &[Token<'a>]) -> Vec<&'a str> {
-    code.windows(3)
-        .filter(|words| words[0].text == "mod" && words[2].text == ";")
-        .map(|words| words[1].text)
-        .collect()
-}
-
-/// Each way the crate in `src` breaks its order.
-fn faults(src: &str, order: Order) -> Vec<String> {
+/// Each way the crate whose root file is `root_file` breaks its order.
+fn faults(root_file: &str, order: Order) -> Vec<String> {
     let line_of = |module: &str| order.iter().position(|line| line.contains(&module));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = files(root_file);
     let mut faults = Vec::new();
-    let mut modules = vec![ROOT.to_owned()];
-    // Each file with the directory of its modules, how many modules deep it
-    // is, and the module at the crate's root that holds it.
-    let mut files = vec![(
-        Path::new(src).join("lib.rs"),
-        Path::new(src).to_path_buf(),
-        0,
-        ROOT.to_owned(),
-    )];
-    while let Some((file, dir, depth, module)) = files.pop() {
-        let shown = file.display();
-        let source = std::fs::read_to_string(root.join(&file))
-            .unwrap_or_else(|e| panic!("read {shown}: {e}"));
-        let code = production(&source, depth);
-        for token in named_at_root(&code) {
+    for file in &files {
+        let module = file.module.as_str();
+        for token in named_at_root(&file.code()) {
             // What is no module of the order is an item of the root.
             let used = line_of(token.text).map_or(ROOT, |_| token.text);
-            let goes_down = line_of(&module).is_none_or(|own| line_of(used) < Some(own));
+            let goes_down = line_of(module).is_none_or(|own| line_of(used) < Some(own));
             if used != module && !goes_down {
-                let (line, name) = (token.line, token.text);
-                faults.push(format!("{shown}:{line}: {module} -> crate::{name}"));
+                let (path, line, name) = (file.path.display(), token.line, token.text);
+                faults.push(format!("{path}:{line}: {module} -> crate::{name}"));
             }
-        }
-        for name in declared(&code) {
-            let module = if depth == 0 { name } else { &module };
-            if depth == 0 {
-                modules.push(name.to_owned());
-            }
-            let dir = dir.join(name);
-            let beside = dir.with_extension("rs");
-            let file = if root.join(&beside).is_file() {
-                beside
-            } else {
-                dir.join("mod.rs")
-            };
-            files.push((file, dir, depth + 1, module.to_owned()));
         }
     }
     let ordered: Vec<&str> = order.concat();
-    for module in modules.iter().filter(|m| !ordered.contains(&m.as_str())) {
+    let modules: Vec<&str> = files
+        .iter()
+        .filter(|file| file.depth <= 1)
+        .map(|file| file.module.as_str())
+        .collect();
+    for module in modules.iter().filter(|m| !ordered.contains(m)) {
         faults.push(format!("{module} is not in the order"));
     }
-    for name in ordered
-        .iter()
-        .filter(|name| !modules.iter().any(|m| m == *name))
-    {
+    for name in ordered.iter().filter(|name| !modules.contains(name)) {
         faults.push(format!("{name} is in the order and is no module"));
     }
     faults.sort_unstable();
@@ -202,11 +110,11 @@ fn faults(src: &str, order: Order) -> Vec<String> {
 
 #[test]
 fn every_module_uses_only_modules_below_it() {
-    for &(src, order) in CRATES {
-        let faults = faults(src, order);
+    for &(root_file, order) in CRATES {
+        let faults = faults(root_file, order);
         assert!(
             faults.is_empty(),
-            "the modules of {src} break their order:\n{}",
+            "the modules of {root_file} break their order:\n{}",
             faults.join("\n")
         );
     }

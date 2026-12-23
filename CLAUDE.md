@@ -11,12 +11,12 @@ crates/tilth-core/src/
   lib.rs               Public API: the re-exports at the crate root. Every module is #[doc(hidden)] and shared with the binary.
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
-    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, import rules, stdlib rule, name rule).
-    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, the resolver, the declared package. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
+    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline words), and spec(), the one dispatch from a Lang.
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the declared package and its files, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
-    <lang>.rs          One spec per language, with its import rules. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
+    <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
     walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
@@ -135,7 +135,9 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module of `src/` uses only the modules below it. `tests/layers.rs` holds the order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module of `src/` uses only the modules below it. `tests/structure/layers.rs` holds the order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+
+What is true of one language is written in that language's file under `crates/tilth-core/src/lang/`, and shared code reads it through `spec(lang)`. `tests/structure/languages.rs` fails on a `Lang::X` in the production code of either crate outside those files and `spec()`, but for the definition rules it lists, which #544 moves next, and on a listed item that names no language any more.
 
 ## Languages supported
 
