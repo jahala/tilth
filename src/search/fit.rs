@@ -106,7 +106,8 @@ fn steps(shape: &Shape, printed: impl Fn(&[Step]) -> usize) -> Vec<Step> {
 /// every step a smaller one kept. A part stops only when its next step would
 /// leave it longer than the parts that took theirs, so when each part's
 /// floor fits an equal share of the room, a part keeps all that share keeps
-/// but a pointer, unless the share holds the part whole. The headers and notes are kept however little fits.
+/// but a pointer, unless the share holds the part whole. The headers and
+/// notes are kept however little fits.
 fn cut<A>(
     parts: Vec<A>,
     shapes: &[Shape],

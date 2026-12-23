@@ -574,14 +574,15 @@ lists every call site, then the location list, before any caller's
 source.
 
 The fit then takes steps across the parts (the names of a several-name
-search, the targets of a caller search): each time, of every part's next step, the one that leaves its part
-shortest, until the first that does not fit. Each length is measured by
-printing the part with the step. A pointer to a body shown above waits
-until that body is taken, and its part's other steps go on. The order of
+search, the targets of a caller search): each time, of every part's next
+step, the one that leaves its part shortest, until the first that does
+not fit. Each length is measured by printing the part with the step.
+A pointer to a body shown above waits until that body is taken, and its part's other steps go on. The order of
 takes does not depend on the budget, so a larger budget keeps every
 hit, row and body a smaller one kept. It also keeps every one that
 cutting each part alone to an equal share of the budget would keep, but
-a pointer whose body is not kept. Every part keeps its header, so below
+a pointer whose body is not kept, unless that share holds the part
+whole. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
 what the cut answer holds, and a cut part ends in one line that counts
@@ -893,8 +894,9 @@ machinery:
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
   keeps what it shows, merged into a running top N under a total
-  order, and of the other sites the line alone, so totals are exact, output is the same on every run, and
-  memory stays small on a large tree (each `CallerMatch` holds its
+  order, and of the other sites the line alone, so totals are exact,
+  output is the same on every run, and memory stays small on a large
+  tree (each `CallerMatch` holds its
   file's text). A capped answer lists where every site is. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
   text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
