@@ -44,7 +44,6 @@ src/
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
-    write.rs           tilth_write overwrite/append primitives — create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation.
     tools/
       mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
@@ -52,11 +51,18 @@ src/
       unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
       search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support.
       read.rs          tool_read — reads a call into a read::Request, refusing the argument combinations it cannot hold (paths with section, section with sections, a reshaping mode with either).
-      write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.
+      write.rs         tool_write: reads each entry of a call once into a write::Request, before any write; calls write::write and prints its Report.
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
       list.rs          tool_list — reads a call into a list::Request for the tree, a `patterns` batch of up to 20.
       grok.rs          tool_grok — builds a grok::Request (scope note, budget) and calls grok::grok.
+  write/
+    mod.rs             The request the door builds (Request, Entry, Op), write(): every read and every write of a call, into a Report (an Outcome per file: Written, Unchanged or Failed). Overwrites and appends land first, then the hash edits, then callers are searched.
+    direct.rs          Overwrite and append: create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation. An append's echo is numbered from the text read before it.
+    edit.rs            Hash-anchored line edits: anchor checks, the guarded atomic write, and apply_batch() over a call's files.
+    parse_check.rs     Post-edit tree-sitter parse check: diffs pre/post ERROR/MISSING nodes, so only errors the edit introduced are reported.
+    place.rs           Boundary, the folder a call may write in, checked on canonical paths; and Crossed, a write that landed in another git worktree than the server's.
+    print.rs           print(): writes a Report, leaving out the largest echoes until it fits its budget. Reads nothing; a test in it fails if it names a read.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
@@ -105,9 +111,7 @@ src/
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
-    blast.rs           Blast radius — find callers of definitions touched by edits.
-  edit.rs              Hash-anchored editing (tilth_write hash mode). Hashline verification + atomic apply.
-  edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.
+    blast.rs           Blast radius: the callers of definitions touched by edits, as data (Blast), and its text.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
   format.rs            Output formatting helpers.
   fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest).
@@ -115,7 +119,7 @@ src/
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
   overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
-  util.rs              atomic_write_bytes() — shared by edit.rs and install.rs.
+  util.rs              atomic_write_bytes() — shared by write/ and install.rs.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
