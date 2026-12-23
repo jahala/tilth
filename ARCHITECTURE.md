@@ -59,7 +59,7 @@ crates/tilth-core/src/
 │                    it prints as a path Windows takes back
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
-│                    goes through its tree(), bounded by the work it
+│                    goes through its one parser, bounded by the work it
 │                    does and the levels of its tree (clippy.toml forbids
 │                    tree_sitter::Parser::new elsewhere)
 ├── conflict.rs      Merge conflicts in a text: the one place their

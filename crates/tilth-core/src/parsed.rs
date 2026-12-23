@@ -109,6 +109,13 @@ pub(crate) fn tree_without_markers(
     tree_of(grammar, text, &ranges)
 }
 
+/// `text` parsed with `grammar` with its conflict markers in it, for a check
+/// of what the grammar cannot read. `None` as for [`tree`].
+#[must_use]
+pub fn tree_as_written(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::Tree> {
+    tree_of(grammar, text, &[])
+}
+
 /// The tree of the `ranges` of `text`, or of all of it when there are none.
 fn tree_of(
     grammar: &tree_sitter::Language,
