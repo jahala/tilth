@@ -59,6 +59,13 @@ jobs:
             exit 1
           fi
           echo "version=$TAG" >> "$GITHUB_OUTPUT"
+      # The version also covers what changed in the library's public API
+      # since the last one published. semver.yml holds it on pull requests.
+      - run: rustup toolchain install --no-self-update
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # ratchet:taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      - run: cargo semver-checks -p tilth-core
 
   build:
     needs: version-check
