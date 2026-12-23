@@ -4,14 +4,11 @@ use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
 /// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. `tilth_search` fits its answer to it, and
-/// `tilth_read` and `tilth_list` cut with `apply`;
-/// `tilth_diff` fits its answer in `diff::fit`; `tilth_grok` fits its
-/// `Sections`; `tilth_deps` degrades its sections in steps; `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement
-/// of it. On the CLI, a search or a diff with no `--budget` is fitted to
-/// this cap as one answer, as over MCP; the other commands have no default
-/// cap.
+/// refuses a larger response. Each tool fits its answer to it by its own
+/// steps, but `tilth_read` cuts with `apply`, `tilth_grok` fits its
+/// `Sections`, and `tilth_write` leaves out the echo of what it wrote, never
+/// the write or the statement of it. The CLI has the same default, except
+/// for a file read, `tilth grok` and `--map`, which have none.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// A response as a budget fits it: a head kept whole, then sections, each a
@@ -115,8 +112,7 @@ impl Sections {
 /// last line that counts the tokens left out. The result fits whenever the
 /// first line and that last line do; when they alone exceed the budget, they
 /// are returned with nothing between them. Its last users go with diff's
-/// row 7, read's rows 4, 6 and 7, and list's rows 3 and 4 in #585, and the
-/// map's rebuild.
+/// row 7 and read's rows 4, 6 and 7 in #585, and the map's rebuild.
 pub fn apply(output: &str, budget: u64) -> String {
     if fits(output, budget) {
         return output.to_string();

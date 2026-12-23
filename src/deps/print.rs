@@ -5,10 +5,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use super::Answer;
+use crate::fit::{counted, fits, left_out, prefix};
 use crate::format::{and_more, noun, rel, rel_unit};
 use crate::scope::Fallback;
 use tilth_core::search::callers::Caller;
-use tilth_core::search::deps::{Dependent, DepsResult, Link, LocalDep, MAX_EXPORTED_SYMBOLS};
+use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
@@ -40,7 +41,39 @@ const fn unlisted(link: Link) -> &'static str {
     }
 }
 
-/// Print `answer` as a compact, readable string.
+/// One thing a budget keeps or leaves out: the next item of its kind, in
+/// print order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// A local import's path.
+    LocalPath,
+    /// The symbols used from a local import that has any.
+    LocalSymbols,
+    External,
+    /// A row under "Used by".
+    Dependent,
+    /// A row under "Used by (tests)".
+    Test,
+}
+
+/// The nouns after a count of these steps, for one and for more.
+const fn nouns(step: Step) -> (&'static str, &'static str) {
+    match step {
+        Step::LocalPath => ("local import", "local imports"),
+        Step::LocalSymbols => ("symbol list", "symbol lists"),
+        Step::External => ("external import", "external imports"),
+        Step::Dependent => ("dependent row", "dependent rows"),
+        Step::Test => ("test row", "test rows"),
+    }
+}
+
+/// How many of `steps` are `step`.
+fn count(steps: &[Step], step: Step) -> usize {
+    steps.iter().filter(|&&s| s == step).count()
+}
+
+/// Print `answer` as a compact, readable string of at most `budget` tokens,
+/// `fallback` and the closing token count included.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
 /// package confirms first, then those found by name only, and a row says
@@ -50,131 +83,199 @@ const fn unlisted(link: Link) -> &'static str {
 /// import can name the target, every dependent found by name is listed:
 /// nothing tells them from real ones.
 ///
-/// Budget truncation priority (when `budget` tokens is too tight):
-/// 1. Leave out the tests, then the "Used by" rows past the ones that fit,
-///    then every "Used by" entry (keep header count)
-/// 2. Truncate "Uses (external)" to count only
-/// 3. Truncate "Uses (local)" symbol lists to file paths only
-/// 4. Never truncate the header, nor the by-name note that explains its count
-///
-/// `fallback` comes first, as a warning about the call does. The budget
-/// holds the whole response, `fallback` and the closing notes included.
-/// Whenever dependents are left out, a line says how many, and the last
-/// line before the closing notes says what the budget left out.
-pub(crate) fn print(answer: &Answer, fallback: Option<&Fallback>, budget: Option<u64>) -> String {
-    let Answer { result, scope, .. } = answer;
-    let lead = fallback.map(ToString::to_string).unwrap_or_default();
-    let budget = budget.map(|b| usize::try_from(b).unwrap_or(usize::MAX));
-    let dep_count = result.used_by.len();
-    let (confirmed, by_name): (Vec<&Dependent>, Vec<&Dependent>) = result
-        .used_by
-        .iter()
-        .partition(|d| d.link() != Link::ByName);
-    let by_name_cap = if result.importable {
-        MAX_BY_NAME
-    } else {
-        usize::MAX
-    };
-    let cap = |deps: &[&Dependent], max: usize| {
-        if answer.full {
-            deps.len()
-        } else {
-            deps.len().min(max)
-        }
-    };
-    let listed: Vec<&Dependent> = confirmed[..cap(&confirmed, MAX_DEPENDENTS)]
-        .iter()
-        .chain(&by_name[..cap(&by_name, by_name_cap)])
-        .copied()
-        .collect();
-    let section = |is_test: bool| -> Vec<&Dependent> {
-        listed
+/// An answer over the budget keeps the longest prefix of [`Page::steps`]
+/// that fits, and its last line counts the rest. The warning, the header and
+/// the notes on what was not searched print whatever the budget.
+pub(crate) fn print(answer: &Answer, fallback: Option<&Fallback>, budget: u64) -> String {
+    let page = Page::new(answer, fallback, budget);
+    let steps = page.steps();
+    let cut = |n: usize| page.text(&steps[..n], &steps[n..]);
+    // The lines that count what is left out shrink as more is kept, so with
+    // them a longer prefix can print shorter. With nothing counted as left
+    // out it never does: that finds the longest prefix that could fit, and
+    // the few steps those lines take come off its end.
+    let most = prefix(steps.len(), |n| fits(&page.text(&steps[..n], &[]), budget));
+    (1..=most.unwrap_or(0))
+        .rev()
+        .map(cut)
+        .find(|text| fits(text, budget))
+        .unwrap_or_else(|| cut(0))
+}
+
+/// The parts of a printed answer, before a budget chooses among them.
+struct Page<'a> {
+    result: &'a DepsResult,
+    scope: &'a Path,
+    /// The scope warning, the header and the by-name note.
+    head: String,
+    dependents: Vec<Row>,
+    tests: Vec<Row>,
+    /// The notes on what was not searched.
+    notes: String,
+    budget: u64,
+}
+
+impl<'a> Page<'a> {
+    fn new(answer: &'a Answer, fallback: Option<&Fallback>, budget: u64) -> Self {
+        let Answer {
+            result,
+            scope,
+            full,
+        } = answer;
+        let (confirmed, by_name): (Vec<&Dependent>, Vec<&Dependent>) = result
+            .used_by
             .iter()
-            .filter(|d| d.is_test == is_test)
-            .copied()
-            .collect()
-    };
-    let prod_deps = section(false);
-    let test_deps = section(true);
+            .partition(|d| d.link() != Link::ByName);
+        let cap = |max: usize| if *full { usize::MAX } else { max };
+        let by_name_cap = if result.importable {
+            cap(MAX_BY_NAME)
+        } else {
+            usize::MAX
+        };
+        let listed = || {
+            let confirmed = confirmed.iter().take(cap(MAX_DEPENDENTS));
+            confirmed.chain(by_name.iter().take(by_name_cap)).copied()
+        };
 
-    // ── Build sections (full fidelity first) ─────────────────────────────────
-
-    // Header, with the note that explains its by-name count.
-    let rel_target = rel(&result.target, scope);
-    let mut header = format!(
-        "# Deps: {} — {} local, {} external, {} {}",
-        rel_target,
-        result.uses_local.len(),
-        result.uses_external.len(),
-        dep_count,
-        noun(dep_count, "dependent", "dependents"),
-    );
-    if !by_name.is_empty() {
-        let _ = write!(header, ", {} of them by name only", by_name.len());
-        header.push_str(
-            "\n> By name: the call is of a name the target defines, but no import of the \
-             target binds it or the name it is called through, so it may reach another \
-             definition of the name.",
+        let total = result.used_by.len();
+        let target = rel(&result.target, scope);
+        let mut head = fallback.map(ToString::to_string).unwrap_or_default();
+        let _ = write!(
+            head,
+            "# Deps: {target} — {} local, {} external, {total} {}",
+            result.uses_local.len(),
+            result.uses_external.len(),
+            noun(total, "dependent", "dependents"),
         );
+        if !by_name.is_empty() {
+            let _ = write!(
+                head,
+                ", {} of them by name only\n\
+                 > By name: the call is of a name the target defines, but no import of the \
+                 target binds it or the name it is called through, so it may reach another \
+                 definition of the name.",
+                by_name.len()
+            );
+        }
+        let held = format!("a name from `{target}`");
+        let skipped = crate::search::skipped_files_note(&result.skipped_large, &held, scope)
+            .map(|sentence| format!("> {sentence}"))
+            .unwrap_or_default();
+        Self {
+            result,
+            scope,
+            head,
+            dependents: rows(listed().filter(|d| !d.is_test), scope),
+            tests: rows(listed().filter(|d| d.is_test), scope),
+            notes: assemble(&[&unsearched_note(result), &skipped]),
+            budget,
+        }
     }
 
-    let uses_local_section = format_uses_local(&result.uses_local, scope, true);
-    let uses_external_section = format_uses_external(&result.uses_external);
-    let used_by = format_used_by(&prod_deps, scope, "## Used by");
-    let used_by_tests = format_used_by(&test_deps, scope, "## Used by (tests)");
-    let unsearched = unsearched_note(result);
+    /// Everything a budget can leave out, in the order it is kept. The
+    /// imports come first: the file bounds them, where its dependents could
+    /// fill any budget.
+    fn steps(&self) -> Vec<Step> {
+        let local = &self.result.uses_local;
+        let with_symbols = local.iter().filter(|dep| !dep.symbols.is_empty()).count();
+        [
+            (Step::LocalPath, local.len()),
+            (Step::LocalSymbols, with_symbols),
+            (Step::External, self.result.uses_external.len()),
+            (Step::Dependent, self.dependents.len()),
+            (Step::Test, self.tests.len()),
+        ]
+        .into_iter()
+        .flat_map(|(step, n)| std::iter::repeat_n(step, n))
+        .collect()
+    }
 
-    // Full output
-    let full_output = assemble(&[
-        &header,
-        &uses_local_section,
-        &uses_external_section,
-        &used_by.render(used_by.rows.len()),
-        &used_by_tests.render(used_by_tests.rows.len()),
-        &unlisted_dependents(&result.used_by, &listed),
-        &unsearched,
-    ]);
+    /// The answer with the steps `kept`, its count lines saying that `left`
+    /// is left out.
+    fn text(&self, kept: &[Step], left: &[Step]) -> String {
+        let dependents = &self.dependents[..count(kept, Step::Dependent)];
+        let tests = &self.tests[..count(kept, Step::Test)];
+        // Where no row shows, the header alone counts the dependents.
+        let unlisted = if dependents.is_empty() && tests.is_empty() {
+            String::new()
+        } else {
+            self.unlisted_dependents(left)
+        };
+        let body = assemble(&[
+            &self.head,
+            &self.uses_local(
+                count(kept, Step::LocalPath),
+                count(kept, Step::LocalSymbols),
+            ),
+            &section(
+                "## Uses (external)",
+                &self.result.uses_external[..count(kept, Step::External)],
+            ),
+            &section("## Used by", dependents.iter().map(|row| &row.text)),
+            &section("## Used by (tests)", tests.iter().map(|row| &row.text)),
+            &unlisted,
+            &self.notes,
+            &self.left_out(left),
+        ]);
+        let tokens = crate::types::estimate_tokens(body.len() as u64);
+        format!("{body}\n\n[~{tokens} tokens]")
+    }
 
-    // Kept under any budget: a skipped file may hold dependents nobody checked.
-    let held = format!("a name from `{rel_target}`");
-    let skipped = crate::search::skipped_files_note(&result.skipped_large, &held, scope)
-        .map(|sentence| format!("\n\n> {sentence}"))
-        .unwrap_or_default();
+    /// The "Uses (local)" section: the first `paths` imports, the first
+    /// `symbols` of those that have symbols with them.
+    fn uses_local(&self, paths: usize, mut symbols: usize) -> String {
+        section(
+            "## Uses (local)",
+            self.result.uses_local[..paths].iter().map(|dep| {
+                let path = rel_unit(&dep.unit, self.scope);
+                if dep.symbols.is_empty() || symbols == 0 {
+                    return path;
+                }
+                symbols -= 1;
+                format!("{path:<30} {}", dep.symbols.join(", "))
+            }),
+        )
+    }
 
-    let output = match budget {
-        None => full_output,
-        Some(b) => {
-            // The lead and the closing notes count against the budget. The
-            // token count the notes end in is at most the budget, so `b`
-            // bounds its digits.
-            let closing = skipped.len() + format!("\n\n[~{b} tokens]").len();
-            let others = lead.len() + closing;
-            if fits_with(&full_output, others, b) {
-                full_output
-            } else {
-                // Apply truncation in priority order
-                apply_budget_truncation(
-                    &Sections {
-                        header: &header,
-                        uses_local: &uses_local_section,
-                        local_paths: &format_uses_local(&result.uses_local, scope, false),
-                        uses_external: &uses_external_section,
-                        used_by: &used_by,
-                        unlisted: &unlisted_dependents(&result.used_by, &prod_deps),
-                        total_dependents: dep_count,
-                        tests: test_deps.len(),
-                        unsearched: &unsearched,
-                    },
-                    b,
-                    others,
-                )
-            }
+    /// The lines that count the dependents with no row outside `left`, one
+    /// per kind of `Link` that has any.
+    fn unlisted_dependents(&self, left: &[Step]) -> String {
+        let dependents = self.dependents.len() - count(left, Step::Dependent);
+        let tests = self.tests.len() - count(left, Step::Test);
+        let rows = || {
+            self.dependents[..dependents]
+                .iter()
+                .chain(&self.tests[..tests])
+        };
+        let lines = LINKS.into_iter().filter_map(|link| {
+            let total = self.result.used_by.iter().filter(|d| d.link() == link);
+            let listed = rows().filter(|row| row.first_of == Some(link));
+            and_more(total.count(), listed.count())
+                .map(|more| format!("... {more} {}", unlisted(link)))
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
+    /// The last line, which counts the steps in `left`; empty when there are
+    /// none.
+    fn left_out(&self, left: &[Step]) -> String {
+        if left.is_empty() {
+            return String::new();
         }
-    };
-    let output = format!("{lead}{output}{skipped}");
-
-    let token_est = crate::types::estimate_tokens(output.len() as u64);
-    format!("{output}\n\n[~{token_est} tokens]")
+        let kinds = [
+            Step::LocalPath,
+            Step::LocalSymbols,
+            Step::External,
+            Step::Dependent,
+            Step::Test,
+        ];
+        let what = counted(kinds.map(|step| (count(left, step), nouns(step))));
+        left_out(
+            &what,
+            self.budget,
+            "Pass a narrower scope or a larger budget.",
+        )
+    }
 }
 
 /// The note that names what the call-site search left out, or nothing when
@@ -202,79 +303,38 @@ fn unsearched_note(result: &DepsResult) -> String {
     )
 }
 
-/// The lines that count the dependents of `all` left out of `listed`, one
-/// per kind of `Link` with any left out. Empty when all are listed.
-fn unlisted_dependents(all: &[Dependent], listed: &[&Dependent]) -> String {
-    LINKS
-        .into_iter()
-        .filter_map(|link| {
-            let total = all.iter().filter(|d| d.link() == link).count();
-            let shown = listed.iter().filter(|d| d.link() == link).count();
-            and_more(total, shown).map(|more| format!("... {more} {}", unlisted(link)))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/// Format the "Uses (local)" section.
-fn format_uses_local(deps: &[LocalDep], scope: &Path, with_symbols: bool) -> String {
-    if deps.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("## Uses (local)");
-    for dep in deps {
-        let rel = rel_unit(&dep.unit, scope);
-        if with_symbols && !dep.symbols.is_empty() {
-            let _ = write!(out, "\n{:<30} {}", rel, dep.symbols.join(", "));
-        } else {
-            let _ = write!(out, "\n{rel}");
+/// A section's heading, then one item per line, or nothing for a section
+/// without items.
+fn section(heading: &str, items: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let mut out = String::new();
+    for item in items {
+        if out.is_empty() {
+            out.push_str(heading);
         }
+        out.push('\n');
+        out.push_str(item.as_ref());
     }
     out
 }
 
-/// Format the "Uses (external)" section.
-fn format_uses_external(externals: &[String]) -> String {
-    if externals.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("## Uses (external)");
-    for ext in externals {
-        let _ = write!(out, "\n{ext}");
-    }
-    out
+/// One line of a "Used by" section.
+struct Row {
+    text: String,
+    /// How the row's dependent is tied to the target, on its first row.
+    first_of: Option<Link>,
 }
 
-/// A "Used by" section: its heading, then one row per line.
-struct UsedBy {
-    heading: &'static str,
-    rows: Vec<String>,
-}
-
-impl UsedBy {
-    /// The heading and the first `n` rows, or nothing for a section without
-    /// rows.
-    fn render(&self, n: usize) -> String {
-        if self.rows.is_empty() {
-            return String::new();
-        }
-        let mut out = self.heading.to_owned();
-        for row in &self.rows[..n] {
-            out.push('\n');
-            out.push_str(row);
-        }
-        out
-    }
-}
-
-/// Build a "Used by" section from a slice of dependents.
-fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> UsedBy {
+/// The rows of `deps`, in their order.
+fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path) -> Vec<Row> {
     let mut out = Vec::new();
     for dep in deps {
+        let mut first_of = Some(dep.link());
+        let mut push = |text| {
+            out.push(Row {
+                text,
+                first_of: first_of.take(),
+            });
+        };
         let file = rel(&dep.path, scope);
         // One row per caller and link, at its first line. Rows follow their
         // callers' first lines, then their own lines, then the order of `Link`.
@@ -305,10 +365,10 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> U
                 match &dep.via {
                     Some(via) => {
                         let via = rel(via, scope);
-                        out.push(format!("{loc:<30} imports it through {via}"));
+                        push(format!("{loc:<30} imports it through {via}"));
                     }
                     None => {
-                        out.push(format!("{loc:<30} imports it"));
+                        push(format!("{loc:<30} imports it"));
                     }
                 }
             }
@@ -323,144 +383,10 @@ fn format_used_by(deps: &[&Dependent], scope: &Path, heading: &'static str) -> U
                 let _ = write!(row, " ({})", mark(*link));
                 marked = Some(*link);
             }
-            out.push(row);
+            push(row);
         }
     }
-    UsedBy { heading, rows: out }
-}
-
-/// The parts of a deps answer the budget levels choose among.
-struct Sections<'a> {
-    header: &'a str,
-    uses_local: &'a str,
-    /// "Uses (local)" without the symbols.
-    local_paths: &'a str,
-    uses_external: &'a str,
-    /// The production dependents listed in full.
-    used_by: &'a UsedBy,
-    /// The lines that count the dependents `used_by` leaves out.
-    unlisted: &'a str,
-    /// Every dependent.
-    total_dependents: usize,
-    /// The test dependents listed in full.
-    tests: usize,
-    unsearched: &'a str,
-}
-
-/// Apply progressive budget truncation and reassemble the output.
-///
-/// `budget` is the response's, and `others` the bytes of it that other text
-/// takes. Each level ends in the line that says what it left out.
-fn apply_budget_truncation(sections: &Sections, budget: usize, others: usize) -> String {
-    let Sections {
-        header,
-        uses_local,
-        local_paths,
-        uses_external,
-        used_by,
-        unlisted,
-        total_dependents,
-        tests,
-        unsearched,
-    } = *sections;
-    let note = |what: &[String]| {
-        crate::fit::left_out(
-            &what.join(", "),
-            budget as u64,
-            "Pass a narrower scope or a larger budget.",
-        )
-    };
-    let fitting = |parts: &[&str]| {
-        let candidate = assemble(parts);
-        fits_with(&candidate, others, budget).then_some(candidate)
-    };
-    let tests =
-        (tests > 0).then(|| format!("{tests} test {}", noun(tests, "dependent", "dependents")));
-
-    // Level 0: no tests
-    let level_zero = tests.as_ref().and_then(|tests| {
-        fitting(&[
-            header,
-            uses_local,
-            uses_external,
-            &used_by.render(used_by.rows.len()),
-            unlisted,
-            unsearched,
-            &note(std::slice::from_ref(tests)),
-        ])
-    });
-    if let Some(out) = level_zero {
-        return out;
-    }
-
-    // Level 1: the first "Used by" rows that fit, at least one
-    let first_rows = |n: usize| {
-        let left = used_by.rows.len() - n;
-        let mut section = used_by.render(n);
-        let _ = write!(
-            section,
-            "\n... and {left} more {}",
-            noun(left, "row", "rows")
-        );
-        let what: Vec<String> = tests
-            .iter()
-            .cloned()
-            .chain([format!(
-                "{left} {} of dependents",
-                noun(left, "row", "rows")
-            )])
-            .collect();
-        [section, note(&what)]
-    };
-    let level_one = |n: usize| {
-        let [section, level] = first_rows(n);
-        fitting(&[
-            header,
-            uses_local,
-            uses_external,
-            &section,
-            unlisted,
-            unsearched,
-            &level,
-        ])
-    };
-    let most = used_by.rows.len().saturating_sub(1);
-    let shown = crate::fit::prefix(most, |n| n == 0 || level_one(n).is_some());
-    if let Some(out) = shown.filter(|&n| n > 0).and_then(level_one) {
-        return out;
-    }
-
-    // Levels 2 to 4: no used-by entries, then external as count only, then
-    // local as paths only (no symbols)
-    let dependents = format!(
-        "{total_dependents} {}",
-        noun(total_dependents, "dependent", "dependents")
-    );
-    let external = "the external imports".to_string();
-    let symbols = "the symbols of the local imports".to_string();
-    let levels = [
-        note(std::slice::from_ref(&dependents)),
-        note(&[dependents.clone(), external.clone()]),
-        note(&[dependents, external, symbols]),
-    ];
-    let candidates: [Vec<&str>; 3] = [
-        vec![header, uses_local, uses_external, unsearched, &levels[0]],
-        vec![header, uses_local, unsearched, &levels[1]],
-        vec![header, local_paths, &levels[2]],
-    ];
-    if let Some(out) = candidates.iter().find_map(|parts| fitting(parts)) {
-        return out;
-    }
-
-    // Level 5: header only. Below its size no budget holds; it still goes
-    // out, so the caller learns what was asked for.
-    let everything = ["everything but the header".to_string()];
-    assemble(&[header, &note(&everything)])
-}
-
-/// Whether `text` and `others` bytes of other text fit in `budget` tokens.
-fn fits_with(text: &str, others: usize, budget: usize) -> bool {
-    crate::types::estimate_tokens((text.len() + others) as u64) <= budget as u64
+    out
 }
 
 /// Join non-empty parts with double newlines.
@@ -478,7 +404,7 @@ mod tests {
     use super::*;
     use crate::deps::{deps, Request};
     use std::path::PathBuf;
-    use tilth_core::search::deps::Call;
+    use tilth_core::search::deps::{Call, LocalDep};
     use tilth_core::search::scope::SymbolPath;
 
     /// The caller of a call in the definition `name`, held by `owner`.
@@ -579,7 +505,7 @@ mod tests {
             unsearched: vec!["get_dependant".to_string(), "x_y".to_string()],
             importable: true,
         };
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert!(
             out.contains("\na.py:3                         imports it\n"),
             "{out}"
@@ -604,7 +530,7 @@ mod tests {
         let importer = &mut result.used_by[0];
         importer.import_lines = vec![1];
         importer.calls[0].link = Link::ByName;
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert!(
             out.contains(
                 "## Used by\n\
@@ -635,7 +561,7 @@ mod tests {
             call("main", "libFn", 3, Link::Imports),
             call("next", "close", 5, Link::ByName),
         ];
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert!(
             out.contains(
                 "## Used by\n\
@@ -662,7 +588,7 @@ mod tests {
         };
         result.used_by[0].calls = vec![call("new", Link::ByName), call("libFn", Link::Imports)];
         let answer = answered(result, false);
-        let first = print(&answer, None, None);
+        let first = print(&answer, None, u64::MAX);
         assert!(
             first.contains(
                 "user00.ts:4                    build                \u{2192} libFn (imports it)\n\
@@ -671,7 +597,7 @@ mod tests {
             "{first}"
         );
         for _ in 0..50 {
-            assert_eq!(print(&answer, None, None), first);
+            assert_eq!(print(&answer, None, u64::MAX), first);
         }
     }
 
@@ -691,7 +617,7 @@ mod tests {
             call(caller(None, "alpha"), 4),
             call(caller(Some("Zed"), "run"), 4),
         ];
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert!(
             out.contains(
                 "user00.ts:4                    Zed.run              \u{2192} libFn (imports it)\n\
@@ -711,13 +637,13 @@ mod tests {
         for d in &mut result.used_by[..12] {
             tie(d, Link::ByName);
         }
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert!(
             out.contains("20 dependents, 12 of them by name only"),
             "{out}"
         );
         assert!(out.contains("> By name:"), "{out}");
-        let all_imported = print(&answered(twenty_dependents(), false), None, None);
+        let all_imported = print(&answered(twenty_dependents(), false), None, u64::MAX);
         assert!(!all_imported.contains("by name only"), "{all_imported}");
         assert!(!all_imported.contains("By name:"), "{all_imported}");
     }
@@ -770,7 +696,7 @@ mod tests {
     /// matches, and the 15 listed ones hid the 4 an import confirms.
     #[test]
     fn dependents_an_import_confirms_come_first_and_by_name_ones_are_capped() {
-        let out = print(&answered(mostly_by_name(), false), None, None);
+        let out = print(&answered(mostly_by_name(), false), None, u64::MAX);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 7, "{out}");
         assert!(rows[0].starts_with("user08.ts:2") && rows[0].ends_with("(imports it)"));
@@ -782,7 +708,7 @@ mod tests {
         assert!(out.contains("\n... and 3 more by name only"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
 
-        let full = print(&answered(mostly_by_name(), true), None, None);
+        let full = print(&answered(mostly_by_name(), true), None, u64::MAX);
         assert_eq!(listed(&full), 10, "{full}");
         assert!(!full.contains("more by name only"), "{full}");
     }
@@ -794,7 +720,7 @@ mod tests {
         let mut result = twenty_dependents();
         result.used_by.truncate(2);
         result.used_by[0].calls[0].link = Link::ByName;
-        let has_note = |answer: &Answer| print(answer, None, None).contains("\n> By name:");
+        let has_note = |answer: &Answer| print(answer, None, u64::MAX).contains("\n> By name:");
         let mut answer = answered(result, false);
         assert!(!has_note(&answer));
         tie(&mut answer.result.used_by[1], Link::ByName);
@@ -806,14 +732,14 @@ mod tests {
     #[test]
     fn the_by_name_note_stays_with_the_header_under_any_budget() {
         let answer = answered(mostly_by_name(), false);
-        for budget in [None, Some(60), Some(40), Some(1)] {
+        for budget in [u64::MAX, 60, 40, 1] {
             let out = print(&answer, None, budget);
             assert!(
                 out.starts_with(
                     "# Deps: lib.ts — 0 local, 0 external, 10 dependents, 8 of them by name only\n\
                      > By name: "
                 ),
-                "{budget:?}: {out}"
+                "{budget}: {out}"
             );
         }
     }
@@ -867,7 +793,7 @@ mod tests {
             tie(d, Link::SamePackage);
         }
         let mut answer = answered(result, false);
-        let out = print(&answer, None, None);
+        let out = print(&answer, None, u64::MAX);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("user")).collect();
         assert_eq!(rows.len(), 15, "{out}");
         assert!(rows[0].ends_with("(same package)"), "{out}");
@@ -879,7 +805,7 @@ mod tests {
         for d in &mut answer.result.used_by[10..] {
             tie(d, Link::SamePackage);
         }
-        let out = print(&answer, None, None);
+        let out = print(&answer, None, u64::MAX);
         assert!(out.contains("\n... and 5 more in its package"), "{out}");
         assert!(!out.contains("importing it"), "{out}");
     }
@@ -891,7 +817,7 @@ mod tests {
     fn dependents_by_name_are_all_listed_when_no_import_can_name_the_target() {
         let mut result = mostly_by_name();
         result.importable = false;
-        let out = print(&answered(result, false), None, None);
+        let out = print(&answered(result, false), None, u64::MAX);
         assert_eq!(listed(&out), 10, "{out}");
         assert!(!out.contains("more by name only"), "{out}");
         assert!(
@@ -906,7 +832,7 @@ mod tests {
 
     #[test]
     fn default_lists_fifteen_and_counts_the_rest() {
-        let out = print(&answered(twenty_dependents(), false), None, None);
+        let out = print(&answered(twenty_dependents(), false), None, u64::MAX);
         assert!(out.contains("20 dependents"), "{out}");
         assert_eq!(listed(&out), 15, "{out}");
         assert!(out.contains("... and 5 more importing it"), "{out}");
@@ -915,48 +841,46 @@ mod tests {
     /// `--full` used to change nothing: the cap sat in the analysis.
     #[test]
     fn full_lists_every_dependent() {
-        let out = print(&answered(twenty_dependents(), true), None, None);
+        let out = print(&answered(twenty_dependents(), true), None, u64::MAX);
         assert_eq!(listed(&out), 20, "{out}");
         assert!(out.contains("## Used by (tests)"), "{out}");
         assert!(!out.contains("more importing it"), "{out}");
     }
 
-    /// Under a budget the tests section went first with nothing said, and
-    /// the next level counted the dependents it showed as the ones it hid.
-    /// Then every row went at once where the first ones fit (#422).
+    /// Test rows go first, and the dependents that lose every row are counted
+    /// by how they are tied (#422).
     #[test]
     fn a_budget_cut_says_how_many_dependents_are_not_listed() {
         let answer = answered(twenty_dependents(), true);
-        let full = print(&answer, None, None);
-        let full_tokens = crate::types::estimate_tokens(full.len() as u64);
+        let whole = print(&answer, None, u64::MAX);
+        let tokens = crate::types::estimate_tokens(whole.len() as u64);
 
-        let no_tests = print(&answer, None, Some(full_tokens - 20));
-        assert_eq!(listed(&no_tests), 15, "{no_tests}");
-        assert!(
-            no_tests.contains("... and 5 more importing it"),
-            "{no_tests}"
-        );
-
-        let some = print(&answer, None, Some(full_tokens / 2));
-        assert!((1..15).contains(&listed(&some)), "{some}");
+        let some = print(&answer, None, tokens / 2);
         let left = 15 - listed(&some);
+        assert!((1..15).contains(&left), "{some}");
         assert!(
-            some.contains(&format!("\n... and {left} more rows\n"))
-                && some.contains(&format!("truncated: 5 test dependents, {left} rows of")),
+            some.contains(&format!("\n... and {} more importing it\n", left + 5)),
+            "{some}"
+        );
+        assert!(
+            some.contains(&format!(
+                "truncated: {left} dependent rows and 5 test rows left out"
+            )),
             "{some}"
         );
 
-        // The budget holds the note and the closing token count too.
-        let none = print(&answer, None, Some(60));
+        // With no row to add to, the header alone counts the dependents.
+        let none = print(&answer, None, 60);
         assert_eq!(listed(&none), 0, "{none}");
-        assert!(none.contains("truncated: 20 dependents left out"), "{none}");
-        assert!(crate::fit::fits(&none, 60), "{none}");
+        assert!(
+            none.contains("20 dependents\n\n... truncated: 15 dependent rows"),
+            "{none}"
+        );
     }
 
-    /// The paths-only level took the first word of each "Uses (local)" line,
-    /// so a path with a space was cut at it.
+    /// Without its symbols, a path with a space was cut at the space.
     #[test]
-    fn the_paths_only_level_prints_a_local_path_with_a_space_whole() {
+    fn a_local_path_with_a_space_prints_whole_without_its_symbols() {
         let mut result = twenty_dependents();
         result.uses_local = vec![LocalDep {
             unit: tilth_core::Unit::File(PathBuf::from("/r/lib/my helpers.ts")),
@@ -964,8 +888,8 @@ mod tests {
         }];
         let answer = answered(result, false);
         let paths_only: Vec<String> = (1..200)
-            .map(|budget| print(&answer, None, Some(budget)))
-            .filter(|out| out.contains("the symbols of the local imports left out"))
+            .map(|budget| print(&answer, None, budget))
+            .filter(|out| out.contains("truncated: 1 symbol list and"))
             .collect();
         assert_ne!(paths_only.len(), 0);
         for out in paths_only {
@@ -973,6 +897,238 @@ mod tests {
                 out.contains("## Uses (local)\nlib/my helpers.ts\n"),
                 "{out}"
             );
+        }
+    }
+
+    /// The answer printed to a budget, below the warning of a scope that does
+    /// not exist.
+    fn printer(answer: &Answer) -> impl Fn(u64) -> String + use<'_> {
+        let root = tempfile::tempdir().unwrap();
+        let walk = tilth_core::WalkConfig::default();
+        let (_, fallback) = crate::scope::mcp(Some("typo"), Some(root.path()), None, walk).unwrap();
+        assert!(fallback.is_some());
+        move |budget| print(answer, fallback.as_ref(), budget)
+    }
+
+    /// Every budget from none to past the whole of a [`crowded`] answer.
+    const BUDGETS: std::ops::Range<u64> = 1..1500;
+
+    /// An answer with more of everything than a small budget holds. The
+    /// external imports have names of one byte, so a count line shrinks by
+    /// more than the last of them adds.
+    fn crowded(full: bool) -> Answer {
+        let links = [Link::Imports, Link::SamePackage, Link::ByName];
+        let mut result = twenty_dependents();
+        result.uses_local = (0..7)
+            .map(|i| LocalDep {
+                unit: tilth_core::Unit::File(PathBuf::from(format!("/r/lib/part{i}.ts"))),
+                symbols: (0..i % 3).map(|s| format!("part{i}Fn{s}")).collect(),
+            })
+            .collect();
+        result.uses_external = ('a'..='k').map(String::from).collect();
+        result.used_by = (0..34)
+            .map(|i| {
+                let mut dependent = Dependent {
+                    path: PathBuf::from(format!("/r/user{i:02}.ts")),
+                    calls: (0..=i % 3)
+                        .map(|c| Call {
+                            caller: caller(None, &format!("user{i}Fn{c}")),
+                            name: "libFn".to_string(),
+                            line: 2 + u32::try_from(c).unwrap(),
+                            link: Link::ByName,
+                        })
+                        .collect(),
+                    is_test: i >= 22,
+                    import_lines: Vec::new(),
+                    via: None,
+                    same_package: false,
+                };
+                tie(&mut dependent, links[i / 2 % 3]);
+                dependent
+            })
+            .collect();
+        result.skipped_large = vec![PathBuf::from("/r/big.ts")];
+        result.exported_count = 37;
+        result.unsearched = (0..12).map(|i| format!("unsearched{i:02}")).collect();
+        answered(result, full)
+    }
+
+    /// The lines under `heading` in `out`.
+    fn under<'a>(out: &'a str, heading: &str) -> Vec<&'a str> {
+        out.split("\n\n")
+            .find_map(|block| block.strip_prefix(heading)?.strip_prefix('\n'))
+            .map_or(Vec::new(), |lines| lines.lines().collect())
+    }
+
+    /// What `out` shows of each kind the budget takes from, in the order the
+    /// last line counts them: local paths, their symbols, external imports,
+    /// rows of dependents and rows of test dependents.
+    fn shown(out: &str) -> [Vec<&str>; 5] {
+        let local = under(out, "## Uses (local)");
+        let parts = local
+            .iter()
+            .map(|line| line.split_once(' ').unwrap_or((line, "")));
+        let (paths, symbols): (Vec<&str>, Vec<&str>) = parts.unzip();
+        [
+            paths,
+            symbols.into_iter().filter(|s| !s.is_empty()).collect(),
+            under(out, "## Uses (external)"),
+            under(out, "## Used by"),
+            under(out, "## Used by (tests)"),
+        ]
+    }
+
+    /// What the last line of `out` before its token count says is left out,
+    /// in the order of [`shown`], or `None` when that line says nothing is.
+    fn said_left_out(out: &str) -> Option<[usize; 5]> {
+        let (body, _) = out.rsplit_once("\n\n").unwrap();
+        let what = body.lines().last()?.strip_prefix("... truncated: ")?;
+        let (what, _) = what.split_once(" left out (budget: ").unwrap();
+        let mut counts = [0; 5];
+        for item in what.split(", ").flat_map(|part| part.split(" and ")) {
+            let (count, noun) = item.split_once(' ').unwrap();
+            let kind = match noun {
+                "local import" | "local imports" => 0,
+                "symbol list" | "symbol lists" => 1,
+                "external import" | "external imports" => 2,
+                "dependent row" | "dependent rows" => 3,
+                "test row" | "test rows" => 4,
+                _ => panic!("{noun:?} in {out}"),
+            };
+            counts[kind] = count.parse().unwrap();
+        }
+        Some(counts)
+    }
+
+    /// The dependents tied by `link` that `out` shows a row of, and those it
+    /// counts as unlisted.
+    fn listed_and_counted(out: &str, answer: &Answer, link: Link) -> (usize, usize) {
+        let rows = [under(out, "## Used by"), under(out, "## Used by (tests)")].concat();
+        let is_listed = |dependent: &&Dependent| {
+            let file = format!("{}:", rel(&dependent.path, &answer.scope));
+            rows.iter().any(|row| row.starts_with(&file))
+        };
+        let tied = answer.result.used_by.iter().filter(|d| d.link() == link);
+        let counted = out.lines().find_map(|line| {
+            let (count, how) = line.strip_prefix("... and ")?.split_once(" more ")?;
+            (how == unlisted(link)).then(|| count.parse().unwrap())
+        });
+        (tied.filter(is_listed).count(), counted.unwrap_or(0))
+    }
+
+    /// The header counts every dependent, so an answer without this note
+    /// read as complete.
+    #[test]
+    fn the_notes_on_what_was_not_searched_print_at_every_budget() {
+        let answer = crowded(true);
+        let fitted = printer(&answer);
+        for budget in BUDGETS {
+            let out = fitted(budget);
+            assert!(
+                out.contains("\n> Callers searched for 25 of 37 names"),
+                "{out}"
+            );
+            assert!(out.contains("was not searched: big.ts"), "{out}");
+        }
+    }
+
+    #[test]
+    fn test_rows_are_left_out_one_by_one() {
+        let answer = crowded(true);
+        let fitted = printer(&answer);
+        let all = shown(&fitted(u64::MAX))[4].len();
+        let some = BUDGETS.map(|budget| shown(&fitted(budget))[4].len());
+        let counts: std::collections::BTreeSet<usize> =
+            some.filter(|&n| 0 < n && n < all).collect();
+        assert!(counts.len() > all / 2, "of {all} rows: {counts:?}");
+    }
+
+    /// Of each kind of tie, a dependent is listed or counted, never both, and
+    /// where no row shows the header alone counts them.
+    #[test]
+    fn a_dependent_is_listed_or_counted_once() {
+        for answer in [crowded(false), crowded(true)] {
+            let fitted = printer(&answer);
+            for budget in BUDGETS.chain([u64::MAX]) {
+                let out = fitted(budget);
+                let rows = shown(&out)[3].len() + shown(&out)[4].len();
+                for link in LINKS {
+                    let (listed, counted) = listed_and_counted(&out, &answer, link);
+                    let tied = answer.result.used_by.iter().filter(|d| d.link() == link);
+                    let total = if rows == 0 { 0 } else { tied.count() };
+                    assert_eq!(listed + counted, total, "{link:?} at {budget}: {out}");
+                }
+            }
+        }
+    }
+
+    /// With its count lines a longer prefix can print shorter, as the last
+    /// external import adds two bytes and ends a count of eighteen. The
+    /// answer is the longest prefix that fits all the same, and the measure
+    /// its search takes, without those lines, never shrinks.
+    #[test]
+    fn a_fitted_answer_is_the_longest_prefix_that_fits() {
+        for answer in [crowded(false), crowded(true)] {
+            let page = Page::new(&answer, None, 300);
+            let steps = page.steps();
+            let bare = |n: usize| page.text(&steps[..n], &[]).len();
+            let cut = |n: usize| page.text(&steps[..n], &steps[n..]);
+            let all = 1..=steps.len();
+            assert!(all.clone().all(|n| bare(n - 1) <= bare(n)));
+            assert!(
+                all.clone().any(|n| cut(n).len() < cut(n - 1).len()),
+                "the data no longer tests this"
+            );
+            // Budgets of three digits, as the last line prints its own.
+            for budget in 100..1000 {
+                let longest = (0..=steps.len()).rev().map(cut);
+                let longest = longest.into_iter().find(|text| fits(text, budget));
+                let want = longest.unwrap_or_else(|| cut(0));
+                let got = print(&answer, None, budget);
+                assert_eq!(
+                    got,
+                    want.replace("budget: 300", &format!("budget: {budget}"))
+                );
+            }
+        }
+    }
+
+    /// At every budget the answer fits or is its floor, shows all a smaller
+    /// budget showed, and its last line counts exactly what it lacks.
+    #[test]
+    fn a_fitted_answer_holds_its_budget_and_counts_what_it_lacks() {
+        for answer in [crowded(false), crowded(true)] {
+            let fitted = printer(&answer);
+            let whole = fitted(u64::MAX);
+            let floor = fitted(0);
+            assert_eq!(said_left_out(&whole), None);
+            assert!(fits(&whole, BUDGETS.end - 1));
+            let before_budget = |out: &str| out.split(" (budget: ").next().map(str::to_owned);
+            let mut before = shown(&floor).map(|lines| lines.len());
+            assert_eq!(before, [0; 5], "{floor}");
+            for budget in BUDGETS {
+                let out = fitted(budget);
+                let now = shown(&out);
+                if fits(&whole, budget) {
+                    assert_eq!(out, whole);
+                } else {
+                    assert!(
+                        fits(&out, budget) || before_budget(&out) == before_budget(&floor),
+                        "at {budget}: {out}"
+                    );
+                    let lacks: Vec<usize> = shown(&whole)
+                        .iter()
+                        .zip(&now)
+                        .map(|(all, some)| all.len() - some.len())
+                        .collect();
+                    assert_eq!(said_left_out(&out).unwrap().to_vec(), lacks, "{out}");
+                }
+                for ((all, some), least) in shown(&whole).iter().zip(&now).zip(before) {
+                    assert!(some.len() >= least, "at {budget}: {out}");
+                    assert_eq!(all[..some.len()], some[..], "at {budget}");
+                }
+                before = now.map(|lines| lines.len());
+            }
         }
     }
 
