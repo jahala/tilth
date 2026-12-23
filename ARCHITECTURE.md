@@ -60,8 +60,8 @@ crates/tilth-core/src/
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
 │                    goes through its tree(), bounded by the work it
-│                    does (clippy.toml forbids tree_sitter::Parser::new
-│                    elsewhere)
+│                    does and the levels of its tree (clippy.toml forbids
+│                    tree_sitter::Parser::new elsewhere)
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -1275,6 +1275,20 @@ tilth's own tree), and 45 times the most any file under 1 KB takes. It
 counts work, never time, so a file gets the same answer on any machine.
 A parse past it costs at most a few hundred milliseconds, and its
 callers treat it as a file with no grammar.
+
+The same function gives no tree of more than 1,000 levels. Both crates
+walk trees by recursion, and a walk that overflows its stack aborts the
+process, which no guard against a panic catches: 1,450 nested Rust
+modules, or 2,600 nested `#if`s in C, ended the MCP server (#607). One
+bound where every tree is made holds for every walk, those not yet
+written included. The deepest of 36,000 files of real code (the fixture
+repos, tilth's own tree, and the Rust, JavaScript and Python packages
+on one machine) has 742 levels, a match on 733 alternatives; six files
+pass 200. A bound of 500 would cost that one file its tree, and one of
+2,000 would leave the walk that takes the most stack, about 800 bytes a
+level, no room on a thread's 2 MiB. `tests/deep_nesting.rs` runs every
+tool on files at the bound in the release profile, so a walk that comes
+to take more stack fails there. Checking costs about 2% of the parse.
 
 ### `BloomFilterCache` (`tilth-core` `index/bloom.rs`)
 
