@@ -1,4 +1,18 @@
 # TREE/core/engine.rs (131 lines, ~1.1k tokens) [stripped]
 // stripped 0 of 131 lines (plain comments, debug logs, blank collapse) — non-editable view
 
-... truncated (1268 tokens omitted, budget: 200)
+  1  use crate::core::context::Context;
+  2  use crate::core::router::Router;
+  3  
+  4  pub struct Engine {
+  5      pub router: Box<dyn Router>,
+  6  }
+  7  
+  8  impl Engine {
+  9      /// Routes the context, then takes each step.
+ 10      pub fn run(&self, ctx: &Context) {
+ 11          self.router.route(ctx);
+ 12          let step_0 = ctx.id + 0;
+ 13          let step_1 = ctx.id + 1;
+
+... truncated: 118 lines left out (budget: 200). Read on with section "14-131".
