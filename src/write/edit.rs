@@ -342,9 +342,9 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
     }
     let diff = format_diffs(&diffs);
 
-    let parse = crate::edit_parse_check::check(path, &content, &output)
+    let parse = super::parse_check::check(path, &content, &output)
         .as_ref()
-        .map(crate::edit_parse_check::format_report);
+        .map(super::parse_check::format_report);
 
     Ok(EditResult::Applied {
         diff,

@@ -1,10 +1,10 @@
 //! `tilth_write` — batch file writes in three per-file modes:
 //!
 //! * `hash` (default) — replace lines at hash anchors from `tilth_read`,
-//!   delegated to [`crate::edit::apply_batch`].
+//!   delegated to [`crate::write::edit::apply_batch`].
 //! * `overwrite` — whole-file write from `content`. Create-only by default
 //!   (atomic `O_CREAT|O_EXCL`); pass `overwrite: true` to replace an existing
-//!   file. See [`crate::mcp::write`] for the symlink guarantees.
+//!   file. See [`crate::write::direct`] for the symlink guarantees.
 //! * `append` — append `content`, creating the file if absent.
 //!
 //! Duplicate paths are rejected up front across **all** modes, so two entries
@@ -17,11 +17,11 @@ use tilth_core::canonical;
 
 use serde_json::Value;
 
-use crate::edit::{WriteReport, SECTION_SEPARATOR};
 use crate::format::noun;
-use crate::mcp::write::Overwrite;
 use crate::scope::{anchor_path, require_root};
 use crate::timeout::TimeLimit;
+use crate::write::direct::Overwrite;
+use crate::write::edit::{WriteReport, SECTION_SEPARATOR};
 
 use super::args::Args;
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
@@ -41,8 +41,8 @@ pub(in crate::mcp) fn parse_file_edit(
     index: usize,
     val: &Value,
     path: PathBuf,
-) -> crate::edit::FileEditTask {
-    use crate::edit::FileEditTask;
+) -> crate::write::edit::FileEditTask {
+    use crate::write::edit::FileEditTask;
 
     let Some(path_str) = val.get("path").and_then(|v| v.as_str()) else {
         return FileEditTask::ParseError {
@@ -82,7 +82,7 @@ pub(in crate::mcp) fn parse_file_edit(
 
 /// Parse a single `edits[]` entry. Errors carry the edit index so the LLM
 /// can fix exactly the right entry instead of guessing.
-fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
+fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::write::edit::Edit, String> {
     EDIT_TAKES
         .refuse_unknown(e)
         .map_err(|msg| format!("edit[{i}]: {msg}"))?;
@@ -104,7 +104,7 @@ fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
         .get("content")
         .and_then(|v| v.as_str())
         .ok_or_else(|| format!("edit[{i}]: missing 'content'"))?;
-    Ok(crate::edit::Edit {
+    Ok(crate::write::edit::Edit {
         start_line,
         start_hash,
         end_line,
@@ -375,7 +375,7 @@ pub(in crate::mcp) fn tool_write(
         let mut seen: HashSet<PathBuf> = HashSet::new();
         for f in files_val {
             if let Some(path_str) = f.get("path").and_then(|v| v.as_str()) {
-                if !seen.insert(crate::edit::normalize_path_key(Path::new(path_str))) {
+                if !seen.insert(crate::write::edit::normalize_path_key(Path::new(path_str))) {
                     return Err(format!(
                         "duplicate file path in batch: {path_str} — each path may appear at most once per call"
                     ));
@@ -429,7 +429,7 @@ pub(in crate::mcp) fn tool_write(
         "pass root: <dir containing this path> to write outside it"
     };
 
-    let mut hash_tasks: Vec<crate::edit::FileEditTask> = Vec::new();
+    let mut hash_tasks: Vec<crate::write::edit::FileEditTask> = Vec::new();
     // The path each hash-mode file was given as, by resolved path, so the
     // cross-worktree warning can fire after apply_batch.
     let mut hash_given: Vec<(PathBuf, &str)> = Vec::new();
@@ -510,7 +510,7 @@ pub(in crate::mcp) fn tool_write(
                 // The file's text before the write, read only for the diff:
                 // an absent file reads as empty, a binary one as `None`.
                 let before = show_diff.then(|| earlier_text(&path)).flatten();
-                match crate::mcp::write::write_overwrite(&path, content, overwrite) {
+                match crate::write::direct::write_overwrite(&path, content, overwrite) {
                     Ok(done) => {
                         let line_count = content.lines().count();
                         let size = format!(
@@ -564,7 +564,7 @@ pub(in crate::mcp) fn tool_write(
                 // extra lines inflate the count and mis-number the echoed hash
                 // anchors — the agent then hash-edits against wrong line numbers.
                 let before = earlier_text(&path);
-                match crate::mcp::write::write_append(&path, content) {
+                match crate::write::direct::write_append(&path, content) {
                     Ok(()) => {
                         let heading = format!("## {}\n", resolved_display(&path));
                         let (echo, said) = append_echo(before.as_deref(), content, show_diff);
@@ -590,7 +590,7 @@ pub(in crate::mcp) fn tool_write(
     // A hash task exists only once its path passed the containment check
     // against `scope_canon`, so there are none unless that resolved.
     if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
-        match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
+        match crate::write::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
             Ok(batch) => {
                 done_any = true;
                 // Cross-worktree warning for the hash-mode relative paths whose
@@ -713,11 +713,11 @@ mod tests {
     fn parse_file_edit_rejects_empty_edits_array() {
         let val = serde_json::json!({ "path": "noop.txt", "edits": [] });
         match parse_file_edit(0, &val, PathBuf::from("noop.txt")) {
-            crate::edit::FileEditTask::ParseError { label, msg } => {
+            crate::write::edit::FileEditTask::ParseError { label, msg } => {
                 assert_eq!(label, "noop.txt");
                 assert!(msg.contains("empty"), "unexpected msg: {msg}");
             }
-            crate::edit::FileEditTask::Ready { .. } => {
+            crate::write::edit::FileEditTask::Ready { .. } => {
                 panic!("empty edits array should produce a ParseError, not Ready");
             }
         }

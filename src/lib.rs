@@ -6,8 +6,6 @@ pub mod config;
 pub mod deps;
 pub mod diag;
 pub mod diff;
-pub(crate) mod edit;
-pub(crate) mod edit_parse_check;
 pub(crate) mod fit;
 pub(crate) mod format;
 pub(crate) mod git;
@@ -23,6 +21,7 @@ pub(crate) mod search;
 pub(crate) mod timeout;
 pub(crate) mod types;
 pub(crate) mod util;
+pub(crate) mod write;
 
 /// Re-exports for the fuzz harness. Not stable; do not depend on this.
 /// Items here are only `pub` so `fuzz/fuzz_targets/*.rs` can reach them
@@ -74,14 +73,14 @@ pub mod __fuzz {
         let (Some(start_hash), Some(end_hash)) = (anchor(start), anchor(end)) else {
             return Err(format!("lines {start}-{end} are not all lines of the text"));
         };
-        let edit = crate::edit::Edit {
+        let edit = crate::write::edit::Edit {
             start_line: start,
             start_hash,
             end_line: end,
             end_hash,
             content: content.to_owned(),
         };
-        crate::edit::render_applied(path, &[edit], true).map(drop)
+        crate::write::edit::render_applied(path, &[edit], true).map(drop)
     }
 
     /// `output` cut to `budget` tokens by `budget::apply`.
