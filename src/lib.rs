@@ -134,8 +134,6 @@ pub mod __fuzz {
     }
 }
 
-use std::path::Path;
-
 use classify::{classify, Classified};
 use search::{Find, Names, Query};
 use tilth_core::cache::OutlineCache;
@@ -145,23 +143,6 @@ use tilth_core::TilthError;
 /// Matches a callers or several-name search shows the source of when the
 /// CLI is given no `--expand`.
 const LIST_EXPAND: usize = 2;
-
-/// Is `dir` inside a checkout: at or below a directory that holds `.git`
-/// or a package manifest, other than the filesystem root and `home`? A
-/// desktop host often starts tilth in `/` or the home directory, which hold
-/// every path, so neither makes a project. `dir` and `home` are canonical.
-pub(crate) fn in_a_checkout(dir: &Path, home: Option<&Path>) -> bool {
-    let bounds = |d: &Path| bounds_a_project(d, home);
-    dir.ancestors()
-        .any(|d| bounds(d) && d.join(".git").exists())
-        || tilth_core::lang::package_root(dir).is_some_and(bounds)
-}
-
-/// Whether `dir` can bound a project: it is neither the filesystem root
-/// nor `home`.
-pub(crate) fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
-    dir.parent().is_some() && home != Some(dir)
-}
 
 /// The CLI's flags that shape one query's answer.
 #[derive(Clone, Copy, Debug, Default)]
