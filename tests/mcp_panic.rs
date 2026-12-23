@@ -4,7 +4,8 @@
 //! panic on purpose in two places: a tool call whose arguments hold
 //! `panic_probe`, and the start-up overview of a root named
 //! `tilth-panic-probe`. Each case checks that the server answers the call
-//! that panicked and then the next one.
+//! that panicked and then the next one. `tilth overview` of that root has
+//! nothing to print, which is a failure.
 //! CI runs them in the release profile: it is the one that ships, and it
 //! sets its own panic strategy.
 
@@ -188,4 +189,23 @@ fn an_overview_panic_leaves_initialize_answered() {
         include_str!("../prompts/mcp-base.md")
     );
     assert_answered(&run, 1);
+}
+
+#[test]
+fn an_overview_with_nothing_to_print_exits_1() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("tilth-panic-probe");
+    std::fs::create_dir(&root).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
+        .arg("overview")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty(), "printed a result");
+    assert_eq!(
+        stderr.lines().last(),
+        Some("No project fingerprint could be generated.")
+    );
 }
