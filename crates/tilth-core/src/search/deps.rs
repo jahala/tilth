@@ -1438,6 +1438,40 @@ mod tests {
         );
     }
 
+    /// An `index` file passes on what it imports, also when a later statement
+    /// than the import exports it.
+    #[test]
+    fn an_index_passes_on_what_it_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write(
+            &root,
+            "lib/impl.ts",
+            "export function alpha() { return 1; }\n",
+        );
+        write(
+            &root,
+            "lib/index.ts",
+            "import { alpha } from \"./impl\";\nexport { alpha };\n",
+        );
+        write(
+            &root,
+            "app.ts",
+            "import { alpha } from \"./lib\";\nexport const a = alpha;\n",
+        );
+        assert_eq!(
+            dependents_of(&root, "lib/impl.ts"),
+            [
+                ("lib/index.ts".to_string(), vec![], None),
+                (
+                    "app.ts".to_string(),
+                    vec![],
+                    Some("lib/index.ts".to_string())
+                ),
+            ]
+        );
+    }
+
     /// A file over the size cap is not read for its imports. When it names
     /// the target's module, the result lists it as skipped, as the call
     /// search does for a file that names one of the target's names.
@@ -2227,7 +2261,7 @@ mod tests {
     }
 
     /// Scala's package clauses chain: `package com` then `package ex` is
-    /// the package `com.ex`.
+    /// the package `com.ex`. A Java file in another directory shares it.
     #[test]
     fn scala_files_that_declare_the_target_package_are_in_it() {
         let (found, _) = packages_of(
@@ -2241,13 +2275,24 @@ mod tests {
                     "package com\npackage ex\n\nobject Same {\n  def run(): Int = Target.helperCall()\n}\n",
                 ),
                 (
+                    "java/Use.java",
+                    "package com.ex;\n\nclass Use {\n    int run() { return Target.helperCall(); }\n}\n",
+                ),
+                (
                     "Far.scala",
                     "package com.other\n\nobject Far {\n  def run(): Int = Target.helperCall()\n}\n",
                 ),
             ],
             "Target.scala",
         );
-        assert_eq!(found, pairs(&[("Far.scala", false), ("Same.scala", true)]));
+        assert_eq!(
+            found,
+            pairs(&[
+                ("Far.scala", false),
+                ("Same.scala", true),
+                ("java/Use.java", true),
+            ])
+        );
     }
 
     /// `unit` relative to `root`: a file as its path, a package as its

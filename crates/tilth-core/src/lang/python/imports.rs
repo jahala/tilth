@@ -326,4 +326,22 @@ mod tests {
             ],
         );
     }
+
+    #[test]
+    fn only_a_star_takes_every_name() {
+        for (statement, every_name) in [
+            ("from .m import *", true),
+            ("from .m import  * ", true),
+            ("from .m import a", false),
+            ("from .m import a, b", false),
+            ("import m", false),
+        ] {
+            let takes = takes(statement);
+            assert_eq!(
+                (takes.every_name, takes.exported),
+                (every_name, false),
+                "{statement}"
+            );
+        }
+    }
 }

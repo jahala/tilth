@@ -783,4 +783,27 @@ mod tests {
         );
         assert_eq!(related(tmp.path(), "app.js"), [""; 0]);
     }
+
+    #[test]
+    fn a_statement_takes_and_passes_on_names_by_its_first_words() {
+        for (statement, every_name, exported) in [
+            ("import * as ns from \"m\"", true, false),
+            ("import { a } from \"m\"", false, false),
+            ("import a from \"m\"", false, false),
+            ("export * from \"m\"", true, true),
+            ("export * as ns from \"m\"", true, true),
+            ("export { a } from \"m\"", false, true),
+            ("export{ a } from \"m\"", false, true),
+            ("  export * from \"m\"", true, true),
+            ("exports.a = require(\"m\")", false, false),
+            ("const a = require(\"m\")", false, false),
+        ] {
+            let takes = takes(statement);
+            assert_eq!(
+                (takes.every_name, takes.exported),
+                (every_name, exported),
+                "{statement}"
+            );
+        }
+    }
 }

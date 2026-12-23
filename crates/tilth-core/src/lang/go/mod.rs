@@ -135,10 +135,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords {
-        function: "fn",
-        interface: "interface",
         variable: "var",
-        module: "mod",
+        ..OutlineWords::COMMON
     },
     definitions: DEFAULT_DEFS,
 };

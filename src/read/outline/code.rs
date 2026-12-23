@@ -301,6 +301,45 @@ type UserId = String
         assert!(outline.contains("def create"));
     }
 
+    /// The words of an outline are the language's own, so a row reads as its
+    /// source does.
+    #[test]
+    fn each_language_prints_its_own_words() {
+        for (lang, source, rows) in [
+            (
+                Lang::Rust,
+                "mod m {\n    fn f() {}\n}\ntrait T {}\n",
+                &["mod m", "fn f", "interface T"][..],
+            ),
+            (Lang::TypeScript, "let v = 1;\n", &["let v"]),
+            (
+                Lang::Go,
+                "package p\n\nvar v = 1\n\nfunc f() {}\n",
+                &["var v", "fn f"],
+            ),
+            (
+                Lang::Kotlin,
+                "object O {\n    fun f() {}\n}\n",
+                &["object O", "fun f"],
+            ),
+            (
+                Lang::Scala,
+                "object O {\n  var v = 1\n  def f() = 1\n}\ntrait T\n",
+                &["object O", "var v", "def f", "trait T"],
+            ),
+        ] {
+            let outline = outline(source, lang, 1000);
+            for row in rows {
+                assert!(
+                    outline
+                        .lines()
+                        .any(|line| line.ends_with(&format!(" {row}"))),
+                    "{lang:?} {row}: {outline}"
+                );
+            }
+        }
+    }
+
     /// The import summary names each module a statement imports. Read off
     /// the statement's first line, a Go block was `(` and a Rust group
     /// written across lines was its bare prefix.

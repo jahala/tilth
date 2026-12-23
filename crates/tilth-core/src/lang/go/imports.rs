@@ -215,4 +215,19 @@ mod tests {
             [Unit::Package(root.join("a"))]
         );
     }
+
+    /// An import path ends in the package's directory, or at the module's
+    /// root in the last part of the module's path. No import reaches a file
+    /// outside a module, whose name is all there is.
+    #[test]
+    fn a_go_file_is_known_by_its_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let name = |file: &str| module_name(&root.join(file), &Manifests::default());
+        assert_eq!(name("a.go").as_deref(), Some("a"));
+        assert_eq!(name("core/a.go").as_deref(), Some("a"));
+        write_tree(&root, &[("go.mod", "module example.com/kit\n")]);
+        assert_eq!(name("a.go").as_deref(), Some("kit"));
+        assert_eq!(name("core/a.go").as_deref(), Some("core"));
+    }
 }

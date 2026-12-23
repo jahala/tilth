@@ -1200,6 +1200,24 @@ mod tests {
         assert_eq!(style_of("test_helpers.go"), Ok(None));
     }
 
+    /// Rust keeps tests in the application's own files, so the line says so
+    /// when one of them holds the attribute that marks them.
+    #[test]
+    fn rust_tests_in_an_application_file_show_their_style() {
+        let style_of = |source: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::write(tmp.path().join("lib.rs"), source).unwrap();
+            let deadline = Deadline::new(far_off());
+            let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
+            test_style(tmp.path(), Ok(&sample), Some(Lang::Rust), deadline)
+        };
+        assert_eq!(
+            style_of("fn f() {}\n\n#[cfg(test)]\nmod tests {}\n"),
+            Ok(Some("in-source #[cfg(test)]".to_string()))
+        );
+        assert_eq!(style_of("fn f() {}\n"), Ok(None));
+    }
+
     /// The overview walked by hand, so it counted what `.tilthignore` hides
     /// from every search (#383).
     #[test]

@@ -1868,7 +1868,7 @@ mod signature_tests {
 
 #[cfg(test)]
 mod outline_tree_tests {
-    use super::entries_of;
+    use super::{entries_of, extract_import_source};
     use crate::lang::c::C_DEFINITIONS_FIXTURE;
     use crate::lang::cpp::CPP_DEFINITIONS_FIXTURE;
     use crate::types::{Lang, OutlineEntry, OutlineKind};
@@ -2328,6 +2328,43 @@ type (
         let expected = vec![leaf("gen", Function, 1, 3), leaf("more", Function, 4, 6)];
         for lang in [Lang::JavaScript, Lang::TypeScript] {
             assert_eq!(tree(entries_of(src, lang)), expected, "{lang:?}");
+        }
+    }
+
+    /// The form of a statement tells what it names, but for Elixir's `use`
+    /// and `import`, which only the language tells from Rust's and Python's.
+    #[test]
+    fn a_statements_text_names_its_module() {
+        for (lang, statement, module) in [
+            (Some(Lang::Rust), "use std::fs;", "std::fs"),
+            (Some(Lang::Rust), "use std::{fs, io};", "std"),
+            (
+                Some(Lang::Php),
+                "use App\\Models\\User;",
+                "App\\Models\\User",
+            ),
+            (Some(Lang::Tsx), "import X from \"react\";", "react"),
+            (Some(Lang::JavaScript), "import './side';", "./side"),
+            (Some(Lang::Java), "import java.util.List;", "java.util.List"),
+            (Some(Lang::Python), "from a.b import c, d", "a.b"),
+            (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),
+            (Some(Lang::C), "#include<stdio.h>", "<stdio.h>"),
+            (Some(Lang::Cpp), "#include \"a.hpp\"", "\"a.hpp\""),
+            (Some(Lang::CSharp), "using System.Text;", "System.Text"),
+            (
+                Some(Lang::Elixir),
+                "use Plug.Builder, init: 1",
+                "Plug.Builder",
+            ),
+            (Some(Lang::Elixir), "import A.B", "A.B"),
+            (Some(Lang::Elixir), "require Logger", "Logger"),
+            (None, "use a::b;", "a::b"),
+        ] {
+            assert_eq!(
+                extract_import_source(statement, lang),
+                module,
+                "{lang:?} {statement}"
+            );
         }
     }
 }

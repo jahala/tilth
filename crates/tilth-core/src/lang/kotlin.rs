@@ -34,9 +34,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords {
         function: "fun",
-        interface: "interface",
-        variable: "let",
         module: "object",
+        ..OutlineWords::COMMON
     },
     definitions: DEFAULT_DEFS,
 };

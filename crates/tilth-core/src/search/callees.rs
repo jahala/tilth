@@ -629,6 +629,36 @@ end
         );
     }
 
+    /// What defines something or names a module in Elixir is a `call` too,
+    /// and no callee of the code around it.
+    #[test]
+    fn an_elixir_keyword_is_not_a_callee() {
+        let elixir = "defmodule A do\n  use B\n  import C\n  alias D.E\n  require F\n  defoverridable run: 1\n  defstruct [:a]\n  setup()\nend\n";
+        let names = extract_callee_names(&parse(elixir, Lang::Elixir), None);
+        assert_eq!(names, ["setup"]);
+    }
+
+    /// A Go file reaches the functions of the other files of its directory
+    /// without an import. The package is not built from its tests, nor from
+    /// a file of another kind.
+    #[test]
+    fn go_callees_are_found_in_the_files_the_package_is_built_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        let source = "package p\n\nfunc run() {\n\tbuilt()\n\ttested()\n\tnoted()\n}\n";
+        write("a.go", source);
+        write("b.go", "package p\n\nfunc built() {}\n");
+        write("b_test.go", "package p\n\nfunc tested() {}\n");
+        write("b.txt", "package p\n\nfunc noted() {}\n");
+        let parsed = parse(source, Lang::Go);
+        let names = extract_callee_names(&parsed, None);
+        assert_eq!(names, ["built", "noted", "tested"]);
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let found = resolve_callees(&names, &tmp.path().join("a.go"), &parsed, &bloom);
+        let found: Vec<&str> = found.iter().map(|callee| callee.name.as_str()).collect();
+        assert_eq!(found, ["built"]);
+    }
+
     #[test]
     fn extract_elixir_callee_names_pipes() {
         let elixir = r#"defmodule Pipes do

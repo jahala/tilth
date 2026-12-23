@@ -174,7 +174,7 @@ pub fn truncate_str(s: &str, max: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_test_file, Lang};
+    use super::{is_test_file, test_name, Lang};
     use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 
     /// Whether `Lang::ALL` holds `lang`, decided at compile time.
@@ -246,6 +246,7 @@ mod tests {
             ("src/greet_test.ts", true),
             ("src/greet_spec.jsx", true),
             ("test.js", true),
+            ("spec.js", true),
             ("src/__tests__/greet.tsx", true),
             ("test/greet.mjs", true),
             ("src/test/java/acme/AppTest.java", true),
@@ -254,6 +255,7 @@ mod tests {
             ("spec/models/user_spec.rb", true),
             ("lib/user_spec.rb", true),
             ("test/models/user_test.rb", true),
+            ("lib/user_test.rb", true),
             ("PrimeService.Tests/PrimeService_IsPrimeShould.cs", true),
             ("tests/Unit/UserTest.php", true),
             ("test/greeter_test.exs", true),
@@ -272,6 +274,7 @@ mod tests {
             ("src/greet.test.d/index.ts", false),
             ("src/main/java/acme/TestUtils.java", false),
             ("lib/greeter_test.ex", false),
+            ("lib/greeter.exs", false),
             ("app/models/user.rb", false),
             ("spec.md", false),
         ] {
@@ -282,5 +285,28 @@ mod tests {
             .join("tests");
         assert!(!is_test_file(&elsewhere.join("a.py"), &scope));
         assert!(is_test_file(&elsewhere.join("test_a.py"), &scope));
+    }
+
+    /// The convention the overview prints for a project's tests.
+    #[test]
+    fn a_test_file_shows_the_convention_its_name_follows() {
+        for (name, convention) in [
+            ("a_test.go", "*_test.go"),
+            ("test_a.py", "test_*.py"),
+            ("a_test.py", "*_test.py"),
+            ("conftest.py", "conftest.py"),
+            ("test.js", "test.*"),
+            ("spec.ts", "spec.*"),
+            ("a.test.tsx", "*.test.*"),
+            ("a.spec.js", "*.spec.*"),
+            ("a_test.ts", "*_test.*"),
+            ("a_spec.js", "*_spec.*"),
+            ("a_spec.rb", "*_spec.rb"),
+            ("a_test.rb", "*_test.rb"),
+            ("a_test.exs", "*_test.exs"),
+            ("a.bats", "*.bats"),
+        ] {
+            assert_eq!(test_name(Path::new(name)), Some(convention), "{name}");
+        }
     }
 }
