@@ -211,6 +211,10 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                         "default": false,
                         "description": "Widen caps: 50 callers, 30 callees, 30 siblings, 30 tests (default 5/5/8/8)."
                     },
+                    "budget": {
+                        "type": "number",
+                        "description": "Max tokens in response."
+                    },
                     "root": {
                         "type": "string",
                         "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."

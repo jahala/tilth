@@ -1,0 +1,438 @@
+//! Cuts a grok answer to its budget. Everything past the answer's floor is
+//! one order of steps, and the fit keeps the longest prefix of it that fits,
+//! so a larger budget keeps all a smaller one kept. It reads nothing, and
+//! prints only to measure.
+
+use std::iter::repeat_n;
+
+use super::Answer;
+use crate::fit::{fits, prefix};
+
+/// One thing a budget keeps or leaves out: the next of its kind, in the
+/// order the answer holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    BodyLine,
+    DelegateLine,
+    Callee,
+    Caller,
+    Sibling,
+    Test,
+}
+
+impl Step {
+    /// Every kind, in print order.
+    pub(super) const ALL: [Self; 6] = [
+        Self::BodyLine,
+        Self::DelegateLine,
+        Self::Callee,
+        Self::Caller,
+        Self::Sibling,
+        Self::Test,
+    ];
+
+    /// The nouns after a count of these steps, for one and for more.
+    pub(super) fn nouns(self) -> (&'static str, &'static str) {
+        match self {
+            Self::BodyLine => ("body line", "body lines"),
+            Self::DelegateLine => ("delegate body line", "delegate body lines"),
+            Self::Callee => ("callee", "callees"),
+            Self::Caller => ("caller", "callers"),
+            Self::Sibling => ("sibling", "siblings"),
+            Self::Test => ("test", "tests"),
+        }
+    }
+}
+
+impl Answer {
+    /// How many of `step` the answer holds.
+    pub(super) fn held(&self, step: Step) -> usize {
+        let delegate = self.delegate_body.as_ref();
+        match step {
+            Step::BodyLine => self.body.lines.len(),
+            Step::DelegateLine => delegate.map_or(0, |(_, body)| body.lines.len()),
+            Step::Callee => self.callees_internal.len() + self.callees_external.len(),
+            Step::Caller => self.callers.len(),
+            Step::Sibling => self.siblings.len(),
+            Step::Test => self.tests.len(),
+        }
+    }
+
+    /// How many of `step` the caps left out of the answer.
+    pub(super) fn capped(&self, step: Step) -> usize {
+        let delegate = self.delegate_body.as_ref();
+        match step {
+            Step::BodyLine => self.body.left_out,
+            Step::DelegateLine => delegate.map_or(0, |(_, body)| body.left_out),
+            Step::Callee => {
+                self.total_callees_internal + self.total_callees_external - self.held(step)
+            }
+            Step::Caller => self.total_callers - self.held(step),
+            Step::Sibling => self.total_siblings - self.held(step),
+            Step::Test => self.total_tests - self.held(step),
+        }
+    }
+}
+
+/// How many of `steps` are `step`.
+pub(super) fn count(steps: &[Step], step: Step) -> usize {
+    steps.iter().filter(|&&s| s == step).count()
+}
+
+/// Everything of `answer` a budget can leave out, in the order it is kept:
+/// one row of each section, so each shows what it holds; then the bodies,
+/// which are what a grok is asked for; then the sections' other rows in
+/// turn.
+pub(super) fn steps(answer: &Answer) -> Vec<Step> {
+    let held = |step| answer.held(step);
+    let sections = [Step::Caller, Step::Callee, Step::Test, Step::Sibling];
+    let turn = |i: usize| sections.into_iter().filter(move |&step| i < held(step));
+    let turns = sections.map(held).into_iter().max().unwrap_or(0);
+    let bodies = [Step::BodyLine, Step::DelegateLine];
+    turn(0)
+        .chain(
+            bodies
+                .into_iter()
+                .flat_map(|step| repeat_n(step, held(step))),
+        )
+        .chain((1..turns).flat_map(turn))
+        .collect()
+}
+
+/// `answer` whole when it fits `budget`; otherwise the most of its first
+/// steps that fit, or none when the rest is over the budget alone. `print`
+/// writes the steps it is given first, and counts the ones it is given
+/// second as left out.
+pub(super) fn fit(
+    answer: &Answer,
+    budget: u64,
+    print: impl Fn(&[Step], &[Step]) -> String,
+) -> String {
+    let steps = steps(answer);
+    // The counts of what is left out shrink as more is kept, so with them a
+    // longer prefix can print shorter: a blank body line adds one byte and
+    // can take a digit off two counts. With nothing counted as left out it
+    // never does. That finds the longest prefix that could fit, and the few
+    // steps the counts take come off its end.
+    let most = prefix(steps.len(), |n| fits(&print(&steps[..n], &[]), budget));
+    let cut = |n: usize| print(&steps[..n], &steps[n..]);
+    (1..=most.unwrap_or(0))
+        .rev()
+        .map(cut)
+        .find(|text| fits(text, budget))
+        .unwrap_or_else(|| cut(0))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::fit::counted;
+    use crate::grok::print::print;
+    use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
+    use crate::scope::Scope;
+    use crate::types::estimate_tokens;
+    use tilth_core::search::callees::ResolvedCallee;
+    use tilth_core::search::callers::{Caller, CallerMatch};
+    use tilth_core::search::scope::SymbolPath;
+    use tilth_core::types::OutlineKind;
+
+    /// The answer for `f`, a function nothing is known of but its lines.
+    pub(in crate::grok) fn bare() -> Answer {
+        Answer {
+            target: ResolvedTarget {
+                name: "f".into(),
+                path: PathBuf::from("/r/a.rs"),
+                start_line: 1,
+                end_line: 90,
+                kind: OutlineKind::Function,
+                signature: None,
+                doc: None,
+                other_def_count: 0,
+            },
+            body: Body::slice("", 1, 1, 0),
+            callees_internal: Vec::new(),
+            callees_external: Vec::new(),
+            callees_maybe_in: Vec::new(),
+            callers: Vec::new(),
+            siblings: Vec::new(),
+            tests: Vec::new(),
+            total_callees_internal: 0,
+            total_callees_external: 0,
+            total_callers: 0,
+            callers_matched_by_name: false,
+            total_siblings: 0,
+            total_tests: 0,
+            tests_matched_by_name: false,
+            delegate_body: None,
+            skipped_large: Vec::new(),
+        }
+    }
+
+    pub(in crate::grok) fn request(budget: u64) -> Request {
+        Request {
+            target: "f".into(),
+            scope: Scope::Dir(PathBuf::from("/r")),
+            fallback: None,
+            full: false,
+            budget: Some(budget),
+        }
+    }
+
+    /// An answer with every section and note. Each row is named by its place
+    /// in the answer, sections change files as they go, and most body lines
+    /// are blank, so a step can add less than it takes off the counts. The
+    /// caps left out `capped` of each kind.
+    pub(in crate::grok) fn answer(capped: usize) -> Answer {
+        let file = |i: usize, files: usize| PathBuf::from(format!("/r/{}.rs", i % files));
+        let named = |name: String| Caller::Definition(SymbolPath { owner: None, name });
+        let line = |i: usize| u32::try_from(i + 1).unwrap();
+        let body = |held: usize| {
+            let lines: Vec<String> = (0..held + capped)
+                .map(|i| {
+                    if i % 3 == 0 {
+                        format!("b{i}")
+                    } else {
+                        String::new()
+                    }
+                })
+                .chain(["}".to_owned()])
+                .collect();
+            Body::slice(&lines.join("\n"), 1, 1000, held + 1)
+        };
+        let callee = |i: usize| ResolvedCallee {
+            name: format!("callee{i}"),
+            file: file(i, 2),
+            start_line: line(i),
+            end_line: line(i),
+            signature: None,
+        };
+        let mut answer = bare();
+        answer.target.signature = Some("fn f()".into());
+        answer.target.doc = Some("Does it.".into());
+        answer.target.other_def_count = 2;
+        answer.body = body(40);
+        answer.delegate_body = Some((callee(0), body(11)));
+        answer.callees_internal = (0..4).map(callee).collect();
+        answer.total_callees_internal = 4 + capped;
+        answer.callees_external = (4..7).map(|i| format!("callee{i}")).collect();
+        answer.total_callees_external = 3;
+        answer.callees_maybe_in = vec![PathBuf::from("/r/big.rs")];
+        answer.callers = (0..12)
+            .map(|i| CallerMatch {
+                path: file(i, 5),
+                line: line(i),
+                caller: named(format!("caller{i}")),
+                call_text: "f()".into(),
+                qualifier: None,
+                head: None,
+                caller_range: None,
+                in_test: false,
+                content: Arc::new(String::new()),
+            })
+            .collect();
+        answer.total_callers = 12 + capped;
+        answer.callers_matched_by_name = true;
+        answer.siblings = (0..10)
+            .map(|i| SiblingEntry {
+                name: format!("sibling{i}"),
+                kind: OutlineKind::Function,
+                start_line: line(i),
+                end_line: line(i),
+                signature: None,
+            })
+            .collect();
+        answer.total_siblings = 10 + capped;
+        answer.tests = (0..3)
+            .map(|i| TestMatch {
+                path: file(i, 1),
+                line: line(i),
+                test_name: named(format!("test{i}")),
+            })
+            .collect();
+        answer.total_tests = 3 + capped;
+        answer.skipped_large = vec![PathBuf::from("/r/huge.rs")];
+        answer
+    }
+
+    /// The section of `step` in `text`: its heading and its lines.
+    fn section(text: &str, step: Step) -> (&str, Vec<&str>) {
+        let heading = match step {
+            Step::BodyLine => "## body",
+            Step::DelegateLine => "## delegate body",
+            Step::Callee => "## callees",
+            Step::Caller => "## callers",
+            Step::Sibling => "## siblings",
+            Step::Test => "## tests",
+        };
+        let after = |line: &&str| !line.starts_with(heading);
+        let mut lines = text.lines().skip_while(after);
+        let heading = lines.next().unwrap();
+        let mut lines: Vec<&str> = lines
+            .take_while(|line| !line.starts_with("## ") && !line.starts_with("> f"))
+            .filter(|line| !line.starts_with("... truncated"))
+            .collect();
+        lines.pop_if(|line| line.is_empty());
+        (heading, lines)
+    }
+
+    /// The first number in `line`.
+    fn number(line: &str) -> usize {
+        let from = line.find(|c: char| c.is_ascii_digit()).unwrap();
+        let digits = line[from..].split(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse().unwrap()
+    }
+
+    /// Reads a body section: how many of `body`'s lines print, checked to be
+    /// its first two thirds and last third, and how many it says do not.
+    fn read_body(lines: &[&str], body: &Body) -> (usize, usize) {
+        let gap = lines.iter().position(|line| line.starts_with("... ("));
+        let more = gap.map_or(0, |gap| number(lines[gap]));
+        let (head, tail) = lines.split_at(gap.unwrap_or(lines.len()));
+        let tail = &tail[gap.map_or(0, |_| 1)..];
+        let shown = head.len() + tail.len();
+        if gap.is_some() && shown < body.lines.len() {
+            assert_eq!(head.len(), (2 * shown).div_ceil(3), "{lines:?}");
+        }
+        assert_eq!(head, &body.lines[..head.len()]);
+        assert_eq!(tail, &body.lines[body.lines.len() - tail.len()..]);
+        (shown, more)
+    }
+
+    /// Reads a section of rows: how many print, checked to be the first ones
+    /// the answer holds, and how many it says do not.
+    fn read_rows(lines: &[&str], step: Step) -> (usize, usize) {
+        let more = lines.iter().find(|line| line.starts_with("... and "));
+        let (name, _) = step.nouns();
+        let of_row = |line: &str| {
+            let at = line.find(name)?;
+            let digit = line[at + name.len()..].starts_with(|c: char| c.is_ascii_digit());
+            digit.then(|| number(&line[at..]))
+        };
+        let mut rows: Vec<usize> = lines.iter().filter_map(|line| of_row(line)).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, (0..rows.len()).collect::<Vec<_>>(), "{lines:?}");
+        // A file's line is followed by a row of it.
+        for pair in lines.windows(2) {
+            if pair[0].starts_with("  ") && !pair[0].starts_with("    ") {
+                assert!(pair[1].starts_with("    "), "{lines:?}");
+            }
+        }
+        (rows.len(), more.map_or(0, |more| number(more)))
+    }
+
+    /// At every budget the answer fits or is its floor, shows the first
+    /// steps of each kind and no less than a smaller budget did, and every
+    /// count it prints is true of what it shows.
+    #[test]
+    fn a_cut_answer_is_true_at_every_budget() {
+        for capped in [0, 9] {
+            let answer = answer(capped);
+            let whole = print(&answer, &request(u64::MAX));
+            assert!(!whole.contains("... truncated"), "{whole}");
+            let mut before = [0; 6];
+            for budget in 1..=estimate_tokens(whole.len() as u64) {
+                let out = print(&answer, &request(budget));
+                let shown = Step::ALL.map(|step| {
+                    let (heading, lines) = section(&out, step);
+                    let (shown, more) = match step {
+                        Step::BodyLine => read_body(&lines, &answer.body),
+                        Step::DelegateLine => {
+                            read_body(&lines, &answer.delegate_body.as_ref().unwrap().1)
+                        }
+                        _ => read_rows(&lines, step),
+                    };
+                    let total = answer.held(step) + capped;
+                    assert_eq!(shown + more, total, "{budget}: {step:?} in {out}");
+                    if matches!(step, Step::Caller | Step::Test) {
+                        let says = if more == 0 {
+                            format!("({total})")
+                        } else {
+                            format!("({shown} of {total})")
+                        };
+                        assert!(heading.ends_with(&says), "{budget}: {out}");
+                    }
+                    shown
+                });
+                assert!(
+                    fits(&out, budget) || shown == [0; 6],
+                    "{budget}: over it, and not the floor: {out}"
+                );
+                for (now, before) in shown.iter().zip(before) {
+                    assert!(*now >= before, "{budget}: {before} before: {out}");
+                }
+                let left = |step: Step| answer.held(step) - shown[step as usize];
+                let left = counted(Step::ALL.map(|step| (left(step), step.nouns())));
+                let last = out.lines().last().unwrap();
+                if left.is_empty() {
+                    assert_eq!(out, whole, "{budget}");
+                } else {
+                    let says = format!("... truncated: {left} left out (budget: {budget}).");
+                    assert!(last.starts_with(&says), "{budget}: {left}: {out}");
+                    let more = "Set full to raise the caps, which left out 9 body lines, ";
+                    assert_eq!(last.contains(more), capped > 0, "{budget}: {out}");
+                }
+                for note in [
+                    "> ambiguous",
+                    "## doc",
+                    "not parsed",
+                    "matched by the name",
+                    "huge.rs",
+                ] {
+                    assert!(out.contains(note), "{budget}: no {note:?} in {out}");
+                }
+                before = shown;
+            }
+            assert_eq!(before, Step::ALL.map(|step| answer.held(step)));
+        }
+    }
+
+    /// A row of each section, then the bodies, then the other rows in turn.
+    #[test]
+    fn the_bodies_come_after_one_row_of_each_section() {
+        use Step::{BodyLine, Callee, Caller, DelegateLine, Sibling, Test};
+        let answer = answer(0);
+        let mut runs: Vec<(Step, usize)> = Vec::new();
+        for step in steps(&answer) {
+            match runs.last_mut() {
+                Some((last, n)) if *last == step => *n += 1,
+                _ => runs.push((step, 1)),
+            }
+        }
+        let turn = [Caller, Callee, Test, Sibling].map(|step| (step, 1));
+        assert_eq!(runs[..4], turn);
+        assert_eq!(runs[4..6], [(BodyLine, 41), (DelegateLine, 12)]);
+        assert_eq!(runs[6..14], [turn, turn].concat());
+        assert_eq!(runs[14..17], [turn[0], turn[1], turn[3]]);
+        for step in Step::ALL {
+            assert_eq!(count(&steps(&answer), step), answer.held(step), "{step:?}");
+        }
+    }
+
+    /// A body gets the room of the rows that a reader can do without.
+    #[test]
+    fn a_body_that_fits_beside_the_floor_prints_whole() {
+        let mut answer = bare();
+        let lines: Vec<String> = (0..30).map(|i| format!("let v{i} = {i};")).collect();
+        answer.body = Body::slice(&lines.join("\n"), 1, 30, 60);
+        answer.siblings = (0..30)
+            .map(|i| SiblingEntry {
+                name: format!("sibling{i}"),
+                kind: OutlineKind::Function,
+                start_line: 1,
+                end_line: 1,
+                signature: Some("fn sibling(a: usize, b: usize)".into()),
+            })
+            .collect();
+        answer.total_siblings = 30;
+        let out = print(&answer, &request(250));
+        assert_eq!(
+            read_body(&section(&out, Step::BodyLine).1, &answer.body),
+            (30, 0)
+        );
+        let (siblings, more) = read_rows(&section(&out, Step::Sibling).1, Step::Sibling);
+        assert!(siblings > 0 && more > 0, "{out}");
+    }
+}

@@ -4,6 +4,7 @@
 //! and tests into an `Answer`, doing every read; `print` writes it and
 //! reads nothing.
 
+mod fit;
 pub(crate) mod print;
 
 use std::collections::HashSet;
@@ -39,7 +40,7 @@ pub struct Request {
     pub fallback: Option<Fallback>,
     /// Widen every section's caps.
     pub full: bool,
-    /// Tokens the whole response may take; `None` prints it whole.
+    /// Tokens the whole response may take; `None` is the default, 24,000.
     pub budget: Option<u64>,
 }
 
@@ -50,14 +51,7 @@ pub fn grok(
     walk: WalkConfig,
     config: &Config,
 ) -> Result<String, TilthError> {
-    answer(request, bloom, walk, config).map(|answer| {
-        print::print(
-            &answer,
-            request.scope.dir(),
-            request.fallback.as_ref(),
-            request.budget,
-        )
-    })
+    answer(request, bloom, walk, config).map(|answer| print::print(&answer, request))
 }
 
 /// Answer `request`. Every read happens here, none in the printer.
@@ -490,6 +484,14 @@ impl Body {
             lines,
         }
     }
+
+    /// The first and the last lines that print when `n` of the lines held
+    /// do: two thirds of them and one third.
+    fn ends(&self, n: usize) -> (&[String], &[String]) {
+        let head = (2 * n).div_ceil(3).min(self.head);
+        let tail = n - head;
+        (&self.lines[..head], &self.lines[self.lines.len() - tail..])
+    }
 }
 
 /// The assembled grok bundle. `total_*` fields are pre-truncation counts so the
@@ -861,6 +863,15 @@ mod tests {
     use std::fmt::Write as _;
     use std::io::Write;
     use tilth_core::search::walk::WalkConfig;
+
+    /// `answer`, found in `dir`, printed whole.
+    fn whole(answer: &Answer, dir: &Path) -> String {
+        let request = Request {
+            scope: Scope::Dir(dir.to_path_buf()),
+            ..fit::tests::request(u64::MAX)
+        };
+        print::print(answer, &request)
+    }
 
     fn make_entry(kind: OutlineKind, name: &str, start: u32, end: u32) -> OutlineEntry {
         OutlineEntry {
@@ -1241,17 +1252,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = print::print(
-            &grok_fx_c(tmp.path(), "Engine::run"),
-            tmp.path(),
-            None,
-            None,
-        );
+        let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
             "{out}"
         );
-        let out = print::print(&grok_fx_c(tmp.path(), "step"), tmp.path(), None, None);
+        let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
         assert!(!out.contains("matched by the name"), "{out}");
     }
@@ -1297,14 +1303,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         engine_and_other_tests(tmp.path());
         let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
-        let out = print::print(
-            &grok_fx_c(tmp.path(), "Engine::run"),
-            tmp.path(),
-            None,
-            None,
-        );
+        let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
-        let out = print::print(&grok_fx_c(tmp.path(), "step"), tmp.path(), None, None);
+        let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## tests (1)\ns "), "{out}");
         assert!(!out.contains("matched by the name"), "{out}");
     }
@@ -1377,7 +1378,7 @@ mod tests {
         .unwrap();
         assert_eq!((result.callers.len(), result.total_callers), (5, 75));
         assert_eq!((result.tests.len(), result.total_tests), (8, 65));
-        let text = print::print(&result, tmp.path(), None, None);
+        let text = whole(&result, tmp.path());
         assert!(text.contains("## callers (5 of 75)"), "{text}");
         assert!(text.contains("## tests (8 of 65)"), "{text}");
     }
@@ -1986,7 +1987,7 @@ pub fn target() {
             &Config::default(),
         )
         .unwrap();
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
 
         assert!(
             rendered.starts_with("# grok: target [src/lib.rs:"),
@@ -2074,7 +2075,7 @@ pub fn target_fn() -> u32 {
             "body should contain target source, got {:?}",
             result.body
         );
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
         assert!(
             rendered.contains("## body"),
             "format must surface body section"
@@ -2325,7 +2326,7 @@ pub fn caller_b() { target(); }
             &Config::default(),
         )
         .unwrap();
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
 
         // File header appears once, then per-site lines are indented.
         let callers_block = rendered
@@ -2370,7 +2371,7 @@ pub fn target_fn() {
             &Config::default(),
         )
         .unwrap();
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
 
         let callees_block = rendered
             .split("## callees")
@@ -2474,7 +2475,7 @@ pub fn wrapper(x: u32) -> u32 {
         );
 
         // The printer must emit a `## delegate body` section between body and callees.
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
         assert!(
             rendered.contains("## delegate body"),
             "formatted output must contain delegate body heading, got: {rendered}"
@@ -2520,7 +2521,7 @@ pub fn wrapper(x: u32) -> u32 {
             result.delegate_body.is_none(),
             "large-body function must not produce delegate_body"
         );
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
         assert!(
             !rendered.contains("## delegate body"),
             "large-body function must not render delegate body section"
@@ -2553,7 +2554,7 @@ pub fn multi(x: u32) -> u32 {
             result.delegate_body.is_none(),
             "multi-callee function must not produce delegate_body"
         );
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
         assert!(
             !rendered.contains("## delegate body"),
             "multi-callee function must not render delegate body section"
@@ -2850,7 +2851,7 @@ impl OutlineCache {
             &Config::default(),
         )
         .unwrap();
-        let rendered = print::print(&result, tmp.path(), None, None);
+        let rendered = whole(&result, tmp.path());
         assert!(
             rendered.contains("## callees (1 internal, 3 extern)"),
             "{rendered}"

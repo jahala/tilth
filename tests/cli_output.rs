@@ -227,6 +227,29 @@ fn a_file_scope_searches_that_file_on_every_search_path() {
     assert!(stdout.starts_with("# grok: main [main.rs:1]"), "{stdout}");
 }
 
+/// `tilth grok` fits its answer to 24,000 tokens, as `tilth_grok` does, and
+/// to `--budget` when given.
+#[test]
+fn a_grok_is_fitted_to_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut huge = String::from("function huge() {\n");
+    for i in 0..200 {
+        writeln!(huge, "  const v{i} = \"{}\";", "\u{1d11e}".repeat(300)).unwrap();
+    }
+    std::fs::write(dir.path().join("huge.js"), huge + "}\n").unwrap();
+    for (args, budget) in [
+        (&["grok", "huge", "--full"][..], 24_000),
+        (&["grok", "huge", "--full", "--budget", "2000"], 2_000),
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!(code, Some(0), "{args:?}: {stderr}");
+        let last = stdout.lines().last().unwrap_or_default();
+        let says = format!(" left out (budget: {budget}). ");
+        assert!(last.contains(&says), "{args:?}: {last}");
+        assert!(stdout.len() <= 4 * budget, "{args:?}: {}", stdout.len());
+    }
+}
+
 /// The paths that take only a directory refuse a file scope with exit 3,
 /// saying what the directory is for, and so does `--glob` with a file:
 /// a glob filters the files under a directory.
