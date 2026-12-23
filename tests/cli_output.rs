@@ -2,10 +2,10 @@
 //! what it writes to stdout and stderr.
 //!
 //! A reader that goes away early (`tilth big.rs --full | head -1`) must end
-//! the run quietly: exit 0 and nothing on stderr, as Unix tools do. Each such test
-//! hands the child a pipe whose read end is already closed, so its first
-//! write fails with a broken pipe no matter how small the output is or how
-//! fast the child runs.
+//! the run quietly: exit 0 and nothing on stderr, as Unix tools do. Each
+//! test of that hands the child a pipe whose read end is already closed, so
+//! its first write fails with a broken pipe no matter how small the output is
+//! or how fast the child runs.
 
 #![expect(
     clippy::disallowed_methods,
@@ -636,6 +636,7 @@ fn a_result_that_cannot_be_written_is_an_error() {
     let (mut full, _reader) = UnixStream::pair().expect("create sockets");
     full.set_nonblocking(true).expect("stop waiting");
     while full.write(&[b'x'; 512]).is_ok() {}
+    while full.write(b"x").is_ok() {}
     for args in [
         &["shared_helper"][..],
         &["shared_helper", "--json"],
