@@ -367,8 +367,12 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   above it, other than `/` and the home directory). Launched outside any
   project, there is no overview, even when the client names a root later.
   No tool result carries it (#437).
-- `tools/list` — returns the tool schemas. `tools/call` is the workhorse
-  and goes through `handle_tool_call`.
+- `tools/list` — returns the tool schemas. Each also declares the longest
+  answer the host is to show whole (`anthropic/maxResultSizeChars` in its
+  `_meta`): without it Claude Code replaces an answer of over 50,000
+  characters by a short preview, where the default budget allows 96,000
+  bytes (#537). `tools/call` is the workhorse and goes through
+  `handle_tool_call`.
 
 Tool dispatch is routed by name through `dispatch_tool` to
 `tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
