@@ -18,6 +18,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Kotlin",
     extensions: &["kt", "kts"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_kotlin_ng::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

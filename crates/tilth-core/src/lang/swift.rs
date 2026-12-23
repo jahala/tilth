@@ -48,6 +48,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
     extensions: &["swift"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_swift::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

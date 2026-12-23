@@ -26,6 +26,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Bash",
     extensions: &["sh", "bash", "bats"],
     filenames: &[".bashrc", ".bash_profile", ".bash_aliases", ".profile"],
+    by_content: None,
     grammar: Some(tree_sitter_bash::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

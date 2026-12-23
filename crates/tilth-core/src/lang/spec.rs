@@ -6,6 +6,8 @@
 //! definition-name extraction and weight) lives once as `DEFAULT_*` items; only
 //! the languages that diverge carry their own values.
 
+use std::path::Path;
+
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::import_rules::ImportRules;
@@ -29,6 +31,9 @@ pub struct LangSpec {
     pub extensions: &'static [&'static str],
     /// Bare filenames that map to this language (`file_type_from_name`).
     pub filenames: &'static [&'static str],
+    /// The language of a file these name, by its path and text
+    /// (`refine_lang`). `None` where no other language shares a name.
+    pub(crate) by_content: Option<fn(&Path, &str) -> Lang>,
     /// Tree-sitter grammar, or `None` for languages without a shipped grammar
     /// (Dockerfile / Make). `outline_language` does `.map(Into::into)`.
     pub grammar: Option<LanguageFn>,

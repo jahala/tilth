@@ -9,6 +9,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Make",
     extensions: &[],
     filenames: &["Makefile", "GNUmakefile"],
+    by_content: None,
     grammar: None,
     callee_query: None,
     siblings: None,

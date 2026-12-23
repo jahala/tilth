@@ -30,6 +30,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C#",
     extensions: &["cs"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_c_sharp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

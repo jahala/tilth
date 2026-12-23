@@ -378,6 +378,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Scala",
     extensions: &["scala", "sc"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_scala::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

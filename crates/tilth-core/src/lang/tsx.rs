@@ -9,6 +9,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TSX",
     extensions: &["tsx"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_typescript::LANGUAGE_TSX),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SIBLINGS),

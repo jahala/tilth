@@ -26,6 +26,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Java",
     extensions: &["java"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_java::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

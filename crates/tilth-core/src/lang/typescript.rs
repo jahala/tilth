@@ -15,6 +15,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TypeScript",
     extensions: &["ts"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SIBLINGS),

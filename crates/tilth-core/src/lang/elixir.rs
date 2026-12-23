@@ -111,6 +111,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
     filenames: &[],
+    by_content: None,
     grammar: Some(tree_sitter_elixir::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

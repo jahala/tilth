@@ -9,6 +9,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Docker",
     extensions: &[],
     filenames: &["Dockerfile", "Containerfile"],
+    by_content: None,
     grammar: None,
     callee_query: None,
     siblings: None,
