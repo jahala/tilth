@@ -218,7 +218,7 @@ pub fn run(
             list::list(list::Request {
                 ask: list::Ask::Files {
                     pattern,
-                    budget: flags.budget,
+                    budget: flags.budget.unwrap_or(budget::DEFAULT_BUDGET),
                 },
                 walk: Walk { glob: None, ..walk },
             })

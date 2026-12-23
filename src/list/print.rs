@@ -1,39 +1,20 @@
 //! Writes the two answers, the tree with token-cost rollups and the flat
-//! list, and reads nothing; a test in it fails if it names a read.
+//! list, as far as a fit keeps them, and reads nothing; a test in it fails
+//! if it names a read.
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::ops::Range;
 
-use super::{Files, Tree};
+use super::fit::{Count, LeftOut};
+use super::{Files, Folder, Level, Tree, MAX_FILES};
+use crate::fit::{counted, left_out};
 use crate::format::{self, fmt_tokens, noun, rel};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
 
 /// Extensions a line saying nothing matched names; it counts the rest.
 const EXTENSIONS_SHOWN: usize = 10;
-
-#[derive(Debug, Default)]
-struct DirNode {
-    children_files: Vec<(String, u64)>, // (name, bytes)
-    children_dirs: std::collections::BTreeMap<String, Box<Self>>,
-    file_count: u64,
-    total_bytes: u64,
-}
-
-impl DirNode {
-    fn insert(&mut self, parts: &[&str], bytes: u64) {
-        self.file_count += 1;
-        self.total_bytes += bytes;
-        match parts.len() {
-            0 => {}
-            1 => self.children_files.push((parts[0].to_string(), bytes)),
-            _ => {
-                let head = parts[0].to_string();
-                let child = self.children_dirs.entry(head).or_default();
-                child.insert(&parts[1..], bytes);
-            }
-        }
-    }
-}
 
 /// A size as the tree shows it: `~1.2k tokens`, `~1 token`.
 fn tokens_label(bytes: u64) -> String {
@@ -45,80 +26,94 @@ fn tokens_label(bytes: u64) -> String {
     )
 }
 
-/// A file count as the tree shows it: `3 files`, `1 file`.
-fn files_label(n: u64) -> String {
-    format!("{n} {}", noun(n, "file", "files"))
+/// A folder's line: its name, and the size and number of the files below.
+fn folder_line(out: &mut String, folder: &Folder) {
+    let _ = writeln!(
+        out,
+        "{}/      {}   {} {}",
+        shown::path(&folder.name),
+        tokens_label(folder.bytes),
+        folder.files,
+        noun(folder.files, "file", "files")
+    );
 }
 
-fn render_dir(name: &str, node: &DirNode, prefix: &str, out: &mut String, is_root: bool) {
-    if is_root {
-        let _ = writeln!(
-            out,
-            "{}/      {}   {}",
-            shown::path(name),
-            tokens_label(node.total_bytes),
-            files_label(node.file_count)
-        );
-    }
-
-    // A directory entry carries its node; a file entry has none.
-    let mut entries: Vec<(String, u64, Option<&DirNode>)> = Vec::new();
-    for (n, b) in &node.children_files {
-        entries.push((n.clone(), *b, None));
-    }
-    for (n, child) in &node.children_dirs {
-        entries.push((n.clone(), child.total_bytes, Some(child.as_ref())));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let n = entries.len();
-    for (i, (name, bytes, child)) in entries.iter().enumerate() {
-        let last = i == n - 1;
-        let connector = if last { "└── " } else { "├── " };
-        let child_prefix = if last { "    " } else { "│   " };
-        if let Some(child) = child {
-            let _ = writeln!(
-                out,
-                "{prefix}{connector}{}/      {}   {}",
-                shown::path(name),
-                tokens_label(*bytes),
-                files_label(child.file_count)
-            );
-            let new_prefix = format!("{prefix}{child_prefix}");
-            render_dir(name, child, &new_prefix, out, false);
-        } else {
-            let _ = writeln!(
-                out,
-                "{prefix}{connector}{}      {}",
-                shown::path(name),
-                tokens_label(*bytes)
-            );
-        }
-    }
-}
-
-/// The tree of `tree`'s files, rooted at its scope.
-pub(super) fn tree(tree: &Tree<'_>) -> String {
-    let Tree { scope, files, .. } = tree;
-    let mut root = DirNode::default();
-    for (path, bytes) in files {
-        let rel = path.strip_prefix(scope).unwrap_or(path);
-        let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
-        if parts.is_empty() {
-            continue;
-        }
-        root.insert(&parts, *bytes);
-    }
+/// The tree with the first entries of each level, as many as `kept` counts,
+/// each under its folder and in tree order; a folder that shows only some
+/// of its own says how many more it holds. Then the line that nothing
+/// matched, or what was left out.
+pub(super) fn tree(tree: &Tree, kept: &[Count], left: Option<&LeftOut>) -> String {
     let mut out = String::new();
-    let root_name = scope.file_name().and_then(|n| n.to_str()).unwrap_or(".");
-    render_dir(root_name, &root, "", &mut out, true);
+    folder_line(&mut out, &tree.root);
+    inside(&mut out, &tree.root, &tree.levels, kept, "");
+    out.push_str(&no_match(tree));
+    if let Some(LeftOut { count, budget }) = left {
+        let what = counted([
+            (count.files, ("file", "files")),
+            (count.folders, ("folder", "folders")),
+        ]);
+        let how = "Raise budget, or narrow with scope.";
+        let _ = write!(out, "\n{}", left_out(&what, *budget, how));
+    }
     out
+}
+
+/// What `folder` holds of `levels`, the levels below it, as far as `kept`
+/// counts, each line after `indent`.
+fn inside(out: &mut String, folder: &Folder, levels: &[Level], kept: &[Count], indent: &str) {
+    let (Some((level, levels)), Some((kept_here, kept))) =
+        (levels.split_first(), kept.split_first())
+    else {
+        return;
+    };
+    let within = |own: &Range<usize>, kept: usize| own.start.min(kept)..own.end.min(kept);
+    let folders = &level.folders[within(&folder.own_folders, kept_here.folders)];
+    let files = &level.files[within(&folder.own_files, kept_here.files)];
+    // A folder's line carries the folder; a file's has none.
+    let mut lines: Vec<(&OsStr, u64, Option<&Folder>)> = folders
+        .iter()
+        .map(|f| (f.name.as_os_str(), f.bytes, Some(f)))
+        .chain(files.iter().map(|f| (f.name.as_os_str(), f.bytes, None)))
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    lines.sort_unstable_by_key(|&(name, ..)| name);
+
+    let more = counted([
+        (
+            folder.own_files.len() - files.len(),
+            ("more file", "more files"),
+        ),
+        (
+            folder.own_folders.len() - folders.len(),
+            ("more folder", "more folders"),
+        ),
+    ]);
+    let last = lines.len() - usize::from(more.is_empty());
+    for (i, (name, bytes, folder)) in lines.into_iter().enumerate() {
+        let (branch, below) = if i == last {
+            ("└── ", "    ")
+        } else {
+            ("├── ", "│   ")
+        };
+        let _ = write!(out, "{indent}{branch}");
+        if let Some(folder) = folder {
+            folder_line(out, folder);
+            inside(out, folder, levels, kept, &format!("{indent}{below}"));
+        } else {
+            let _ = writeln!(out, "{}      {}", shown::path(name), tokens_label(bytes));
+        }
+    }
+    if !more.is_empty() {
+        let _ = writeln!(out, "{indent}└── ... {more}");
+    }
 }
 
 /// The line under the tree when nothing matched, naming the extensions
 /// that are there; empty when something matched.
-pub(super) fn no_match(tree: &Tree<'_>) -> String {
-    match (tree.files.is_empty(), tree.extensions.is_empty()) {
+fn no_match(tree: &Tree) -> String {
+    match (tree.root.files == 0, tree.extensions.is_empty()) {
         (false, _) => String::new(),
         (true, true) => "\nno matches\n".to_owned(),
         (true, false) => format!(
@@ -128,17 +123,16 @@ pub(super) fn no_match(tree: &Tree<'_>) -> String {
     }
 }
 
-/// The flat list: a header, each file shown with its preview, and the
-/// count of the rest.
-pub(super) fn files(files: &Files<'_>) -> String {
-    let shown = files.shown.len();
+/// The flat list: a header, the first `kept` files listed, each with its
+/// preview, and the count of the rest.
+pub(super) fn files(files: &Files<'_>, kept: usize, budget: u64) -> String {
     let mut out = format!(
-        "# Glob: \"{}\" in {} — {shown} {}",
+        "# Glob: \"{}\" in {} — {kept} {}",
         files.pattern,
         shown::path(files.searched),
-        noun(shown, "file", "files")
+        noun(kept, "file", "files")
     );
-    for (path, preview) in &files.shown {
+    for (path, preview) in &files.listed[..kept] {
         let _ = write!(out, "\n  {}", rel(path, files.scope));
         if let Some(preview) = preview {
             if preview.binary {
@@ -149,12 +143,16 @@ pub(super) fn files(files: &Files<'_>) -> String {
             }
         }
     }
-    if files.found > shown {
-        let omitted = files.found - shown;
-        let noun = noun(omitted, "file", "files");
-        let _ = write!(out, "\n\n... and {omitted} more {noun}. Narrow with scope.");
+    let rest = files.found - kept;
+    if kept < files.listed.len() {
+        let what = counted([(rest, ("file", "files"))]);
+        let how = format!("Raise budget for up to {MAX_FILES}, or narrow with scope.");
+        let _ = write!(out, "\n\n{}", left_out(&what, budget, &how));
+    } else if rest > 0 {
+        let noun = noun(rest, "file", "files");
+        let _ = write!(out, "\n\n... and {rest} more {noun}. Narrow with scope.");
     }
-    if shown == 0 && !files.extensions.is_empty() {
+    if files.found == 0 && !files.extensions.is_empty() {
         let _ = write!(
             out,
             "\n\nNo matches. Available extensions in scope: {}",
@@ -169,24 +167,16 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::list::tests::tree_of;
 
-    fn tree_of(scope: &Path, files: Vec<(PathBuf, u64)>) -> String {
-        tree(&Tree {
-            scope,
-            files,
-            extensions: Vec::new(),
-        })
+    fn printed(files: &[(&str, u64)]) -> String {
+        let files: Vec<_> = files.iter().map(|&(p, b)| (PathBuf::from(p), b)).collect();
+        crate::list::fit::tree(&tree_of(&files), u64::MAX)
     }
 
     #[test]
     fn tree_groups_dirs_and_files() {
-        let scope = PathBuf::from("/tmp/proj");
-        let files = vec![
-            (scope.join("src/a.rs"), 100),
-            (scope.join("src/b.rs"), 200),
-            (scope.join("README.md"), 50),
-        ];
-        let out = tree_of(&scope, files);
+        let out = printed(&[("README.md", 50), ("src/a.rs", 100), ("src/b.rs", 200)]);
         assert!(out.contains("src/"));
         assert!(out.contains("a.rs"));
         assert!(out.contains("README.md"));
@@ -194,12 +184,7 @@ mod tests {
 
     #[test]
     fn tree_dir_rollup_equals_sum_of_child_tokens() {
-        let scope = PathBuf::from("/tmp/proj2");
-        let files = vec![
-            (scope.join("src/a.rs"), 4000),
-            (scope.join("src/b.rs"), 8000),
-        ];
-        let out = tree_of(&scope, files);
+        let out = printed(&[("src/a.rs", 4000), ("src/b.rs", 8000)]);
         let expected = fmt_tokens(estimate_tokens(4000) + estimate_tokens(8000));
         assert!(
             out.contains(&format!("src/      ~{expected} tokens")),
