@@ -1,10 +1,15 @@
 //! How Go names packages: `import` specs and the `package` clause.
 
+use std::path::{Path, PathBuf};
+
 use tree_sitter::Node;
 
+use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    declared_name, text, unquote, Binding, Import, ImportRules, Reference, Statements,
+    declared_name, text, unquote, Binding, Import, ImportRules, Reference, Resolver, Statements,
+    Target,
 };
+use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -14,6 +19,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    resolver: Some(Resolver { target, can_name }),
     package: Some(|root, src| declared_name(root, "package_clause", src)),
 };
 
@@ -60,4 +66,95 @@ fn package_name(path: &str) -> &str {
     let base = base.strip_prefix("go-").unwrap_or(base);
     base.find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .map_or(base, |end| &base[..end])
+}
+
+/// The package an import in `file` names, when the project's module holds it
+/// (see `package_dir`). A package with no file the go tool builds is none.
+fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<Target> {
+    let source = &reference.import()?.source;
+    let dir = package_dir(file.parent()?, source, manifests)?;
+    let files = package_files(&dir);
+    (!files.is_empty()).then_some(Target::Package { dir, files })
+}
+
+/// Whether an import can name the package `file` is part of: a package of a
+/// module, which holds no test file.
+fn can_name(file: &Path, manifests: &Manifests) -> bool {
+    file.file_name().is_some_and(is_package_file)
+        && file
+            .parent()
+            .is_some_and(|dir| manifests.go_module(dir).is_some())
+}
+
+/// The directory of the package a Go import names, from a file in `dir`:
+/// when the import path is the path of the module `dir` belongs to, or
+/// starts with it and a `/`, the package is the rest of the path under the
+/// module's root. Any other import names another module's package.
+fn package_dir(dir: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+    let module = manifests.go_module(dir)?;
+    let package = match source.strip_prefix(module.path.as_str())? {
+        "" => module.root.clone(),
+        rest => module.root.join(rest.strip_prefix('/')?),
+    };
+    Some(normalize_path(&package))
+}
+
+/// The files the go tool builds into the package in `dir`, sorted: each
+/// `.go` file but the tests (see `is_package_file`).
+fn package_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_package_file(&entry.file_name()))
+        .map(|entry| normalize_path(&entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Whether a file named `name` is part of its directory's package when
+/// another package imports it: a `.go` file that is no test (`_test.go`),
+/// and whose name starts with neither `_` nor `.`, which the go tool
+/// ignores.
+fn is_package_file(name: &std::ffi::OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == "go")
+        && name
+            .to_str()
+            .is_some_and(|name| !name.ends_with("_test.go") && !name.starts_with(['_', '.']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_imports::{assert_binds, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn go_import_binds_its_package_name_its_alias_or_everything() {
+        let go = "package m\n\nimport \"errors\"\n\nimport (\n\
+                  \t\"fmt\"\n\
+                  \tx \"example.com/m/core\"\n\
+                  \t. \"example.com/m/dot\"\n\
+                  \t_ \"example.com/m/seams\"\n\
+                  \t\"gopkg.in/yaml.v3\"\n\
+                  \t\"github.com/a/b/v2\"\n\
+                  \t\"github.com/mattn/go-isatty\"\n\
+                  )\n";
+        assert_binds(
+            go,
+            Lang::Go,
+            &[
+                ("errors", vec![whole("errors")]),
+                ("fmt", vec![whole("fmt")]),
+                ("example.com/m/core", vec![whole("x")]),
+                ("example.com/m/dot", vec![Binding::Glob]),
+                ("example.com/m/seams", vec![]),
+                ("gopkg.in/yaml.v3", vec![whole("yaml")]),
+                ("github.com/a/b/v2", vec![whole("b")]),
+                ("github.com/mattn/go-isatty", vec![whole("isatty")]),
+            ],
+        );
+    }
 }

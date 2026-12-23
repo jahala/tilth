@@ -1,7 +1,10 @@
 //! C language spec.
 
-use crate::lang::import_rules::{ImportRules, Statements};
+use std::path::Path;
+
+use crate::lang::import_rules::{ImportRules, Reference, Resolver, Statements, Target};
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::manifests::Manifests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -50,9 +53,25 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Lines,
     is_line: |line| line.starts_with("#include"),
-    is_external: |source| !source.starts_with('"'),
+    is_external,
+    resolver: Some(Resolver {
+        target: included_file,
+        // An include names a header, never a source file.
+        can_name: |file, _| file.extension().is_some_and(|e| e == "h" || e == "hpp"),
+    }),
     package: None,
 };
+
+fn is_external(source: &str) -> bool {
+    !source.starts_with('"')
+}
+
+/// The file a quoted include in `file` names.
+fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
+    let source = &reference.import()?.source;
+    let candidate = file.parent()?.join(source.trim_matches('"'));
+    (!is_external(source) && candidate.exists()).then(|| candidate.into())
+}
 
 /// C definitions of every shape the outline, symbol search and grok must see,
 /// next to the declarations that must not count as definitions: a forward

@@ -2,9 +2,13 @@
 //! spec holds, the references its reader gives, and the node helpers the
 //! readers share.
 
+use std::path::{Path, PathBuf};
+
 use tree_sitter::Node;
 
-/// How a language's files name other modules.
+use crate::manifests::Manifests;
+
+/// How a language's files name other modules, and which files those are.
 pub(crate) struct ImportRules {
     /// How its import statements are found and read.
     pub(crate) statements: Statements,
@@ -12,8 +16,12 @@ pub(crate) struct ImportRules {
     /// (`imports::is_import_line`).
     pub(crate) is_line: fn(&str) -> bool,
     /// Whether an import's source, read alone, names code outside the
-    /// project (`imports::is_external`).
+    /// project (`imports::is_external`). Some imports it calls external are
+    /// the project's own, which only the disk tells the `resolver`.
     pub(crate) is_external: fn(&str) -> bool,
+    /// How an import finds what it names on disk. `None` where only a build
+    /// system knows.
+    pub(crate) resolver: Option<Resolver>,
     /// The package a file declares, given its root and its text. `None` for
     /// a language whose files declare none.
     pub(crate) package: Option<fn(Node, &str) -> Option<String>>,
@@ -25,6 +33,7 @@ impl ImportRules {
         statements: Statements::None,
         is_line: |_| false,
         is_external: |_| true,
+        resolver: None,
         package: None,
     };
 }
@@ -49,6 +58,30 @@ pub(crate) enum Statements {
         /// that is no import after all adds none.
         read: fn(Node, &str, &mut Vec<Reference>),
     },
+}
+
+/// How a language's imports find what they name on disk.
+pub(crate) struct Resolver {
+    /// What a reference in the file at this path names. `None` when that is
+    /// not the project's, or not there.
+    pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
+    /// Whether an import can name the file of the language at this path.
+    pub(crate) can_name: fn(&Path, &Manifests) -> bool,
+}
+
+/// What a reference names on disk.
+pub(crate) enum Target {
+    /// Files, in the order the statement names them.
+    Files(Vec<PathBuf>),
+    /// A directory whose files the language builds as one, and those files,
+    /// of which there is at least one.
+    Package { dir: PathBuf, files: Vec<PathBuf> },
+}
+
+impl From<PathBuf> for Target {
+    fn from(file: PathBuf) -> Self {
+        Self::Files(vec![file])
+    }
 }
 
 /// One module an import statement names.
@@ -167,6 +200,14 @@ impl From<Import> for Reference {
 }
 
 impl Reference {
+    /// The import, unless this is a `mod` declaration.
+    pub(crate) fn import(&self) -> Option<&Import> {
+        match self {
+            Self::Import { import, .. } => Some(import),
+            Self::Mod(_) => None,
+        }
+    }
+
     /// The 1-based first and last lines of the statement or declaration.
     pub(crate) fn lines(&self) -> (u32, u32) {
         match self {

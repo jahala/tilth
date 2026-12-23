@@ -44,6 +44,7 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    resolver: None,
     package: None,
 };
 
@@ -91,5 +92,47 @@ fn read_use(node: Node, src: &str, out: &mut Vec<Reference>) {
             |alias| Binding::source(text(alias, src)),
         );
         out.push(Import::new(node, clause, source, vec![binding]).into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    /// A group names each member under its prefix, and no alias is part of a
+    /// source. Read off the line, the group was `App\Models\` and the alias
+    /// stayed on.
+    #[test]
+    fn php_imports_name_each_module_without_aliases() {
+        let php = "<?php\nuse App\\Models\\{User, Post as P};\nuse Foo\\Bar as Baz, Qux;\nuse function Foo\\helper;\n$s = 'use Not\\Real;';\nclass A {}\n";
+        assert_eq!(
+            sources(php, Lang::Php),
+            [
+                "App\\Models\\User",
+                "App\\Models\\Post",
+                "Foo\\Bar",
+                "Qux",
+                "Foo\\helper"
+            ]
+        );
+    }
+
+    #[test]
+    fn php_use_binds_its_last_name_or_alias() {
+        let php =
+            "<?php\nuse A\\B;\nuse A\\C as D, E\\F;\nuse G\\{H, I as J};\nuse function K\\f;\n";
+        assert_binds(
+            php,
+            Lang::Php,
+            &[
+                ("A\\B", vec![whole("B")]),
+                ("A\\C", vec![whole("D")]),
+                ("E\\F", vec![whole("F")]),
+                ("G\\H", vec![whole("H")]),
+                ("G\\I", vec![whole("J")]),
+                ("K\\f", vec![whole("f")]),
+            ],
+        );
     }
 }

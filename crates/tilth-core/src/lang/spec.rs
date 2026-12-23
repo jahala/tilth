@@ -1,6 +1,6 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
-//! `spec(lang)`. Import resolution (`imports`) and a few outline rules still
-//! match on `Lang` themselves.
+//! `spec(lang)`. A few outline, scope and deps rules still match on `Lang`
+//! themselves.
 //!
 //! Shared, language-agnostic behavior (the default definition kinds, default
 //! definition-name extraction and weight) lives once as `DEFAULT_*` items; only

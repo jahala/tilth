@@ -125,6 +125,7 @@ const IMPORTS: ImportRules = ImportRules {
             .any(|directive| line.starts_with(directive))
     },
     is_external: |_| true,
+    resolver: None,
     package: None,
 };
 
@@ -304,5 +305,32 @@ pub(crate) fn elixir_definition_weight(node: tree_sitter::Node, lines: &[&str]) 
         "defimpl" => 90,
         "defstruct" | "defexception" => 80,
         _ => 50,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn elixir_alias_binds_its_last_name_and_import_everything() {
+        let elixir = "alias A.B\nalias A.C, as: D\nalias A.{E, F}\nimport G\n\
+                      import H, only: [f: 1]\nrequire I\nuse J\n";
+        assert_binds(
+            elixir,
+            Lang::Elixir,
+            &[
+                ("A.B", vec![whole("B")]),
+                ("A.C", vec![whole("D")]),
+                ("A.E", vec![whole("E")]),
+                ("A.F", vec![whole("F")]),
+                ("G", vec![Binding::Glob]),
+                ("H", vec![]),
+                ("I", vec![]),
+                ("J", vec![]),
+            ],
+        );
     }
 }

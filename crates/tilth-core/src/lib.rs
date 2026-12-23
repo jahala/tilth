@@ -35,6 +35,8 @@ pub mod shown;
 #[doc(hidden)]
 pub mod source;
 #[cfg(test)]
+mod test_imports;
+#[cfg(test)]
 mod test_paths;
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]

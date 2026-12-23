@@ -68,6 +68,7 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    resolver: None,
     package: None,
 };
 
@@ -93,4 +94,35 @@ fn read_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) {
         vec![Binding::source(module), Binding::Glob]
     };
     out.push(Import::new(node, path, source, bindings).into());
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn swift_imports_name_each_module_without_attributes() {
+        let swift =
+            "import Foundation\nimport struct Foo.Bar\n@testable import MyApp\nclass A {}\n";
+        assert_eq!(
+            sources(swift, Lang::Swift),
+            ["Foundation", "Foo.Bar", "MyApp"]
+        );
+    }
+
+    #[test]
+    fn swift_import_binds_its_module_and_everything_in_it() {
+        let swift = "import Foo\nimport struct Bar.Baz\n@testable import Qux\n";
+        assert_binds(
+            swift,
+            Lang::Swift,
+            &[
+                ("Foo", vec![whole("Foo"), Binding::Glob]),
+                ("Bar.Baz", vec![whole("Baz")]),
+                ("Qux", vec![whole("Qux"), Binding::Glob]),
+            ],
+        );
+    }
 }

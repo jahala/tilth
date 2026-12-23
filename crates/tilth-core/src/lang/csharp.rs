@@ -52,6 +52,7 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |_| false,
     is_external: |_| true,
+    resolver: None,
     package: None,
 };
 
@@ -67,5 +68,36 @@ fn read_using(node: Node, src: &str, out: &mut Vec<Reference>) {
     if let Some(target) = target {
         let binding = alias.map_or(Binding::Glob, |alias| Binding::source(text(alias, src)));
         out.push(Import::new(node, target, compact(target, src), vec![binding]).into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn csharp_imports_name_each_module_without_aliases() {
+        let csharp = "using System;\nusing Json = Newtonsoft.Json;\nusing static System.Math;\nnamespace N {\n  using Inner.Thing;\n  class A {}\n}\n";
+        assert_eq!(
+            sources(csharp, Lang::CSharp),
+            ["System", "Newtonsoft.Json", "System.Math", "Inner.Thing"]
+        );
+    }
+
+    #[test]
+    fn csharp_using_binds_everything_or_its_alias() {
+        let csharp = "using A.B;\nusing static A.C;\nusing D = A.E;\nglobal using F;\n";
+        assert_binds(
+            csharp,
+            Lang::CSharp,
+            &[
+                ("A.B", vec![Binding::Glob]),
+                ("A.C", vec![Binding::Glob]),
+                ("A.E", vec![whole("D")]),
+                ("F", vec![Binding::Glob]),
+            ],
+        );
     }
 }

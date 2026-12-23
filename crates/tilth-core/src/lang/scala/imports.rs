@@ -15,7 +15,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
-    package: Some(declared_package),
+    resolver: None,
+    package: Some(chained_package),
 };
 
 /// `import a.b, c.d` gives two paths; `import a.{b, c => d}` gives `a.b` and
@@ -104,7 +105,7 @@ fn selector(statement: Node, stem: &str, member: Node, src: &str) -> Import {
 /// The package a file's clauses declare, which chain: `package a` then
 /// `package b` is `a.b`. `None` for a file that holds more than one package
 /// block.
-fn declared_package(root: Node, src: &str) -> Option<String> {
+fn chained_package(root: Node, src: &str) -> Option<String> {
     let mut cursor = root.walk();
     let clauses = root
         .named_children(&mut cursor)
@@ -122,4 +123,54 @@ fn declared_package(root: Node, src: &str) -> Option<String> {
         closed = clause.child_by_field_name("body").is_some();
     }
     (!package.is_empty()).then_some(package)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::imports::declared_package;
+    use crate::parsed::parse;
+    use crate::test_imports::{assert_binds, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn scala_imports_bind_selectors_renames_and_wildcards() {
+        let scala = "import a.b, c.d\n\
+                     import e.{f, g => h, i => _, _}\n\
+                     import j.*\n\
+                     import k.l as m\n";
+        assert_binds(
+            scala,
+            Lang::Scala,
+            &[
+                ("a.b", vec![whole("b")]),
+                ("c.d", vec![whole("d")]),
+                ("e.f", vec![whole("f")]),
+                ("e.g", vec![whole("h")]),
+                ("e.i", vec![]),
+                ("e._", vec![Binding::Glob]),
+                ("j._", vec![Binding::Glob]),
+                ("k.l", vec![whole("m")]),
+            ],
+        );
+    }
+
+    /// A package block holds its package, and a file of two blocks is in no
+    /// one package.
+    #[test]
+    fn a_scala_file_declares_at_most_one_package() {
+        let package = |content: &str| declared_package(&parse(content, Lang::Scala));
+        assert_eq!(
+            package("package a.b {\n  object X\n}\n").as_deref(),
+            Some("a.b")
+        );
+        assert_eq!(
+            package("package a\npackage b\nobject X\n").as_deref(),
+            Some("a.b")
+        );
+        assert_eq!(
+            package("package a { object X }\npackage b { object Y }\n"),
+            None
+        );
+    }
 }

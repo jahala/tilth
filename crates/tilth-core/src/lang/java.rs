@@ -51,6 +51,7 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    resolver: None,
     package: Some(|root, src| declared_name(root, "package_declaration", src)),
 };
 
@@ -83,4 +84,43 @@ pub(crate) fn dotted_import(node: Node, src: &str, out: &mut Vec<Reference>) {
         )
     };
     out.push(Import::new(node, *path, source, vec![binding]).into());
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    /// Java's `static` and Kotlin's `as` are not part of the module. Read off
+    /// the line, the source was `static a.b.D.e` or `a.b.D as E`.
+    #[test]
+    fn java_and_kotlin_imports_name_the_module_alone() {
+        let java = "import a.b.C;\nimport static a.b.D.e;\nimport a.*;\nclass X {}\n";
+        assert_eq!(sources(java, Lang::Java), ["a.b.C", "a.b.D.e", "a.*"]);
+        let kotlin = "import a.b.C\nimport a.b.*\nimport a.b.D as E\n";
+        assert_eq!(sources(kotlin, Lang::Kotlin), ["a.b.C", "a.b.*", "a.b.D"]);
+    }
+
+    #[test]
+    fn java_and_kotlin_imports_bind_the_last_name_or_everything() {
+        assert_binds(
+            "import a.b.C;\nimport static a.b.C.m;\nimport a.b.*;\n",
+            Lang::Java,
+            &[
+                ("a.b.C", vec![whole("C")]),
+                ("a.b.C.m", vec![whole("m")]),
+                ("a.b.*", vec![Binding::Glob]),
+            ],
+        );
+        assert_binds(
+            "import a.b.C\nimport a.b.D as E\nimport a.b.*\n",
+            Lang::Kotlin,
+            &[
+                ("a.b.C", vec![whole("C")]),
+                ("a.b.D", vec![whole("E")]),
+                ("a.b.*", vec![Binding::Glob]),
+            ],
+        );
+    }
 }

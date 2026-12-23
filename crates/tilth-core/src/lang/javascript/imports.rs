@@ -1,11 +1,15 @@
 //! How JavaScript, TypeScript and TSX name other modules: ES imports and
 //! re-exports, `require` calls, and what a file exports of what it requires.
 
+use std::path::{Path, PathBuf};
+
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    text, unquote, Binding, CommonJsExport, Import, ImportRules, Reference, Statements,
+    text, unquote, Binding, CommonJsExport, Import, ImportRules, Reference, Resolver, Statements,
+    Target,
 };
+use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -20,6 +24,10 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import ") || line.starts_with("import{"),
     is_external,
+    resolver: Some(Resolver {
+        target,
+        can_name: |_, _| true,
+    }),
     package: None,
 };
 
@@ -341,5 +349,394 @@ fn required_bindings(call: Node, src: &str) -> Vec<Binding> {
                 .collect()
         }
         _ => Vec::new(),
+    }
+}
+
+/// The file a local import in `file` names.
+fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
+    let source = &reference.import()?.source;
+    if is_external(source) {
+        return None;
+    }
+    module_file(file.parent()?, source).map(Target::from)
+}
+
+/// The file `source` names from a file in `dir`: with an extension added, as
+/// written, by the source it is the output of, or as a directory's index.
+fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
+    let base = dir.join(source);
+    // Try with extensions
+    for ext in &[".ts", ".tsx", ".js", ".jsx"] {
+        let mut candidate = base.clone().into_os_string();
+        candidate.push(ext);
+        let candidate = PathBuf::from(candidate);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    // Already has extension
+    if base.exists() && base.is_file() {
+        return Some(base);
+    }
+    if let Some(source) = typescript_source(&base) {
+        return Some(source);
+    }
+    // Index files
+    for name in &["index.ts", "index.tsx", "index.js", "index.jsx"] {
+        let candidate = base.join(name);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The TypeScript source that `base`, a JavaScript file that is not there,
+/// is the output of. TypeScript keeps a relative specifier as written, so
+/// an ES module source names `./types.js` for `types.ts`. By the
+/// compiler's resolution rule, `.js` is looked for as `.ts`, `.tsx` and
+/// `.d.ts`; `.jsx` as `.tsx`, `.ts` and `.d.ts`; `.mjs` as `.mts` and
+/// `.d.mts`; `.cjs` as `.cts` and `.d.cts`.
+fn typescript_source(base: &Path) -> Option<PathBuf> {
+    let sources: &[&str] = match base.extension()?.to_str()? {
+        "js" => &["ts", "tsx", "d.ts"],
+        "jsx" => &["tsx", "ts", "d.ts"],
+        "mjs" => &["mts", "d.mts"],
+        "cjs" => &["cts", "d.cts"],
+        _ => return None,
+    };
+    sources
+        .iter()
+        .map(|extension| base.with_extension(extension))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::imports::{extract_imports, references, resolve_related_files};
+    use crate::parsed::parse;
+    use crate::test_imports::{assert_binds, member, related, sources, whole, write_tree};
+    use crate::types::Lang;
+
+    /// An import written across several lines names its module on the last
+    /// one. Read off the first line alone, the source was `{`.
+    #[test]
+    fn multi_line_js_import_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("util.ts"), "").unwrap();
+        let content = "import {\n  first,\n  second,\n} from \"./util\";\n";
+        let related = resolve_related_files(
+            &tmp.path().join("main.ts"),
+            &parse(content, Lang::TypeScript),
+        );
+        assert_eq!(related, [tmp.path().join("util.ts")]);
+    }
+
+    /// A re-export imports the module it names. Matching only `import`, a
+    /// barrel that re-exports had no imports at all.
+    #[test]
+    fn js_re_exports_are_imports() {
+        let ts = "export { y } from \"./y\";\nexport * from './all';\nexport * as ns from \"./ns\";\nimport { z } from \"./z\";\nexport { local };\nexport const k = 1;\n";
+        for lang in [Lang::TypeScript, Lang::Tsx, Lang::JavaScript] {
+            assert_eq!(
+                sources(ts, lang),
+                ["./y", "./all", "./ns", "./z"],
+                "{lang:?}"
+            );
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("y.ts"), "").unwrap();
+        fs::write(tmp.path().join("z.ts"), "").unwrap();
+        let index = "export { y } from \"./y\";\nimport { z } from \"./z\";\n";
+        let related = resolve_related_files(
+            &tmp.path().join("index.ts"),
+            &parse(index, Lang::TypeScript),
+        );
+        assert_eq!(related, [tmp.path().join("y.ts"), tmp.path().join("z.ts")]);
+    }
+
+    /// `(source, line, start_line, end_line)` of each import in `content`,
+    /// read as each of JavaScript, TypeScript and TSX, which must agree.
+    fn script_imports(content: &str) -> Vec<(String, u32, u32, u32)> {
+        let read = |lang| -> Vec<(String, u32, u32, u32)> {
+            extract_imports(&parse(content, lang))
+                .into_iter()
+                .map(|i| (i.source, i.line, i.start_line, i.end_line))
+                .collect()
+        };
+        let javascript = read(Lang::JavaScript);
+        assert_eq!(read(Lang::TypeScript), javascript, "TypeScript");
+        assert_eq!(read(Lang::Tsx), javascript, "TSX");
+        javascript
+    }
+
+    fn spans(expected: &[(&str, u32, u32, u32)]) -> Vec<(String, u32, u32, u32)> {
+        expected
+            .iter()
+            .map(|&(s, l, a, b)| (s.to_string(), l, a, b))
+            .collect()
+    }
+
+    /// A `require` bound to a name imports its module (#440).
+    /// Matching ES statements alone, the file imported nothing.
+    #[test]
+    fn a_require_bound_to_a_name_is_an_import() {
+        let js = "const x = require(\"./x\");\nlet y = require('y'), z = require('node:events');\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[("./x", 1, 1, 1), ("y", 2, 2, 2), ("node:events", 2, 2, 2)])
+        );
+    }
+
+    /// A destructured `require` imports its module, and its statement is the
+    /// whole declaration, which names what the file takes.
+    #[test]
+    fn a_destructured_require_is_an_import() {
+        let js = "const {\n  tally,\n  Ledger,\n} = require(\"./ledger\");\n";
+        assert_eq!(script_imports(js), spans(&[("./ledger", 4, 1, 4)]));
+    }
+
+    /// A `require` whose value is read through a property or called, or is
+    /// assigned to an export, imports its module.
+    #[test]
+    fn a_require_read_through_a_member_or_a_call_is_an_import() {
+        let js = "var normalize = require('./utils').normalize;\nvar debug = require('debug')('app');\nexports.serve = require('serve-static');\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[
+                ("./utils", 1, 1, 1),
+                ("debug", 2, 2, 2),
+                ("serve-static", 3, 3, 3)
+            ])
+        );
+    }
+
+    /// A `require` run for its side effects alone imports its module.
+    #[test]
+    fn a_bare_require_statement_is_an_import() {
+        let js = "require(\"./polyfill\");\n";
+        assert_eq!(script_imports(js), spans(&[("./polyfill", 1, 1, 1)]));
+    }
+
+    /// TypeScript's `import x = require("m")` imports `m`.
+    #[test]
+    fn typescript_import_equals_require_is_an_import() {
+        let ts = "import ledger = require(\"./ledger\");\n";
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(sources(ts, lang), ["./ledger"], "{lang:?}");
+        }
+    }
+
+    /// A `require` inside a function loads its module as surely as one at
+    /// the top, only later, so it is an import too. Its statement is the one
+    /// it sits in, or the call itself where its value goes into an expression.
+    #[test]
+    fn a_require_inside_a_function_is_an_import() {
+        let js = "function load() {\n  const heavy = require(\"./heavy\");\n  return heavy;\n}\nconst lazy = () =>\n  require(\"./lazy\");\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[("./heavy", 2, 2, 2), ("./lazy", 6, 6, 6)])
+        );
+    }
+
+    /// A call is no import when its module is not a string literal, when it
+    /// is a method named `require`, or when the file declares a function
+    /// `require` in a scope around it, so the call is not Node's.
+    #[test]
+    fn a_require_that_names_no_module_or_is_not_nodes_is_no_import() {
+        let js = "require(name);\nrequire(`./tpl`);\nloader.require(\"./method\");\nconst s = \"require('./text')\";\nfunction outer() {\n  function require(m) { return m; }\n  require(\"./shadowed\");\n}\nrequire(\"./real\");\n";
+        assert_eq!(script_imports(js), spans(&[("./real", 9, 9, 9)]));
+        let shadowed = "function require(m) { return m; }\nrequire(\"./local\");\n";
+        assert_eq!(script_imports(shadowed), spans(&[]));
+    }
+
+    /// What a file exports of each module it requires (#446).
+    /// Assigning `module.exports` the module makes its exports the file's;
+    /// a spread passes every name on beside the file's own; a property of
+    /// the exports, or one property read off the module, passes one name.
+    /// Assigning `exports` itself, or any other name, exports nothing.
+    #[test]
+    fn a_require_assigned_to_the_exports_is_a_commonjs_export() {
+        let js = "module.exports = require(\"./whole\");\n\
+                  exports = module.exports = require(\"./chained\");\n\
+                  module.exports = { ...require(\"./spread\"), own: 1 };\n\
+                  exports.one = require(\"./property\");\n\
+                  module.exports.two = require(\"./deep-property\");\n\
+                  exports[\"three\"] = require(\"./subscript\");\n\
+                  module.exports = require(\"./member\").four;\n\
+                  exports = require(\"./rebound\");\n\
+                  exportsCache = require(\"./other\");\n\
+                  const taken = require(\"./taken\");\n\
+                  module.exports = require(\"./called\")();\n";
+        let expected = [
+            ("./whole", Some(CommonJsExport::Module)),
+            ("./chained", Some(CommonJsExport::Module)),
+            ("./spread", Some(CommonJsExport::EveryName)),
+            ("./property", Some(CommonJsExport::OneName)),
+            ("./deep-property", Some(CommonJsExport::OneName)),
+            ("./subscript", Some(CommonJsExport::OneName)),
+            ("./member", Some(CommonJsExport::OneName)),
+            ("./rebound", None),
+            ("./other", None),
+            ("./taken", None),
+            ("./called", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(commonjs_exports(js, lang), expected, "{lang:?}");
+        }
+    }
+
+    /// Each module `content` imports, with what the file exports of it.
+    fn commonjs_exports(content: &str, lang: Lang) -> Vec<(String, Option<CommonJsExport>)> {
+        references(&parse(content, lang))
+            .into_iter()
+            .filter_map(|reference| match reference {
+                Reference::Import {
+                    import, exports, ..
+                } => Some((import.source, exports)),
+                Reference::Mod(_) => None,
+            })
+            .collect()
+    }
+
+    /// `Object.assign` merges every name of each source after the first
+    /// argument into it, and returns it (#479). Merged into `module.exports`
+    /// or `exports` (the same object until `exports` is reassigned), the
+    /// names are exported; merged into a property of the exports, they are
+    /// one name; merged into a new object, they are exported when that
+    /// object is. A property of an exported object set from a `require`
+    /// exports one name at any depth, as `exports.x = require("m")` does.
+    #[test]
+    fn object_assign_and_object_properties_carry_a_commonjs_export() {
+        let js = "Object.assign(module.exports, require(\"./assign\"));\n\
+                  Object.assign(exports, require(\"./into-exports\"));\n\
+                  Object.assign(module.exports, require(\"./first\"), require(\"./second\"));\n\
+                  module.exports = Object.assign({}, require(\"./fresh\"), { own: 1 });\n\
+                  Object.assign(exports.tools, require(\"./into-property\"));\n\
+                  Object.assign(local, require(\"./into-local\"));\n\
+                  Other.assign(module.exports, require(\"./other-assign\"));\n\
+                  module.exports = { one: require(\"./pair\").one, own: 1 };\n\
+                  module.exports = { inner: { two: require(\"./nested\").two } };\n\
+                  const o = { three: require(\"./unexported\") };\n";
+        let expected = [
+            ("./assign", Some(CommonJsExport::EveryName)),
+            ("./into-exports", Some(CommonJsExport::EveryName)),
+            ("./first", Some(CommonJsExport::EveryName)),
+            ("./second", Some(CommonJsExport::EveryName)),
+            ("./fresh", Some(CommonJsExport::EveryName)),
+            ("./into-property", Some(CommonJsExport::OneName)),
+            ("./into-local", None),
+            ("./other-assign", None),
+            ("./pair", Some(CommonJsExport::OneName)),
+            ("./nested", Some(CommonJsExport::OneName)),
+            ("./unexported", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(commonjs_exports(js, lang), expected, "{lang:?}");
+        }
+    }
+
+    /// TypeScript's `export = value` is its spelling of
+    /// `module.exports = value` (#479). `import a = require("m")` imports
+    /// and exports nothing.
+    #[test]
+    fn a_typescript_export_assignment_is_a_commonjs_export() {
+        let ts = "export = require(\"./whole\");\n\
+                  export = require(\"./member\").one;\n\
+                  export = { ...require(\"./spread\") };\n\
+                  import taken = require(\"./taken\");\n";
+        let expected = [
+            ("./whole", Some(CommonJsExport::Module)),
+            ("./member", Some(CommonJsExport::OneName)),
+            ("./spread", Some(CommonJsExport::EveryName)),
+            ("./taken", None),
+        ]
+        .map(|(source, export)| (source.to_string(), export));
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(commonjs_exports(ts, lang), expected, "{lang:?}");
+        }
+    }
+
+    /// A local `require` resolves through the resolver ES imports use.
+    #[test]
+    fn a_local_require_resolves_to_its_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("ledger.js", "module.exports = {};\n"),
+                ("lib/index.js", "module.exports = {};\n"),
+                (
+                    "app.js",
+                    "const ledger = require(\"./ledger\");\nconst lib = require(\"./lib\");\nconst fs = require(\"node:fs\");\n",
+                ),
+            ],
+        );
+        assert_eq!(related(tmp.path(), "app.js"), ["ledger.js", "lib/index.js"]);
+    }
+
+    #[test]
+    fn es_imports_bind_members_defaults_and_namespaces_and_re_exports_bind_nothing() {
+        let js = "import React, { useState, useEffect as effect } from \"react\";\n\
+                  import * as path from \"path\";\n\
+                  import \"./side.css\";\n\
+                  import { default as d, \"a-b\" as ab } from \"./d\";\n\
+                  export { x } from \"./x\";\n\
+                  export * from \"./y\";\n\
+                  export * as z from \"./z\";\n";
+        let expected = [
+            (
+                "react",
+                vec![
+                    member("React", "default"),
+                    member("useState", "useState"),
+                    member("effect", "useEffect"),
+                ],
+            ),
+            ("path", vec![whole("path")]),
+            ("./side.css", vec![]),
+            ("./d", vec![member("d", "default"), member("ab", "a-b")]),
+            ("./x", vec![]),
+            ("./y", vec![]),
+            ("./z", vec![]),
+        ];
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_binds(js, lang, &expected);
+        }
+    }
+
+    #[test]
+    fn a_require_binds_the_names_it_is_declared_under() {
+        let js = "const fs = require(\"fs\");\n\
+                  const { join, resolve: r } = require(\"path\");\n\
+                  const g = require(\"./g\").g;\n\
+                  require(\"./effect\");\n\
+                  exports.h = require(\"./h\");\n";
+        assert_binds(
+            js,
+            Lang::JavaScript,
+            &[
+                ("fs", vec![whole("fs")]),
+                ("path", vec![member("join", "join"), member("r", "resolve")]),
+                ("./g", vec![member("g", "g")]),
+                ("./effect", vec![]),
+                ("./h", vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn typescript_type_imports_and_import_require_bind_their_names() {
+        let ts = "import type { T } from \"./t\";\nimport x = require(\"./x\");\n";
+        assert_binds(
+            ts,
+            Lang::TypeScript,
+            &[("./t", vec![member("T", "T")]), ("./x", vec![whole("x")])],
+        );
     }
 }

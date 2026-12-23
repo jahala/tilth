@@ -39,5 +39,6 @@ const IMPORTS: ImportRules = ImportRules {
     },
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
+    resolver: None,
     package: Some(|root, src| declared_name(root, "package_header", src)),
 };
