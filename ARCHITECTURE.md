@@ -59,9 +59,12 @@ crates/tilth-core/src/
 │                    it prints as a path Windows takes back
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
-│                    goes through its tree(), bounded by the work it
+│                    goes through its one parser, bounded by the work it
 │                    does and the levels of its tree (clippy.toml forbids
 │                    tree_sitter::Parser::new elsewhere)
+├── conflict.rs      Merge conflicts in a text: the one place their
+│                    markers are recognised, and the ranges a parse
+│                    reads without them
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -1316,6 +1319,22 @@ Parsing grows linearly with size, about 0.2 ms per KB for Rust and
 Python, so a 1 MB file costs about twice what a 500 KB one does; that
 is why the limit stays where it is.
 
+To a grammar, the markers of a merge conflict are errors, and its
+recovery can swallow every definition after them (#616). So where a parse
+leaves part of a text unread, and the text holds complete conflicts,
+`parsed::tree` parses it again without the marker lines and the `diff3`
+base: with both sides of each conflict, then ours alone, then theirs
+alone. It keeps the tree that leaves the fewest bytes unread, the earlier
+of equals, and stops at one that leaves none. The parser is given the
+ranges to read (`set_included_ranges`) of the text as it stands, so every
+node keeps its line and offset, and a body that spans a conflict prints
+with its markers. `Parsed::lines` empties the lines left out, so a
+signature holds none. When both sides cannot be read together, a
+definition on the side left out is not found, and its name shows as a
+usage. Markdown's grammar reads any text and gives no sign of an error,
+but `=======` under a line makes that line a heading, so `parse_markdown`
+always leaves the markers out.
+
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
 seconds and 3.9 GB (#584). So every parse, in both crates, goes through
@@ -1492,8 +1511,10 @@ again after deleting the repository it came from, and another fails if
     symbol, count its callers, gated on `--blast` (`Warning::Blast`, and
     `Warning::BlastSkipped` for files too large to search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
-    `overlay::detect_conflicts` scans each tracked file the answer keeps
-    for git merge-conflict markers, into its `FileOverlay.conflicts`.
+    `overlay::detect_conflicts` reads each tracked file the answer keeps
+    for merge conflicts (`tilth_core::conflict::find`), into its
+    `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
+    neither side.
 13. **Print** (`format::print`) — `format_overview` (no scope, or a
     directory), `format_file_detail` (one file) or `format_function_detail`
     (`file:fn`, where `fn` may be qualified as `Type::fn`, looked up while

@@ -13,8 +13,7 @@ use crate::diff::{self, format, Ask, Source};
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
 
-/// Every pinned diff: what it reaches, and the call's arguments. Two show
-/// a fault #585 names, so the pull request that fixes it changes them.
+/// Every pinned diff: what it reaches, and the call's arguments.
 fn pins() -> Vec<(&'static str, Value)> {
     let one_to_two = |scope: &str, budget: Option<u64>| {
         let mut args = json!({"source": "one..two", "scope": scope});
@@ -79,7 +78,10 @@ fn pins() -> Vec<(&'static str, Value)> {
         ("log_budget80", json!({"log": "wide", "budget": 80})),
         ("conflicts", json!({"scope": "src"})),
         // The conflict is named before the symbols.
-        ("conflicts_budget85", json!({"scope": "src", "budget": 85})),
+        (
+            "conflicts_budget85",
+            json!({"scope": "src", "expand": 1, "budget": 85}),
+        ),
         // Of the 101 untracked files, the search keeps the one that holds
         // its term, so the count of those past the cap shows in a short
         // answer.

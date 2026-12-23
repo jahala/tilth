@@ -1,7 +1,7 @@
-# Diff: uncommitted — 1 file, 1 modified, 0 added (~88 tokens)
+# Diff: uncommitted — 1 file, 1 modified, 0 added (~128 tokens)
 
-## src/shapes.rs (2 symbols)
-  ... and 2 more
+## src/shapes.rs (1 symbol)
+  ... and 1 more
 
 # Conflicts: 1 in src/shapes.rs
 
@@ -11,4 +11,4 @@
   THEIRS:
     ... and 1 more
 
-... truncated: 2 symbols and 2 lines left out (budget: 85). Narrow with search or scope, or pass a larger budget.
+... truncated: 1 symbol and 9 lines left out (budget: 85). Narrow with search or scope, or pass a larger budget.
