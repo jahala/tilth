@@ -6,9 +6,10 @@ mod imports;
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::outline_language;
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
+use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS};
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -103,6 +104,12 @@ const GO_DEFINITION_KINDS: &[&str] = &[
 /// An embedded field names a type defined elsewhere, so it declares nothing.
 const GO_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, _| stem.ends_with("_test").then_some("*_test.go"),
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Go",
     extensions: &["go"],
@@ -119,7 +126,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Go),
     extract_receiver: Some(extract_go_receiver_name),
     callee_filter: None,
-    test_site: None,
+    tests: TESTS,
     definitions: DEFAULT_DEFS,
 };
 

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::format::{self, noun};
 use crate::git::{Git, GitError};
 use tilth_core::lang::detect_file_type;
+use tilth_core::lang::spec::spec;
 use tilth_core::search::walk::{base_walk_builder, WalkConfig};
 use tilth_core::shown;
 use tilth_core::types::{test_convention, test_dir, FileType, Lang};
@@ -824,33 +825,31 @@ fn test_style(
     if deadline.passed() {
         return Err(OutOfTime);
     }
-    let mut styles: Vec<&str> = sample.test_conventions.iter().copied().collect();
+    let mut styles: Vec<String> = sample
+        .test_conventions
+        .iter()
+        .map(ToString::to_string)
+        .collect();
 
-    // Rust in-source test detection
-    if primary_lang == Some(Lang::Rust) {
-        let rust_files = sample
+    // Tests in application files, looked for in the first few.
+    let in_source =
+        primary_lang.and_then(|lang| Some((lang, spec(lang).tests.in_source.as_ref()?)));
+    if let Some((lang, tests)) = in_source {
+        let files = sample
             .code_files
             .iter()
-            .filter(|(path, _)| {
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-            })
+            .filter(|(path, _)| detect_file_type(path) == FileType::Code(lang))
             .take(5);
-        let mut has_cfg_test = false;
-        for (path, _) in rust_files {
+        for (path, _) in files {
             if deadline.passed() {
                 return Err(OutOfTime);
             }
-            let full = root.join(path);
-            if tilth_core::source::read_source(&full)
-                .is_ok_and(|content| content.is_some_and(|c| c.contains("#[cfg(test)]")))
+            if tilth_core::source::read_source(&root.join(path))
+                .is_ok_and(|content| content.is_some_and(|c| c.contains(tests.marker)))
             {
-                has_cfg_test = true;
+                styles.push(format!("in-source {}", tests.marker));
                 break;
             }
-        }
-        if has_cfg_test {
-            styles.push("in-source #[cfg(test)]");
         }
     }
 

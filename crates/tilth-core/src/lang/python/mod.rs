@@ -3,9 +3,11 @@
 mod imports;
 
 use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{assigned_name, extract_definition_name};
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call function: (identifier) @callee)\n",
@@ -56,6 +58,20 @@ fn definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     }
 }
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, _| {
+        if stem.starts_with("test_") {
+            Some("test_*.py")
+        } else if stem.ends_with("_test") {
+            Some("*_test.py")
+        } else {
+            (stem == "conftest").then_some("conftest.py")
+        }
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Python",
     extensions: &["py", "pyi"],
@@ -72,7 +88,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Python),
     extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    tests: TESTS,
     definitions: DefinitionOps {
         extract_name: definition_name,
         weight: DEFAULT_DEFS.weight,

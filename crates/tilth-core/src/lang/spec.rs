@@ -14,11 +14,8 @@ use crate::lang::treesitter::{
     extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
 };
 use crate::parsed::Parsed;
+use crate::test_structure::{called_tests, TestEntry};
 use crate::types::Lang;
-
-/// Signature of [`LangSpec::test_site`]: the captured node and the file's
-/// bytes.
-pub type TestSiteFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -70,11 +67,8 @@ pub struct LangSpec {
     /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
     /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
-    /// Rust-only: whether a call site is test code by its source alone (a
-    /// `#[test]` function or a `#[cfg(test)]` module) in a file that is not
-    /// a test file. Languages that keep tests in test files, which
-    /// `is_test_file` names, leave this `None`.
-    pub test_site: Option<TestSiteFn>,
+    /// Where its tests are, and how a test file lists them.
+    pub tests: TestRules,
     /// Definition-name extraction + weight (Elixir overrides the defaults).
     pub definitions: DefinitionOps,
 }
@@ -170,6 +164,36 @@ pub enum StripFamily {
     JavaKotlinCSharp,
     CppC,
     Bash,
+}
+
+/// Where a language's tests are, and how a test file lists them.
+pub struct TestRules {
+    /// The test convention a file follows by the stem and the extension of
+    /// its name, as a pattern: `*_test.go`. A test directory is read apart
+    /// (`types::test_dir`).
+    pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
+    /// How a file that is no test file holds tests. `None` for a language
+    /// that keeps them in test files.
+    pub in_source: Option<InSourceTests>,
+    /// The suites and cases of a test file (`test_structure::test_entries`).
+    pub(crate) entries: fn(&Parsed) -> Vec<TestEntry>,
+}
+
+impl TestRules {
+    /// The rules of a language whose tooling finds tests by directory alone.
+    pub(crate) const BY_DIRECTORY: Self = Self {
+        file_name: |_, _| None,
+        in_source: None,
+        entries: called_tests,
+    };
+}
+
+/// How a language marks test code inside an application file.
+pub struct InSourceTests {
+    /// The text a file with tests of its own holds.
+    pub marker: &'static str,
+    /// Whether a node of a file with these bytes is in test code.
+    pub(crate) holds: fn(&tree_sitter::Node, &[u8]) -> bool,
 }
 
 /// Definition-name extraction + semantic weight for a language. The default
@@ -380,12 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_detects_test_sites() {
+    fn only_rust_keeps_tests_in_application_files() {
         for &lang in Lang::ALL {
             assert_eq!(
-                spec(lang).test_site.is_some(),
+                spec(lang).tests.in_source.is_some(),
                 matches!(lang, Lang::Rust),
-                "{lang:?} test-site detector presence mismatch — only Rust marks \
+                "{lang:?} in-source tests presence mismatch — only Rust marks \
                  test code by attribute inside an application file"
             );
         }

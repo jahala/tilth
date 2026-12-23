@@ -3,7 +3,9 @@
 use crate::lang::import_rules::{
     compact, last_name, Binding, Import, ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -56,7 +58,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,
 };
 

@@ -5,7 +5,9 @@ use tree_sitter::Node;
 use crate::lang::import_rules::{
     compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: (name) @callee)\n",
@@ -32,7 +34,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,
 };
 

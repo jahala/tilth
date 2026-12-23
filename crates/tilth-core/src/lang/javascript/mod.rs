@@ -3,8 +3,9 @@
 pub(crate) mod imports;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
+use crate::test_structure::called_tests;
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -25,6 +26,24 @@ pub(crate) const NAMES: NameRule = NameRule {
 /// JavaScript declarations: a class field (`maxItems = 10`, `static count = 0`).
 const JS_DECLARATION_KINDS: &[&str] = &["field_definition"];
 
+/// Test rules shared by JavaScript, TypeScript, and TSX.
+pub(crate) const TESTS: TestRules = TestRules {
+    file_name: |stem, _| match stem {
+        "test" => Some("test.*"),
+        "spec" => Some("spec.*"),
+        _ => [
+            (".test", "*.test.*"),
+            (".spec", "*.spec.*"),
+            ("_test", "*_test.*"),
+            ("_spec", "*_spec.*"),
+        ]
+        .into_iter()
+        .find_map(|(end, convention)| stem.ends_with(end).then_some(convention)),
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
     extensions: &["js", "jsx"],
@@ -41,6 +60,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JsTs),
     extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    tests: TESTS,
     definitions: DEFAULT_DEFS,
 };

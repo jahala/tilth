@@ -407,8 +407,8 @@ fn find_callers_treesitter_batch(
     let shared_content: Arc<String> = Arc::new(content.to_string());
 
     let callee_filter = crate::lang::spec::spec(lang).callee_filter;
-    // Test code in a file that is not a test file (see `test_site`).
-    let test_site = crate::lang::spec::spec(lang).test_site;
+    // Test code in a file that is not a test file.
+    let in_source = crate::lang::spec::spec(lang).tests.in_source.as_ref();
 
     let Some(query) =
         outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))
@@ -477,7 +477,7 @@ fn find_callers_treesitter_batch(
                     qualifier: super::scope::call_qualifier(cap.node, content),
                     head: super::scope::call_head(cap.node, content),
                     caller_range,
-                    in_test: test_site.is_some_and(|in_test| in_test(&cap.node, content_bytes)),
+                    in_test: in_source.is_some_and(|tests| (tests.holds)(&cap.node, content_bytes)),
                     content: Arc::clone(&shared_content),
                 },
             ));

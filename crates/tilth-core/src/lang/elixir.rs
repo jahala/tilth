@@ -9,10 +9,11 @@
 use crate::lang::import_rules::{
     compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule};
+use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule, TestRules};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -87,6 +88,14 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
         .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
 }
 
+const TESTS: TestRules = TestRules {
+    file_name: |stem, extension| {
+        (stem.ends_with("_test") && extension == "exs").then_some("*_test.exs")
+    },
+    in_source: None,
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -106,7 +115,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: None,
+    tests: TESTS,
     definitions: DefinitionOps {
         extract_name: extract_elixir_definition_name,
         weight: elixir_definition_weight,

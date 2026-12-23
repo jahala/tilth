@@ -119,7 +119,7 @@ pub enum OutlineKind {
 /// never counts. The convention comes back as written: `*_test.go`, `tests/`.
 ///
 /// A test inside an application file, such as a Rust `#[cfg(test)]` module,
-/// is a fact about its lines, which `LangSpec::test_site` answers.
+/// is a fact about its lines, which `TestRules::in_source` answers.
 #[must_use]
 pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
     test_name(path).or_else(|| {
@@ -158,30 +158,8 @@ fn test_name(path: &Path) -> Option<&'static str> {
         return None;
     };
     let stem = path.file_stem()?.to_str()?;
-    // The stem's last word with the `.` or `_` before it: `_test` in
-    // `server_test`, `.spec` in `app.spec`, all of `test`.
-    let tail = stem.rfind(['.', '_']).map_or(stem, |at| &stem[at..]);
-    let extension = path.extension()?;
-    match (lang, tail) {
-        (Lang::Go, "_test") => Some("*_test.go"),
-        (Lang::Python, _) if stem.starts_with("test_") => Some("test_*.py"),
-        (Lang::Python, "_test") => Some("*_test.py"),
-        (Lang::Python, "conftest") => Some("conftest.py"),
-        (Lang::JavaScript | Lang::TypeScript | Lang::Tsx, _) => match tail {
-            ".test" => Some("*.test.*"),
-            ".spec" => Some("*.spec.*"),
-            "_test" => Some("*_test.*"),
-            "_spec" => Some("*_spec.*"),
-            "test" => Some("test.*"),
-            "spec" => Some("spec.*"),
-            _ => None,
-        },
-        (Lang::Ruby, "_spec") => Some("*_spec.rb"),
-        (Lang::Ruby, "_test") => Some("*_test.rb"),
-        (Lang::Elixir, "_test") if extension == "exs" => Some("*_test.exs"),
-        (Lang::Bash, _) if extension == "bats" => Some("*.bats"),
-        _ => None,
-    }
+    let extension = path.extension()?.to_str()?;
+    (crate::lang::spec::spec(lang).tests.file_name)(stem, extension)
 }
 
 /// UTF-8 safe string truncation. Never panics on multi-byte characters.

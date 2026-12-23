@@ -6,7 +6,7 @@ use crate::lang::import_rules::{
     compact, text, Binding, Import, ImportRules, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
@@ -40,7 +40,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,
 };
 

@@ -1,7 +1,9 @@
 //! Dockerfile spec. No tree-sitter grammar shipped — outline returns `None`.
 
 use crate::lang::import_rules::ImportRules;
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Docker",
@@ -19,6 +21,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     extract_receiver: None,
     callee_filter: None,
-    test_site: None,
+    tests: TestRules::BY_DIRECTORY,
     definitions: DEFAULT_DEFS,
 };

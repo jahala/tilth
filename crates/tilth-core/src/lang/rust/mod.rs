@@ -4,8 +4,10 @@
 mod imports;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    InSourceTests, LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
+use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -50,7 +52,7 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
 
 /// Whether a Rust call site is test code by its source: it sits in a
 /// `#[test]` or `#[<path>::test]` function, or a `#[cfg(test)]` module.
-fn rust_test_site(node: &tree_sitter::Node, content: &[u8]) -> bool {
+fn is_test_site(node: &tree_sitter::Node, content: &[u8]) -> bool {
     let mut current = Some(*node);
     while let Some(n) = current {
         if matches!(n.kind(), "function_item" | "mod_item") && has_test_attribute(n, content) {
@@ -93,6 +95,15 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
 /// same node kind is Java's field, and the same rule holds for both.
 const RUST_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
+const TESTS: TestRules = TestRules {
+    file_name: |_, _| None,
+    in_source: Some(InSourceTests {
+        marker: "#[cfg(test)]",
+        holds: is_test_site,
+    }),
+    entries: called_tests,
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Rust",
     extensions: &["rs"],
@@ -109,6 +120,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Rust),
     extract_receiver: None,
     callee_filter: Some(callee_is_call),
-    test_site: Some(rust_test_site),
+    tests: TESTS,
     definitions: DEFAULT_DEFS,
 };
