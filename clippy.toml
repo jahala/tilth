@@ -36,6 +36,9 @@ allow-dbg-in-tests = true
 # spells it `C:\…` where the verbatim form `\\?\C:\…` names the same file:
 # git cannot open a verbatim path, and a reader cannot pass one back (#541).
 
+# The process ends in one place: `main` returns the exit code, which it takes
+# from a `Failure`. clap's own exit, for what it refuses, is the one other.
+
 # Every directory walk starts from `tilth_core::search::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
 
@@ -78,5 +81,6 @@ disallowed-methods = [
   { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text, or `parsed::tree`, which bounds its work and its levels" },
+  { path = "std::process::exit", reason = "return a `Failure` to `main`, which reports it and returns its exit code" },
   { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },
 ]

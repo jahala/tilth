@@ -52,9 +52,6 @@ impl<'a> Request<'a> {
     /// The read this call asks for, or why its arguments name none: the
     /// combinations [`crate::read::Request`] cannot hold are refused here.
     fn read(self, config: &Config, edit_mode: bool) -> Result<crate::read::Request, String> {
-        // With no `budget` argument, the read is fitted to the default cap
-        // the response gets anyway, so an outline is fitted to it instead
-        // of being cut there mid-entry.
         let budget = Some(self.budget.unwrap_or(crate::budget::DEFAULT_BUDGET));
         // Signature and stripped win over `full`, so `full: true` beside
         // `mode: signature` yields signatures, not the whole file.
@@ -162,7 +159,7 @@ impl<'a> Request<'a> {
         } else {
             Show::View {
                 view,
-                related: Related::Fitted,
+                related: Related::AsRead,
             }
         };
         Ok(crate::read::Request::One { path, show, budget })
@@ -545,12 +542,18 @@ mod tests {
     /// A JS file with one function per line: its outline is nearly as long
     /// as the file, and both are far over the default budget.
     fn write_dense_js(dir: &Path, name: &str) -> PathBuf {
-        write_dense_js_importing(dir, name, &["helper"])
+        let function = |i| {
+            format!(
+                "export function functionNumber{i:05}(alpha, beta) {{ return alpha + beta; }}\n"
+            )
+        };
+        let functions: String = (0..6000).map(function).collect();
+        write_js_importing(dir, name, &["helper"], &functions)
     }
 
-    /// [`write_dense_js`] that imports one function from each of `helpers`,
+    /// `functions` as a JS file that imports one function from each of `helpers`,
     /// written beside it as `<helper>.js`.
-    fn write_dense_js_importing(dir: &Path, name: &str, helpers: &[&str]) -> PathBuf {
+    fn write_js_importing(dir: &Path, name: &str, helpers: &[&str], functions: &str) -> PathBuf {
         let mut src = String::new();
         for helper in helpers {
             let _ = writeln!(src, "import {{ {helper} }} from './{helper}';");
@@ -560,12 +563,7 @@ mod tests {
             )
             .unwrap();
         }
-        for i in 0..6000 {
-            let _ = writeln!(
-                src,
-                "export function functionNumber{i:05}(alpha, beta) {{ return alpha + beta; }}"
-            );
-        }
+        src.push_str(functions);
         let path = dir.join(name);
         std::fs::write(&path, src).unwrap();
         path
@@ -608,19 +606,20 @@ mod tests {
         assert!(out.contains("... truncated"), "{}", tail(&out));
     }
 
-    /// The `> Related:` line went on after the outline was fitted, so the
-    /// final cut removed the note that says what the fit left out.
+    /// The `> Related:` line took its room out of the outline's. A cut
+    /// outline has all of the budget, and ends with what it leaves out.
     #[test]
-    fn tool_read_keeps_the_fit_note_with_the_related_line() {
+    fn tool_read_related_line_takes_no_entry_of_an_outline() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_dense_js(dir.path(), "dense.js");
         let out = read_args(&serde_json::json!({
             "path": path.to_str().unwrap(),
             "budget": 24_000,
         }));
-        assert!(out.contains(" entries shown."), "{}", tail(&out));
-        assert!(out.contains("> Related: "), "{}", tail(&out));
-        assert!(!out.contains("... truncated"), "{}", tail(&out));
+        let last = out.lines().last().unwrap();
+        assert!(last.contains(" entries shown."), "{}", tail(&out));
+        let tokens = crate::types::estimate_tokens(out.len() as u64);
+        assert!((23_980..=24_000).contains(&tokens), "{tokens} tokens");
     }
 
     /// The `> Related:` line named the first eight local imports and said
@@ -629,7 +628,11 @@ mod tests {
     fn tool_read_related_line_counts_the_imports_it_leaves_out() {
         let related_line = |helpers: &[&str]| {
             let dir = tempfile::tempdir().unwrap();
-            let path = write_dense_js_importing(dir.path(), "dense.js", helpers);
+            let function = format!(
+                "export function run() {{\n{}}}\n",
+                "  go();\n".repeat(4_000)
+            );
+            let path = write_js_importing(dir.path(), "long.js", helpers, &function);
             let out = read_args(&serde_json::json!({ "path": path.to_str().unwrap() }));
             let names = |shown: &[&str]| {
                 shown

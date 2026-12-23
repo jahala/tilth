@@ -6,9 +6,8 @@ use crate::types::estimate_tokens;
 /// The tools ask the host to show longer answers than this whole
 /// (`mcp::tools::definitions`), so tilth decides what is left out, and says
 /// it. Each tool keeps the longest prefix of its own steps that fits, but
-/// `tilth_read` cuts a batch and an outline with `apply`, and `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement of
-/// it. The CLI has the same default, except for a file read and `--map`,
+/// `tilth_write` leaves out the echo of what it wrote, never the write or the
+/// statement of it. The CLI has the same default, except for a file read and `--map`,
 /// which have none.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
@@ -16,8 +15,8 @@ pub const DEFAULT_BUDGET: u64 = 24_000;
 /// of the rest as fits, cut at a section, paragraph or line boundary, and a
 /// last line that counts the tokens left out. The result fits whenever the
 /// first line and that last line do; when they alone exceed the budget, they
-/// are returned with nothing between them. Its last users go with read's
-/// rows 4 and 6 in #585, and the map's rebuild.
+/// are returned with nothing between them. Only the map uses it, until the
+/// map's rebuild.
 pub fn apply(output: &str, budget: u64) -> String {
     if fits(output, budget) {
         return output.to_string();

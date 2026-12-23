@@ -1,10 +1,11 @@
-//! The CLI's stdout contract, checked on the built binary.
+//! How a command line ends, checked on the built binary: its exit code, and
+//! what it writes to stdout and stderr.
 //!
 //! A reader that goes away early (`tilth big.rs --full | head -1`) must end
-//! the run quietly: exit 0 and nothing on stderr, as Unix tools do. Each test
-//! hands the child a pipe whose read end is already closed, so its first
-//! write fails with a broken pipe no matter how small the output is or how
-//! fast the child runs.
+//! the run quietly: exit 0 and nothing on stderr, as Unix tools do. Each
+//! test of that hands the child a pipe whose read end is already closed, so
+//! its first write fails with a broken pipe no matter how small the output is
+//! or how fast the child runs.
 
 #![expect(
     clippy::disallowed_methods,
@@ -109,19 +110,20 @@ fn json_search_into_a_closed_pipe_exits_quietly() {
     assert_quiet_exit(&out, "json search");
 }
 
-/// The overview gives itself a time limit and names on stderr the parts it
-/// cut short at it. Whether it cuts any depends on the machine's speed, not
-/// on the pipe, so that line is set aside; anything else on stderr still
-/// fails the test (#430).
+/// `stderr` without the overview's note on the parts it cut short at its
+/// time limit: whether it cuts any depends on the machine's speed (#430).
+fn without_deadline_note(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with(tilth::overview::DEADLINE_NOTE))
+        .collect()
+}
+
 #[test]
 fn overview_into_a_closed_pipe_exits_quietly() {
     let dir = project();
     let mut out = run_into_closed_pipe(&["overview"], dir.path());
-    out.stderr = String::from_utf8_lossy(&out.stderr)
-        .split_inclusive('\n')
-        .filter(|line| !line.starts_with(tilth::overview::DEADLINE_NOTE))
-        .collect::<String>()
-        .into_bytes();
+    out.stderr = without_deadline_note(&String::from_utf8_lossy(&out.stderr)).into_bytes();
     assert_quiet_exit(&out, "overview");
 }
 
@@ -177,7 +179,8 @@ fn a_missing_scope_is_refused_on_every_path() {
     }
 }
 
-/// Run the binary in `cwd` and return its exit code, stdout and stderr.
+/// Run the binary in `cwd`, its home folder too, and return its exit code,
+/// stdout and stderr.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
@@ -186,6 +189,8 @@ fn run<S: AsRef<OsStr>>(args: &[S], cwd: &Path) -> (Option<i32>, String, String)
     let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
         .args(args)
         .current_dir(cwd)
+        .env("HOME", cwd)
+        .env("USERPROFILE", cwd)
         .stdin(Stdio::null())
         .output()
         .expect("run tilth");
@@ -347,4 +352,333 @@ fn diff_has_the_default_budget_of_the_mcp_tool() {
     assert!(default.contains("left out (budget: 24000)"));
     assert_eq!(default, diff(&["--budget", "24000"]));
     assert!(!diff(&["--budget", "0"]).contains("left out"));
+}
+
+/// One way a command line ends: its exit code, whether it prints a result,
+/// how stderr starts (`""`: it stays empty), and command lines that end so.
+/// `ROOT` in stderr is the folder they run in.
+type Ending<'a> = (i32, bool, &'a str, &'a [&'a str]);
+
+/// Run each command line in `cwd` and compare how it ends. Every one that
+/// differs is reported, so one run shows the whole change.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn assert_endings(cwd: &Path, endings: &[Ending]) {
+    let root = canonical::path(cwd).expect("resolve the folder");
+    let root = root.to_str().expect("UTF-8 path").replace('\\', "/");
+    let mut wrong = String::new();
+    for &(code, prints, says, lines) in endings {
+        let says = says.replace("ROOT", &root);
+        for line in lines {
+            let args: Vec<&str> = line.split_whitespace().collect();
+            let (got, stdout, stderr) = run(&args, cwd);
+            let stderr = without_deadline_note(&stderr);
+            let as_said = stderr.starts_with(&says) && stderr.is_empty() == says.is_empty();
+            if got != Some(code) || stdout.is_empty() == prints || !as_said {
+                let _ = writeln!(
+                    wrong,
+                    "`tilth {line}` ended with {got:?}, {} bytes on stdout and stderr: {stderr}",
+                    stdout.len()
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// [`project`] in a git repository of two commits, the last to `src/main.rs`.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn committed_project() -> tempfile::TempDir {
+    let dir = project();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args([
+                "-c",
+                "user.name=tilth",
+                "-c",
+                "user.email=tilth@example.invalid",
+            ])
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .expect("run git");
+        assert!(done.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(
+        dir.path().join("src/main.rs"),
+        "fn main() { let _ = demo::shared_helper(); }\n",
+    )
+    .expect("write file");
+    git(&["commit", "-qam", "change main"]);
+    dir
+}
+
+#[test]
+fn a_command_that_did_its_work_exits_0() {
+    let dir = committed_project();
+    let answers = [
+        "src/main.rs",
+        "src/lib.rs --full",
+        "src/lib.rs --section 2-3",
+        "src",
+        "shared_helper",
+        "shared_helper --json",
+        "shared_helper,main",
+        "/shared_hel+per/",
+        "*.rs",
+        "shared_helper --callers",
+        "src/lib.rs --deps",
+        "src/lib.rs --deps --json",
+        "--map",
+        "overview",
+        "grok shared_helper",
+        "diff",
+        "diff staged",
+        "diff HEAD~1",
+        "diff --log HEAD~1..HEAD",
+        "diff --patch change.patch",
+        "diff --a src/lib.rs --b src/main.rs",
+        "--completions bash",
+        "--help",
+        "grok --help",
+        "--version",
+        // Nothing found is an answer.
+        "zzqq",
+        "zzqq --callers",
+        "*.zzqq",
+    ];
+    assert_endings(
+        dir.path(),
+        &[
+            (0, true, "", &answers),
+            (0, false, "✓ tilth added to ", &["install cursor"]),
+            (
+                0,
+                false,
+                "✓ tilth (edit mode) added to ",
+                &["install codex --edit"],
+            ),
+            (0, false, "", &["--mcp"]),
+        ],
+    );
+}
+
+// The codes are what a script sees, so these tables hold them as they are,
+// also where two commands give one fault different codes.
+
+#[test]
+fn a_command_line_tilth_cannot_run_is_refused() {
+    let dir = project();
+    let clap_refuses = [
+        "--nonsense",
+        "main --budget many",
+        "main --callers --deps",
+        "--map --full",
+        "--completions nosuch",
+        "grok",
+        "--full diff",
+    ];
+    let a_missing_scope = [
+        "main --scope none",
+        "main --callers --scope none",
+        "src/lib.rs --deps --scope none",
+        "--map --scope none",
+        "--mcp --scope none",
+        "grok main --scope none",
+    ];
+    let a_file_for_a_folder = [
+        "src/lib.rs --deps --scope src/main.rs",
+        "--map --scope src/main.rs",
+        "--mcp --scope src/main.rs",
+    ];
+    let a_glob_in_one_file = ["main --glob *.rs --scope src/main.rs"];
+    let a_bad_query = [
+        "*.{rs",
+        "main --glob *.{rs",
+        "/(/",
+        "a,b,c,d,e,f",
+        "a,b,c,d,e,f --callers",
+    ];
+    let a_bad_section = [
+        "src/lib.rs --section 9999",
+        "src/lib.rs --section 9-1",
+        "src/lib.rs --section ##None",
+    ];
+    let one_file = "scope \"ROOT/src/main.rs\" is one file";
+    assert_endings(
+        dir.path(),
+        &[
+            (2, false, "error: ", &clap_refuses),
+            (3, false, "usage: tilth <query>", &["", "--json", "--deps"]),
+            (3, false, "scope \"none\" is not a valid", &a_missing_scope),
+            (
+                3,
+                false,
+                "scope \"src/main.rs\" is a file",
+                &a_file_for_a_folder,
+            ),
+            (3, false, one_file, &a_glob_in_one_file),
+            (3, false, "invalid query ", &a_bad_query),
+            (3, false, "invalid section ", &a_bad_section),
+        ],
+    );
+}
+
+#[test]
+fn a_command_that_failed_exits_with_the_code_of_its_fault() {
+    let dir = committed_project();
+    std::fs::create_dir(dir.path().join(".gemini")).expect("create folder");
+    std::fs::write(dir.path().join(".gemini/settings.json"), "{").expect("write file");
+    let a_missing_file = ["src/none.rs", "src/none.rs --json"];
+    let a_missing_symbol = ["grok zzqq", "grok src/main.rs:99"];
+    let a_bad_diff = [
+        "diff nosuchrev",
+        "diff HEAD^@",
+        "diff --log=-x",
+        "diff --log nosuchrev",
+        "diff --a src/lib.rs",
+        "diff --a none.rs --b src/lib.rs",
+        "diff --patch none.patch",
+        "diff HEAD~1 --scope none",
+    ];
+    let grok_no_file = "grok error: ROOT/src/none.rs: ";
+    let unknown_host = "install error: unknown host: nohost";
+    let broken_settings = "install error: invalid JSON in ";
+    assert_endings(
+        dir.path(),
+        &[
+            (2, false, "not found: ", &a_missing_file),
+            (2, false, "ROOT/src/none.rs: ", &["src/none.rs --deps"]),
+            (2, false, "ROOT/src: ", &["src --deps"]),
+            (2, false, "grok error: not found: ", &a_missing_symbol),
+            (2, false, grok_no_file, &["grok src/none.rs:1"]),
+            (1, false, "diff error: ", &a_bad_diff),
+            (1, false, unknown_host, &["install nohost"]),
+            (1, false, broken_settings, &["install gemini"]),
+        ],
+    );
+}
+
+#[test]
+fn outside_a_repository_a_diff_fails_and_an_overview_does_not() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    assert_endings(
+        dir.path(),
+        &[
+            (0, true, "", &["overview"]),
+            (1, false, "diff error: git rev-parse failed: ", &["diff"]),
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_nobody_may_read_is_a_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = project();
+    let locked = dir.path().join("src/locked.rs");
+    std::fs::write(&locked, "fn locked() {}\n").expect("write file");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock file");
+    if std::fs::File::open(&locked).is_ok() {
+        eprintln!("skipped: permissions do not bind this user, so no file can be locked");
+        return;
+    }
+    assert_endings(
+        dir.path(),
+        &[
+            (
+                4,
+                false,
+                "ROOT/src/locked.rs [permission denied]",
+                &["src/locked.rs"],
+            ),
+            (2, false, "ROOT/src/locked.rs: ", &["src/locked.rs --deps"]),
+            (
+                2,
+                false,
+                "grok error: ROOT/src/locked.rs: ",
+                &["grok src/locked.rs:1"],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn grok_and_deps_into_a_closed_pipe_exit_quietly() {
+    let dir = project();
+    for args in [&["grok", "shared_helper"][..], &["src/lib.rs", "--deps"]] {
+        assert_quiet_exit(
+            &run_into_closed_pipe(args, dir.path()),
+            &format!("{args:?}"),
+        );
+    }
+}
+
+/// Only a reader that went away ends a run quietly. Here the reader is there
+/// and takes nothing: a socket with a full buffer that does not wait.
+#[cfg(unix)]
+#[test]
+fn a_result_that_cannot_be_written_is_an_error() {
+    use std::io::Write as _;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let dir = project();
+    let (mut full, _reader) = UnixStream::pair().expect("create sockets");
+    full.set_nonblocking(true).expect("stop waiting");
+    while full.write(&[b'x'; 512]).is_ok() {}
+    while full.write(b"x").is_ok() {}
+    for args in [
+        &["shared_helper"][..],
+        &["shared_helper", "--json"],
+        &["--map"],
+        &["overview"],
+        &["--completions", "bash"],
+    ] {
+        let stdout = OwnedFd::from(full.try_clone().expect("share the socket"));
+        let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
+            .args(args)
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .output()
+            .expect("run tilth");
+        let stderr = without_deadline_note(&String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.starts_with("output error: "), "{args:?}: {stderr}");
+    }
+}
+
+/// The server cannot serve a client that left, so there a closed pipe is a
+/// failure, unlike for a command that prints one result.
+#[test]
+fn an_mcp_server_that_cannot_answer_exits_1() {
+    let dir = project();
+    let session = dir.path().join("session.jsonl");
+    std::fs::write(
+        &session,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+    )
+    .expect("write file");
+    let (reader, writer) = std::io::pipe().expect("create pipe");
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
+        .arg("--mcp")
+        .current_dir(dir.path())
+        .stdin(std::fs::File::open(&session).expect("open file"))
+        .stdout(writer)
+        .output()
+        .expect("run tilth");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("mcp error: "), "{stderr}");
 }
