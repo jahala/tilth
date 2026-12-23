@@ -1,0 +1,31 @@
+name: Semver
+
+# Other projects build on tilth-core. This compares its public API with the
+# version last published on crates.io, and fails when the change needs a
+# larger step than the version in crates/tilth-core/Cargo.toml takes. The
+# pull request that breaks the API then raises the version itself, in every
+# file that holds it (CLAUDE.md, "Version bumps").
+on:
+  pull_request:
+    paths:
+      - "crates/tilth-core/**"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".github/workflows/semver.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tilth-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
+      - run: rustup toolchain install --no-self-update
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # ratchet:taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      - run: cargo semver-checks -p tilth-core
