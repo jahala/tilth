@@ -514,6 +514,7 @@ mod tests {
             path: file,
             old_path: Some(missing.clone()),
             status: FileStatus::Modified,
+            mode: None,
             hunks: vec![Hunk {
                 old_start: 1,
                 old_count: 1,

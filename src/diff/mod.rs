@@ -72,6 +72,7 @@ pub struct FileDiff {
     /// rename, or a file of a pair outside git.
     pub old_path: Option<PathBuf>,
     pub status: FileStatus,
+    pub mode: Option<ModeChange>,
     pub hunks: Vec<Hunk>,
     pub is_generated: bool,
     pub is_binary: bool,
@@ -83,6 +84,15 @@ pub enum FileStatus {
     Modified,
     Deleted,
     Renamed,
+    Copied,
+}
+
+/// A file's mode on both sides, when they differ: `0o100755` runs, and
+/// `0o100644` does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeChange {
+    pub old: u32,
+    pub new: u32,
 }
 
 #[derive(Debug)]

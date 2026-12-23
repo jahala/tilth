@@ -68,6 +68,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         path: path.to_path_buf(),
         old_path: None,
         status: FileStatus::Added,
+        mode: None,
         hunks: Vec::new(),
         is_generated: parse::is_generated(path),
         is_binary: false,
