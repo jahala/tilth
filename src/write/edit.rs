@@ -27,8 +27,8 @@ use tilth_core::shown;
 
 /// One write guard per file, keyed by [`normalize_path_key`].
 ///
-/// [`repeated`] only sees one batch, so it cannot stop a
-/// second, concurrent `apply_batch` call from landing on a file mid-edit.
+/// [`repeated`] only sees one batch, so it cannot stop a second, concurrent
+/// `apply_batch` call from landing on a file mid-edit.
 /// Both would verify against the same snapshot and both would rename,
 /// dropping one edit while telling both callers "Applied". Holding this
 /// guard across the read → verify → write pass makes the loser read the
@@ -1243,6 +1243,50 @@ mod tests {
             );
             assert_eq!(after, "AAA\nbbb\nccc\nddd\nEEE\n", "iteration {i}");
         }
+    }
+
+    /// Another process that writes the file after its anchors were checked
+    /// keeps its write: the edit is refused. The other writer waits for the
+    /// edit's temporary file, which exists only after that check. It can
+    /// still come too late, so the edit is tried until it came in time; the
+    /// long line is there to make that the first try.
+    #[test]
+    fn a_file_changed_after_its_anchors_were_checked_is_not_overwritten() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        let text = format!("old\n{}\n", "x".repeat(4 << 20));
+        let writing = || {
+            let mut entries = std::fs::read_dir(dir.path()).unwrap().flatten();
+            entries.any(|e| e.file_name().as_encoded_bytes().starts_with(b".tilth-tmp."))
+        };
+        let refused = (0..200).any(|_| {
+            std::fs::write(&path, &text).unwrap();
+            let done = AtomicBool::new(false);
+            let result = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        if writing() {
+                            std::fs::write(&path, "theirs\n").unwrap();
+                            break;
+                        }
+                    }
+                });
+                let result = apply_edits(&path, &[edit_line("old\n", 1, "new")]);
+                done.store(true, Ordering::Release);
+                result
+            });
+            match result {
+                Err(WriteError::Edit(TilthError::ConcurrentModification { .. })) => {
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs\n");
+                    true
+                }
+                Ok(_) => false,
+                Err(e) => panic!("{e:?}"),
+            }
+        });
+        assert!(refused, "no edit was refused");
     }
 
     // ------------------------------------------------- parse check

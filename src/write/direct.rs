@@ -296,6 +296,26 @@ mod tests {
         }
     }
 
+    /// The echo of an append is made from the text before it and the content,
+    /// never from a read after it. `/dev/null` takes any append and reads
+    /// back as nothing, so a second read would leave the echo empty.
+    #[cfg(unix)]
+    #[test]
+    fn an_append_is_echoed_without_a_second_read() {
+        let call = Call {
+            boundary: crate::write::place::Boundary::of(None, None),
+            server_root: None,
+            diff: false,
+        };
+        let path = Path::new("/dev/null");
+        let outcome = append(path, "/dev/null", "one\ntwo\n", &call);
+        let Outcome::Written { echo, .. } = &outcome else {
+            panic!("the append must land: {outcome:?}");
+        };
+        assert_eq!(echo.lines[0].first, 1);
+        assert_eq!(echo.lines[0].text, ["one", "two"]);
+    }
+
     /// `tilth_read` runs while `tilth_write` replaces the same file, back and
     /// forth between two versions. Every read must succeed and show one whole
     /// version. The reader starts only after the writer's first replace and

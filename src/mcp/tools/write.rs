@@ -711,6 +711,61 @@ mod tests {
         );
     }
 
+    /// One entry per mode for the file `name` in `dir`, which holds `one`.
+    fn each_mode(dir: &Path, name: &str) -> [Value; 3] {
+        let path = dir.join(name);
+        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        [
+            serde_json::json!({"path": path, "edits": [{"start": anchor, "content": "two"}]}),
+            serde_json::json!({"path": path, "mode": "overwrite", "overwrite": true, "content": "two\n"}),
+            serde_json::json!({"path": path, "mode": "append", "content": "two\n"}),
+        ]
+    }
+
+    /// Every mode is refused with `why` when `dir`'s file `name` is written
+    /// with `scope`, and the file at `file` still holds `one`.
+    fn assert_every_mode_is_refused(scope: &Path, dir: &Path, name: &str, file: &Path, why: &str) {
+        for entry in each_mode(dir, name) {
+            let args = serde_json::json!({ "scope": scope, "files": [entry] });
+            let out = tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap_err();
+            assert!(out.contains(why), "{entry}: {out}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "one\n", "{entry}");
+        }
+    }
+
+    /// A folder inside the boundary that is a symlink out of it lets no
+    /// write through, in any mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_boundary_is_refused_in_every_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+        // Canonical, so the path as given starts with the boundary.
+        let root = canonical::path(dir.path()).unwrap();
+        let why = "refusing write outside scope";
+        assert_every_mode_is_refused(&root, &root, "out/a.txt", &file, why);
+    }
+
+    #[test]
+    fn a_boundary_that_cannot_be_resolved_refuses_every_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let scope = dir.path().join("gone");
+        let why = "scope unresolvable";
+        assert_every_mode_is_refused(&scope, dir.path(), "a.txt", &file, why);
+    }
+
     #[test]
     fn refusal_outside_launch_folder_names_root() {
         // #319: with neither `scope` nor `root`, the boundary is the server's
