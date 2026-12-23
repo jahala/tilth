@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, ExitCode};
 use std::time::{Instant, SystemTime};
 
 use clap::error::ErrorKind;
@@ -12,7 +13,8 @@ use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::{diag, scope};
-use tilth_core::{BloomFilterCache, WalkConfig};
+use tilth_core::cache::OutlineCache;
+use tilth_core::{BloomFilterCache, TilthError, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -229,11 +231,80 @@ fn parse(matches: &ArgMatches) -> Result<Cli, clap::Error> {
     Cli::from_arg_matches(matches)
 }
 
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
-fn main() {
+fn main() -> ExitCode {
     let matches = Cli::command().get_matches();
+    // clap words its own refusals, and picks their code.
     let cli = parse(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli).and_then(print) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            diag::emit(format_args!("{failure}"));
+            ExitCode::from(failure.code())
+        }
+    }
+}
 
+/// Why a run failed. Its `Display` is what stderr says.
+enum Failure {
+    /// The command line asks for something tilth cannot do.
+    Usage(String),
+    /// A query or `--deps` failed.
+    Query(TilthError),
+    /// `grok` failed.
+    Grok(TilthError),
+    /// A command or mode whose errors have no kind failed.
+    Command { name: &'static str, error: String },
+    /// The overview had nothing to print.
+    NoOverview,
+    /// Stdout did not take the output.
+    Output(io::Error),
+}
+
+impl Failure {
+    fn command(name: &'static str, error: &impl fmt::Display) -> Self {
+        Self::Command {
+            name,
+            error: error.to_string(),
+        }
+    }
+
+    /// The code the process ends with.
+    fn code(&self) -> u8 {
+        match self {
+            Self::Command { .. } | Self::NoOverview | Self::Output(_) => 1,
+            // 2 to 4, so the cast keeps it.
+            Self::Query(e) | Self::Grok(e) => e.exit_code() as u8,
+            Self::Usage(_) => 3,
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => f.write_str(message),
+            Self::Query(e) => write!(f, "{e}"),
+            Self::Grok(e) => write!(f, "grok error: {e}"),
+            Self::Command { name, error } => write!(f, "{name} error: {error}"),
+            Self::NoOverview => f.write_str("No project fingerprint could be generated."),
+            Self::Output(e) => write!(f, "output error: {e}"),
+        }
+    }
+}
+
+/// What a run leaves for stdout.
+enum Output {
+    /// Shown in the pager on a terminal it does not fit.
+    Paged(String),
+    /// Written as it is.
+    Plain(String),
+    /// Nothing: an install reports on stderr, and the MCP server has
+    /// answered on its own.
+    Nothing,
+}
+
+/// Run what the command line asks for.
+fn run(cli: Cli) -> Result<Output, Failure> {
     // A flag overrides its variable.
     let mut config = Config::from_env(env_var);
     config.walk.respect_gitignore |= cli.respect_gitignore;
@@ -241,172 +312,182 @@ fn main() {
     configure_thread_pools(config.walk.threads);
     let launch_dir = launch_dir();
 
-    // Shell completions
     if let Some(shell) = cli.completions {
-        let mut script = Vec::new();
-        clap_complete::generate(shell, &mut Cli::command(), "tilth", &mut script);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "by design: clap writes the completion script as UTF-8"
-        )]
-        let script = String::from_utf8_lossy(&script);
-        write_stdout(&script);
-        return;
+        return Ok(Output::Plain(completions(shell)));
     }
-
-    // Subcommands
-    if let Some(cmd) = cli.command {
-        match cmd {
-            Command::Install { ref host, edit } => {
-                if let Err(e) = tilth::install::run(host, edit) {
-                    diag::emit(format_args!("install error: {e}"));
-                    process::exit(1);
-                }
-            }
-            Command::Overview => {
-                let cwd = launch_dir.unwrap_or_else(|e| {
-                    diag::emit(format_args!("overview error: {e}"));
-                    process::exit(1);
-                });
-                let overview = tilth::overview::fingerprint(
-                    &cwd,
-                    config.walk,
-                    Instant::now() + tilth::overview::LIMIT,
-                );
-                if let Some(note) = overview.deadline_note() {
-                    diag::emit(format_args!("{note}"));
-                }
-                if overview.text.is_empty() {
-                    diag::emit(format_args!("No project fingerprint could be generated."));
-                    process::exit(1);
-                }
-                write_stdout(&overview.text);
-            }
-            Command::Grok(GrokArgs {
-                target,
-                scope,
-                full,
-                budget,
-            }) => {
-                let request = tilth::grok::Request {
-                    target,
-                    scope: scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e)),
-                    fallback: None,
-                    full,
-                    budget,
-                };
-                match tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, &config) {
-                    Ok(output) => emit_output(&output, stdout_is_terminal()),
-                    Err(e) => {
-                        diag::emit(format_args!("grok error: {e}"));
-                        process::exit(e.exit_code());
-                    }
-                }
-            }
-            Command::Diff(DiffArgs {
-                source,
-                scope,
-                a,
-                b,
-                patch,
-                log,
-                search,
-                blast,
-                expand,
-                budget,
-            }) => {
-                let ask = match tilth::diff::Ask::new(
-                    Some(&source),
-                    a.as_deref(),
-                    b.as_deref(),
-                    patch.as_deref(),
-                    log.as_deref(),
-                    scope.as_deref(),
-                    search.as_deref(),
-                    blast.then_some(config.walk),
-                    expand,
-                    SystemTime::now(),
-                ) {
-                    Ok(ask) => ask,
-                    Err(e) => {
-                        diag::emit(format_args!("diff error: {e}"));
-                        process::exit(1);
-                    }
-                };
-                let base = launch_dir.unwrap_or_else(|e| {
-                    diag::emit(format_args!("diff error: {e}"));
-                    process::exit(1);
-                });
-                let request = tilth::diff::Request {
-                    base,
-                    budget: (budget != 0).then_some(budget),
-                    ask,
-                };
-                match tilth::diff::diff(&request) {
-                    Ok(output) => emit_output(&output, stdout_is_terminal()),
-                    Err(e) => {
-                        diag::emit(format_args!("diff error: {e}"));
-                        process::exit(1);
-                    }
-                }
-            }
-        }
-        return;
-    }
-
-    // MCP mode: JSON-RPC server
-    if cli.mcp {
-        // Pass --scope to MCP if it's not the default ".". A scope that is
-        // not a directory stops the launch: the server used to ignore it
-        // and serve the directory it happened to start in.
-        let mcp_scope = if cli.scope.as_os_str() == "." {
-            None
-        } else {
-            Some(
-                cli_dir(
-                    &cli.scope,
-                    "the server serves a project directory",
-                    config.walk,
-                )
-                .unwrap_or_else(|e| usage_exit(&e)),
-            )
+    if let Some(command) = cli.command {
+        return match command {
+            Command::Install { host, edit } => tilth::install::run(&host, edit)
+                .map(|()| Output::Nothing)
+                .map_err(|e| Failure::command("install", &e)),
+            Command::Overview => overview(config.walk, launch_dir).map(Output::Plain),
+            Command::Grok(args) => grok(args, &config).map(Output::Paged),
+            Command::Diff(args) => diff(&args, config.walk, launch_dir).map(Output::Paged),
         };
-        if let Err(e) = tilth::mcp::run(config, cli.edit, mcp_scope, launch_dir) {
-            diag::emit(format_args!("mcp error: {e}"));
-            process::exit(1);
-        }
-        return;
     }
-
-    let is_tty = stdout_is_terminal();
-
-    // Map mode
+    if cli.mcp {
+        return mcp(&cli, config, launch_dir).map(|()| Output::Nothing);
+    }
     if cli.map {
-        let cache = tilth_core::cache::OutlineCache::new();
-        let scope = cli_dir(&cli.scope, "--map draws a directory's tree", config.walk)
-            .unwrap_or_else(|e| usage_exit(&e));
-        let output = tilth::map::generate(&scope, 3, cli.budget, &cache, config.walk);
-        emit_output(&output, is_tty);
-        return;
+        return map(&cli, config.walk).map(Output::Paged);
     }
 
-    // CLI mode: single query
-    let Some(query) = cli.query else {
-        diag::emit(format_args!(
-            "usage: tilth <query> [--scope DIR] [--section N-M] [--budget N]"
+    let Some(query) = &cli.query else {
+        return Err(Failure::Usage(
+            "usage: tilth <query> [--scope DIR] [--section N-M] [--budget N]".to_owned(),
         ));
-        process::exit(3);
     };
+    let output = if cli.deps {
+        deps(query, &cli, config.walk, launch_dir)?
+    } else {
+        answer(query, &cli, &config)?
+    };
+    Ok(if cli.json {
+        // `{:#}` is serde_json's pretty printer, the same one
+        // `to_string_pretty` uses, without its impossible error.
+        let json = serde_json::json!({ "query": query, "output": output });
+        Output::Plain(format!("{json:#}"))
+    } else {
+        Output::Paged(output)
+    })
+}
 
-    let cache = tilth_core::cache::OutlineCache::new();
-    let scope = scope::cli(&cli.scope, config.walk).unwrap_or_else(|e| usage_exit(&e));
+/// The completion script for `shell`.
+fn completions(shell: Shell) -> String {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "tilth", &mut script);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: clap writes the completion script as UTF-8"
+    )]
+    let script = String::from_utf8_lossy(&script);
+    script.into_owned()
+}
+
+fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String, Failure> {
+    let cwd = launch_dir.map_err(|e| Failure::command("overview", &e))?;
+    let overview =
+        tilth::overview::fingerprint(&cwd, walk, Instant::now() + tilth::overview::LIMIT);
+    if let Some(note) = overview.deadline_note() {
+        diag::emit(format_args!("{note}"));
+    }
+    if overview.text.is_empty() {
+        return Err(Failure::NoOverview);
+    }
+    Ok(overview.text)
+}
+
+fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
+    let request = tilth::grok::Request {
+        target: args.target,
+        scope: scope::cli(&args.scope, config.walk).map_err(Failure::Usage)?,
+        fallback: None,
+        full: args.full,
+        budget: args.budget,
+    };
+    tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, config)
+        .map_err(Failure::Grok)
+}
+
+fn diff(
+    args: &DiffArgs,
+    walk: WalkConfig,
+    launch_dir: io::Result<PathBuf>,
+) -> Result<String, Failure> {
+    let ask = tilth::diff::Ask::new(
+        Some(&args.source),
+        args.a.as_deref(),
+        args.b.as_deref(),
+        args.patch.as_deref(),
+        args.log.as_deref(),
+        args.scope.as_deref(),
+        args.search.as_deref(),
+        args.blast.then_some(walk),
+        args.expand,
+        SystemTime::now(),
+    )
+    .map_err(|e| Failure::command("diff", &e))?;
+    let request = tilth::diff::Request {
+        base: launch_dir.map_err(|e| Failure::command("diff", &e))?,
+        budget: (args.budget != 0).then_some(args.budget),
+        ask,
+    };
+    tilth::diff::diff(&request).map_err(|e| Failure::command("diff", &e))
+}
+
+/// Serve MCP, JSON-RPC on stdio, until the client leaves.
+fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(), Failure> {
+    // Pass --scope to MCP if it's not the default ".". A scope that is
+    // not a directory stops the launch: the server used to ignore it
+    // and serve the directory it happened to start in.
+    let scope = if cli.scope.as_os_str() == "." {
+        None
+    } else {
+        let role = "the server serves a project directory";
+        Some(cli_dir(&cli.scope, role, config.walk).map_err(Failure::Usage)?)
+    };
+    tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(|e| Failure::command("mcp", &e))
+}
+
+fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
+    let cache = OutlineCache::new();
+    let scope =
+        cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Usage)?;
+    Ok(tilth::map::generate(&scope, 3, cli.budget, &cache, walk))
+}
+
+/// The dependencies of the file `query` names.
+fn deps(
+    query: &str,
+    cli: &Cli,
+    walk: WalkConfig,
+    launch_dir: io::Result<PathBuf>,
+) -> Result<String, Failure> {
+    let scope = cli_dir(
+        &cli.scope,
+        "--deps analyzes the file named by the query, and scope is the directory \
+         it looks for that file's dependents in",
+        walk,
+    )
+    .map_err(Failure::Usage)?;
+    let path = if Path::new(query).is_absolute() {
+        PathBuf::from(query)
+    } else {
+        let scope_path = scope.join(query);
+        if scope_path.exists() {
+            scope_path
+        } else {
+            // An unreadable working directory offers no second place to
+            // look, so the scope path stands and analyze_deps reports it.
+            match launch_dir.map(|cwd| cwd.join(query)) {
+                Ok(cwd_path) if cwd_path.exists() => cwd_path,
+                _ => scope_path,
+            }
+        }
+    };
+    let request = tilth::deps::Request {
+        path,
+        scope,
+        fallback: None,
+        full: cli.full,
+        budget: cli.budget,
+    };
+    tilth::deps::deps(&request, &BloomFilterCache::new(), walk).map_err(Failure::Query)
+}
+
+/// The answer to `query`: a file, a list of files or a search.
+fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
+    let scope = scope::cli(&cli.scope, config.walk).map_err(Failure::Usage)?;
+    let walk = scope
+        .walk(cli.glob.as_deref(), config.walk)
+        .map_err(Failure::Usage)?;
 
     // When piped (not a TTY), force full output — scripts expect raw content.
     // This promotion exists for FilePath queries (return full file instead of
     // outline) and is harmless for Glob (which ignores `full`). Search queries
     // also receive `full=true` here but stay outline-only — they do not auto-
     // expand on piping. See the `cli.full` guard on the expand override below.
-    let full = cli.full || !is_tty;
+    let full = cli.full || !stdout_is_terminal();
 
     // Explicit `--full` on a search query means expand every match. Guarded on
     // `cli.full` (NOT the piped-derived `full` above) so that subprocess /
@@ -417,46 +498,6 @@ fn main() {
     // a search, so a read or a glob ignores it.
     let expand = compute_expand(cli.expand, cli.full);
 
-    // Deps mode
-    if cli.deps {
-        let scope = scope
-            .into_dir(
-                &cli.scope,
-                "--deps analyzes the file named by the query, and scope is the directory \
-                 it looks for that file's dependents in",
-            )
-            .unwrap_or_else(|e| usage_exit(&e));
-        let path = if Path::new(&query).is_absolute() {
-            PathBuf::from(&query)
-        } else {
-            let scope_path = scope.join(&query);
-            if scope_path.exists() {
-                scope_path
-            } else {
-                // An unreadable working directory offers no second place to
-                // look, so the scope path stands and analyze_deps reports it.
-                match launch_dir.map(|cwd| cwd.join(&query)) {
-                    Ok(cwd_path) if cwd_path.exists() => cwd_path,
-                    _ => scope_path,
-                }
-            }
-        };
-        let request = tilth::deps::Request {
-            path,
-            scope,
-            fallback: None,
-            full: cli.full,
-            budget: cli.budget,
-        };
-        let result = tilth::deps::deps(&request, &BloomFilterCache::new(), config.walk);
-        emit_result(result, &query, cli.json, is_tty);
-        return;
-    }
-
-    let walk = scope
-        .walk(cli.glob.as_deref(), config.walk)
-        .unwrap_or_else(|e| usage_exit(&e));
-
     let flags = tilth::Flags {
         callers: cli.callers,
         section: cli.section.as_deref(),
@@ -465,8 +506,7 @@ fn main() {
         full: cli.full,
         budget: cli.budget,
     };
-    let result = tilth::run(&query, walk, flags, &cache);
-    emit_result(result, &query, cli.json, is_tty);
+    tilth::run(query, walk, flags, &OutlineCache::new()).map_err(Failure::Query)
 }
 
 /// [`scope::cli`] for a mode that takes only a directory; `role` says what
@@ -475,89 +515,64 @@ fn cli_dir(raw: &Path, role: &str, walk: WalkConfig) -> Result<PathBuf, String> 
     scope::cli(raw, walk)?.into_dir(raw, role)
 }
 
-/// Report a usage error and exit with the invalid-input code.
-fn usage_exit(msg: &str) -> ! {
-    diag::emit(format_args!("{msg}"));
-    process::exit(3);
-}
-
-fn emit_result(
-    result: Result<String, tilth_core::TilthError>,
-    query: &str,
-    json: bool,
-    is_tty: bool,
-) {
-    match result {
-        Ok(output) => {
-            if json {
-                let json = serde_json::json!({
-                    "query": query,
-                    "output": output,
-                });
-                // `{:#}` is serde_json's pretty printer, the same one
-                // `to_string_pretty` uses, without its impossible error.
-                write_stdout(&format!("{json:#}"));
+/// Print what a run left for stdout.
+fn print(output: Output) -> Result<(), Failure> {
+    match output {
+        Output::Paged(text) => {
+            if page(&text) {
+                Ok(())
             } else {
-                emit_output(&output, is_tty);
+                write_stdout(&text)
             }
         }
-        Err(e) => {
-            diag::emit(format_args!("{e}"));
-            process::exit(e.exit_code());
-        }
+        Output::Plain(text) => write_stdout(&text),
+        Output::Nothing => Ok(()),
     }
 }
 
-/// Write output to stdout. When TTY and output is long, pipe through $PAGER.
+/// Show `output` in $PAGER when stdout is a terminal it does not fit. False
+/// when nothing was shown: there is no need for a pager, or it did not start.
 #[expect(
     clippy::disallowed_methods,
     reason = "by design: the pager is the one program besides git that tilth starts"
 )]
-fn emit_output(output: &str, is_tty: bool) {
-    let line_count = output.lines().count();
-    let term_height = terminal_height();
-
-    if is_tty && line_count > term_height {
-        let pager = env_var("PAGER").unwrap_or_else(|| "less".into());
-        if let Ok(mut child) = process::Command::new(&pager)
-            .arg("-R")
-            .stdin(process::Stdio::piped())
-            .spawn()
-        {
-            if let Some(ref mut stdin) = child.stdin.take() {
-                // Quitting the pager before the end closes this pipe; the
-                // person has seen what they wanted, so a failed write is no
-                // error.
-                let _ = stdin.write_all(output.as_bytes());
-            }
-            // Waiting only keeps the prompt from returning under the pager.
-            // If the wait fails, the pager has already gone and the output
-            // was shown; there is nothing left to do.
-            let _ = child.wait();
-            return;
-        }
+fn page(output: &str) -> bool {
+    if !stdout_is_terminal() || output.lines().count() <= terminal_height() {
+        return false;
     }
-
-    write_stdout(output);
+    let pager = env_var("PAGER").unwrap_or_else(|| "less".into());
+    let Ok(mut child) = process::Command::new(&pager)
+        .arg("-R")
+        .stdin(process::Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(ref mut stdin) = child.stdin.take() {
+        // Quitting the pager before the end closes this pipe; the person
+        // has seen what they wanted, so a failed write is no error.
+        let _ = stdin.write_all(output.as_bytes());
+    }
+    // Waiting only keeps the prompt from returning under the pager. If the
+    // wait fails, the pager has already gone and the output was shown; there
+    // is nothing left to do.
+    let _ = child.wait();
+    true
 }
 
 /// Write a whole response to stdout, the one sink every CLI path prints
 /// through. A reader that went away early (`tilth big.rs --full | head -1`)
 /// ends the run quietly with exit 0, as Unix tools do. `print!` panicked
-/// there instead. Any other write failure, such as a full disk, is reported
-/// and exits 1.
-fn write_stdout(output: &str) {
+/// there instead. Any other write failure, such as a full disk, is reported.
+fn write_stdout(output: &str) -> Result<(), Failure> {
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: this is the CLI's one stdout sink"
     )]
     let stdout = io::stdout();
-    if let Err(e) = write_output(&mut stdout.lock(), output) {
-        if e.kind() == io::ErrorKind::BrokenPipe {
-            process::exit(0);
-        }
-        diag::emit(format_args!("output error: {e}"));
-        process::exit(1);
+    match write_output(&mut stdout.lock(), output) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(Failure::Output(e)),
+        _ => Ok(()),
     }
 }
 
@@ -609,7 +624,7 @@ fn configure_thread_pools(threads: Option<NonZeroUsize>) {
 }
 
 /// Compute the effective `expand` value for a search query from the raw
-/// CLI flags. Lifted out of `main` so the `--full` / `--expand` precedence
+/// CLI flags. A function of its own so the `--full` / `--expand` precedence
 /// is unit-testable.
 ///
 /// Precedence:
@@ -618,7 +633,7 @@ fn configure_thread_pools(threads: Option<NonZeroUsize>) {
 /// - Neither flag → `None`: each search keeps its own default.
 ///
 /// Critically, `cli_full` is the *parsed* `--full` flag, NOT the piped-derived
-/// `full = cli.full || !is_tty` in `main`. Subprocess / pipeline callers
+/// `full = cli.full || !stdout_is_terminal()` in `answer`. Subprocess / pipeline callers
 /// (Claude Code's Bash tool, CI scripts, `tilth foo | rg`) must keep the
 /// concise outline by default; expand-all is opt-in via explicit `--full`.
 fn compute_expand(cli_expand: Option<usize>, cli_full: bool) -> Option<usize> {
@@ -663,7 +678,7 @@ mod tests {
     }
 
     /// Pin the regression that 16212fc was authored to prevent: a piped
-    /// invocation (where `main` sets `full = !is_tty = true` for `FilePath`
+    /// invocation (where `answer` sets `full = true` for `FilePath`
     /// queries) must still leave `expand` unset here. `compute_expand` only
     /// sees the parsed `cli.full`, never the piped-derived bool — so a
     /// future refactor that conflates the two would have to change this
@@ -671,7 +686,7 @@ mod tests {
     #[test]
     fn piped_invocation_does_not_auto_expand() {
         // Simulating: user ran `tilth foo` (no --full) but stdout is piped.
-        // `main` will set `full = !is_tty = true` for downstream FilePath
+        // `answer` will set `full = true` for downstream FilePath
         // handling, but cli.full stays false. compute_expand must return None.
         let cli_full = false; // user did NOT pass --full
         assert_eq!(compute_expand(None, cli_full), None);

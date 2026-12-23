@@ -473,13 +473,12 @@ fn a_command_that_did_its_work_exits_0() {
     );
 }
 
-/// The codes are what a script sees, so they are held as they are, also
-/// where two commands give one fault different codes.
+// The codes are what a script sees, so these tables hold them as they are,
+// also where two commands give one fault different codes.
+
 #[test]
-fn a_command_that_failed_exits_with_the_code_of_its_fault() {
-    let dir = committed_project();
-    std::fs::create_dir(dir.path().join(".gemini")).expect("create folder");
-    std::fs::write(dir.path().join(".gemini/settings.json"), "{").expect("write file");
+fn a_command_line_tilth_cannot_run_is_refused() {
+    let dir = project();
     let clap_refuses = [
         "--nonsense",
         "main --budget many",
@@ -502,6 +501,7 @@ fn a_command_that_failed_exits_with_the_code_of_its_fault() {
         "--map --scope src/main.rs",
         "--mcp --scope src/main.rs",
     ];
+    let a_glob_in_one_file = ["main --glob *.rs --scope src/main.rs"];
     let a_bad_query = [
         "*.{rs",
         "main --glob *.{rs",
@@ -509,6 +509,38 @@ fn a_command_that_failed_exits_with_the_code_of_its_fault() {
         "a,b,c,d,e,f",
         "a,b,c,d,e,f --callers",
     ];
+    let a_bad_section = [
+        "src/lib.rs --section 9999",
+        "src/lib.rs --section 9-1",
+        "src/lib.rs --section ##None",
+    ];
+    let one_file = "scope \"ROOT/src/main.rs\" is one file";
+    assert_endings(
+        dir.path(),
+        &[
+            (2, false, "error: ", &clap_refuses),
+            (3, false, "usage: tilth <query>", &["", "--json", "--deps"]),
+            (3, false, "scope \"none\" is not a valid", &a_missing_scope),
+            (
+                3,
+                false,
+                "scope \"src/main.rs\" is a file",
+                &a_file_for_a_folder,
+            ),
+            (3, false, one_file, &a_glob_in_one_file),
+            (3, false, "invalid query ", &a_bad_query),
+            (3, false, "invalid section ", &a_bad_section),
+        ],
+    );
+}
+
+#[test]
+fn a_command_that_failed_exits_with_the_code_of_its_fault() {
+    let dir = committed_project();
+    std::fs::create_dir(dir.path().join(".gemini")).expect("create folder");
+    std::fs::write(dir.path().join(".gemini/settings.json"), "{").expect("write file");
+    let a_missing_file = ["src/none.rs", "src/none.rs --json"];
+    let a_missing_symbol = ["grok zzqq", "grok src/main.rs:99"];
     let a_bad_diff = [
         "diff nosuchrev",
         "diff HEAD^@",
@@ -519,68 +551,20 @@ fn a_command_that_failed_exits_with_the_code_of_its_fault() {
         "diff --patch none.patch",
         "diff HEAD~1 --scope none",
     ];
+    let grok_no_file = "grok error: ROOT/src/none.rs: ";
+    let unknown_host = "install error: unknown host: nohost";
+    let broken_settings = "install error: invalid JSON in ";
     assert_endings(
         dir.path(),
         &[
-            (2, false, "error: ", &clap_refuses),
-            (3, false, "usage: tilth <query>", &["", "--json", "--deps"]),
-            (
-                2,
-                false,
-                "not found: ",
-                &["src/none.rs", "src/none.rs --json"],
-            ),
+            (2, false, "not found: ", &a_missing_file),
             (2, false, "ROOT/src/none.rs: ", &["src/none.rs --deps"]),
             (2, false, "ROOT/src: ", &["src --deps"]),
-            (
-                2,
-                false,
-                "grok error: ROOT/src/none.rs: ",
-                &["grok src/none.rs:1"],
-            ),
-            (3, false, "scope \"none\" is not a valid", &a_missing_scope),
-            (
-                3,
-                false,
-                "scope \"src/main.rs\" is a file",
-                &a_file_for_a_folder,
-            ),
-            (
-                3,
-                false,
-                "scope \"ROOT/src/main.rs\" is one file",
-                &["main --glob *.rs --scope src/main.rs"],
-            ),
-            (3, false, "invalid query ", &a_bad_query),
-            (
-                3,
-                false,
-                "invalid section ",
-                &[
-                    "src/lib.rs --section 9999",
-                    "src/lib.rs --section 9-1",
-                    "src/lib.rs --section ##None",
-                ],
-            ),
-            (
-                2,
-                false,
-                "grok error: not found: ",
-                &["grok zzqq", "grok src/main.rs:99"],
-            ),
+            (2, false, "grok error: not found: ", &a_missing_symbol),
+            (2, false, grok_no_file, &["grok src/none.rs:1"]),
             (1, false, "diff error: ", &a_bad_diff),
-            (
-                1,
-                false,
-                "install error: unknown host: nohost",
-                &["install nohost"],
-            ),
-            (
-                1,
-                false,
-                "install error: invalid JSON in ",
-                &["install gemini"],
-            ),
+            (1, false, unknown_host, &["install nohost"]),
+            (1, false, broken_settings, &["install gemini"]),
         ],
     );
 }

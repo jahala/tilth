@@ -304,6 +304,24 @@ verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
 `--map` ignores it.
 
+`main` parses the arguments and hands them to `run`, which calls one
+function per command or mode. Each returns its text or a `Failure`, and
+`run` names where the text goes, as an `Output`: through the pager, to
+stdout as it is, or nowhere. Then `print` writes it, and `main` alone
+reports a failure and returns the exit code. `Failure` holds both the
+words for stderr (its `Display`) and the code (`Failure::code`):
+
+| Failure | Code |
+|---|---|
+| `install`, `overview`, `diff` or `--mcp` failed, or stdout did not take the output | 1 |
+| a query, `--deps` or `grok` failed | `TilthError::exit_code`: 2 for a missing file, 3 for a bad query or section, 4 for a file a query may not read (2 from `--deps` and `grok`) |
+| no query, or a `--scope` or `--glob` that cannot be used, outside `diff` | 3 |
+
+A reader that closes the pipe early ends a run with 0, except for the MCP
+server, which exits 1. clap words and codes its own refusals (2). The
+tables in `tests/cli_output.rs` hold how each kind of run ends, and
+`clippy.toml` forbids `std::process::exit`.
+
 `main.rs` also handles two operational concerns the MCP path doesn't
 touch: it detects terminal height via `TIOCGWINSZ` (so paging respects
 the actual terminal, not a stale 24-row fallback) and writes shell
