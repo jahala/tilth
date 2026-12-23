@@ -48,8 +48,8 @@ fn pins() -> Vec<(&'static str, Value)> {
             json!({"source": "one..two", "blast": true, "budget": 100}),
         ),
         ("file", one_to_two("src/shapes.rs", None)),
-        // Fault: the unchanged symbols' headings crowd out the changed
-        // symbols and every changed line.
+        // The changed symbols and their lines come before the headings of the
+        // unchanged ones.
         ("file_budget120", one_to_two("src/shapes.rs", Some(120))),
         ("function", one_to_two("src/shapes.rs:area", None)),
         (
@@ -78,8 +78,7 @@ fn pins() -> Vec<(&'static str, Value)> {
         ),
         ("log_budget80", json!({"log": "wide", "budget": 80})),
         ("conflicts", json!({"scope": "src"})),
-        // Fault: the conflict blocks join after the fit, and the whole text
-        // is cut again by position.
+        // The conflict is named before the symbols.
         ("conflicts_budget85", json!({"scope": "src", "budget": 85})),
         // Of the 101 untracked files, the search keeps the one that holds
         // its term, so the count of those past the cap shows in a short

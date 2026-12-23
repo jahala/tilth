@@ -112,8 +112,8 @@ impl Sections {
 /// of the rest as fits, cut at a section, paragraph or line boundary, and a
 /// last line that counts the tokens left out. The result fits whenever the
 /// first line and that last line do; when they alone exceed the budget, they
-/// are returned with nothing between them. Its last users go with diff's
-/// row 7 and read's rows 4, 6 and 7 in #585, and the map's rebuild.
+/// are returned with nothing between them. Its last users go with read's
+/// rows 4, 6 and 7 in #585, and the map's rebuild.
 pub fn apply(output: &str, budget: u64) -> String {
     if fits(output, budget) {
         return output.to_string();
