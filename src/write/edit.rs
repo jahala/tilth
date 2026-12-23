@@ -1,17 +1,25 @@
+//! Hash edits: lines of a file replaced at anchors that must still match.
+
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::collections::HashSet;
 use std::io;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use tilth_core::canonical;
 
 use dashmap::DashMap;
 use rayon::prelude::*;
 
+use super::place::crossed;
+use super::{
+    landed, parse_check, Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span,
+    WriteError,
+};
 use crate::format;
-use crate::search::blast::BlastQuery;
+use crate::search::blast::{blast_query, blast_within, BlastQuery};
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
+use tilth_core::canonical;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
@@ -19,8 +27,8 @@ use tilth_core::shown;
 
 /// One write guard per file, keyed by [`normalize_path_key`].
 ///
-/// [`detect_duplicate_paths`] only sees one batch, so it cannot stop a
-/// second, concurrent `apply_batch` call from landing on a file mid-edit.
+/// [`repeated`] only sees one batch, so it cannot stop a second, concurrent
+/// `apply_batch` call from landing on a file mid-edit.
 /// Both would verify against the same snapshot and both would rename,
 /// dropping one edit while telling both callers "Applied". Holding this
 /// guard across the read → verify → write pass makes the loser read the
@@ -44,13 +52,6 @@ fn file_guard(path: &Path) -> Arc<Mutex<()>> {
 const NOT_UTF8: &str =
     "holds bytes that are not UTF-8, which a hash edit would rewrite as U+FFFD; nothing was written";
 
-/// What a file's section says when its edits leave every byte as it was.
-const UNCHANGED: &str = "unchanged: the edits leave the file as it was; nothing was written";
-
-/// What [`UNCHANGED`] adds when an edit's content ends in a line break,
-/// which ends its last line rather than adding an empty one.
-const FINAL_BREAK: &str = "a final \\n in content ends its last line; \\n\\n adds an empty line";
-
 /// A single edit operation targeting a line range by hash anchors.
 #[derive(Debug, Clone)]
 pub struct Edit {
@@ -71,71 +72,34 @@ impl Edit {
     }
 }
 
-/// One file's worth of work for a batch `tilth_write` (hash mode). Parse errors are deferred
-/// onto the task so a malformed entry surfaces as a per-file failure instead of
-/// aborting the whole batch.
-#[derive(Debug)]
-pub enum FileEditTask {
-    Ready { path: PathBuf, edits: Vec<Edit> },
-    ParseError { label: String, msg: String },
+/// One file's hash edits, its path let through by the call's boundary.
+pub(super) struct FileEdits<'a> {
+    pub(super) path: PathBuf,
+    /// The path as the call gave it.
+    pub(super) given: String,
+    /// The edits, or why they cannot be read.
+    pub(super) edits: Result<Vec<Edit>, String>,
+    /// The call's boundary, where the callers of a file outside any package
+    /// are searched.
+    pub(super) scope: &'a Path,
 }
 
-/// Per-edit diff: old lines removed vs new lines added.
+/// What edits did to a file.
 #[derive(Debug)]
-struct EditDiff {
-    /// Original line number (pre-edit) for `-` lines.
-    old_start: usize,
-    /// Adjusted line number (post-edit) for `+` lines.
-    new_start: usize,
-    old_lines: Vec<String>,
-    new_lines: Vec<String>,
+struct Edited {
+    /// One per edit, in line order.
+    hunks: Vec<Hunk>,
+    /// The lines around each edit, in line order.
+    context: Vec<Lines>,
+    /// `None` when the edits leave every byte as it was, and so nothing was
+    /// written.
+    change: Option<Change>,
 }
 
-/// Result of applying edits to a file. Internal — callers go through
-/// [`apply_batch`], which renders the per-file outcome to a Markdown section.
-#[derive(Debug)]
-enum EditResult {
-    /// All edits applied successfully.
-    Applied {
-        /// Compact diff showing `-`/`+` lines per edit site.
-        diff: String,
-        /// Hashlined context around edit sites (existing behavior).
-        context: String,
-        /// Rendered `── parse ──` block when the edit introduced new
-        /// tree-sitter `ERROR`/`MISSING` nodes; `None` otherwise.
-        parse: Option<String>,
-        /// The file's text before and after the edits. `None` for an empty
-        /// list of edits, which reads nothing.
-        change: Option<Change>,
-    },
-    /// The edits leave every byte as it was, so nothing was written.
-    Unchanged {
-        /// Hashlined context around edit sites, as [`Self::Applied`] has.
-        context: String,
-    },
-    /// One or more hashes didn't match current content.
-    HashMismatch(String),
-}
-
-/// Apply a batch of edits to a file.
-///
-/// 1. Read file into lines
-/// 2. Verify ALL hashes before applying ANY edit (fail-fast)
-/// 3. Splice replacements, last first: every line not replaced keeps its
-///    bytes, ending included ([`splice`])
-/// 4. Write file, unless the edits leave every byte as it was
-/// 5. Return hashlined context around edit sites
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
-fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
-    if edits.is_empty() {
-        return Ok(EditResult::Applied {
-            diff: String::new(),
-            context: String::new(),
-            parse: None,
-            change: None,
-        });
-    }
-
+/// Apply `edits` to the file at `path`: all of them, or none when any
+/// anchor does not match the file as it is now. Every line not replaced
+/// keeps its bytes, ending included ([`splice`]).
+fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
     // Held until this file's replacement is renamed into place, so a
     // concurrent call verifies against the content this one leaves behind.
     let guard = file_guard(path);
@@ -143,218 +107,147 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<EditResult, TilthError> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    // Read file
     // Strict: the file is written back line by line, and the lossy text
     // would turn every byte that is not UTF-8 into U+FFFD.
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: a hash edit writes the file back and must keep every byte"
     )]
-    let content = tilth_core::source::read_to_string(path).map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidData => TilthError::IoError {
-            path: path.to_path_buf(),
-            source: io::Error::new(io::ErrorKind::InvalidData, NOT_UTF8),
-        },
-        _ => TilthError::from_io(path, e, || None),
+    let content = tilth_core::source::read_to_string(path).map_err(|e| {
+        WriteError::Edit(match e.kind() {
+            io::ErrorKind::InvalidData => TilthError::IoError {
+                path: path.to_path_buf(),
+                source: io::Error::new(io::ErrorKind::InvalidData, NOT_UTF8),
+            },
+            _ => TilthError::from_io(path, e, || None),
+        })
     })?;
-
     let lines = Line::split(&content);
-    let total = lines.len();
-    let lines_noun = format::noun(total, "line", "lines");
+    let mismatches: Vec<Mismatch> = edits.iter().filter_map(|e| mismatch(e, &lines)).collect();
+    if !mismatches.is_empty() {
+        return Err(WriteError::Mismatch(mismatches));
+    }
+    let mut by_line: Vec<&Edit> = edits.iter().collect();
+    by_line.sort_by_key(|edit| edit.start_line);
+    refuse_overlap(&by_line).map_err(WriteError::Edit)?;
 
-    // Phase 1: Verify all hashes
-    let mut mismatches: Vec<String> = Vec::new();
-
-    for edit in edits {
-        // Bounds check
-        if edit.start_line < 1 || edit.start_line > total {
-            mismatches.push(format!(
-                "Line {} out of bounds (file has {total} {lines_noun})",
-                edit.start_line
-            ));
-            continue;
-        }
-        if edit.end_line < 1 || edit.end_line > total {
-            mismatches.push(format!(
-                "Line {} out of bounds (file has {total} {lines_noun})",
-                edit.end_line
-            ));
-            continue;
-        }
-        if edit.end_line < edit.start_line {
-            mismatches.push(format!(
-                "Invalid range: {}-{} (end < start)",
-                edit.start_line, edit.end_line
-            ));
-            continue;
-        }
-
-        // Verify start hash
-        let start_idx = edit.start_line - 1;
-        let start_actual_hash = format::line_hash(lines[start_idx].text.as_bytes());
-        if start_actual_hash != edit.start_hash {
-            let context_start = start_idx.saturating_sub(2);
-            let context_end = (start_idx + 3).min(total);
-            let hashlined = format::hashlines_of(
-                lines[context_start..context_end].iter().map(Line::text),
-                (context_start + 1) as u32,
-            );
-            mismatches.push(format!(
-                "Hash mismatch at line {} (expected {:03x}, got {:03x}):\n{}",
-                edit.start_line, edit.start_hash, start_actual_hash, hashlined
-            ));
-            continue;
-        }
-
-        // Verify end hash if different line
-        if edit.end_line != edit.start_line {
-            let end_idx = edit.end_line - 1;
-            let end_actual_hash = format::line_hash(lines[end_idx].text.as_bytes());
-            if end_actual_hash != edit.end_hash {
-                let context_start = end_idx.saturating_sub(2);
-                let context_end = (end_idx + 3).min(total);
-                let hashlined = format::hashlines_of(
-                    lines[context_start..context_end].iter().map(Line::text),
-                    (context_start + 1) as u32,
-                );
-                mismatches.push(format!(
-                    "Hash mismatch at line {} (expected {:03x}, got {:03x}):\n{}",
-                    edit.end_line, edit.end_hash, end_actual_hash, hashlined
-                ));
+    let replaced: Vec<Lines> = by_line
+        .iter()
+        .map(|edit| numbered(&lines, edit.start_line - 1..edit.end_line))
+        .collect();
+    let new = splice(&content, lines, edits);
+    let output: String = new
+        .iter()
+        .flat_map(|line| [line.text(), line.end])
+        .collect();
+    let changed = output != content;
+    if changed {
+        // Only while the file still holds what the anchors were checked
+        // against, so a writer this process cannot see (another tilth
+        // process) costs the caller a retryable error instead of costing the
+        // other writer its edit.
+        let written = crate::util::atomic_write_bytes_if_unchanged(
+            path,
+            output.as_bytes(),
+            content.as_bytes(),
+        );
+        match written {
+            Ok(WriteOutcome::Written) => {}
+            Ok(WriteOutcome::Stale) => {
+                return Err(WriteError::Edit(TilthError::ConcurrentModification {
+                    path: path.to_path_buf(),
+                }));
+            }
+            Err(source) => {
+                return Err(WriteError::Edit(TilthError::IoError {
+                    path: path.to_path_buf(),
+                    source,
+                }));
             }
         }
     }
 
-    if !mismatches.is_empty() {
-        return Ok(EditResult::HashMismatch(mismatches.join("\n\n")));
-    }
-
-    // Check for overlapping ranges
-    let mut range_check: Vec<(usize, usize)> =
-        edits.iter().map(|e| (e.start_line, e.end_line)).collect();
-    range_check.sort_by_key(|&(s, _)| s);
-    for pair in range_check.windows(2) {
-        if pair[0].1 >= pair[1].0 {
-            return Err(TilthError::InvalidQuery {
-                query: format!(
-                    "lines {}-{} and {}-{}",
-                    pair[0].0, pair[0].1, pair[1].0, pair[1].1
-                ),
-                reason: "overlapping edit ranges in batch".into(),
-            });
-        }
-    }
-
-    // Capture old lines for each edit before applying (for diff output).
-    // Ordered by edit index so we can zip with edits later.
-    let old_snapshots: Vec<Vec<String>> = edits
-        .iter()
-        .map(|edit| {
-            let start_idx = edit.start_line - 1;
-            let end_idx = edit.end_line;
-            lines[start_idx..end_idx]
-                .iter()
-                .map(|line| line.text.to_string())
-                .collect()
-        })
-        .collect();
-
-    // Phase 2: Apply edits, every line they do not replace kept as it was
-    let owned = splice(&content, lines, edits);
-
-    // Phase 3: Write file
-    let output: String = owned
-        .iter()
-        .flat_map(|line| [line.text(), line.end])
-        .collect();
-
-    // Write atomically: temp file in the same directory, then rename so a
-    // crash or full-disk mid-write never corrupts the original. Permissions
-    // on the temp are set to match the original before rename. The rename is
-    // conditional on the file still holding what Phase 1 verified, so a writer
-    // this process cannot see (another tilth process) costs the caller a
-    // retryable error instead of costing the other writer its edit.
-    let changed = output != content;
-    if changed {
-        let outcome = crate::util::atomic_write_bytes_if_unchanged(
-            path,
-            output.as_bytes(),
-            content.as_bytes(),
-        )
-        .map_err(|e| TilthError::IoError {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        if outcome == WriteOutcome::Stale {
-            return Err(TilthError::ConcurrentModification {
-                path: path.to_path_buf(),
-            });
-        }
-    }
-
-    // Phase 4: Build diffs and context around each edit site.
-    // Process edits in start_line order. Track cumulative offset since
-    // earlier edits shift later line numbers.
-    let mut ctx_order: Vec<usize> = (0..edits.len()).collect();
-    ctx_order.sort_by_key(|&i| edits[i].start_line);
-
+    let mut hunks = Vec::with_capacity(edits.len());
+    let mut context = Vec::with_capacity(edits.len());
+    // How far the edits before this one moved its lines.
     let mut offset: isize = 0;
-    let mut contexts: Vec<String> = Vec::new();
-    let mut diffs: Vec<EditDiff> = Vec::with_capacity(edits.len());
-
-    for &idx in &ctx_order {
-        let edit = &edits[idx];
-        let adjusted = ((edit.start_line as isize - 1) + offset).max(0) as usize;
-        let old_count = edit.end_line - edit.start_line + 1;
-        let new_count = edit.lines().len();
-        let new_lines: Vec<String> = owned[adjusted..adjusted + new_count]
-            .iter()
-            .map(|line| line.text.to_string())
-            .collect();
-
-        // Collect diff data. `-` lines use original positions; `+` lines use
-        // offset-adjusted positions so line numbers match the written file.
-        let new_start = (adjusted + 1).max(1);
-        diffs.push(EditDiff {
-            old_start: edit.start_line,
-            new_start,
-            old_lines: old_snapshots[idx].clone(),
-            new_lines,
+    for (edit, old) in by_line.into_iter().zip(replaced) {
+        let start = ((edit.start_line as isize - 1) + offset).max(0) as usize;
+        let count = edit.lines().len();
+        offset += count as isize - old.text.len() as isize;
+        hunks.push(Hunk {
+            old,
+            new: numbered(&new, start..start + count),
         });
-
-        // Build hashlined context (existing behavior)
-        let context_start = adjusted.saturating_sub(5);
-        let context_end = (adjusted + new_count + 5).min(owned.len());
-        if context_start < context_end {
-            let hashlined = format::hashlines_of(
-                owned[context_start..context_end].iter().map(Line::text),
-                (context_start + 1) as u32,
-            );
-            contexts.push(hashlined);
+        let around = start.saturating_sub(5)..(start + count + 5).min(new.len());
+        if !around.is_empty() {
+            context.push(numbered(&new, around));
         }
-
-        offset += new_count as isize - old_count as isize;
     }
-
-    let context = contexts.join("\n---\n");
-    if !changed {
-        return Ok(EditResult::Unchanged { context });
-    }
-    let diff = format_diffs(&diffs);
-
-    let parse = crate::edit_parse_check::check(path, &content, &output)
-        .as_ref()
-        .map(crate::edit_parse_check::format_report);
-
-    Ok(EditResult::Applied {
-        diff,
+    Ok(Edited {
+        hunks,
         context,
-        parse,
-        change: Some(Change {
+        change: changed.then_some(Change {
             before: content,
             after: output,
         }),
     })
+}
+
+/// Why `edit` does not name lines of a file that holds `lines`, the first
+/// reason alone.
+fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
+    let total = lines.len();
+    let ends = [
+        (edit.start_line, edit.start_hash),
+        (edit.end_line, edit.end_hash),
+    ];
+    if let Some((line, _)) = ends.into_iter().find(|&(n, _)| n < 1 || n > total) {
+        return Some(Mismatch::OutOfBounds { line, total });
+    }
+    if edit.end_line < edit.start_line {
+        return Some(Mismatch::Reversed {
+            start: edit.start_line,
+            end: edit.end_line,
+        });
+    }
+    // An edit of one line is checked by its start anchor alone.
+    let checked = if edit.end_line == edit.start_line {
+        &ends[..1]
+    } else {
+        &ends
+    };
+    checked.iter().find_map(|&(line, expected)| {
+        let at = line - 1;
+        let got = format::line_hash(lines[at].text().as_bytes());
+        (got != expected).then(|| Mismatch::Stale {
+            line,
+            expected,
+            got,
+            near: numbered(lines, at.saturating_sub(2)..(at + 3).min(total)),
+        })
+    })
+}
+
+/// Refuse edits, given in line order, that share a line.
+fn refuse_overlap(by_line: &[&Edit]) -> Result<(), TilthError> {
+    let span = |edit: &Edit| (edit.start_line, edit.end_line);
+    for pair in by_line.windows(2) {
+        let ((start, end), (next_start, next_end)) = (span(pair[0]), span(pair[1]));
+        if end >= next_start {
+            return Err(TilthError::InvalidQuery {
+                query: format!("lines {start}-{end} and {next_start}-{next_end}"),
+                reason: "overlapping edit ranges in batch".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The lines of `lines` at the places `at`, counted from 0, with their
+/// numbers.
+fn numbered(lines: &[Line], at: Range<usize>) -> Lines {
+    Lines::numbered(at.start + 1, lines[at].iter().map(Line::text))
 }
 
 /// A file's text before and after an edit.
@@ -454,71 +347,21 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
     lines
 }
 
-/// What `edits` wrote where, in line order: the lines each replaced, by
-/// their numbers before the edit, and the lines and bytes put there.
-fn written(edits: &[Edit]) -> String {
-    let mut by_line: Vec<&Edit> = edits.iter().collect();
-    by_line.sort_by_key(|e| e.start_line);
-    let each: Vec<String> = by_line
+/// What `edits` replaced where, in line order.
+fn spans(edits: &[Edit]) -> Vec<Span> {
+    let mut spans: Vec<Span> = edits
         .iter()
-        .map(|e| {
-            let span = if e.end_line == e.start_line {
-                format!("L{}", e.start_line)
-            } else {
-                format!("L{}-{}", e.start_line, e.end_line)
-            };
-            let (lines, bytes) = (e.lines().len(), e.content.len());
-            format!(
-                "{span} replaced with {lines} {}, {bytes} {}",
-                format::noun(lines, "line", "lines"),
-                format::noun(bytes, "byte", "bytes")
-            )
+        .map(|edit| Span {
+            start: edit.start_line,
+            end: edit.end_line,
+            new: Size {
+                bytes: edit.content.len(),
+                lines: edit.lines().len(),
+            },
         })
         .collect();
-    format!("edited: {}", each.join("; "))
-}
-
-/// Format per-edit diffs as compact `-`/`+` blocks with hashline anchors.
-fn format_diffs(diffs: &[EditDiff]) -> String {
-    if diffs.is_empty() {
-        return String::new();
-    }
-
-    let mut out = String::from("\u{2500}\u{2500} diff \u{2500}\u{2500}");
-
-    for (i, d) in diffs.iter().enumerate() {
-        if i > 0 {
-            out.push_str("\n\n");
-        } else {
-            out.push('\n');
-        }
-
-        // Header: line range (uses original positions for orientation)
-        let old_end = d.old_start + d.old_lines.len().saturating_sub(1);
-        if d.old_lines.len() <= 1 && d.new_lines.len() <= 1 {
-            let _ = write!(out, ":{}", d.old_start);
-        } else {
-            let new_end = d.new_start + d.new_lines.len().saturating_sub(1);
-            let end = old_end.max(new_end);
-            let _ = write!(out, ":{}-{}", d.old_start, end);
-        }
-
-        // Removed lines with hashline anchors (original line numbers)
-        for (j, line) in d.old_lines.iter().enumerate() {
-            let num = d.old_start + j;
-            let hash = format::line_hash(line.as_bytes());
-            let _ = write!(out, "\n- {num}:{hash:03x}|{line}");
-        }
-
-        // Added lines with hashline anchors (post-edit line numbers)
-        for (j, line) in d.new_lines.iter().enumerate() {
-            let num = d.new_start + j;
-            let hash = format::line_hash(line.as_bytes());
-            let _ = write!(out, "\n+ {num}:{hash:03x}|{line}");
-        }
-    }
-
-    out
+    spans.sort_by_key(|span| span.start);
+    spans
 }
 
 /// Build a stable dedup key for a path. Canonicalise first (resolves symlinks
@@ -535,7 +378,7 @@ fn format_diffs(diffs: &[EditDiff]) -> String {
 /// used to change while others ran, so the same path could get two keys
 /// (a flaky `dedup_catches_nonexistent_alias_spellings`). Pure-lexical
 /// normalization keeps the key a function of the path alone.
-pub(crate) fn normalize_path_key(path: &Path) -> PathBuf {
+fn normalize_path_key(path: &Path) -> PathBuf {
     let mut key = canonical::path(path).unwrap_or_else(|_| lexical_normalize(path));
     if cfg!(target_os = "macos") {
         key.as_mut_os_string().make_ascii_lowercase();
@@ -594,259 +437,110 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Return an error if any two `Ready` tasks resolve to the same file. Called
-/// from `apply_batch` before any worker starts so the invariant lives with
-/// the code that depends on it. [`IN_FLIGHT`] would serialize such a pair
-/// rather than lose an edit, but two entries for one file in a single batch
-/// are a malformed request: the second set of hashes was computed against
-/// content the first set is about to replace, so it can only fail.
-pub(crate) fn detect_duplicate_paths(tasks: &[FileEditTask]) -> Option<String> {
-    use std::collections::HashSet;
+/// The place in `paths` of the first that names a file an earlier one
+/// names. [`IN_FLIGHT`] would serialize two edits of one file rather than
+/// lose one, but two entries for one file in a call are a malformed request:
+/// the second set of hashes was computed against content the first is about
+/// to replace, so it can only fail.
+pub(crate) fn repeated<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<usize> {
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    for task in tasks {
-        if let FileEditTask::Ready { path, .. } = task {
-            if !seen.insert(normalize_path_key(path)) {
-                return Some(format!(
-                    "duplicate file path in batch: {} — group all edits for a file under one entry",
-                    shown::path(path)
-                ));
-            }
-        }
-    }
-    None
+    paths
+        .into_iter()
+        .position(|path| !seen.insert(normalize_path_key(path)))
 }
 
-/// One file's `## <path>` section of a `tilth_write` response.
-#[derive(Debug)]
-pub struct WriteReport {
-    /// The whole section, with the echo of what was written.
-    pub full: String,
-    /// The section without that echo, which a response over its cap shows
-    /// instead: it still says what was written where. `None` when the
-    /// section echoes nothing, as a failure does.
-    pub brief: Option<String>,
-}
-
-/// The line between two files' sections.
-pub const SECTION_SEPARATOR: &str = "\n\n---\n\n";
-
-/// A batch in which at least one file's edits applied.
-#[derive(Debug)]
-pub struct BatchApplied {
-    /// The section of every task, in task order.
-    pub sections: Vec<WriteReport>,
-    /// The task paths whose edits applied, in task order.
-    pub applied: Vec<PathBuf>,
-}
-
-impl BatchApplied {
-    /// Every section whole, joined by `---`.
-    #[must_use]
-    pub fn output(&self) -> String {
-        let fulls: Vec<&str> = self.sections.iter().map(|s| s.full.as_str()).collect();
-        fulls.join(SECTION_SEPARATOR)
-    }
-}
-
-/// Apply a batch of file edits in parallel.
+/// Apply the hash edits of a call, each file on its own: one that fails
+/// does not stop the others. The outcomes are in the order of `files`.
 ///
-/// Each task is processed independently — a hash mismatch, parse error, or
-/// I/O failure on one file does not block siblings. Output is a series of
-/// `## <path>` sections joined by `---`. Returns `Err` only when every file
-/// failed; the call is then an error unless another of its files was
-/// written. Output ordering
-/// matches the input `tasks` — rayon's `par_iter().collect()` preserves
-/// index order even though execution order is not deterministic.
+/// `Err` is a path two of the files resolve to, and then none is edited: the
+/// names they were given as may differ.
 ///
-/// Rejects the whole batch up front when two `Ready` tasks resolve to the
-/// same canonical path so workers cannot race writes against the same file.
-///
-/// The blast radius of an edit lists the callers in the file's package.
-/// For a file outside any package they are searched under `scope`, the
-/// call's scope or root. Every edit is applied before any caller is
-/// searched, and only that search is bounded by `limit`: an edit that has
-/// landed is always reported, and a search that runs out of time says its
-/// callers were not checked.
-pub fn apply_batch(
-    tasks: Vec<FileEditTask>,
+/// Every edit is applied before any caller is searched, and only that search
+/// is bounded by `limit`: an edit that has landed is always reported, and a
+/// search that runs out of time says its callers were not checked.
+pub(super) fn apply_batch(
+    files: &[FileEdits],
+    call: &Call,
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
-    show_diff: bool,
-    scope: &Path,
     limit: &TimeLimit,
-) -> Result<BatchApplied, String> {
-    if let Some(msg) = detect_duplicate_paths(&tasks) {
-        return Err(msg);
+) -> Result<Vec<Outcome>, PathBuf> {
+    let readable: Vec<&Path> = files
+        .iter()
+        .filter(|file| file.edits.is_ok())
+        .map(|file| file.path.as_path())
+        .collect();
+    if let Some(i) = repeated(readable.iter().copied()) {
+        return Err(readable[i].to_path_buf());
     }
-
-    let (outcomes, queries): (Vec<Result<AppliedFile, String>>, Vec<Option<BlastQuery>>) = tasks
-        .into_par_iter()
-        .map(|task| match apply_one(task, show_diff, scope) {
-            Ok((file, query)) => (Ok(file), query),
-            Err(section) => (Err(section), None),
-        })
-        .unzip();
-    let blasts = crate::search::blast::blast_within(queries, bloom, walk, limit);
-
-    let mut sections = Vec::with_capacity(outcomes.len());
-    let mut applied = Vec::new();
-    for (outcome, blast) in outcomes.into_iter().zip(blasts) {
-        match outcome {
-            Ok(file) => {
-                sections.push(file.section(blast.as_deref()));
-                applied.push(file.path);
-            }
-            Err(full) => sections.push(WriteReport { full, brief: None }),
+    let (mut outcomes, queries): (Vec<Outcome>, Vec<Option<BlastQuery>>) =
+        files.par_iter().map(|file| apply_one(file, call)).unzip();
+    for (outcome, found) in outcomes
+        .iter_mut()
+        .zip(blast_within(queries, bloom, walk, limit))
+    {
+        if let Outcome::Written { blast, .. } = outcome {
+            *blast = found.map(Box::new);
         }
     }
-    let batch = BatchApplied { sections, applied };
-
-    if batch.applied.is_empty() {
-        Err(batch.output())
-    } else {
-        Ok(batch)
-    }
+    Ok(outcomes)
 }
 
-/// A file whose edits applied, before its callers are searched.
-struct AppliedFile {
-    path: PathBuf,
-    /// The diff, context and parse blocks.
-    body: String,
-    /// What the edits wrote where, and the parse block.
-    brief: String,
-}
-
-impl AppliedFile {
-    /// The file's `## <path>` section, ending in its blast radius.
-    fn section(&self, blast: Option<&str>) -> WriteReport {
-        // Echo the resolved absolute path in the success header so a write
-        // that landed in a different worktree than the agent intended is
-        // visible.
-        let abs = canonical::path(&self.path).unwrap_or_else(|_| self.path.clone());
-        let heading = format!("## {}", shown::path(&abs));
-        let with = |body: &str| {
-            let body = format!("{body}{}", blast.unwrap_or_default());
-            if body.is_empty() {
-                heading.clone()
-            } else {
-                format!("{heading}\n{body}")
-            }
-        };
-        WriteReport {
-            full: with(&self.body),
-            brief: Some(with(&self.brief)),
-        }
-    }
-}
-
-/// Apply one task's edits, with what its blast radius looks for if they
-/// touched a definition. A file that failed comes back as its finished
-/// section.
-fn apply_one(
-    task: FileEditTask,
-    show_diff: bool,
-    scope: &Path,
-) -> Result<(AppliedFile, Option<BlastQuery>), String> {
-    let (path, edits) = match task {
-        FileEditTask::ParseError { label, msg } => {
-            return Err(format!("## {}\nerror: {msg}", shown::path(&label)));
-        }
-        FileEditTask::Ready { path, edits } => (path, edits),
-    };
-    match render_applied(&path, &edits, show_diff) {
-        Ok(Rendered {
-            body,
-            brief,
-            change,
-        }) => {
-            // An edit that changed nothing has no callers to warn about.
-            let query = change.and_then(|change| {
-                let abs_path = canonical::path(&path).unwrap_or_else(|_| path.clone());
-                // Callers are searched in the file's package, or in the
-                // call's scope for a file outside any package.
-                let scope = tilth_core::lang::package_root(&abs_path).unwrap_or(scope);
-                crate::search::blast::blast_query(&path, &change.before, &change.after, scope)
-            });
-            Ok((AppliedFile { path, body, brief }, query))
-        }
-        Err(msg) => Err(format!("## {}\n{msg}", shown::path(&path))),
-    }
-}
-
-/// An applied file's section, before its blast radius.
-pub(crate) struct Rendered {
-    /// The diff, context and parse blocks.
-    body: String,
-    /// The body without the diff and context: the line that says what each
-    /// edit wrote where, and the parse block.
-    brief: String,
-    /// The file's text before and after, when the edits changed a byte.
-    change: Option<Change>,
-}
-
-/// Apply `edits` to `path` and render what they did.
-pub(crate) fn render_applied(
-    path: &Path,
-    edits: &[Edit],
-    show_diff: bool,
-) -> Result<Rendered, String> {
-    match apply_edits(path, edits).map_err(|e| e.to_string())? {
-        EditResult::Applied {
-            diff,
-            context,
-            parse,
-            change,
-        } => {
-            let mut brief = written(edits);
-            if let Some(parse) = &parse {
-                brief.push_str("\n\n");
-                brief.push_str(parse);
-            }
-            let mut output = String::new();
-            if show_diff && !diff.is_empty() {
-                output.push_str(&diff);
-                if !context.is_empty() {
-                    output.push_str("\n\n");
-                }
-            }
-            if !context.is_empty() {
-                output.push_str(&context);
-            }
-            if let Some(parse) = parse {
-                if !output.is_empty() {
-                    output.push_str("\n\n");
-                }
-                output.push_str(&parse);
-            }
-            Ok(Rendered {
-                body: output,
-                brief,
-                change,
-            })
-        }
-        EditResult::Unchanged { context } => {
-            let mut said = UNCHANGED.to_owned();
-            if edits.iter().any(|e| e.content.ends_with('\n')) {
-                said.push_str(" (");
-                said.push_str(FINAL_BREAK);
-                said.push(')');
-            }
-            let body = if context.is_empty() {
-                said.clone()
-            } else {
-                format!("{said}\n{context}")
+/// Apply one file's edits. The outcome holds no callers yet: the query says
+/// what to look for, when the edits touched a definition.
+fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
+    let FileEdits {
+        path,
+        given,
+        edits,
+        scope,
+    } = file;
+    let edits = match edits {
+        Ok(edits) => edits,
+        Err(reason) => {
+            let failed = Outcome::Failed {
+                label: shown::path(given).to_string(),
+                error: WriteError::Refused(reason.clone()),
             };
-            Ok(Rendered {
-                body,
-                brief: said,
-                change: None,
-            })
+            return (failed, None);
         }
-        EditResult::HashMismatch(msg) => Err(format!(
-            "hash mismatch — file changed since last read:\n\n{msg}"
-        )),
-    }
+    };
+    let Edited {
+        hunks,
+        context,
+        change,
+    } = match apply_edits(path, edits) {
+        Ok(edited) => edited,
+        Err(error) => return (Outcome::failed(path, error), None),
+    };
+    let landed = landed(path);
+    let crossed = crossed(given, path, call);
+    let Some(Change { before, after }) = change else {
+        let unchanged = Outcome::Unchanged {
+            path: landed,
+            asked: Asked::Edits {
+                final_break: edits.iter().any(|edit| edit.content.ends_with('\n')),
+            },
+            lines: context,
+            crossed,
+        };
+        return (unchanged, None);
+    };
+    // Callers are searched in the file's package.
+    let scope = tilth_core::lang::package_root(&landed).unwrap_or(scope);
+    let query = blast_query(path, &before, &after, scope);
+    let written = Outcome::Written {
+        path: landed,
+        said: Said::Edited(spans(edits)),
+        echo: Echo {
+            lines: context,
+            diff: call.diff.then_some(Diff::Edits(hunks)),
+        },
+        parse: parse_check::check(path, &before, &after),
+        blast: None,
+        crossed,
+    };
+    (written, query)
 }
 
 #[cfg(test)]
@@ -856,10 +550,27 @@ pub(crate) fn render_applied(
 )]
 mod tests {
     use super::*;
+    use crate::write::place::Boundary;
+    use crate::write::print::print;
+    use crate::write::Report;
 
     fn hash_at(content: &str, line: usize) -> u16 {
         let lines: Vec<&str> = content.lines().collect();
         format::line_hash(lines[line - 1].as_bytes())
+    }
+
+    /// The number of the first line of `lines`, and their text.
+    fn numbers(lines: &Lines) -> (usize, Vec<&str>) {
+        (lines.first, lines.text.iter().map(String::as_str).collect())
+    }
+
+    /// What each edit removed and added, in line order.
+    fn hunks(edited: &Edited) -> Vec<[(usize, Vec<&str>); 2]> {
+        edited
+            .hunks
+            .iter()
+            .map(|hunk| [numbers(&hunk.old), numbers(&hunk.new)])
+            .collect()
     }
 
     #[test]
@@ -878,26 +589,12 @@ mod tests {
             content: "BBB".into(),
         }];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, context, .. } => {
-                assert!(
-                    diff.contains("- 2:"),
-                    "diff should have removed line: {diff}"
-                );
-                assert!(diff.contains("+ 2:"), "diff should have added line: {diff}");
-                assert!(
-                    diff.contains("|bbb"),
-                    "diff should show old content: {diff}"
-                );
-                assert!(
-                    diff.contains("|BBB"),
-                    "diff should show new content: {diff}"
-                );
-                assert!(!context.is_empty(), "context should not be empty");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec!["BBB"])]]);
+        let [context] = &edited.context[..] else {
+            panic!("one edit has one context: {edited:?}");
+        };
+        assert_eq!(numbers(context), (1, vec!["aaa", "BBB", "ccc"]));
     }
 
     #[test]
@@ -917,20 +614,11 @@ mod tests {
             content: "XYZ".into(),
         }];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                assert!(diff.contains("|bbb"), "old line 2: {diff}");
-                assert!(diff.contains("|ccc"), "old line 3: {diff}");
-                assert!(diff.contains("|XYZ"), "new line: {diff}");
-                // Should have 2 removed lines and 1 added line
-                let minus_count = diff.lines().filter(|l| l.starts_with("- ")).count();
-                let plus_count = diff.lines().filter(|l| l.starts_with("+ ")).count();
-                assert_eq!(minus_count, 2, "should remove 2 lines");
-                assert_eq!(plus_count, 1, "should add 1 line");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(
+            hunks(&edited),
+            [[(2, vec!["bbb", "ccc"]), (2, vec!["XYZ"])]]
+        );
     }
 
     #[test]
@@ -949,16 +637,11 @@ mod tests {
             content: "X1\nX2\nX3".into(),
         }];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                let minus_count = diff.lines().filter(|l| l.starts_with("- ")).count();
-                let plus_count = diff.lines().filter(|l| l.starts_with("+ ")).count();
-                assert_eq!(minus_count, 1, "should remove 1 line");
-                assert_eq!(plus_count, 3, "should add 3 lines");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(
+            hunks(&edited),
+            [[(2, vec!["bbb"]), (2, vec!["X1", "X2", "X3"])]]
+        );
     }
 
     #[test]
@@ -977,17 +660,8 @@ mod tests {
             content: String::new(),
         }];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                let minus_count = diff.lines().filter(|l| l.starts_with("- ")).count();
-                let plus_count = diff.lines().filter(|l| l.starts_with("+ ")).count();
-                assert_eq!(minus_count, 1, "should remove 1 line");
-                assert_eq!(plus_count, 0, "should add 0 lines");
-                assert!(diff.contains("|bbb"), "should show deleted content: {diff}");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec![])]]);
 
         // Verify file content
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1020,16 +694,14 @@ mod tests {
             },
         ];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                assert!(diff.contains("|aaa"), "should show old line 1: {diff}");
-                assert!(diff.contains("|AAA"), "should show new line 1: {diff}");
-                assert!(diff.contains("|ddd"), "should show old line 4: {diff}");
-                assert!(diff.contains("|DDD"), "should show new line 4: {diff}");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(
+            hunks(&edited),
+            [
+                [(1, vec!["aaa"]), (1, vec!["AAA"])],
+                [(4, vec!["ddd"]), (4, vec!["DDD"])],
+            ]
+        );
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "AAA\nbbb\nccc\nDDD\neee\n");
@@ -1042,46 +714,10 @@ mod tests {
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
 
-        let result = apply_edits(&path, &[]).unwrap();
-        match result {
-            EditResult::Applied { diff, context, .. } => {
-                assert!(diff.is_empty(), "diff should be empty for no edits");
-                assert!(context.is_empty(), "context should be empty for no edits");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn diff_header_format() {
-        let content = "aaa\nbbb\nccc\n";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a");
-        std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
-
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h2,
-            end_line: 2,
-            end_hash: h2,
-            content: "BBB".into(),
-        }];
-
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                assert!(
-                    diff.starts_with("\u{2500}\u{2500} diff \u{2500}\u{2500}"),
-                    "should start with diff header: {diff}"
-                );
-                assert!(
-                    diff.contains(":2"),
-                    "should have line number in header: {diff}"
-                );
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &[]).unwrap();
+        assert!(edited.hunks.is_empty(), "{edited:?}");
+        assert!(edited.context.is_empty(), "{edited:?}");
+        assert!(edited.change.is_none(), "{edited:?}");
     }
 
     #[test]
@@ -1100,14 +736,11 @@ mod tests {
             content: "中文测试".into(),
         }];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                assert!(diff.contains("|日本語テスト"), "old unicode: {diff}");
-                assert!(diff.contains("|中文测试"), "new unicode: {diff}");
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(
+            hunks(&edited),
+            [[(2, vec!["日本語テスト"]), (2, vec!["中文测试"])]]
+        );
     }
 
     #[test]
@@ -1139,30 +772,15 @@ mod tests {
             },
         ];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                // Edit 1: `-` at original line 2, no `+` lines
-                assert!(
-                    diff.contains("- 2:"),
-                    "edit 1 should show removed line 2: {diff}"
-                );
-                // Edit 2: `-` at original line 5, `+` at adjusted line 4
-                assert!(
-                    diff.contains("- 5:"),
-                    "edit 2 should show removed original line 5: {diff}"
-                );
-                assert!(
-                    diff.contains("+ 4:"),
-                    "edit 2 should show added at adjusted line 4: {diff}"
-                );
-                assert!(
-                    diff.contains("|EEE"),
-                    "edit 2 should show new content: {diff}"
-                );
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        // The second edit's line is removed as line 5 and added as line 4.
+        assert_eq!(
+            hunks(&edited),
+            [
+                [(2, vec!["bbb"]), (2, vec![])],
+                [(5, vec!["eee"]), (4, vec!["EEE"])],
+            ]
+        );
 
         // Verify final file
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1197,27 +815,18 @@ mod tests {
             },
         ];
 
-        let result = apply_edits(&path, &edits).unwrap();
-        match result {
-            EditResult::Applied { diff, .. } => {
-                // Edit 2: `+` should be at adjusted line 5 (original 3 + offset 2)
-                assert!(
-                    diff.contains("+ 5:"),
-                    "edit 2 should show added at adjusted line 5: {diff}"
-                );
-            }
-            other => panic!("expected an applied edit: {other:?}"),
-        }
+        let edited = apply_edits(&path, &edits).unwrap();
+        assert_eq!(
+            hunks(&edited)[1],
+            [(3, vec!["ccc"]), (5, vec!["CCC"])],
+            "original line 3 is line 5 after two lines are added above it"
+        );
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "A1\nA2\nA3\nbbb\nCCC\nddd\n");
     }
 
     // ----------------------------------------------------------------- batch
-
-    fn ready_task(path: PathBuf, edits: Vec<Edit>) -> FileEditTask {
-        FileEditTask::Ready { path, edits }
-    }
 
     /// A time limit no blast walk in these tests comes near.
     fn no_limit() -> TimeLimit {
@@ -1227,8 +836,37 @@ mod tests {
         )
     }
 
-    fn fresh_bloom() -> Arc<BloomFilterCache> {
-        Arc::new(BloomFilterCache::new())
+    /// Apply each file's edits in one call bounded by `scope`.
+    fn batch(files: Vec<(&PathBuf, Vec<Edit>)>, scope: &Path) -> Result<Vec<Outcome>, PathBuf> {
+        let files: Vec<FileEdits> = files
+            .into_iter()
+            .map(|(path, edits)| FileEdits {
+                path: path.clone(),
+                given: String::new(),
+                edits: Ok(edits),
+                scope,
+            })
+            .collect();
+        apply(&files, scope)
+    }
+
+    fn apply(files: &[FileEdits], scope: &Path) -> Result<Vec<Outcome>, PathBuf> {
+        let call = Call {
+            boundary: Boundary::of(Some(scope), None),
+            server_root: None,
+            diff: false,
+        };
+        let bloom = Arc::new(BloomFilterCache::new());
+        apply_batch(files, &call, &bloom, WalkConfig::default(), &no_limit())
+    }
+
+    /// What a call of these hash edits alone answers, whole.
+    fn answer(outcomes: Vec<Outcome>) -> String {
+        let report = Report {
+            edits: Ok(outcomes),
+            direct: Vec::new(),
+        };
+        print(&report, u64::MAX)
     }
 
     #[test]
@@ -1242,8 +880,8 @@ mod tests {
         let hb = hash_at("ccc\nddd\n", 2);
 
         let tasks = vec![
-            ready_task(
-                a.clone(),
+            (
+                &a,
                 vec![Edit {
                     start_line: 1,
                     start_hash: ha,
@@ -1252,8 +890,8 @@ mod tests {
                     content: "AAA".into(),
                 }],
             ),
-            ready_task(
-                b.clone(),
+            (
+                &b,
                 vec![Edit {
                     start_line: 2,
                     start_hash: hb,
@@ -1264,16 +902,7 @@ mod tests {
             ),
         ];
 
-        let out = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("batch should succeed")
-        .output();
+        let out = answer(batch(tasks, dir.path()).expect("batch should succeed"));
         // The success header echoes the resolved absolute (canonicalized) path.
         let a_abs = canonical::path(&a).unwrap();
         let b_abs = canonical::path(&b).unwrap();
@@ -1293,8 +922,8 @@ mod tests {
         let h_good = hash_at("x\n", 1);
 
         let tasks = vec![
-            ready_task(
-                good.clone(),
+            (
+                &good,
                 vec![Edit {
                     start_line: 1,
                     start_hash: h_good,
@@ -1303,8 +932,8 @@ mod tests {
                     content: "X".into(),
                 }],
             ),
-            ready_task(
-                bad.clone(),
+            (
+                &bad,
                 vec![Edit {
                     start_line: 1,
                     // wrong hash → HashMismatch on this file only
@@ -1316,21 +945,15 @@ mod tests {
             ),
         ];
 
-        let batch = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("good half succeeded");
-        assert_eq!(
-            batch.applied,
-            std::slice::from_ref(&good),
-            "only the good file applied"
+        let outcomes = batch(tasks, dir.path()).unwrap();
+        assert!(
+            matches!(
+                outcomes[..],
+                [Outcome::Written { .. }, Outcome::Failed { .. }]
+            ),
+            "only the good file applied: {outcomes:?}"
         );
-        let out = batch.output();
+        let out = answer(outcomes);
         assert!(out.contains("hash mismatch"), "bad file reports mismatch");
         assert!(out.contains(&format!("## {}", shown::path(&bad))));
         // good file actually got written
@@ -1340,13 +963,13 @@ mod tests {
     }
 
     #[test]
-    fn batch_all_failed_returns_err() {
+    fn a_report_in_which_every_file_failed_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.txt");
         std::fs::write(&a, "z\n").unwrap();
 
-        let tasks = vec![ready_task(
-            a,
+        let tasks = vec![(
+            &a,
             vec![Edit {
                 start_line: 1,
                 start_hash: 0xABC,
@@ -1356,83 +979,58 @@ mod tests {
             }],
         )];
 
-        let err = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect_err("batch with no successes returns Err");
-        assert!(err.contains("hash mismatch"));
+        let report = Report {
+            edits: batch(tasks, dir.path()),
+            direct: Vec::new(),
+        };
+        assert!(report.is_error());
+        assert!(print(&report, u64::MAX).contains("hash mismatch"));
     }
 
+    /// Edits that cannot be read fail their own file alone, in its place,
+    /// under the path as it was given.
     #[test]
-    fn batch_parse_error_surfaces_per_file() {
+    fn unreadable_edits_fail_their_file_alone() {
         let dir = tempfile::tempdir().unwrap();
         let good = dir.path().join("g.txt");
         std::fs::write(&good, "k\n").unwrap();
-        let h = hash_at("k\n", 1);
-
-        let tasks = vec![
-            ready_task(
-                good.clone(),
-                vec![Edit {
-                    start_line: 1,
-                    start_hash: h,
-                    end_line: 1,
-                    end_hash: h,
-                    content: "K".into(),
-                }],
+        let file = |path: &Path, given: &str, edits| FileEdits {
+            path: path.to_path_buf(),
+            given: given.to_owned(),
+            edits,
+            scope: dir.path(),
+        };
+        let files = [
+            file(
+                &dir.path().join("b.txt"),
+                "b.txt",
+                Err("missing 'edits' array".to_owned()),
             ),
-            FileEditTask::ParseError {
-                label: "files[1]".into(),
-                msg: "missing 'edits' array".into(),
-            },
+            file(&good, "g.txt", Ok(vec![edit_line("k\n", 1, "K")])),
         ];
-
-        let out = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("good half kept the batch alive")
-        .output();
-        assert!(out.contains("## files[1]"));
-        assert!(out.contains("error: missing 'edits' array"));
+        let out = answer(apply(&files, dir.path()).unwrap());
+        assert!(
+            out.starts_with("## b.txt\nerror: missing 'edits' array\n\n---\n\n## "),
+            "{out}"
+        );
         assert_eq!(std::fs::read_to_string(&good).unwrap(), "K\n");
     }
 
     // ------------------------------------------------- dedup
 
-    fn ready_noop(path: PathBuf) -> FileEditTask {
-        FileEditTask::Ready {
-            path,
-            edits: vec![],
-        }
-    }
-
     #[test]
     fn dedup_catches_nonexistent_alias_spellings() {
-        let tasks = vec![
-            ready_noop(PathBuf::from("definitely_nonexistent_dedup_target.rs")),
-            ready_noop(PathBuf::from("./definitely_nonexistent_dedup_target.rs")),
+        let paths = [
+            "definitely_nonexistent_dedup_target.rs",
+            "./definitely_nonexistent_dedup_target.rs",
         ];
-        let err = detect_duplicate_paths(&tasks).expect("alias spellings should collide");
-        assert!(err.contains("duplicate file path"), "unexpected: {err}");
+        assert_eq!(repeated(paths.map(Path::new)), Some(1));
     }
 
     #[test]
     fn dedup_allows_distinct_nonexistent_paths() {
-        let tasks = vec![
-            ready_noop(PathBuf::from("nonexistent_dedup_a.rs")),
-            ready_noop(PathBuf::from("nonexistent_dedup_b.rs")),
-        ];
-        assert!(detect_duplicate_paths(&tasks).is_none());
+        let paths = ["nonexistent_dedup_a.rs", "nonexistent_dedup_b.rs"];
+        assert_eq!(repeated(paths.map(Path::new)), None);
     }
 
     /// Pin the race fix: `normalize_path_key` MUST NOT depend on the
@@ -1539,12 +1137,8 @@ mod tests {
         // Case-insensitive APFS resolves Foo.rs and FOO.RS to the same inode.
         // normalize_path_key ASCII-lowercases on macOS so the keys collide
         // before two workers can race writes.
-        let tasks = vec![
-            ready_noop(PathBuf::from("nonexistent_case_target.rs")),
-            ready_noop(PathBuf::from("NONEXISTENT_CASE_TARGET.RS")),
-        ];
-        let err = detect_duplicate_paths(&tasks).expect("case aliases should collide on macOS");
-        assert!(err.contains("duplicate file path"), "unexpected: {err}");
+        let paths = ["nonexistent_case_target.rs", "NONEXISTENT_CASE_TARGET.RS"];
+        assert_eq!(repeated(paths.map(Path::new)), Some(1));
     }
 
     #[test]
@@ -1565,21 +1159,10 @@ mod tests {
             content: "X".into(),
         };
 
-        let tasks = vec![
-            ready_task(a.clone(), vec![make_edit()]),
-            ready_task(a.clone(), vec![make_edit()]),
-        ];
+        let tasks = vec![(&a, vec![make_edit()]), (&a, vec![make_edit()])];
 
-        let err = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect_err("duplicate paths must reject the batch");
-        assert!(err.contains("duplicate file path"), "unexpected: {err}");
+        let repeated = batch(tasks, dir.path()).expect_err("duplicate paths must reject the batch");
+        assert_eq!(repeated, a);
         // File must be untouched — no worker ran.
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "x\n");
     }
@@ -1589,7 +1172,7 @@ mod tests {
     /// Two `apply_batch` calls targeting the SAME file from different threads,
     /// released together by a barrier, editing non-overlapping lines.
     ///
-    /// `detect_duplicate_paths` only dedups WITHIN one batch, so it cannot see
+    /// `repeated` only dedups WITHIN one batch, so it cannot see
     /// a second call. Without per-file serialization both calls verify against
     /// the same pre-edit snapshot, both splice their own copy of the whole
     /// file, and the second rename silently drops the first's edit — while
@@ -1601,7 +1184,9 @@ mod tests {
     #[test]
     fn concurrent_batches_on_one_file_never_lose_an_edit() {
         const ITERATIONS: usize = 40;
-        let bloom = fresh_bloom();
+        let applied = |result: &Result<Vec<Outcome>, PathBuf>| {
+            matches!(result.as_deref(), Ok([Outcome::Written { .. }]))
+        };
 
         for i in 0..ITERATIONS {
             let dir = tempfile::tempdir().unwrap();
@@ -1624,40 +1209,26 @@ mod tests {
 
             let (res_a, res_b) = std::thread::scope(|s| {
                 let a = s.spawn(|| {
-                    let task = ready_task(path.clone(), one_edit(1, h1, "AAA"));
+                    let task = (&path, one_edit(1, h1, "AAA"));
                     barrier.wait();
-                    apply_batch(
-                        vec![task],
-                        &bloom,
-                        WalkConfig::default(),
-                        false,
-                        dir.path(),
-                        &no_limit(),
-                    )
+                    batch(vec![task], dir.path())
                 });
                 let b = s.spawn(|| {
-                    let task = ready_task(path.clone(), one_edit(5, h5, "EEE"));
+                    let task = (&path, one_edit(5, h5, "EEE"));
                     barrier.wait();
-                    apply_batch(
-                        vec![task],
-                        &bloom,
-                        WalkConfig::default(),
-                        false,
-                        dir.path(),
-                        &no_limit(),
-                    )
+                    batch(vec![task], dir.path())
                 });
                 (a.join().unwrap(), b.join().unwrap())
             });
 
             let after = std::fs::read_to_string(&path).unwrap();
-            if res_a.is_ok() {
+            if applied(&res_a) {
                 assert!(
                     after.contains("AAA"),
                     "iteration {i}: writer A was told Applied but its edit vanished:\n{after}"
                 );
             }
-            if res_b.is_ok() {
+            if applied(&res_b) {
                 assert!(
                     after.contains("EEE"),
                     "iteration {i}: writer B was told Applied but its edit vanished:\n{after}"
@@ -1667,11 +1238,55 @@ mod tests {
             // first's output, so non-overlapping edits both land and neither
             // caller has to retry.
             assert!(
-                res_a.is_ok() && res_b.is_ok(),
+                applied(&res_a) && applied(&res_b),
                 "iteration {i}: both non-overlapping edits should apply — a={res_a:?} b={res_b:?}"
             );
             assert_eq!(after, "AAA\nbbb\nccc\nddd\nEEE\n", "iteration {i}");
         }
+    }
+
+    /// Another process that writes the file after its anchors were checked
+    /// keeps its write: the edit is refused. The other writer waits for the
+    /// edit's temporary file, which exists only after that check. It can
+    /// still come too late, so the edit is tried until it came in time; the
+    /// long line is there to make that the first try.
+    #[test]
+    fn a_file_changed_after_its_anchors_were_checked_is_not_overwritten() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        let text = format!("old\n{}\n", "x".repeat(4 << 20));
+        let writing = || {
+            let mut entries = std::fs::read_dir(dir.path()).unwrap().flatten();
+            entries.any(|e| e.file_name().as_encoded_bytes().starts_with(b".tilth-tmp."))
+        };
+        let refused = (0..200).any(|_| {
+            std::fs::write(&path, &text).unwrap();
+            let done = AtomicBool::new(false);
+            let result = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        if writing() {
+                            std::fs::write(&path, "theirs\n").unwrap();
+                            break;
+                        }
+                    }
+                });
+                let result = apply_edits(&path, &[edit_line("old\n", 1, "new")]);
+                done.store(true, Ordering::Release);
+                result
+            });
+            match result {
+                Err(WriteError::Edit(TilthError::ConcurrentModification { .. })) => {
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs\n");
+                    true
+                }
+                Ok(_) => false,
+                Err(e) => panic!("{e:?}"),
+            }
+        });
+        assert!(refused, "no edit was refused");
     }
 
     // ------------------------------------------------- parse check
@@ -1686,8 +1301,8 @@ mod tests {
         std::fs::write(&f, content).unwrap();
         let h = hash_at(content, 1);
 
-        let tasks = vec![ready_task(
-            f,
+        let tasks = vec![(
+            &f,
             vec![Edit {
                 start_line: 1,
                 start_hash: h,
@@ -1697,16 +1312,7 @@ mod tests {
             }],
         )];
 
-        let out = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("edit applies")
-        .output();
+        let out = answer(batch(tasks, dir.path()).expect("edit applies"));
         assert!(
             out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "introduced error should surface a parse block: {out}"
@@ -1728,8 +1334,8 @@ mod tests {
         )
         .unwrap();
         let h = hash_at(content, 1);
-        let tasks = vec![ready_task(
-            lib,
+        let tasks = vec![(
+            &lib,
             vec![Edit {
                 start_line: 1,
                 start_hash: h,
@@ -1738,16 +1344,7 @@ mod tests {
                 content: "fn target_zq(n: u8) {}".into(),
             }],
         )];
-        let out = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("the edit applies")
-        .output();
+        let out = answer(batch(tasks, dir.path()).expect("the edit applies"));
         assert!(
             out.contains("user.rs") && out.contains("user_zq"),
             "the caller in the call's scope must be listed: {out}"
@@ -1763,8 +1360,8 @@ mod tests {
         std::fs::write(&f, content).unwrap();
         let h = hash_at(content, 1);
 
-        let tasks = vec![ready_task(
-            f,
+        let tasks = vec![(
+            &f,
             vec![Edit {
                 start_line: 1,
                 start_hash: h,
@@ -1774,16 +1371,7 @@ mod tests {
             }],
         )];
 
-        let out = apply_batch(
-            tasks,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("edit applies")
-        .output();
+        let out = answer(batch(tasks, dir.path()).expect("edit applies"));
         assert!(
             !out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "clean edit must not surface a parse block: {out}"
@@ -1820,7 +1408,9 @@ mod tests {
             end_hash: hash,
             content: "int c;".into(),
         }];
-        let err = apply_edits(&path, &edits).unwrap_err();
+        let Err(WriteError::Edit(err)) = apply_edits(&path, &edits) else {
+            panic!("the file must be refused");
+        };
         assert_eq!(
             err.to_string(),
             format!(
@@ -1882,16 +1472,7 @@ mod tests {
             let path = dir.path().join("lib.rs");
             std::fs::write(&path, lib).unwrap();
             std::fs::write(dir.path().join("user.rs"), user).unwrap();
-            let out = apply_batch(
-                vec![ready_task(path, edits)],
-                &fresh_bloom(),
-                WalkConfig::default(),
-                false,
-                dir.path(),
-                &no_limit(),
-            )
-            .expect("the edit applies")
-            .output();
+            let out = answer(batch(vec![(&path, edits)], dir.path()).expect("the edit applies"));
             let blast: Vec<&str> = out
                 .split("── blast radius ──\n")
                 .nth(1)
@@ -1960,18 +1541,17 @@ mod tests {
             }
         };
         let before = inode(&path);
-        let out = apply_batch(
-            vec![ready_task(path.clone(), vec![edit_line(text, 3, "}\n")])],
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .expect("a change of nothing is no failure")
-        .output();
-        assert!(out.contains(UNCHANGED), "{out}");
-        assert!(out.contains(FINAL_BREAK), "{out}");
+        let outcomes = batch(vec![(&path, vec![edit_line(text, 3, "}\n")])], dir.path()).unwrap();
+        assert!(
+            matches!(
+                outcomes[..],
+                [Outcome::Unchanged {
+                    asked: Asked::Edits { final_break: true },
+                    ..
+                }]
+            ),
+            "{outcomes:?}"
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         assert_eq!(inode(&path), before);
     }
@@ -1984,18 +1564,21 @@ mod tests {
         let path = dir.path().join("f.rs");
         let text = "fn a() {\n    one();\n}\n";
         std::fs::write(&path, text).unwrap();
-        let out = apply_batch(
-            vec![ready_task(path, vec![edit_line(text, 2, "    one();")])],
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
+        let outcomes = batch(
+            vec![(&path, vec![edit_line(text, 2, "    one();")])],
             dir.path(),
-            &no_limit(),
         )
-        .unwrap()
-        .output();
-        assert!(out.contains(UNCHANGED), "{out}");
-        assert!(!out.contains(FINAL_BREAK), "{out}");
+        .unwrap();
+        assert!(
+            matches!(
+                outcomes[..],
+                [Outcome::Unchanged {
+                    asked: Asked::Edits { final_break: false },
+                    ..
+                }]
+            ),
+            "{outcomes:?}"
+        );
     }
 
     /// The context an edit answers with shows an empty line it ends on,
@@ -2008,18 +1591,24 @@ mod tests {
         let path = dir.path().join("f.rs");
         let text = "fn a() {\n    one();\n}\n";
         std::fs::write(&path, text).unwrap();
-        let out = apply_batch(
-            vec![ready_task(path, vec![edit_line(text, 3, "}\n\n")])],
-            &fresh_bloom(),
-            WalkConfig::default(),
-            false,
-            dir.path(),
-            &no_limit(),
-        )
-        .unwrap()
-        .output();
+        let out =
+            answer(batch(vec![(&path, vec![edit_line(text, 3, "}\n\n")])], dir.path()).unwrap());
         let empty = format!("\n4:{:03x}|\n", format::line_hash(b""));
         assert!(out.contains(&empty), "{out}");
+    }
+
+    /// The lines of `path` whose anchors in `edit` it is refused for, each
+    /// with the lines around it.
+    fn stale_lines(path: &Path, edit: &Edit) -> Vec<(usize, Lines)> {
+        let result = apply_edits(path, std::slice::from_ref(edit));
+        let Err(WriteError::Mismatch(mismatches)) = result else {
+            panic!("a stale anchor must mismatch: {result:?}");
+        };
+        let stale = |mismatch| match mismatch {
+            Mismatch::Stale { line, near, .. } => (line, near),
+            other => panic!("not a stale anchor: {other:?}"),
+        };
+        mismatches.into_iter().map(stale).collect()
     }
 
     /// A hash mismatch shows the lines around the anchor, an empty last
@@ -2036,11 +1625,11 @@ mod tests {
             end_hash: format::line_hash(b"x"),
             content: "c".into(),
         };
-        let EditResult::HashMismatch(msg) = apply_edits(&path, &[stale]).unwrap() else {
-            panic!("a stale anchor must mismatch");
+        let near = stale_lines(&path, &stale);
+        let [(2, near)] = &near[..] else {
+            panic!("the anchor of line 2 is stale: {near:?}");
         };
-        let empty = format!("\n3:{:03x}|\n", format::line_hash(b""));
-        assert!(msg.contains(&empty), "{msg}");
+        assert_eq!(numbers(near), (1, vec!["a", "b", ""]));
     }
 
     /// The bytes of a file holding `text` after `edits`.
@@ -2084,14 +1673,8 @@ mod tests {
             if stale_end {
                 edit.end_hash = stale;
             }
-            let EditResult::HashMismatch(msg) = apply_edits(&path, &[edit]).unwrap() else {
-                panic!("{case}: a stale anchor must mismatch");
-            };
-            assert!(
-                msg.starts_with(&format!("Hash mismatch at line {named} (")),
-                "{case}: {msg}"
-            );
-            assert_eq!(msg.matches("Hash mismatch").count(), 1, "{case}: {msg}");
+            let stale: Vec<usize> = stale_lines(&path, &edit).iter().map(|s| s.0).collect();
+            assert_eq!(stale, [named], "{case}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
         }
     }
@@ -2180,13 +1763,8 @@ mod tests {
         let path = dir.path().join("f.py");
         let text = "\u{feff}a\nb\n";
         std::fs::write(&path, text).unwrap();
-        let EditResult::Applied { context, .. } =
-            apply_edits(&path, &[edit_line(text, 1, "A")]).unwrap()
-        else {
-            panic!("the edit changes the file");
-        };
-        let hash = format::line_hash("\u{feff}A".as_bytes());
-        assert!(context.contains(&format!("1:{hash:03x}|")), "{context}");
+        let edited = apply_edits(&path, &[edit_line(text, 1, "A")]).unwrap();
+        assert_eq!(numbers(&edited.context[0]), (1, vec!["\u{feff}A", "b"]));
     }
 
     /// Every file of one to five lines, each ending in `\n` or `\r\n`, with

@@ -1,115 +1,155 @@
-//! `tilth_write` — batch file writes in three per-file modes:
-//!
-//! * `hash` (default) — replace lines at hash anchors from `tilth_read`,
-//!   delegated to [`crate::edit::apply_batch`].
-//! * `overwrite` — whole-file write from `content`. Create-only by default
-//!   (atomic `O_CREAT|O_EXCL`); pass `overwrite: true` to replace an existing
-//!   file. See [`crate::mcp::write`] for the symlink guarantees.
-//! * `append` — append `content`, creating the file if absent.
-//!
-//! Duplicate paths are rejected up front across **all** modes, so two entries
-//! can never race a write against the same file.
+//! `tilth_write`: reads the call into a [`write::Request`] and hands it on.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tilth_core::canonical;
 
 use serde_json::Value;
 
-use crate::edit::{WriteReport, SECTION_SEPARATOR};
-use crate::format::noun;
-use crate::mcp::write::Overwrite;
-use crate::scope::{anchor_path, require_root};
-use crate::timeout::TimeLimit;
-
 use super::args::Args;
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
+use crate::budget::DEFAULT_BUDGET;
+use crate::scope::require_root;
+use crate::timeout::TimeLimit;
+use crate::write::edit::{repeated, Edit};
+use crate::write::place::Boundary;
+use crate::write::print::print;
+use crate::write::{self, Call, Entry, Op, Refused};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
 
-/// What an overwrite says when the file already holds its content, in the
-/// words a hash edit that changes nothing uses.
-const OVERWRITE_UNCHANGED: &str =
-    "unchanged: the content is what the file holds; nothing was written";
-
-/// Parse one `files[]` entry into a hash-mode edit task. Parse errors are
-/// deferred onto the task so a malformed entry surfaces as a per-file failure
-/// instead of aborting the whole batch.
-pub(in crate::mcp) fn parse_file_edit(
-    index: usize,
-    val: &Value,
-    path: PathBuf,
-) -> crate::edit::FileEditTask {
-    use crate::edit::FileEditTask;
-
-    let Some(path_str) = val.get("path").and_then(|v| v.as_str()) else {
-        return FileEditTask::ParseError {
-            label: format!("files[{index}]"),
-            msg: "missing 'path'".into(),
-        };
-    };
-    let Some(edits_val) = val.get("edits").and_then(|v| v.as_array()) else {
-        return FileEditTask::ParseError {
-            label: path_str.to_string(),
-            msg: "missing 'edits' array".into(),
-        };
-    };
-
-    if edits_val.is_empty() {
-        return FileEditTask::ParseError {
-            label: path_str.to_string(),
-            msg: "'edits' array is empty — omit this file or add at least one edit".into(),
-        };
-    }
-
-    let mut edits = Vec::with_capacity(edits_val.len());
-    for (i, e) in edits_val.iter().enumerate() {
-        match parse_edit_entry(i, e) {
-            Ok(edit) => edits.push(edit),
-            Err(msg) => {
-                return FileEditTask::ParseError {
-                    label: path_str.to_string(),
-                    msg,
-                };
-            }
-        }
-    }
-
-    FileEditTask::Ready { path, edits }
+/// The arguments of a `tilth_write` call. Each entry of `files` is read
+/// after them, so a bad entry fails its own file alone.
+pub(super) struct Request<'a> {
+    files: &'a [Value],
+    diff: bool,
+    root: Option<&'a str>,
+    scope: Option<&'a Path>,
 }
 
-/// Parse a single `edits[]` entry. Errors carry the edit index so the LLM
-/// can fix exactly the right entry instead of guessing.
-fn parse_edit_entry(i: usize, e: &Value) -> Result<crate::edit::Edit, String> {
-    EDIT_TAKES
-        .refuse_unknown(e)
-        .map_err(|msg| format!("edit[{i}]: {msg}"))?;
-    let start_str = e
-        .get("start")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("edit[{i}]: missing 'start'"))?;
-    let (start_line, start_hash) = crate::format::parse_anchor(start_str)
-        .ok_or_else(|| format!("edit[{i}]: invalid start anchor '{start_str}'"))?;
-    let end = Args::new(e)
-        .and_then(|edit| edit.string("end"))
-        .map_err(|msg| format!("edit[{i}]: {msg}"))?;
-    let (end_line, end_hash) = match end {
-        Some(end_str) => crate::format::parse_anchor(end_str)
-            .ok_or_else(|| format!("edit[{i}]: invalid end anchor '{end_str}'"))?,
-        None => (start_line, start_hash),
+impl<'a> Request<'a> {
+    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
+        Ok(Self {
+            files: args
+                .objects("files")?
+                .ok_or("missing required parameter: files (array of {path, mode, ...})")?,
+            diff: args.boolean("diff")?.unwrap_or(false),
+            root: args.string("root")?,
+            scope: args.string("scope")?.map(Path::new),
+        })
+    }
+
+    /// The writes the call asks for, or why it is refused whole.
+    fn read(&self, server_root: Option<&Path>) -> Result<write::Request, String> {
+        let count = self.files.len();
+        if count > 20 {
+            return Err(format!("batch write limited to 20 files (got {count})"));
+        }
+        // By the names given, so a call that names one file twice is
+        // refused before any of its files is written.
+        let given: Vec<&str> = self
+            .files
+            .iter()
+            .filter_map(|file| file.get("path")?.as_str())
+            .collect();
+        if let Some(i) = repeated(given.iter().map(Path::new)) {
+            return Err(format!(
+                "duplicate file path in batch: {} — each path may appear at most once per call",
+                given[i]
+            ));
+        }
+        let root = self.root.map(Path::new);
+        if let Some(given) = self.root.filter(|root| !Path::new(root).is_absolute()) {
+            return Err(format!("'root' must be an absolute path (got: {given})"));
+        }
+        let base = root.or(server_root);
+        Ok(write::Request {
+            entries: (0..)
+                .zip(self.files)
+                .map(|(i, file)| read_entry(i, file, base))
+                .collect(),
+            call: Call {
+                boundary: Boundary::of(self.scope, base),
+                server_root: server_root
+                    .filter(|_| root.is_none())
+                    .map(Path::to_path_buf),
+                diff: self.diff,
+            },
+        })
+    }
+}
+
+pub(in crate::mcp) fn tool_write(
+    args: &Value,
+    bloom: &Arc<BloomFilterCache>,
+    walk: WalkConfig,
+    server_root: Option<&Path>,
+    limit: &TimeLimit,
+) -> Result<String, String> {
+    let request = Request::parse(&Args::new(args)?)?.read(server_root)?;
+    let report = write::write(request, bloom, walk, limit);
+    let text = print(&report, DEFAULT_BUDGET);
+    if report.is_error() {
+        Err(text)
+    } else {
+        Ok(text)
+    }
+}
+
+/// The entry `files[index]`. Of two things wrong with it, the first in this
+/// order is the one reported: an argument it does not take, no path, a path
+/// with nothing to anchor it, a path outside the call's boundary (checked
+/// when its turn to be written comes), its mode, its content or edits.
+fn read_entry(index: usize, file: &Value, base: Option<&Path>) -> Result<Entry, Refused> {
+    let given = file.get("path").and_then(Value::as_str);
+    let unnamed = || format!("files[{index}]");
+    FILE_TAKES.refuse_unknown(file).map_err(|reason| Refused {
+        label: given.map_or_else(unnamed, |path| shown::path(path).to_string()),
+        reason,
+    })?;
+    let given = given.ok_or_else(|| Refused {
+        label: unnamed(),
+        reason: "missing 'path'".to_owned(),
+    })?;
+    let path = resolve_write_path(given, base).map_err(|reason| Refused {
+        label: given.to_owned(),
+        reason,
+    })?;
+    Ok(Entry {
+        path,
+        given: given.to_owned(),
+        op: read_op(file),
+    })
+}
+
+/// Resolve a write path: a relative `path_str` is anchored under `base` (the
+/// call's `root`, else the server's root); absolute paths are used as-is.
+fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, String> {
+    let p = PathBuf::from(path_str);
+    if p.is_absolute() {
+        return Ok(p);
+    }
+    Ok(require_root(base)?.join(p))
+}
+
+/// What the entry `file` does to its file.
+fn read_op(file: &Value) -> Result<Op, String> {
+    let (mode, replace) = mode_of(file)?;
+    let content = || {
+        let content = file.get("content").and_then(Value::as_str);
+        content
+            .map(str::to_owned)
+            .ok_or("'content' must be a string")
     };
-    let content = e
-        .get("content")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("edit[{i}]: missing 'content'"))?;
-    Ok(crate::edit::Edit {
-        start_line,
-        start_hash,
-        end_line,
-        end_hash,
-        content: content.to_string(),
+    Ok(match mode {
+        Mode::Hash => Op::Hash(read_edits(file)),
+        Mode::Overwrite => Op::Overwrite {
+            content: content()?,
+            replace,
+        },
+        Mode::Append => Op::Append {
+            content: content()?,
+        },
     })
 }
 
@@ -136,557 +176,49 @@ fn mode_of(entry: &Value) -> Result<(Mode, bool), String> {
     Ok((mode, entry.boolean("overwrite")?.unwrap_or(false)))
 }
 
-/// What a `tilth_write` call asks for, read from its arguments. Each entry
-/// of `files` is an object, read when its file is written, so a bad entry
-/// fails that file alone.
-pub(super) struct Request<'a> {
-    files: &'a [Value],
-    diff: bool,
-    root: Option<&'a str>,
-    scope: Option<&'a Path>,
+/// The `edits` of a hash-mode entry. One that cannot be read fails them
+/// all, so a file is never edited in part.
+fn read_edits(file: &Value) -> Result<Vec<Edit>, String> {
+    let edits = file
+        .get("edits")
+        .and_then(Value::as_array)
+        .ok_or("missing 'edits' array")?;
+    if edits.is_empty() {
+        return Err("'edits' array is empty — omit this file or add at least one edit".to_owned());
+    }
+    edits
+        .iter()
+        .enumerate()
+        .map(|(i, edit)| read_edit(edit).map_err(|reason| format!("edit[{i}]: {reason}")))
+        .collect()
 }
 
-impl<'a> Request<'a> {
-    pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
-        Ok(Self {
-            files: args
-                .objects("files")?
-                .ok_or("missing required parameter: files (array of {path, mode, ...})")?,
-            diff: args.boolean("diff")?.unwrap_or(false),
-            root: args.string("root")?,
-            scope: args.string("scope")?.map(Path::new),
-        })
-    }
-}
-
-/// The line diff of a direct write, every line removed then every line
-/// added. `None` is a binary side: its header says so, and it shows no lines.
-fn render_text_diff(before: Option<&str>, after: Option<&str>) -> String {
-    let binary = |text: Option<&str>| if text.is_some() { "" } else { " (binary)" };
-    let mut out = format!(
-        "── diff ──\n--- before{}\n+++ after{}\n",
-        binary(before),
-        binary(after)
-    );
-    for line in before.unwrap_or_default().lines() {
-        let _ = writeln!(out, "- {line}");
-    }
-    for line in after.unwrap_or_default().lines() {
-        let _ = writeln!(out, "+ {line}");
-    }
-    out
-}
-
-/// What an append of `content` reports, given the file's text `before` it
-/// (`None` for a binary file). A text file echoes the appended region's
-/// hashlines alone, so a log-shaped file does not balloon the response; a
-/// binary file has no lines to number, so it echoes none.
-///
-/// Also returns the same without the echo: the line that says what was
-/// appended where.
-fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> (String, String) {
-    let bytes = format!("{} {}", content.len(), noun(content.len(), "byte", "bytes"));
-    let Some(before) = before else {
-        let said = format!("append: {bytes} to a binary file, not echoed\n");
-        let mut echo = said.clone();
-        if show_diff {
-            echo.push_str(&render_text_diff(None, None));
+/// One entry of `edits`.
+fn read_edit(edit: &Value) -> Result<Edit, String> {
+    EDIT_TAKES.refuse_unknown(edit)?;
+    let start = edit
+        .get("start")
+        .and_then(Value::as_str)
+        .ok_or("missing 'start'")?;
+    let (start_line, start_hash) = crate::format::parse_anchor(start)
+        .ok_or_else(|| format!("invalid start anchor '{start}'"))?;
+    let (end_line, end_hash) = match Args::new(edit)?.string("end")? {
+        Some(end) => {
+            crate::format::parse_anchor(end).ok_or_else(|| format!("invalid end anchor '{end}'"))?
         }
-        return (echo, said);
+        None => (start_line, start_hash),
     };
-    let after = format!("{before}{content}");
-    // No trailing newline on the prior content means the first appended line
-    // merges onto the last existing line, so the echoed region starts one
-    // line earlier.
-    let merged = !before.is_empty() && !before.ends_with('\n');
-    let pre_count = before.lines().count();
-    let after_lines: Vec<&str> = after.lines().collect();
-    let total = after_lines.len();
-    let start_idx = if merged {
-        pre_count.saturating_sub(1)
-    } else {
-        pre_count
-    }
-    .min(total);
-    let start_line = (start_idx + 1) as u32;
-    let mut echo = format!(
-        "append: {bytes} (echoing last {} of {total} {})\n{}",
-        total - start_idx,
-        noun(total, "line", "lines"),
-        // The counted lines themselves: joined and split again, a final
-        // empty line would be counted and not shown.
-        crate::format::hashlines_of(after_lines[start_idx..].iter().copied(), start_line),
-    );
-    if show_diff {
-        echo.push_str(&render_text_diff(Some(before), Some(&after)));
-    }
-    let said = if start_idx == total {
-        format!("append: {bytes}, no new line of the file's {total}\n")
-    } else {
-        format!(
-            "append: {bytes}, {} {}-{total} of {total}\n",
-            noun(total - start_idx, "line", "lines"),
-            start_idx + 1,
-        )
-    };
-    (echo, said)
-}
-
-/// The text of the file at `path` before a write, by the one rule of
-/// [`tilth_core::source::into_text`], for the echo and the diff alone:
-/// `None` for a binary file. A file that is absent or cannot be read has
-/// no earlier text, so it reads as empty.
-fn earlier_text(path: &Path) -> Option<String> {
-    tilth_core::source::read(path)
-        .map_or_else(|_| Some(String::new()), tilth_core::source::into_text)
-}
-
-/// Returns true if `path` resolves under `scope` (canonical path containment).
-/// For paths that don't yet exist, canonicalize the nearest existing ancestor
-/// and append the remaining components.
-fn path_within_scope(path: &Path, scope: &Path) -> bool {
-    let Ok(scope_canon) = canonical::path(scope) else {
-        return false;
-    };
-    let mut cursor: PathBuf = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        scope_canon.join(path)
-    };
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let resolved = loop {
-        if let Ok(p) = canonical::path(&cursor) {
-            break p;
-        }
-        match (cursor.file_name(), cursor.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                cursor = parent.to_path_buf();
-            }
-            _ => return false,
-        }
-    };
-    let mut full = resolved;
-    for component in tail.into_iter().rev() {
-        full.push(component);
-    }
-    full.starts_with(&scope_canon)
-}
-
-/// The directory every write of a call must land inside, given the call's
-/// `scope` and its `base`: the call's `root`, else the server's root.
-///
-/// An explicit `scope` sets it, a relative one anchored under `base` the way
-/// every tool anchors a scope (`anchor_path`). Without a `scope` it is `base`:
-/// `root` names the caller's checkout, and the server's root in its place
-/// would refuse every write there when the server runs for another directory.
-/// With no `base`, an absolute `scope` still sets it; otherwise there is no
-/// boundary, and the call's writes are refused with that cause ([`NO_ROOT`]).
-///
-/// [`NO_ROOT`]: crate::scope::NO_ROOT
-fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, String> {
-    match scope {
-        Some(scope) if scope.is_absolute() => Ok(scope.to_path_buf()),
-        Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
-        None => require_root(base).map(Path::to_path_buf),
-    }
-}
-
-/// Resolve a write path: a relative `path_str` is anchored under `base` (the
-/// call's `root`, else the server's root); absolute paths are used as-is.
-fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, String> {
-    let p = PathBuf::from(path_str);
-    if p.is_absolute() {
-        return Ok(p);
-    }
-    Ok(require_root(base)?.join(p))
-}
-
-/// Walk up from `path` to the nearest directory containing a `.git` entry
-/// (a directory for a normal clone, a file for a linked worktree's gitdir
-/// pointer). Returns the containing directory, or `None` if none is found.
-fn find_git_root(path: &Path) -> Option<PathBuf> {
-    let start = if path.is_file() {
-        path.parent()?.to_path_buf()
-    } else {
-        path.to_path_buf()
-    };
-    let mut dir = canonical::path(&start).unwrap_or(start);
-    loop {
-        if dir.join(".git").exists() {
-            return Some(dir);
-        }
-        dir = dir.parent()?.to_path_buf();
-    }
-}
-
-/// Build a cross-worktree warning string. Called when a relative path write
-/// (no `root` argument) resolves into a different git worktree than the
-/// server's root. Returns `None` when no warning is needed.
-fn cross_worktree_warning(path: &Path, server_root: &Path) -> Option<String> {
-    // Callers pass only paths a write landed at. Only warn for those that
-    // resolve into a git repo.
-    let resolved = canonical::path(path).ok()?;
-    let write_root = find_git_root(&resolved)?;
-    let server_git_root = find_git_root(server_root)?;
-    if write_root == server_git_root {
-        return None;
-    }
-    Some(format!(
-        "\n⚠️  cross-worktree write: resolved path is {} (git root: {}), \
-         server root's git root: {}. Pass `root` or use an absolute path to \
-         make the target explicit.",
-        shown::path(&resolved),
-        shown::path(&write_root),
-        shown::path(&server_git_root),
-    ))
-}
-
-/// Returns the resolved absolute path of `path` for success output, falling
-/// back to `path` itself if canonicalize fails. Callers must only invoke
-/// this after a successful write so the file exists.
-fn resolved_display(path: &Path) -> String {
-    shown::path(&canonical::path(path).unwrap_or_else(|_| path.to_path_buf())).to_string()
-}
-
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
-pub(in crate::mcp) fn tool_write(
-    args: &Value,
-    bloom: &Arc<BloomFilterCache>,
-    walk: WalkConfig,
-    server_root: Option<&Path>,
-    limit: &TimeLimit,
-) -> Result<String, String> {
-    let request = Request::parse(&Args::new(args)?)?;
-    let files_val = request.files;
-    if files_val.len() > 20 {
-        return Err(format!(
-            "batch write limited to 20 files (got {})",
-            files_val.len()
-        ));
-    }
-
-    // Up-front duplicate-path rejection across ALL modes. hash mode also
-    // re-checks inside apply_batch as a defense-in-depth guarantee, but
-    // overwrite/append are written inline and would otherwise escape that
-    // check — two entries must never race a write against the same file.
-    {
-        use std::collections::HashSet;
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        for f in files_val {
-            if let Some(path_str) = f.get("path").and_then(|v| v.as_str()) {
-                if !seen.insert(crate::edit::normalize_path_key(Path::new(path_str))) {
-                    return Err(format!(
-                        "duplicate file path in batch: {path_str} — each path may appear at most once per call"
-                    ));
-                }
-            }
-        }
-    }
-
-    let show_diff = request.diff;
-
-    // Optional per-call anchor root. When provided it must be absolute;
-    // relative file paths in this call are anchored to it instead of the
-    // server's root.
-    let root: Option<PathBuf> = match request.root {
-        Some(r) => {
-            let p = PathBuf::from(r);
-            if !p.is_absolute() {
-                return Err(format!("'root' must be an absolute path (got: {r})"));
-            }
-            Some(p)
-        }
-        None => None,
-    };
-
-    // A relative path or scope is anchored under `root` when supplied, else
-    // under the server's root.
-    let base = root.as_deref().or(server_root);
-    // Containment root for the scope guard. This is the write sandbox
-    // boundary, NOT a path-resolution channel: it never anchors file paths.
-    let scope_arg = request.scope;
-    let scope_root = write_boundary(scope_arg, base);
-    // Canonicalize the scope once for the overwrite/append containment check.
-    // Fail closed on canonicalize failure: an unresolvable scope refuses
-    // writes rather than silently disabling the guard.
-    let scope_canon: Result<PathBuf, String> =
-        scope_root.and_then(|scope| canonical::path(&scope).map_err(|e| e.to_string()));
-    // The cross-worktree warning for a write that landed at `path`: only a
-    // relative path with no `root` can land somewhere the caller did not
-    // name, so only those are checked, against the server's root.
-    let crossed_worktree = |path_str: &str, path: &Path| -> Option<String> {
-        if root.is_some() || Path::new(path_str).is_absolute() {
-            return None;
-        }
-        cross_worktree_warning(path, server_root?)
-    };
-    // A refusal names the parameter that moves the boundary: an explicit
-    // `scope` sets it, otherwise `root` does.
-    let widen_hint = if scope_arg.is_some() {
-        "pass a scope that contains this path"
-    } else {
-        "pass root: <dir containing this path> to write outside it"
-    };
-
-    let mut hash_tasks: Vec<crate::edit::FileEditTask> = Vec::new();
-    // The path each hash-mode file was given as, by resolved path, so the
-    // cross-worktree warning can fire after apply_batch.
-    let mut hash_given: Vec<(PathBuf, &str)> = Vec::new();
-    let mut direct_results: Vec<WriteReport> = Vec::new();
-    // Whether a file was written, or already held what was asked: a call
-    // in which none was is an error.
-    let mut done_any = false;
-
-    for (i, f) in files_val.iter().enumerate() {
-        let given_path = f.get("path").and_then(|v| v.as_str());
-        if let Err(e) = FILE_TAKES.refuse_unknown(f) {
-            let label =
-                given_path.map_or_else(|| format!("files[{i}]"), |p| shown::path(p).to_string());
-            direct_results.push(plain(format!("## {label}\nerror: {e}")));
-            continue;
-        }
-        let Some(path_str) = given_path else {
-            direct_results.push(plain(format!("## files[{i}]\nerror: missing 'path'")));
-            continue;
-        };
-        // A relative path is anchored under `root` when supplied; absolute
-        // paths are used as-is. With no `root`, a relative path falls back to
-        // the server's root, and a cross-worktree warning fires below if it
-        // resolves into a different git worktree than the server's root.
-        let path = match resolve_write_path(path_str, base) {
-            Ok(path) => path,
-            Err(e) => {
-                direct_results.push(plain(format!("## {path_str}\nerror: {e}")));
-                continue;
-            }
-        };
-
-        // Scope guard for ALL modes. hash mode delegates to apply_batch, which
-        // computes a package_root only for blast-radius reporting — it does NOT
-        // enforce write containment, so a `../../etc/passwd` hash entry would
-        // otherwise traverse out of scope exactly like a direct write. Run the
-        // canonical-containment check uniformly before dispatching any mode.
-        match scope_canon.as_ref() {
-            Ok(root) => {
-                if !path_within_scope(&path, root) {
-                    direct_results.push(plain(format!(
-                        "## {}\nerror: refusing write outside scope ({}); {widen_hint}",
-                        shown::path(&path),
-                        shown::path(root)
-                    )));
-                    continue;
-                }
-            }
-            Err(e) => {
-                direct_results.push(plain(format!(
-                    "## {}\nerror: scope unresolvable ({e}); refusing write",
-                    shown::path(&path),
-                )));
-                continue;
-            }
-        }
-
-        let (mode, overwrite) = match mode_of(f) {
-            Ok(read) => read,
-            Err(e) => {
-                direct_results.push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
-                continue;
-            }
-        };
-        match mode {
-            Mode::Hash => {
-                hash_given.push((path.clone(), path_str));
-                hash_tasks.push(parse_file_edit(i, f, path));
-            }
-            Mode::Overwrite => {
-                let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
-                    direct_results.push(plain(format!(
-                        "## {}\nerror: 'content' must be a string",
-                        shown::path(&path)
-                    )));
-                    continue;
-                };
-                // The file's text before the write, read only for the diff:
-                // an absent file reads as empty, a binary one as `None`.
-                let before = show_diff.then(|| earlier_text(&path)).flatten();
-                match crate::mcp::write::write_overwrite(&path, content, overwrite) {
-                    Ok(done) => {
-                        let line_count = content.lines().count();
-                        let size = format!(
-                            "{} {}, {line_count} {}",
-                            content.len(),
-                            noun(content.len(), "byte", "bytes"),
-                            noun(line_count, "line", "lines"),
-                        );
-                        let said = match done {
-                            Overwrite::Created => format!("created: {size}"),
-                            Overwrite::Replaced => format!("overwrote: {size}"),
-                            Overwrite::Unchanged => OVERWRITE_UNCHANGED.to_owned(),
-                        };
-                        let said = format!("## {}\n{said}\n", resolved_display(&path));
-                        let mut echo = crate::format::hashlines(content, 1);
-                        if show_diff && done != Overwrite::Unchanged {
-                            echo.push_str(&render_text_diff(before.as_deref(), Some(content)));
-                        }
-                        // Warn when a relative path (no `root`) crosses a worktree boundary.
-                        let warn = crossed_worktree(path_str, &path).unwrap_or_default();
-                        done_any = true;
-                        direct_results.push(WriteReport {
-                            full: format!("{said}{echo}{warn}"),
-                            brief: Some(format!("{}{warn}", said.trim_end())),
-                        });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        direct_results.push(plain(format!(
-                            "## {}\nerror: {}",
-                            shown::path(&path),
-                            tilth_core::error::TilthError::AlreadyExists { path: path.clone() }
-                        )));
-                    }
-                    Err(e) => {
-                        direct_results
-                            .push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
-                    }
-                }
-            }
-            Mode::Append => {
-                let Some(content) = f.get("content").and_then(|v| v.as_str()) else {
-                    direct_results.push(plain(format!(
-                        "## {}\nerror: 'content' must be a string",
-                        shown::path(&path)
-                    )));
-                    continue;
-                };
-                // Snapshot the file BEFORE appending. The echo is computed from
-                // `before + content` (both known here), never from a post-write
-                // re-read: re-reading would race a concurrent appender, whose
-                // extra lines inflate the count and mis-number the echoed hash
-                // anchors — the agent then hash-edits against wrong line numbers.
-                let before = earlier_text(&path);
-                match crate::mcp::write::write_append(&path, content) {
-                    Ok(()) => {
-                        let heading = format!("## {}\n", resolved_display(&path));
-                        let (echo, said) = append_echo(before.as_deref(), content, show_diff);
-                        // Warn when a relative path (no `root`) crosses a worktree boundary.
-                        let warn = crossed_worktree(path_str, &path).unwrap_or_default();
-                        done_any = true;
-                        direct_results.push(WriteReport {
-                            full: format!("{heading}{echo}{warn}"),
-                            brief: Some(format!("{heading}{}{warn}", said.trim_end())),
-                        });
-                    }
-                    Err(e) => {
-                        direct_results
-                            .push(plain(format!("## {}\nerror: {e}", shown::path(&path))));
-                    }
-                }
-            }
-        }
-    }
-
-    // Each piece of the response, after the text that comes before it.
-    let mut pieces: Vec<(&str, WriteReport)> = Vec::new();
-    // A hash task exists only once its path passed the containment check
-    // against `scope_canon`, so there are none unless that resolved.
-    if let (false, Ok(scope)) = (hash_tasks.is_empty(), &scope_canon) {
-        match crate::edit::apply_batch(hash_tasks, bloom, walk, show_diff, scope, limit) {
-            Ok(batch) => {
-                done_any = true;
-                // Cross-worktree warning for the hash-mode relative paths whose
-                // edits applied.
-                let warns: String = batch
-                    .applied
-                    .iter()
-                    .filter_map(|path| {
-                        let given = hash_given.iter().find(|(p, _)| p == path);
-                        given.and_then(|(_, s)| crossed_worktree(s, path))
-                    })
-                    .collect();
-                for (i, section) in batch.sections.into_iter().enumerate() {
-                    pieces.push((if i == 0 { "" } else { SECTION_SEPARATOR }, section));
-                }
-                pieces.push(("", plain(warns)));
-            }
-            // apply_batch returns Err only when every hash file failed: its
-            // sections go in with the direct writes', which may have landed.
-            Err(msg) => pieces.push(("", plain(msg))),
-        }
-    }
-    if !direct_results.is_empty() {
-        let after_hash = pieces.iter().any(|(_, piece)| !piece.full.is_empty());
-        for (i, result) in direct_results.into_iter().enumerate() {
-            let before = if i > 0 || after_hash {
-                SECTION_SEPARATOR
-            } else {
-                ""
-            };
-            pieces.push((before, result));
-        }
-    }
-    let response = within_cap(&pieces, crate::budget::DEFAULT_BUDGET);
-    // One rule for every way a file fails: the call is an error when every
-    // file failed, and otherwise its sections name each failure.
-    if done_any {
-        Ok(response)
-    } else {
-        Err(response)
-    }
-}
-
-/// A piece with no echo to leave out, such as a failure or a warning.
-const fn plain(full: String) -> WriteReport {
-    WriteReport { full, brief: None }
-}
-
-/// The response the `pieces` make, each after the text before it. Over
-/// `budget`, the largest pieces show their brief form, which leaves out
-/// the echo of what was written, until the response fits, and the last
-/// line says so. What a write did is never left out: a response whose
-/// brief forms alone run over the budget goes out whole.
-fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
-    let render = |brief: &[bool]| {
-        let mut out = String::new();
-        for ((before, piece), &brief) in pieces.iter().zip(brief) {
-            out.push_str(before);
-            out.push_str(
-                piece
-                    .brief
-                    .as_ref()
-                    .filter(|_| brief)
-                    .unwrap_or(&piece.full),
-            );
-        }
-        out
-    };
-    let mut brief = vec![false; pieces.len()];
-    let full = render(&brief);
-    if crate::fit::fits(&full, budget) {
-        return full;
-    }
-    let mut largest: Vec<usize> = (0..pieces.len())
-        .filter(|&i| pieces[i].1.brief.is_some())
-        .collect();
-    largest.sort_by_key(|&i| std::cmp::Reverse(pieces[i].1.full.len()));
-    let mut out = full;
-    for (shortened, i) in largest.into_iter().enumerate() {
-        brief[i] = true;
-        let files = shortened + 1;
-        let note = crate::fit::left_out(
-            &format!("the echo of {files} {}", noun(files, "file", "files")),
-            budget,
-            "Read a file with tilth_read for its anchors.",
-        );
-        let shown = render(&brief);
-        // One blank line before the note, whether or not the last section
-        // ends in a newline.
-        let gap = if shown.ends_with('\n') { "\n" } else { "\n\n" };
-        out = format!("{shown}{gap}{note}");
-        if crate::fit::fits(&out, budget) {
-            break;
-        }
-    }
-    out
+    let content = edit
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or("missing 'content'")?;
+    Ok(Edit {
+        start_line,
+        start_hash,
+        end_line,
+        end_hash,
+        content: content.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -696,6 +228,8 @@ fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
 )]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+    use tilth_core::canonical;
 
     /// A time limit no blast walk in these tests comes near.
     fn no_limit() -> TimeLimit {
@@ -710,17 +244,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_edit_rejects_empty_edits_array() {
+    fn an_empty_edits_array_is_refused_under_the_path_given() {
         let val = serde_json::json!({ "path": "noop.txt", "edits": [] });
-        match parse_file_edit(0, &val, PathBuf::from("noop.txt")) {
-            crate::edit::FileEditTask::ParseError { label, msg } => {
-                assert_eq!(label, "noop.txt");
-                assert!(msg.contains("empty"), "unexpected msg: {msg}");
-            }
-            crate::edit::FileEditTask::Ready { .. } => {
-                panic!("empty edits array should produce a ParseError, not Ready");
-            }
-        }
+        let entry = read_entry(0, &val, Some(Path::new("/r"))).ok().unwrap();
+        assert_eq!(entry.given, "noop.txt");
+        let Ok(Op::Hash(Err(msg))) = entry.op else {
+            panic!("an empty edits array must not be read as edits");
+        };
+        assert!(msg.contains("empty"), "unexpected msg: {msg}");
     }
 
     /// An entry's `mode` and `overwrite` take their own types: absent, they
@@ -984,6 +515,59 @@ mod tests {
         assert!(!p.exists(), "no file should be created on a rejected batch");
     }
 
+    /// Two names of one file in one call are refused, and the file is left
+    /// as it was: through a symlink, through `..`, in another case on a Mac,
+    /// and as a relative and an absolute path under the call's `root`.
+    #[test]
+    fn two_names_of_one_file_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let absolute = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let mut pairs = vec![
+            (absolute("a.txt"), absolute("sub/../a.txt")),
+            (absolute("new.txt"), absolute("gone/../new.txt")),
+            ("a.txt".to_owned(), absolute("a.txt")),
+        ];
+        if cfg!(target_os = "macos") {
+            pairs.push((absolute("a.txt"), absolute("A.TXT")));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, root.join("link.txt")).unwrap();
+            pairs.push((absolute("a.txt"), absolute("link.txt")));
+            pairs.push(("a.txt".to_owned(), "link.txt".to_owned()));
+        }
+        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        for (first, second) in pairs {
+            let edit = |path: &str| {
+                serde_json::json!({
+                    "path": path,
+                    "edits": [{"start": anchor, "content": "two"}],
+                })
+            };
+            let args = serde_json::json!({
+                "root": root.to_str().unwrap(),
+                "files": [edit(&first), edit(&second)],
+            });
+            let out = tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap_err();
+            assert!(
+                out.starts_with("duplicate file path in batch: "),
+                "{first} and {second}: {out}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+        }
+    }
+
     #[test]
     fn unknown_mode_errors_per_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1125,6 +709,61 @@ mod tests {
             "secret\n",
             "out-of-scope file must be untouched"
         );
+    }
+
+    /// One entry per mode for the file `name` in `dir`, which holds `one`.
+    fn each_mode(dir: &Path, name: &str) -> [Value; 3] {
+        let path = dir.join(name);
+        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        [
+            serde_json::json!({"path": path, "edits": [{"start": anchor, "content": "two"}]}),
+            serde_json::json!({"path": path, "mode": "overwrite", "overwrite": true, "content": "two\n"}),
+            serde_json::json!({"path": path, "mode": "append", "content": "two\n"}),
+        ]
+    }
+
+    /// Every mode is refused with `why` when `dir`'s file `name` is written
+    /// with `scope`, and the file at `file` still holds `one`.
+    fn assert_every_mode_is_refused(scope: &Path, dir: &Path, name: &str, file: &Path, why: &str) {
+        for entry in each_mode(dir, name) {
+            let args = serde_json::json!({ "scope": scope, "files": [entry] });
+            let out = tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap_err();
+            assert!(out.contains(why), "{entry}: {out}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "one\n", "{entry}");
+        }
+    }
+
+    /// A folder inside the boundary that is a symlink out of it lets no
+    /// write through, in any mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_boundary_is_refused_in_every_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+        // Canonical, so the path as given starts with the boundary.
+        let root = canonical::path(dir.path()).unwrap();
+        let why = "refusing write outside scope";
+        assert_every_mode_is_refused(&root, &root, "out/a.txt", &file, why);
+    }
+
+    #[test]
+    fn a_boundary_that_cannot_be_resolved_refuses_every_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let scope = dir.path().join("gone");
+        let why = "scope unresolvable";
+        assert_every_mode_is_refused(&scope, dir.path(), "a.txt", &file, why);
     }
 
     #[test]
@@ -1269,35 +908,6 @@ mod tests {
         assert!(!p.exists());
     }
 
-    /// The boundary as a value, one row of #409's table per assertion.
-    #[test]
-    fn write_boundary_rows() {
-        let scope = tempfile::tempdir().unwrap();
-        let base = tempfile::tempdir().unwrap();
-        let (scope, base) = (scope.path(), base.path());
-        let src = Path::new("src");
-        // An absolute scope is used as given, with or without a base.
-        assert_eq!(
-            write_boundary(Some(scope), Some(base)),
-            Ok(scope.to_path_buf())
-        );
-        assert_eq!(write_boundary(Some(scope), None), Ok(scope.to_path_buf()));
-        // A relative scope is anchored under the base.
-        assert_eq!(write_boundary(Some(src), Some(base)), Ok(base.join("src")));
-        // With no base it is refused for that cause, as every tool refuses
-        // a call that needs a root the server does not have.
-        assert_eq!(
-            write_boundary(Some(src), None),
-            Err(crate::scope::NO_ROOT.to_string())
-        );
-        // Without a scope the boundary is the base, and with no base there is none.
-        assert_eq!(write_boundary(None, Some(base)), Ok(base.to_path_buf()));
-        assert_eq!(
-            write_boundary(None, None),
-            Err(crate::scope::NO_ROOT.to_string())
-        );
-    }
-
     #[test]
     fn append_echoes_appended_region_with_correct_line_numbers() {
         let dir = tempfile::tempdir().unwrap();
@@ -1326,35 +936,6 @@ mod tests {
             "appended line should be hashlined as line 4: {out}"
         );
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\nd\n");
-    }
-
-    /// The echo counted an empty last line and did not show it, so the
-    /// caller had no anchor for it: the tail was joined with `\n` and split
-    /// again, which drops a final empty line. Every counted line is shown.
-    #[test]
-    fn append_echo_shows_an_empty_last_line() {
-        let anchors = |echo: &str| -> Vec<(usize, u16)> {
-            echo.lines()
-                .skip(1)
-                .map(|line| crate::format::parse_anchor(line.split('|').next().unwrap()).unwrap())
-                .collect()
-        };
-        let empty = crate::format::line_hash(b"");
-        let (echo, _) = append_echo(Some("line1\n"), "line2\n\n", false);
-        assert!(
-            echo.starts_with("append: 7 bytes (echoing last 2 of 3 lines)\n"),
-            "{echo}"
-        );
-        assert_eq!(
-            anchors(&echo),
-            [(2, crate::format::line_hash(b"line2")), (3, empty)]
-        );
-        // Onto a last line with no break, the merged line comes first.
-        let (echo, _) = append_echo(Some("a"), "b\n\n", false);
-        assert_eq!(
-            anchors(&echo),
-            [(1, crate::format::line_hash(b"ab")), (2, empty)]
-        );
     }
 
     /// One `tilth_write` call with `diff: true` on the files in `dir`.
@@ -1691,76 +1272,6 @@ mod tests {
         assert!(!Path::new("tilth-no-root-probe.txt").exists());
     }
 
-    #[test]
-    fn cross_worktree_warning_fires_for_different_git_roots() {
-        // Two fake worktrees (each with a .git dir): write path git root differs
-        // from the server root's git root.
-        let server_wt = tempfile::tempdir().unwrap();
-        let write_wt = tempfile::tempdir().unwrap();
-        std::fs::create_dir(server_wt.path().join(".git")).unwrap();
-        std::fs::create_dir(write_wt.path().join(".git")).unwrap();
-
-        let target = write_wt.path().join("target.txt");
-        // target doesn't exist yet, so canonicalize fails → None.
-        assert!(
-            cross_worktree_warning(&target, server_wt.path()).is_none(),
-            "no warning before the file is written (canonicalize fails)"
-        );
-        std::fs::write(&target, "x").unwrap();
-        let warn = cross_worktree_warning(&target, server_wt.path());
-        assert!(
-            warn.is_some(),
-            "cross-worktree warning must fire when write and server root are in different git roots"
-        );
-        assert!(
-            warn.unwrap().contains("cross-worktree"),
-            "warning must mention cross-worktree"
-        );
-    }
-
-    #[test]
-    fn cross_worktree_warning_no_false_positive_for_same_root() {
-        // Both paths under the same git root — no warning.
-        let wt = tempfile::tempdir().unwrap();
-        std::fs::create_dir(wt.path().join(".git")).unwrap();
-        let subdir = wt.path().join("subdir");
-        std::fs::create_dir(&subdir).unwrap();
-        let target = subdir.join("file.txt");
-        std::fs::write(&target, "x").unwrap();
-
-        assert!(
-            cross_worktree_warning(&target, wt.path()).is_none(),
-            "no cross-worktree warning for a write within the same git root"
-        );
-    }
-
-    #[test]
-    fn cross_worktree_warning_fires_for_git_file_worktree() {
-        // A linked worktree has a `.git` FILE (gitdir pointer), not a directory.
-        // find_git_root uses `.exists()`, which is true for files too — confirm.
-        let server_wt = tempfile::tempdir().unwrap();
-        let write_wt = tempfile::tempdir().unwrap();
-        std::fs::create_dir(server_wt.path().join(".git")).unwrap();
-        std::fs::write(
-            write_wt.path().join(".git"),
-            "gitdir: /some/other/.git/worktrees/issue-foo\n",
-        )
-        .unwrap();
-
-        let target = write_wt.path().join("target.txt");
-        std::fs::write(&target, "x").unwrap();
-
-        let warn = cross_worktree_warning(&target, server_wt.path());
-        assert!(
-            warn.is_some(),
-            "cross-worktree warning must fire for a .git-file linked worktree"
-        );
-        assert!(
-            warn.unwrap().contains("cross-worktree"),
-            "warning must mention cross-worktree"
-        );
-    }
-
     // -- hash-mode root tests (issue #73) --
 
     #[test]
@@ -1814,50 +1325,6 @@ mod tests {
         assert!(
             out.contains(&shown::path(&abs).to_string()),
             "output must echo resolved absolute path; got: {out}"
-        );
-    }
-
-    #[test]
-    fn hash_mode_cross_worktree_warning_fires() {
-        // The hash-mode branch calls cross_worktree_warning over the tracked
-        // relative paths. Exercise the helper directly (triggering it through
-        // tool_write needs a relative path that traverses git roots, which is
-        // environment-dependent).
-        let wt1 = tempfile::tempdir().unwrap();
-        let wt2 = tempfile::tempdir().unwrap();
-        std::fs::create_dir(wt1.path().join(".git")).unwrap();
-        std::fs::create_dir(wt2.path().join(".git")).unwrap();
-
-        let target = wt2.path().join("file.rs");
-        std::fs::write(&target, "x\n").unwrap();
-
-        let warn = cross_worktree_warning(&target, wt1.path());
-        assert!(
-            warn.is_some(),
-            "hash-mode cross-worktree warning must fire when write lands in a different git root"
-        );
-        let warn_str = warn.unwrap();
-        assert!(
-            warn_str.contains("cross-worktree write"),
-            "warning text must mention cross-worktree write: {warn_str}"
-        );
-        assert!(
-            warn_str.contains("Pass `root`"),
-            "warning must suggest passing root: {warn_str}"
-        );
-    }
-
-    #[test]
-    fn hash_mode_no_warning_for_in_tree_write() {
-        // hash-mode write within the same git root as the server root → no warning.
-        let wt = tempfile::tempdir().unwrap();
-        std::fs::create_dir(wt.path().join(".git")).unwrap();
-        let target = wt.path().join("inplace.rs");
-        std::fs::write(&target, "x\n").unwrap();
-
-        assert!(
-            cross_worktree_warning(&target, wt.path()).is_none(),
-            "no cross-worktree warning expected for an in-tree hash-mode write"
         );
     }
 

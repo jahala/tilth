@@ -1,4 +1,5 @@
-//! `tilth_write` file-mode helpers: `overwrite` and `append`.
+//! The two modes of `tilth_write` that take a file's content: `overwrite`
+//! and `append`.
 //!
 //! `overwrite` is **create-only by default** — an atomic `O_CREAT|O_EXCL`
 //! open fails with `ErrorKind::AlreadyExists` if the path already exists
@@ -25,12 +26,127 @@
 //! two write modes symmetric — neither follows a symlink. Non-Unix falls back
 //! to a plain create+append open.
 
-use std::fs;
 use std::path::Path;
+use std::{fs, io};
+
+use super::place::crossed;
+use super::{landed, Asked, Call, Diff, Echo, Lines, Outcome, Said, Size, Tail, WriteError};
+
+/// Overwrite `path`, given as `given`, with `content`.
+pub(super) fn overwrite(
+    path: &Path,
+    given: &str,
+    content: &str,
+    replace: bool,
+    call: &Call,
+) -> Outcome {
+    // Read only for the diff.
+    let before = call.diff.then(|| earlier_text(path));
+    let done = match write_overwrite(path, content, replace) {
+        Ok(done) => done,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Outcome::failed(path, WriteError::Exists(path.to_path_buf()));
+        }
+        Err(e) => return Outcome::failed(path, WriteError::Io(e)),
+    };
+    let lines = Lines::numbered(1, content.lines());
+    let size = Size {
+        bytes: content.len(),
+        lines: lines.text.len(),
+    };
+    let said = match done {
+        Overwrite::Created => Said::Created(size),
+        Overwrite::Replaced => Said::Replaced(size),
+        Overwrite::Unchanged => {
+            return Outcome::Unchanged {
+                path: landed(path),
+                asked: Asked::Content,
+                lines: vec![lines],
+                crossed: crossed(given, path, call),
+            };
+        }
+    };
+    Outcome::Written {
+        path: landed(path),
+        said,
+        echo: Echo {
+            lines: vec![lines],
+            diff: before.map(|before| Diff::Whole {
+                before,
+                after: Some(content.to_owned()),
+            }),
+        },
+        parse: None,
+        blast: None,
+        crossed: crossed(given, path, call),
+    }
+}
+
+/// Append `content` to `path`, given as `given`.
+pub(super) fn append(path: &Path, given: &str, content: &str, call: &Call) -> Outcome {
+    // Read before the append, and the echo is made from it and `content`: a
+    // read after it could see another writer's lines too, and number every
+    // echoed anchor wrong.
+    let before = earlier_text(path);
+    if let Err(e) = write_append(path, content) {
+        return Outcome::failed(path, WriteError::Io(e));
+    }
+    let (tail, echo) = appended(before, content, call.diff);
+    Outcome::Written {
+        path: landed(path),
+        said: Said::Appended {
+            bytes: content.len(),
+            tail,
+        },
+        echo,
+        parse: None,
+        blast: None,
+        crossed: crossed(given, path, call),
+    }
+}
+
+/// What an append of `content` to a file that held `before` (`None` for a
+/// binary file) wrote. The echo holds the appended lines alone, so a
+/// log-shaped file does not balloon the response.
+fn appended(before: Option<String>, content: &str, diff: bool) -> (Option<Tail>, Echo) {
+    let Some(before) = before else {
+        let diff = diff.then_some(Diff::Whole {
+            before: None,
+            after: None,
+        });
+        let lines = Vec::new();
+        return (None, Echo { lines, diff });
+    };
+    let after = format!("{before}{content}");
+    let total = after.lines().count();
+    // On to a last line with no break, the first appended line is that line.
+    let open = !before.is_empty() && !before.ends_with('\n');
+    let kept = (before.lines().count() - usize::from(open)).min(total);
+    let lines = Lines::numbered(kept + 1, after.lines().skip(kept));
+    let tail = Tail {
+        lines: lines.text.len(),
+        total,
+    };
+    let diff = diff.then_some(Diff::Whole {
+        before: Some(before),
+        after: Some(after),
+    });
+    let lines = vec![lines];
+    (Some(tail), Echo { lines, diff })
+}
+
+/// The text of the file at `path` before a write, by the one rule of
+/// [`tilth_core::source::into_text`], for the echo and the diff alone:
+/// `None` for a binary file. A file that is absent or cannot be read has
+/// no earlier text, so it reads as empty.
+fn earlier_text(path: &Path) -> Option<String> {
+    tilth_core::source::read(path)
+        .map_or_else(|_| Some(String::new()), tilth_core::source::into_text)
+}
 
 /// What an overwrite did at its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overwrite {
+enum Overwrite {
     /// Nothing was at the path; a file holding the content is now.
     Created,
     /// The file held other bytes and was replaced.
@@ -42,7 +158,7 @@ pub enum Overwrite {
 
 /// Write `content` to `path`, creating parent dirs if absent. Create-only
 /// unless `overwrite` is true. See module docs for the symlink guarantees.
-pub fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<Overwrite> {
+fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<Overwrite> {
     use std::io::Write as _;
 
     if let Some(p) = path.parent() {
@@ -118,7 +234,7 @@ fn refuse_symlink_target(_path: &Path) -> std::io::Result<()> {
 /// On Unix the open passes `O_NOFOLLOW`, so appending through a symlink (live
 /// or dangling) is refused with `ErrorKind::InvalidInput` — symmetric with the
 /// `overwrite` path, so neither mode can write through an in-scope symlink.
-pub fn write_append(path: &Path, content: &str) -> std::io::Result<()> {
+fn write_append(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(p) = path.parent() {
         if !p.as_os_str().is_empty() {
@@ -160,6 +276,45 @@ fn open_append(path: &Path) -> std::io::Result<fs::File> {
 )]
 mod tests {
     use super::*;
+
+    /// Every line an append wrote is echoed, an empty last one too. On to a
+    /// last line with no break, the merged line comes first.
+    #[test]
+    fn append_echo_shows_an_empty_last_line() {
+        for (before, content, first, echoed, total) in [
+            ("line1\n", "line2\n\n", 2, ["line2", ""], 3),
+            ("a", "b\n\n", 1, ["ab", ""], 2),
+        ] {
+            let (tail, echo) = appended(Some(before.to_owned()), content, false);
+            let tail = tail.unwrap();
+            assert_eq!((tail.lines, tail.total), (2, total));
+            let [lines] = &echo.lines[..] else {
+                panic!("an append echoes one run of lines: {echo:?}");
+            };
+            assert_eq!(lines.first, first);
+            assert_eq!(lines.text, echoed);
+        }
+    }
+
+    /// The echo of an append is made from the text before it and the content,
+    /// never from a read after it. `/dev/null` takes any append and reads
+    /// back as nothing, so a second read would leave the echo empty.
+    #[cfg(unix)]
+    #[test]
+    fn an_append_is_echoed_without_a_second_read() {
+        let call = Call {
+            boundary: crate::write::place::Boundary::of(None, None),
+            server_root: None,
+            diff: false,
+        };
+        let path = Path::new("/dev/null");
+        let outcome = append(path, "/dev/null", "one\ntwo\n", &call);
+        let Outcome::Written { echo, .. } = &outcome else {
+            panic!("the append must land: {outcome:?}");
+        };
+        assert_eq!(echo.lines[0].first, 1);
+        assert_eq!(echo.lines[0].text, ["one", "two"]);
+    }
 
     /// `tilth_read` runs while `tilth_write` replaces the same file, back and
     /// forth between two versions. Every read must succeed and show one whole
