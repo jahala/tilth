@@ -84,9 +84,9 @@ src/
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, the room it was answered for), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
-    print.rs           Writes an Answer to its budget: the view of each file, the outline fit, a batch's fair share, and the final cut. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
-    fit.rs             Cuts the text a read of one file asked for (full, stripped, signature, ranges) to its budget: Text, the longest prefix of its lines that fits, and a last line that names the lines left out as the section or sections that read them.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
+    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
+    fit.rs             Cuts what a read prints of one file to its budget. Text: the lines asked for (full, stripped, signature, ranges), the longest prefix that fits, and a last line that names those left out as the section or sections that read them. rows(): the same for an outline's or a listing's rows.
     views.rs           The signature and stripped views of a code file, read into their answers.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/

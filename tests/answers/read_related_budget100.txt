@@ -1,7 +1,7 @@
 # TREE/jobs/report.py (1609 lines, ~8.3k tokens) [outline]
 
+[1-]   imports: .queue
+[4-135]      fn report_00
+[138-269]    fn report_01
 
-
-> Outline shortened: signatures and docs left out; 0 of 13 entries shown. Read lines with section, or search a name.
-
-... truncated (47 tokens omitted, budget: 100)
+> Outline shortened: signatures and docs left out; 3 of 13 entries shown. Read lines with section: "4-135".
