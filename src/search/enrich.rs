@@ -16,12 +16,13 @@ use tilth_core::types::FileType;
 use tilth_core::Parsed;
 
 use crate::read;
+use crate::strip;
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 
 use super::answer::{
     Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
 };
-use super::{facets, strip, truncate, Query, ShownBody};
+use super::{facets, truncate, Query, ShownBody};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;

@@ -1010,7 +1010,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     // bound, and the other names are still counted in full.
     let limits: std::collections::HashMap<String, usize> = sig_changed
         .iter()
-        .map(|name| (name.clone(), crate::search::blast::BLAST_STOP_AFTER))
+        .map(|name| (name.clone(), crate::blast::BLAST_STOP_AFTER))
         .collect();
     let per_file = tilth_core::find_callers_batch(
         &sig_changed,

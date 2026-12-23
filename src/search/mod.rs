@@ -1,5 +1,4 @@
 mod answer;
-pub mod blast;
 pub mod callers;
 pub mod content;
 mod enrich;
@@ -9,7 +8,6 @@ pub(crate) mod print;
 pub mod rank;
 #[cfg(test)]
 pub(crate) mod spec_tests;
-pub mod strip;
 pub mod symbol;
 pub mod truncate;
 pub(crate) mod window;

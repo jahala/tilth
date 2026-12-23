@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod blast;
 pub(crate) mod budget;
 pub(crate) mod classify;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod overview;
 pub(crate) mod read;
 pub mod scope;
 pub(crate) mod search;
+pub(crate) mod strip;
 pub(crate) mod timeout;
 pub(crate) mod types;
 pub(crate) mod util;
@@ -49,7 +51,7 @@ pub mod __fuzz {
     /// rather than `pub use` (which Rust forbids for less-visible items).
     #[must_use]
     pub fn strip_noise(content: &str, path: &Path, def_range: Option<(u32, u32)>) -> HashSet<u32> {
-        crate::search::strip::strip_noise(content, path, def_range)
+        crate::strip::strip_noise(content, path, def_range)
     }
 
     /// The outline of `content` as a test file in `lang`: the path's name
