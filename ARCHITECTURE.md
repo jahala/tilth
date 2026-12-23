@@ -177,8 +177,10 @@ src/
 │   ├── edit.rs          Hash-anchored line edits, and a call's batch of
 │   │                    them
 │   ├── parse_check.rs   The ERROR/MISSING nodes an edit introduced
-│   ├── place.rs         Boundary, the folder a call may write in; the
-│   │                    warning for a write in another worktree
+│   ├── place.rs         Where a path lands (Place), whether the call may
+│   │                    write there (Boundary) and names it once
+│   │                    (Named); the warning for a write in another
+│   │                    worktree
 │   └── print.rs         Writes a Report to its budget; reads nothing (a
 │                        test in it holds that)
 │
@@ -1630,28 +1632,37 @@ the epoch, from the request's clock) each commit's age counts to.
 
 ### Write (`src/write/`)
 
-`tilth_write` takes up to 20 files in one call and refuses two entries
-for the same path. The door (`tool_write`) reads every entry once into a
-`write::Request` before anything is written; `write::write` then does
-every read and every write and gives a `Report`, and `print` turns that
-into the response. Each file has one of three modes. `hash` (the
+`tilth_write` takes up to 20 files in one call. The door (`tool_write`)
+reads every entry once into a `write::Request` before anything is
+written; `write::write` then does every read and every write and gives a
+`Report`, and `print` turns that into the response. Each file has one of three modes. `hash` (the
 default) applies anchored line edits through `edit::apply_batch`.
 `overwrite` writes the whole file and is create-only unless the entry
 passes `overwrite: true`; the replacement goes through a sibling temp
 file and a rename, and a file that already holds the content byte for
 byte is not written: the file reports `unchanged`, as a hash edit that
 changes nothing does. `append` adds to the end, and its echo is numbered
-from the text read before it. A write in any mode must land inside the
-call's write boundary (its `scope`, else its `root`, else the server's
-root, checked on canonical paths in `place.rs`), and on Unix `overwrite`
-and `append` refuse to write through a symlink (`O_NOFOLLOW`, in
-`direct.rs`). Overwrites and appends land first, in the order of the
-call, each checked against the boundary when its turn comes, since an
-earlier one can make the folder a later path goes through; the hash
-edits follow. One file's failure does not stop the others. The call is
-an error (`isError: true`) when every file failed, however each failed;
-when a file was written it is not, and each failed file's section says
-why.
+from the text read before it.
+
+`place.rs` works out where a path lands, and every later step uses its
+answer. It resolves the path name by name, so `..` after a link is the
+folder above the link's target, and a name that is not there is taken
+back by the `..` after it: `gone/../x.txt` is `x.txt`. (Windows cancels
+`..` by the names alone, so there the names are cancelled first.) A write
+in any mode must land inside the call's write boundary: its `scope`, else
+its `root`, else the server's root. `Boundary::admit` alone makes a
+`Place`, which every write takes, so no write misses the check. A hash
+edit goes to the file a link points to. On Unix `overwrite` and `append`
+refuse a link (`O_NOFOLLOW`, in `direct.rs`). When entries name one file,
+however each spells it, all of them fail and the call's other files are
+written (`Named`).
+
+Overwrites and appends land first, in the order of the call, each
+resolved and checked when its turn comes, since an earlier one can make
+the folder a later path goes through; the hash edits follow. One file's
+failure does not stop the others. The call is an error (`isError: true`)
+when every file failed, however each failed; when a file was written it
+is not, and each failed file's section says why.
 
 Hash mode's `Edit` struct carries a start line and hash
 (`<line>:<hash>`), an end line and hash (equal to the start for
