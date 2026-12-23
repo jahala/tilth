@@ -227,6 +227,29 @@ fn a_file_scope_searches_that_file_on_every_search_path() {
     assert!(stdout.starts_with("# grok: main [main.rs:1]"), "{stdout}");
 }
 
+/// An option or a query before a command did nothing, and nothing said so:
+/// `tilth --scope src grok main` looked in the whole project.
+#[test]
+fn an_argument_before_a_command_is_refused_unless_it_applies() {
+    let dir = project();
+    for (args, named) in [
+        (
+            &["--budget", "100", "grok", "shared_helper"][..],
+            "--budget",
+        ),
+        (&["--scope", "src", "grok", "shared_helper"], "--scope"),
+        (&["--full", "diff"], "--full"),
+        (&["shared_helper", "overview"], "[QUERY]"),
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}: {stderr}");
+        assert!(stderr.contains(named), "{args:?}: {stderr}");
+    }
+    let (code, stdout, stderr) = run(&["--respect-gitignore", "overview"], dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_ne!(stdout, "");
+}
+
 /// `tilth grok` fits its answer to 24,000 tokens, as `tilth_grok` does, and
 /// to `--budget` when given.
 #[test]
