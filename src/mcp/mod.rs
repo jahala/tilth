@@ -168,7 +168,8 @@ pub fn run(
     } else {
         let home = home::home_dir().and_then(|h| canonical::path(&h).ok());
         root.clone().filter(|root| {
-            canonical::path(root).is_ok_and(|root| crate::in_a_checkout(&root, home.as_deref()))
+            canonical::path(root)
+                .is_ok_and(|root| crate::scope::in_a_checkout(&root, home.as_deref()))
         })
     };
     #[expect(

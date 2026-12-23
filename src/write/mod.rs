@@ -18,7 +18,7 @@ use tilth_core::{canonical, shown, TilthError};
 use self::edit::{Edit, FileEdits};
 use self::parse_check::ParseReport;
 use self::place::{Boundary, Crossed};
-use crate::search::blast::Blast;
+use crate::blast::Blast;
 use crate::timeout::TimeLimit;
 
 /// One `tilth_write` call.

@@ -43,7 +43,7 @@ crates/tilth-core/src/
 src/
   main.rs              CLI entry (clap). Builds the one Config, runs one function per command or mode, prints its Output, and turns a Failure into words on stderr and the exit code.
   lib.rs               Public API: run() classifies a CLI query, then reads the file, lists the glob or calls search::answer.
-  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. Also anchor_path, NO_ROOT and the did-you-mean hint.
+  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. Also anchor_path, NO_ROOT, in_a_checkout and the did-you-mean hint.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
@@ -107,16 +107,16 @@ src/
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
     facets.rs          Faceted result grouping (definitions, usages, implementations).
-    strip.rs           Cognitive load stripping (comments, blank lines in expanded code).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
     answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
-    blast.rs           Blast radius: the callers of definitions touched by edits, as data (Blast), and its text.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
-  format.rs            Output formatting helpers.
+  strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
+  blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
+  format.rs            Output formatting helpers, and the wording several tools print.
   fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest).
   budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
@@ -131,6 +131,8 @@ scripts/fixtures/      setup_repos.py clones four real-world repos at pinned com
 prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md). Embedded into the binary at compile time and regenerated into AGENTS.md.
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
+
+A module of `src/` uses only the modules below it. `tests/layers.rs` holds the order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 ## Languages supported
 

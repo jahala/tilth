@@ -15,8 +15,8 @@ use super::{
     landed, parse_check, Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span,
     WriteError,
 };
+use crate::blast::{blast_query, blast_within, BlastQuery};
 use crate::format;
-use crate::search::blast::{blast_query, blast_within, BlastQuery};
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
 use tilth_core::canonical;

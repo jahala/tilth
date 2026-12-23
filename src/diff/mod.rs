@@ -989,6 +989,12 @@ fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
     !overlay.symbol_changes.is_empty() || has_term(&overlay.other_lines)
 }
 
+/// Call sites of one symbol after which a blast walk, a diff's or a write's
+/// (`crate::blast`), stops looking for it. A write that touches a definition
+/// always walks, so it must stay fast on a huge tree; past this many sites a
+/// symbol's counts are labelled lower bounds.
+pub(crate) const BLAST_STOP_AFTER: usize = 50;
+
 /// Find callers of signature-changed symbols under `scope` and return
 /// warnings. `scope` is the caller's root, or the cwd without one.
 fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Vec<Warning> {
@@ -1010,7 +1016,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     // bound, and the other names are still counted in full.
     let limits: std::collections::HashMap<String, usize> = sig_changed
         .iter()
-        .map(|name| (name.clone(), crate::search::blast::BLAST_STOP_AFTER))
+        .map(|name| (name.clone(), BLAST_STOP_AFTER))
         .collect();
     let per_file = tilth_core::find_callers_batch(
         &sig_changed,

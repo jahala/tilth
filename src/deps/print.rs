@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::Answer;
 use crate::fit::{counted, left_out, longest};
-use crate::format::{and_more, noun, rel, rel_unit};
+use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use tilth_core::search::callers::Caller;
 use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
@@ -153,7 +153,7 @@ impl<'a> Page<'a> {
             );
         }
         let held = format!("a name from `{target}`");
-        let skipped = crate::search::skipped_files_note(&result.skipped_large, &held, scope)
+        let skipped = skipped_files_note(&result.skipped_large, &held, scope)
             .map(|sentence| format!("> {sentence}"))
             .unwrap_or_default();
         Self {

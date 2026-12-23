@@ -17,8 +17,6 @@ use tilth_core::canonical;
 use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
 
-use crate::{bounds_a_project, in_a_checkout};
-
 /// What a resolved `scope` names: a directory, or one file. One rule for
 /// the MCP tools and the CLI.
 ///
@@ -259,6 +257,23 @@ pub(crate) const NO_ROOT: &str =
 /// `server_root`, or [`NO_ROOT`] when there is none.
 pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, String> {
     server_root.ok_or_else(|| NO_ROOT.to_string())
+}
+
+/// Is `dir` inside a checkout: at or below a directory that holds `.git`
+/// or a package manifest, other than the filesystem root and `home`? A
+/// desktop host often starts tilth in `/` or the home directory, which hold
+/// every path, so neither makes a project. `dir` and `home` are canonical.
+pub(crate) fn in_a_checkout(dir: &Path, home: Option<&Path>) -> bool {
+    let bounds = |d: &Path| bounds_a_project(d, home);
+    dir.ancestors()
+        .any(|d| bounds(d) && d.join(".git").exists())
+        || tilth_core::lang::package_root(dir).is_some_and(bounds)
+}
+
+/// Whether `dir` can bound a project: it is neither the filesystem root
+/// nor `home`.
+fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
+    dir.parent().is_some() && home != Some(dir)
 }
 
 /// A hint for a `scope` that is not an existing directory, usually a typo.
