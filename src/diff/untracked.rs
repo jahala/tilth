@@ -4,11 +4,12 @@ use std::io;
 use std::path::Path;
 
 use rayon::prelude::*;
-use tilth_core::shown;
 use tilth_core::source::{self, OpenFile, MAX_FILE_SIZE};
 
 use super::overlay::compute_overlay;
-use super::{parse, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides};
+use super::{
+    parse, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides, Unread,
+};
 use crate::git::{Git, GitError};
 
 /// How many untracked files an uncommitted diff reads and shows. The rest
@@ -75,11 +76,13 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         Ok(Content::Text(text)) => file_diff.hunks = whole_file_added(&text),
         Ok(Content::Binary) => file_diff.is_binary = true,
         Ok(Content::TooLarge) => {
-            let limit = source::max_file_size_label();
-            return unread(path, format!("larger than the {limit} read limit"));
+            return unread(path, Unread::TooLarge);
         }
-        Err(e) => {
-            let why = format!("cannot read {}: {e}", shown::path(path));
+        Err(source) => {
+            let why = Unread::Io {
+                path: path.to_path_buf(),
+                source,
+            };
             return unread(path, why);
         }
     }
@@ -89,7 +92,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
 }
 
 /// The overlay of an untracked file that was not read, saying `why`.
-fn unread(path: &Path, why: String) -> FileOverlay {
+fn unread(path: &Path, why: Unread) -> FileOverlay {
     FileOverlay {
         path: path.to_path_buf(),
         old_path: None,

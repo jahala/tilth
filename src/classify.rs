@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
+use crate::error::Error;
 use crate::search::{Find, Guess, Names};
-use tilth_core::TilthError;
 
 /// What a CLI query asks for. Only `Read` holds a resolved path.
 #[derive(Debug)]
@@ -17,7 +17,7 @@ pub(crate) enum Classified<'a> {
 /// Classify a CLI query by byte-pattern matching.
 /// No regex engine — `matches!` compiles to a jump table. A list of more
 /// names than a search takes is refused.
-pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a>, TilthError> {
+pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a>, Error> {
     // 0. Slash-wrapped regex — /pattern/ or /pattern/flags → regex content search.
     //    Must come before glob check: regex metacharacters ([, {, *) overlap with glob syntax.
     //    Bare /pattern/ counts only if the pattern contains regex metacharacters or a space —

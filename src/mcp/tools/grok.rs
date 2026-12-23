@@ -41,7 +41,8 @@ pub(in crate::mcp) fn tool_grok(
     server_root: Option<&Path>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
-    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
+    let (scope, fallback) =
+        scope::mcp(request.scope, request.root, server_root, walk).map_err(|e| e.to_string())?;
     grok::grok(
         &grok::Request {
             target: request.target.to_owned(),

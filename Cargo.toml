@@ -31,6 +31,7 @@ dashmap = "6"
 globset = "0.4"
 toml = "1.1"
 tempfile = "3"
+thiserror = "2"
 
 # One lint policy for both crates. CI runs clippy with -D warnings, so every
 # warning here fails the build. An exception is an item-level
@@ -115,6 +116,9 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = { workspace = true }
 globset = { workspace = true }
+
+# Error types
+thiserror = { workspace = true }
 
 # Regex escaping (transitive dep of grep-regex, used directly for literal search)
 regex-syntax = "0.8"

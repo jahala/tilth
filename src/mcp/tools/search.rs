@@ -75,7 +75,8 @@ pub(in crate::mcp) fn tool_search(
     let request = Request::parse(&Args::new(args)?)?;
     let config = walk_for_call(request.gitignore, config);
     let root = request.root;
-    let (scope, fallback) = scope::mcp(request.scope, root, server_root, config)?;
+    let (scope, fallback) =
+        scope::mcp(request.scope, root, server_root, config).map_err(|e| e.to_string())?;
     let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
@@ -87,7 +88,9 @@ pub(in crate::mcp) fn tool_search(
             base.map(|b| b.join(c))
         }
     });
-    let walk = scope.walk(request.glob, config)?;
+    let walk = scope
+        .walk(request.glob, config)
+        .map_err(|e| e.to_string())?;
     let find = match request.kind {
         Kind::Symbol => Names::parse(request.query).map(Find::Symbol),
         Kind::Content => Ok(Find::Text(request.query)),

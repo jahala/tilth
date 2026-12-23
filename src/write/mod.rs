@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
-use tilth_core::{shown, TilthError};
+use tilth_core::shown;
+
+use crate::error::Error;
 
 use self::edit::{Edit, FileEdits};
 use self::parse_check::ParseReport;
@@ -249,7 +251,15 @@ enum WriteError {
     Io(io::Error),
     /// Anchors that do not match the file.
     Mismatch(Vec<Mismatch>),
-    Edit(TilthError),
+    /// Two edits, given by their first and last line, share a line.
+    Overlap {
+        first: (usize, usize),
+        next: (usize, usize),
+    },
+    /// The file changed between the check of its anchors and the write.
+    Changed(PathBuf),
+    /// The file an edit is for could not be read or replaced.
+    Edit(Error),
 }
 
 /// Why one edit's anchors do not name lines of the file.

@@ -12,9 +12,13 @@ use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
+use tilth::diff::DiffError;
+use tilth::error::Error;
+use tilth::install::InstallError;
+use tilth::scope::ScopeError;
 use tilth::{diag, scope};
 use tilth_core::cache::OutlineCache;
-use tilth_core::{BloomFilterCache, TilthError, WalkConfig};
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -246,14 +250,25 @@ fn main() -> ExitCode {
 
 /// Why a run failed. Its `Display` is what stderr says.
 enum Failure {
-    /// The command line asks for something tilth cannot do.
-    Usage(String),
+    /// The command line asks for nothing.
+    NoQuery,
+    /// `--scope`, or `--glob` with it, cannot be used.
+    Scope(ScopeError),
     /// A query or `--deps` failed.
-    Query(TilthError),
+    Query(Error),
     /// `grok` failed.
-    Grok(TilthError),
-    /// A command or mode whose errors have no kind failed.
-    Command { name: &'static str, error: String },
+    Grok(Error),
+    /// `install` failed.
+    Install(InstallError),
+    /// `diff` failed.
+    Diff(DiffError),
+    /// The working directory, which `command` starts from, has no path.
+    LaunchDir {
+        command: &'static str,
+        source: io::Error,
+    },
+    /// The MCP server stopped.
+    Mcp(io::Error),
     /// The overview had nothing to print.
     NoOverview,
     /// Stdout did not take the output.
@@ -261,20 +276,17 @@ enum Failure {
 }
 
 impl Failure {
-    fn command(name: &'static str, error: &impl fmt::Display) -> Self {
-        Self::Command {
-            name,
-            error: error.to_string(),
-        }
-    }
-
     /// The code the process ends with.
     fn code(&self) -> u8 {
         match self {
-            Self::Command { .. } | Self::NoOverview | Self::Output(_) => 1,
-            // 2 to 4, so the cast keeps it.
-            Self::Query(e) | Self::Grok(e) => e.exit_code() as u8,
-            Self::Usage(_) => 3,
+            Self::Install(_)
+            | Self::Diff(_)
+            | Self::LaunchDir { .. }
+            | Self::Mcp(_)
+            | Self::NoOverview
+            | Self::Output(_) => 1,
+            Self::Query(e) | Self::Grok(e) => e.exit_code(),
+            Self::NoQuery | Self::Scope(_) => 3,
         }
     }
 }
@@ -282,10 +294,16 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) => f.write_str(message),
+            Self::NoQuery => {
+                f.write_str("usage: tilth <query> [--scope DIR] [--section N-M] [--budget N]")
+            }
+            Self::Scope(e) => write!(f, "{e}"),
             Self::Query(e) => write!(f, "{e}"),
             Self::Grok(e) => write!(f, "grok error: {e}"),
-            Self::Command { name, error } => write!(f, "{name} error: {error}"),
+            Self::Install(e) => write!(f, "install error: {e}"),
+            Self::Diff(e) => write!(f, "diff error: {e}"),
+            Self::LaunchDir { command, source } => write!(f, "{command} error: {source}"),
+            Self::Mcp(e) => write!(f, "mcp error: {e}"),
             Self::NoOverview => f.write_str("No project fingerprint could be generated."),
             Self::Output(e) => write!(f, "output error: {e}"),
         }
@@ -319,7 +337,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         return match command {
             Command::Install { host, edit } => tilth::install::run(&host, edit)
                 .map(|()| Output::Nothing)
-                .map_err(|e| Failure::command("install", &e)),
+                .map_err(Failure::Install),
             Command::Overview => overview(config.walk, launch_dir).map(Output::Plain),
             Command::Grok(args) => grok(args, &config).map(Output::Paged),
             Command::Diff(args) => diff(&args, config.walk, launch_dir).map(Output::Paged),
@@ -333,9 +351,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
     }
 
     let Some(query) = &cli.query else {
-        return Err(Failure::Usage(
-            "usage: tilth <query> [--scope DIR] [--section N-M] [--budget N]".to_owned(),
-        ));
+        return Err(Failure::NoQuery);
     };
     let output = if cli.deps {
         deps(query, &cli, config.walk, launch_dir)?
@@ -365,7 +381,10 @@ fn completions(shell: Shell) -> String {
 }
 
 fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String, Failure> {
-    let cwd = launch_dir.map_err(|e| Failure::command("overview", &e))?;
+    let cwd = launch_dir.map_err(|source| Failure::LaunchDir {
+        command: "overview",
+        source,
+    })?;
     let overview =
         tilth::overview::fingerprint(&cwd, walk, Instant::now() + tilth::overview::LIMIT);
     if let Some(note) = overview.deadline_note() {
@@ -380,7 +399,7 @@ fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String,
 fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
     let request = tilth::grok::Request {
         target: args.target,
-        scope: scope::cli(&args.scope, config.walk).map_err(Failure::Usage)?,
+        scope: scope::cli(&args.scope, config.walk).map_err(Failure::Scope)?,
         fallback: None,
         full: args.full,
         budget: args.budget,
@@ -406,13 +425,16 @@ fn diff(
         args.expand,
         SystemTime::now(),
     )
-    .map_err(|e| Failure::command("diff", &e))?;
+    .map_err(Failure::Diff)?;
     let request = tilth::diff::Request {
-        base: launch_dir.map_err(|e| Failure::command("diff", &e))?,
+        base: launch_dir.map_err(|source| Failure::LaunchDir {
+            command: "diff",
+            source,
+        })?,
         budget: (args.budget != 0).then_some(args.budget),
         ask,
     };
-    tilth::diff::diff(&request).map_err(|e| Failure::command("diff", &e))
+    tilth::diff::diff(&request).map_err(Failure::Diff)
 }
 
 /// Serve MCP, JSON-RPC on stdio, until the client leaves.
@@ -424,15 +446,15 @@ fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(),
         None
     } else {
         let role = "the server serves a project directory";
-        Some(cli_dir(&cli.scope, role, config.walk).map_err(Failure::Usage)?)
+        Some(cli_dir(&cli.scope, role, config.walk).map_err(Failure::Scope)?)
     };
-    tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(|e| Failure::command("mcp", &e))
+    tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(Failure::Mcp)
 }
 
 fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
     let cache = OutlineCache::new();
     let scope =
-        cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Usage)?;
+        cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Scope)?;
     Ok(tilth::map::generate(&scope, 3, cli.budget, &cache, walk))
 }
 
@@ -449,7 +471,7 @@ fn deps(
          it looks for that file's dependents in",
         walk,
     )
-    .map_err(Failure::Usage)?;
+    .map_err(Failure::Scope)?;
     let path = if Path::new(query).is_absolute() {
         PathBuf::from(query)
     } else {
@@ -477,10 +499,10 @@ fn deps(
 
 /// The answer to `query`: a file, a list of files or a search.
 fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
-    let scope = scope::cli(&cli.scope, config.walk).map_err(Failure::Usage)?;
+    let scope = scope::cli(&cli.scope, config.walk).map_err(Failure::Scope)?;
     let walk = scope
         .walk(cli.glob.as_deref(), config.walk)
-        .map_err(Failure::Usage)?;
+        .map_err(Failure::Scope)?;
 
     // When piped (not a TTY), force full output — scripts expect raw content.
     // This promotion exists for FilePath queries (return full file instead of
@@ -511,7 +533,7 @@ fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
 
 /// [`scope::cli`] for a mode that takes only a directory; `role` says what
 /// the directory is for, in the refusal of a file.
-fn cli_dir(raw: &Path, role: &str, walk: WalkConfig) -> Result<PathBuf, String> {
+fn cli_dir(raw: &Path, role: &'static str, walk: WalkConfig) -> Result<PathBuf, ScopeError> {
     scope::cli(raw, walk)?.into_dir(raw, role)
 }
 
@@ -749,7 +771,12 @@ mod tests {
             cli_dir(dir.path(), "why", WalkConfig::default()),
             Ok(canonical)
         );
-        let err = cli_dir(&file, "why", WalkConfig::default()).unwrap_err();
-        assert!(err.contains("is a file: why."), "{err}");
+        assert_eq!(
+            cli_dir(&file, "why", WalkConfig::default()),
+            Err(ScopeError::IsFile {
+                scope: file,
+                role: "why",
+            })
+        );
     }
 }

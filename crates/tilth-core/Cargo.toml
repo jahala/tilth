@@ -58,7 +58,7 @@ toml = { workspace = true }
 globset = { workspace = true }
 
 # Error types
-thiserror = "2"
+thiserror = { workspace = true }
 
 # Bloom filter (fast SIMD-optimized impl)
 fastbloom = "0.17"

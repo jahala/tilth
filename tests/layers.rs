@@ -32,6 +32,8 @@ const PROGRAM: Order = &[
     &["timeout", "format"],
     // The cut of an answer to its budget.
     &["fit"],
+    // Why a read, a search or a grok failed.
+    &["error"],
     &["budget"],
     // The tools that use no other.
     &["read", "list", "deps", "map", "overview", "install"],

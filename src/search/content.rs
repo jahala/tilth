@@ -4,13 +4,13 @@ use std::sync::Mutex;
 
 use super::file_metadata;
 
+use crate::error::{Error, QueryFault};
 use crate::search::rank;
 use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::error::TilthError;
 use tilth_core::search::walk::Walk;
 use tilth_core::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
 
@@ -24,7 +24,7 @@ pub fn search(
     is_regex: bool,
     context: Option<&Path>,
     full: bool,
-) -> Result<SearchResult, TilthError> {
+) -> Result<SearchResult, Error> {
     let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
     search_capped(pattern, walk, is_regex, context, max_matches, max_matches)
 }
@@ -43,15 +43,15 @@ fn search_capped(
     context: Option<&Path>,
     max_matches: usize,
     per_file_cap: usize,
-) -> Result<SearchResult, TilthError> {
+) -> Result<SearchResult, Error> {
     let matcher = if is_regex {
         RegexMatcher::new(pattern)
     } else {
         RegexMatcher::new(&regex_syntax::escape(pattern))
     }
-    .map_err(|e| TilthError::InvalidQuery {
+    .map_err(|e| Error::InvalidQuery {
         query: pattern.to_string(),
-        reason: e.to_string(),
+        reason: QueryFault::Syntax(e.to_string()),
     })?;
 
     let matches: Mutex<Vec<Hit>> = Mutex::new(Vec::new());

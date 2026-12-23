@@ -5,14 +5,14 @@
 use std::path::Path;
 
 use super::{answered, default_view, read_text, Body, FileAnswer};
+use crate::error::Error;
 use tilth_core::cache::OutlineCache;
-use tilth_core::error::TilthError;
 use tilth_core::lang::detect_file_type;
 use tilth_core::source::strip_bom;
 use tilth_core::types::FileType;
 
 /// A code file's text and what it declares, for its signature view.
-pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     // The path says whether a file is code; its content only settles which
     // language a `.h` is. Any other file gets its default view, streamed.
     let FileType::Code(lang) = detect_file_type(path) else {
@@ -37,7 +37,7 @@ pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer,
 }
 
 /// A code file's text and the lines its stripped view leaves out.
-pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     // Any file that is not code gets its default view, streamed.
     if !matches!(detect_file_type(path), FileType::Code(_)) {
         return default_view(path, cache);
@@ -65,11 +65,11 @@ mod tests {
     use crate::read::View;
 
     /// A view as a read with no budget prints it.
-    fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+    fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, Error> {
         read_whole(path, View::Signature, None, cache)
     }
 
-    fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+    fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, Error> {
         read_whole(path, View::Stripped, None, cache)
     }
 

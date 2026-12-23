@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use super::answer::{
     CallSites, CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed,
 };
+use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
 use crate::search::{print, Query};
@@ -20,7 +21,6 @@ use tilth_core::search::callers::{
 };
 use tilth_core::search::scope::{self, SymbolPath};
 use tilth_core::search::walk::Walk;
-use tilth_core::TilthError;
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -72,7 +72,7 @@ fn collect_sites(
     bloom: &BloomFilterCache,
     context: Option<&Path>,
     keep: usize,
-) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), TilthError> {
+) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), Error> {
     let merged: Mutex<HashMap<String, TargetSites>> = Mutex::new(HashMap::new());
     let walked = find_callers_batch(targets, walk, bloom, None, |sites| {
         let mut by_target: HashMap<String, TargetSites> = HashMap::new();
@@ -173,7 +173,7 @@ pub(super) fn answer<'a>(
     targets: &[&'a str],
     query: &Query<'a>,
     bloom: &BloomFilterCache,
-) -> Result<Callers<'a>, TilthError> {
+) -> Result<Callers<'a>, Error> {
     let Query {
         walk,
         context,
@@ -227,7 +227,7 @@ fn part<'a>(
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     expand: usize,
-) -> Result<CallerPart<'a>, TilthError> {
+) -> Result<CallerPart<'a>, Error> {
     let sites = found
         .kept
         .iter()
