@@ -597,7 +597,8 @@ struct Changes {
 }
 
 /// The files `source` changed in `repo`, with moves matched across all of
-/// them. An uncommitted diff adds the untracked files `scope` names.
+/// them. A diff against the working tree adds the untracked files `scope`
+/// names; a revision and the index hold none.
 fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Changes, DiffError> {
     let sides = resolve_sides(source, repo)?;
     let raw = run_git_diff(source, &sides, repo)?;
@@ -611,7 +612,7 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
         }
     }
     let mut untracked_left_out = 0;
-    if *source == Source::Uncommitted {
+    if sides.new == Side::WorkingTree {
         let named = |path: &Path| scope.is_none_or(|spec| spec.hit_path(path, None).is_some());
         let untracked = untracked::untracked(repo, &sides, named)?;
         files.extend(untracked.files);
@@ -3255,8 +3256,11 @@ diff --git a/src/main.rs b/src/main.rs
         assert_eq!(changes.files.len(), untracked::CAP);
         assert_eq!(changes.files[0].path, Path::new("build/gen_000.rs"));
         assert_eq!(changes.untracked_left_out, 3);
-        let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
-        assert!(out.contains("⚠ 3 more untracked files not shown"), "{out}");
+        for source in [Source::Uncommitted, Source::Rev("HEAD".to_string())] {
+            let out = diff_at(dir.path(), source, None).unwrap();
+            assert!(out.contains(" — 100 files; symbols: 100 new (~"), "{out}");
+            assert!(out.contains("⚠ 3 more untracked files not shown"), "{out}");
+        }
     }
 
     /// A scope picks the untracked files it names before the cap, so a file
@@ -3488,6 +3492,7 @@ diff --git a/src/main.rs b/src/main.rs
         }
         for (what, symbols) in IN_THE_WORKING_TREE {
             overview_and_detail(|| Source::Uncommitted, what, symbols);
+            overview_and_detail(|| Source::Rev("HEAD".to_string()), what, symbols);
         }
     }
 
@@ -3558,5 +3563,33 @@ diff --git a/src/main.rs b/src/main.rs
         let headings: Vec<&str> = out.lines().filter(|l| l.starts_with("## ")).collect();
         assert_eq!(headings, ["## [~] edited — body changed (L5-7)"], "{out}");
         assert!(!out.contains("unchanged"), "{out}");
+    }
+
+    /// A diff against the working tree lists the files git does not track,
+    /// whatever revision its old side is. A range between two revisions
+    /// reads no working tree.
+    #[test]
+    fn a_revision_against_the_working_tree_lists_untracked_files() {
+        let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
+        write_files(
+            dir.path(),
+            &[("src/lib.rs", "fn old() {}\n\nfn more() {}\n")],
+        );
+        commit_all(dir.path(), "second");
+        write_files(dir.path(), &[("src/new.rs", NEW_RS)]);
+
+        let names_it = |source: &str| {
+            let out = diff_at(dir.path(), Source::Rev(source.to_string()), None).unwrap();
+            out.contains("## src/new.rs (")
+        };
+        for (source, listed) in [
+            ("HEAD", true),
+            ("HEAD~1", true),
+            ("HEAD~1..HEAD", false),
+            ("HEAD~1...HEAD", false),
+            ("HEAD..", false),
+        ] {
+            assert_eq!(names_it(source), listed, "{source}");
+        }
     }
 }

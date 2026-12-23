@@ -1,4 +1,5 @@
-//! Files git does not track yet, shown by an uncommitted diff as added.
+//! Files git does not track yet, shown as added by a diff against the
+//! working tree.
 
 use std::io;
 use std::path::Path;
@@ -12,12 +13,11 @@ use super::{
 };
 use crate::git::{Git, GitError};
 
-/// How many untracked files an uncommitted diff reads and shows. The rest
-/// are counted, so a tree nobody ignored cannot flood the answer.
+/// How many untracked files a diff reads and shows. The rest are counted,
+/// so a tree nobody ignored cannot flood the answer.
 pub(super) const CAP: usize = 100;
 
-/// The untracked files an uncommitted diff shows, and how many more it
-/// left out.
+/// The untracked files a diff shows, and how many more it left out.
 pub(super) struct Untracked {
     pub files: Vec<FileOverlay>,
     pub left_out: usize,
