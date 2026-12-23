@@ -3,8 +3,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use tilth_core::{canonical, shown};
+use tilth_core::canonical;
 
+use super::{Call, WriteError};
 use crate::scope::{anchor_path, require_root};
 
 /// The directory, or the one file, every write of a call must land inside.
@@ -27,33 +28,23 @@ impl Boundary {
         }
     }
 
-    /// The directory, or why there is none.
-    pub(super) fn dir(&self) -> Result<&Path, &String> {
-        self.dir.as_deref()
-    }
-
     /// The boundary's directory when `path` lands inside it, else why the
     /// write is refused. A path that does not exist yet is judged by the
     /// nearest folder above it that does, so the answer can change when
     /// another file of the call is written.
-    pub(super) fn admit(&self, path: &Path) -> Result<&Path, String> {
+    pub(super) fn admit(&self, path: &Path) -> Result<&Path, WriteError> {
         let dir = self
             .dir
             .as_deref()
-            .map_err(|e| format!("scope unresolvable ({e}); refusing write"))?;
+            .map_err(|why| WriteError::NoBoundary(why.clone()))?;
         if path_within_scope(path, dir) {
-            return Ok(dir);
-        }
-        // The parameter that moves the boundary.
-        let widen = if self.by_scope {
-            "pass a scope that contains this path"
+            Ok(dir)
         } else {
-            "pass root: <dir containing this path> to write outside it"
-        };
-        Err(format!(
-            "refusing write outside scope ({}); {widen}",
-            shown::path(dir)
-        ))
+            Err(WriteError::Outside {
+                dir: dir.to_path_buf(),
+                by_scope: self.by_scope,
+            })
+        }
     }
 }
 
@@ -126,26 +117,36 @@ fn find_git_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Build a cross-worktree warning string. Called when a relative path write
-/// (no `root` argument) resolves into a different git worktree than the
-/// server's root. Returns `None` when no warning is needed.
-pub(super) fn cross_worktree_warning(path: &Path, server_root: &Path) -> Option<String> {
-    // Callers pass only paths a write landed at. Only warn for those that
-    // resolve into a git repo.
-    let resolved = canonical::path(path).ok()?;
-    let write_root = find_git_root(&resolved)?;
-    let server_git_root = find_git_root(server_root)?;
-    if write_root == server_git_root {
+/// A write that landed in another git worktree than the server's root.
+#[derive(Debug)]
+pub(super) struct Crossed {
+    pub(super) path: PathBuf,
+    /// The root of the worktree it landed in.
+    pub(super) root: PathBuf,
+    /// The root of the server's.
+    pub(super) server_root: PathBuf,
+}
+
+/// The worktree a write at `path`, given as `given`, crossed into. Only a
+/// relative path with no `root` can land somewhere the caller did not name.
+/// Called once the write has landed, so `path` exists.
+pub(super) fn crossed(given: &str, path: &Path, call: &Call) -> Option<Crossed> {
+    if Path::new(given).is_absolute() {
         return None;
     }
-    Some(format!(
-        "\n⚠️  cross-worktree write: resolved path is {} (git root: {}), \
-         server root's git root: {}. Pass `root` or use an absolute path to \
-         make the target explicit.",
-        shown::path(&resolved),
-        shown::path(&write_root),
-        shown::path(&server_git_root),
-    ))
+    crossed_worktree(path, call.server_root.as_deref()?)
+}
+
+/// `None` when either path is outside any git worktree.
+fn crossed_worktree(path: &Path, server_root: &Path) -> Option<Crossed> {
+    let path = canonical::path(path).ok()?;
+    let root = find_git_root(&path)?;
+    let server_root = find_git_root(server_root)?;
+    (root != server_root).then_some(Crossed {
+        path,
+        root,
+        server_root,
+    })
 }
 
 #[cfg(test)]
@@ -193,18 +194,18 @@ mod tests {
         let target = write_wt.path().join("target.txt");
         // target doesn't exist yet, so canonicalize fails → None.
         assert!(
-            cross_worktree_warning(&target, server_wt.path()).is_none(),
+            crossed_worktree(&target, server_wt.path()).is_none(),
             "no warning before the file is written (canonicalize fails)"
         );
         std::fs::write(&target, "x").unwrap();
-        let warn = cross_worktree_warning(&target, server_wt.path());
+        let warn = crossed_worktree(&target, server_wt.path());
         assert!(
             warn.is_some(),
             "cross-worktree warning must fire when write and server root are in different git roots"
         );
-        assert!(
-            warn.unwrap().contains("cross-worktree"),
-            "warning must mention cross-worktree"
+        assert_eq!(
+            warn.unwrap().root,
+            canonical::path(write_wt.path()).unwrap()
         );
     }
 
@@ -219,7 +220,7 @@ mod tests {
         std::fs::write(&target, "x").unwrap();
 
         assert!(
-            cross_worktree_warning(&target, wt.path()).is_none(),
+            crossed_worktree(&target, wt.path()).is_none(),
             "no cross-worktree warning for a write within the same git root"
         );
     }
@@ -240,23 +241,19 @@ mod tests {
         let target = write_wt.path().join("target.txt");
         std::fs::write(&target, "x").unwrap();
 
-        let warn = cross_worktree_warning(&target, server_wt.path());
+        let warn = crossed_worktree(&target, server_wt.path());
         assert!(
             warn.is_some(),
             "cross-worktree warning must fire for a .git-file linked worktree"
         );
-        assert!(
-            warn.unwrap().contains("cross-worktree"),
-            "warning must mention cross-worktree"
+        assert_eq!(
+            warn.unwrap().root,
+            canonical::path(write_wt.path()).unwrap()
         );
     }
 
     #[test]
     fn hash_mode_cross_worktree_warning_fires() {
-        // The hash-mode branch calls cross_worktree_warning over the tracked
-        // relative paths. Exercise the helper directly (triggering it through
-        // tool_write needs a relative path that traverses git roots, which is
-        // environment-dependent).
         let wt1 = tempfile::tempdir().unwrap();
         let wt2 = tempfile::tempdir().unwrap();
         std::fs::create_dir(wt1.path().join(".git")).unwrap();
@@ -265,20 +262,15 @@ mod tests {
         let target = wt2.path().join("file.rs");
         std::fs::write(&target, "x\n").unwrap();
 
-        let warn = cross_worktree_warning(&target, wt1.path());
+        let warn = crossed_worktree(&target, wt1.path());
         assert!(
             warn.is_some(),
             "hash-mode cross-worktree warning must fire when write lands in a different git root"
         );
-        let warn_str = warn.unwrap();
-        assert!(
-            warn_str.contains("cross-worktree write"),
-            "warning text must mention cross-worktree write: {warn_str}"
-        );
-        assert!(
-            warn_str.contains("Pass `root`"),
-            "warning must suggest passing root: {warn_str}"
-        );
+        let crossed = warn.unwrap();
+        assert_eq!(crossed.path, canonical::path(&target).unwrap());
+        assert_eq!(crossed.root, canonical::path(wt2.path()).unwrap());
+        assert_eq!(crossed.server_root, canonical::path(wt1.path()).unwrap());
     }
 
     #[test]
@@ -290,7 +282,7 @@ mod tests {
         std::fs::write(&target, "x\n").unwrap();
 
         assert!(
-            cross_worktree_warning(&target, wt.path()).is_none(),
+            crossed_worktree(&target, wt.path()).is_none(),
             "no cross-worktree warning expected for an in-tree hash-mode write"
         );
     }

@@ -1,31 +1,25 @@
-//! `tilth_write`: each file of a call written in one of three ways: hash
-//! edits ([`edit`]), and overwrites and appends ([`direct`]). The request is
-//! read whole before anything is written.
+//! `tilth_write`: the request the MCP door builds, [`write`], which does
+//! every read and every write, and the printer, which reads nothing.
 
-pub(crate) mod direct;
+mod direct;
 pub(crate) mod edit;
 mod parse_check;
 pub(crate) mod place;
+pub(crate) mod print;
 
-use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, shown};
+use tilth_core::{canonical, shown, TilthError};
 
-use self::direct::Overwrite;
-use self::edit::{Edit, FileEditTask, WriteReport, SECTION_SEPARATOR};
-use self::place::{cross_worktree_warning, Boundary};
-use crate::format::noun;
+use self::edit::{Edit, FileEdits};
+use self::parse_check::ParseReport;
+use self::place::{Boundary, Crossed};
+use crate::search::blast::Blast;
 use crate::timeout::TimeLimit;
-
-/// What an overwrite says when the file already holds its content, in the
-/// words a hash edit that changes nothing uses.
-const OVERWRITE_UNCHANGED: &str =
-    "unchanged: the content is what the file holds; nothing was written";
 
 /// One `tilth_write` call.
 pub(crate) struct Request {
@@ -71,8 +65,208 @@ pub(crate) struct Refused {
     pub(crate) reason: String,
 }
 
-/// Write what `request` asks, and say what each file's write did. `Err` when
-/// no file was written or already held what was asked.
+/// What a call did, before it is printed. Each list is in the order of the
+/// call.
+pub(crate) struct Report {
+    /// The files with hash edits. `Err` is a path two of them resolve to:
+    /// then none of the call's hash edits was applied.
+    edits: Result<Vec<Outcome>, PathBuf>,
+    /// The other files, and every entry refused before its edits were read.
+    direct: Vec<Outcome>,
+}
+
+impl Report {
+    /// Whether the call failed: no file was written or already held what
+    /// was asked.
+    pub(crate) fn is_error(&self) -> bool {
+        let edits = self.edits.iter().flatten();
+        edits
+            .chain(&self.direct)
+            .all(|outcome| matches!(outcome, Outcome::Failed { .. }))
+    }
+}
+
+/// What became of one file.
+#[derive(Debug)]
+enum Outcome {
+    Written {
+        /// Where the write landed, resolved after it.
+        path: PathBuf,
+        said: Said,
+        echo: Echo,
+        parse: Option<ParseReport>,
+        blast: Option<Box<Blast>>,
+        crossed: Option<Crossed>,
+    },
+    /// The file already held what was asked, so nothing was written.
+    Unchanged {
+        path: PathBuf,
+        asked: Asked,
+        /// The lines asked for, as the file holds them.
+        lines: Vec<Lines>,
+        crossed: Option<Crossed>,
+    },
+    Failed {
+        /// What the response calls the file.
+        label: String,
+        error: WriteError,
+    },
+}
+
+impl Outcome {
+    /// The write to `path` failed.
+    fn failed(path: &Path, error: WriteError) -> Self {
+        Self::Failed {
+            label: shown::path(path).to_string(),
+            error,
+        }
+    }
+
+    const fn crossed(&self) -> Option<&Crossed> {
+        match self {
+            Self::Written { crossed, .. } | Self::Unchanged { crossed, .. } => crossed.as_ref(),
+            Self::Failed { .. } => None,
+        }
+    }
+}
+
+/// What a write did to its file.
+#[derive(Debug)]
+enum Said {
+    Created(Size),
+    Replaced(Size),
+    Appended {
+        bytes: usize,
+        /// `None` for a binary file, which has no lines to number.
+        tail: Option<Tail>,
+    },
+    /// In line order.
+    Edited(Vec<Span>),
+}
+
+/// The size of a whole file's content.
+#[derive(Debug)]
+struct Size {
+    bytes: usize,
+    lines: usize,
+}
+
+/// The lines at the end of a file that an append wrote, or wrote on to.
+#[derive(Debug)]
+struct Tail {
+    lines: usize,
+    /// The lines of the whole file.
+    total: usize,
+}
+
+/// The lines one edit replaced, by their numbers before the edits, and the
+/// size of what it put there.
+#[derive(Debug)]
+struct Span {
+    start: usize,
+    end: usize,
+    new: Size,
+}
+
+/// What a file that is unchanged was asked to hold.
+#[derive(Debug)]
+enum Asked {
+    /// An overwrite's content.
+    Content,
+    Edits {
+        /// Some edit's content ends in a line break, which may have been
+        /// meant to add an empty line.
+        final_break: bool,
+    },
+}
+
+/// What was written, for the next call's anchors. A response over its
+/// budget leaves it out.
+#[derive(Debug)]
+struct Echo {
+    lines: Vec<Lines>,
+    /// `None` when the call did not ask for one.
+    diff: Option<Diff>,
+}
+
+/// Consecutive lines of a file, without their breaks.
+#[derive(Debug)]
+struct Lines {
+    /// The number of the first.
+    first: usize,
+    text: Vec<String>,
+}
+
+impl Lines {
+    /// `text`, whose first line is number `first`.
+    fn numbered<'a>(first: usize, text: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            first,
+            text: text.map(str::to_owned).collect(),
+        }
+    }
+}
+
+/// The lines a write removed and added.
+#[derive(Debug)]
+enum Diff {
+    Edits(Vec<Hunk>),
+    /// The whole text before and after; `None` is a binary file.
+    Whole {
+        before: Option<String>,
+        after: Option<String>,
+    },
+}
+
+/// The lines one edit removed, by their numbers before the edits, and the
+/// ones it added, by their numbers after.
+#[derive(Debug)]
+struct Hunk {
+    old: Lines,
+    new: Lines,
+}
+
+/// Why a file was not written.
+#[derive(Debug)]
+enum WriteError {
+    /// The entry could not be read.
+    Refused(String),
+    /// The path lands outside the call's boundary, `dir`.
+    Outside {
+        dir: PathBuf,
+        by_scope: bool,
+    },
+    /// The call has no boundary, and why.
+    NoBoundary(String),
+    /// Something is at the path, and the call did not say to replace it.
+    Exists(PathBuf),
+    Io(io::Error),
+    /// Anchors that do not match the file.
+    Mismatch(Vec<Mismatch>),
+    Edit(TilthError),
+}
+
+/// Why one edit's anchors do not name lines of the file.
+#[derive(Debug)]
+enum Mismatch {
+    OutOfBounds {
+        line: usize,
+        total: usize,
+    },
+    Reversed {
+        start: usize,
+        end: usize,
+    },
+    Stale {
+        line: usize,
+        expected: u16,
+        got: u16,
+        /// The lines around it as they are now.
+        near: Lines,
+    },
+}
+
+/// Write what `request` asks, and report what became of each file.
 ///
 /// Overwrites and appends land first, in the order given, each checked
 /// against the boundary when its turn comes: an earlier one can make the
@@ -83,331 +277,53 @@ pub(crate) fn write(
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
     limit: &TimeLimit,
-) -> Result<String, String> {
+) -> Report {
     let Request { entries, call } = request;
-    let mut hash_tasks: Vec<FileEditTask> = Vec::new();
-    // The path each hash-mode file was given as, by resolved path.
-    let mut hash_given: Vec<(PathBuf, String)> = Vec::new();
-    let mut direct_results: Vec<WriteReport> = Vec::new();
-    let mut done_any = false;
-    let mut report = |result: Result<WriteReport, String>| {
-        done_any |= result.is_ok();
-        direct_results.push(result.unwrap_or_else(plain));
-    };
+    let mut edits = Vec::new();
+    let mut direct = Vec::new();
     for entry in entries {
         let Entry { path, given, op } = match entry {
             Ok(entry) => entry,
             Err(Refused { label, reason }) => {
-                report(Err(format!("## {label}\nerror: {reason}")));
+                direct.push(Outcome::Failed {
+                    label,
+                    error: WriteError::Refused(reason),
+                });
                 continue;
             }
         };
-        let failed = |reason: String| format!("## {}\nerror: {reason}", shown::path(&path));
-        if let Err(reason) = call.boundary.admit(&path) {
-            report(Err(failed(reason)));
-            continue;
-        }
+        let scope = match call.boundary.admit(&path) {
+            Ok(dir) => dir,
+            Err(error) => {
+                direct.push(Outcome::failed(&path, error));
+                continue;
+            }
+        };
         match op {
-            Ok(Op::Hash(Ok(edits))) => {
-                hash_given.push((path.clone(), given));
-                hash_tasks.push(FileEditTask::Ready { path, edits });
-            }
-            Ok(Op::Hash(Err(msg))) => {
-                hash_tasks.push(FileEditTask::ParseError { label: given, msg });
-            }
+            Ok(Op::Hash(read)) => edits.push(FileEdits {
+                path,
+                given,
+                edits: read,
+                scope,
+            }),
             Ok(Op::Overwrite { content, replace }) => {
-                report(overwrite(&path, &given, &content, replace, &call).map_err(failed));
+                direct.push(direct::overwrite(&path, &given, &content, replace, &call));
             }
             Ok(Op::Append { content }) => {
-                report(append(&path, &given, &content, &call).map_err(failed));
+                direct.push(direct::append(&path, &given, &content, &call));
             }
-            Err(reason) => report(Err(failed(reason))),
-        }
-    }
-
-    // Each piece of the response, after the text that comes before it.
-    let mut pieces: Vec<(&str, WriteReport)> = Vec::new();
-    // A hash task exists only once its path was let through, so there are
-    // none without a boundary.
-    if let (false, Ok(scope)) = (hash_tasks.is_empty(), call.boundary.dir()) {
-        match edit::apply_batch(hash_tasks, bloom, walk, call.diff, scope, limit) {
-            Ok(batch) => {
-                done_any = true;
-                let warns: String = batch
-                    .applied
-                    .iter()
-                    .filter_map(|path| {
-                        let (_, given) = hash_given.iter().find(|(p, _)| p == path)?;
-                        crossed_worktree(given, path, &call)
-                    })
-                    .collect();
-                for (i, section) in batch.sections.into_iter().enumerate() {
-                    pieces.push((if i == 0 { "" } else { SECTION_SEPARATOR }, section));
-                }
-                pieces.push(("", plain(warns)));
+            Err(reason) => {
+                direct.push(Outcome::failed(&path, WriteError::Refused(reason)));
             }
-            // Every hash file failed: the direct writes may still have landed.
-            Err(msg) => pieces.push(("", plain(msg))),
         }
     }
-    let after_hash = !pieces.is_empty();
-    for (i, result) in direct_results.into_iter().enumerate() {
-        let before = if i > 0 || after_hash {
-            SECTION_SEPARATOR
-        } else {
-            ""
-        };
-        pieces.push((before, result));
-    }
-    let response = within_cap(&pieces, crate::budget::DEFAULT_BUDGET);
-    if done_any {
-        Ok(response)
-    } else {
-        Err(response)
+    Report {
+        edits: edit::apply_batch(&edits, &call, bloom, walk, limit),
+        direct,
     }
 }
 
-/// The cross-worktree warning of a write that landed at `path`. Only a
-/// relative path with no `root` can land somewhere the caller did not name.
-fn crossed_worktree(given: &str, path: &Path, call: &Call) -> Option<String> {
-    if Path::new(given).is_absolute() {
-        return None;
-    }
-    cross_worktree_warning(path, call.server_root.as_deref()?)
-}
-
-/// Overwrite `path` with `content`: its section, or why it was not written.
-fn overwrite(
-    path: &Path,
-    given: &str,
-    content: &str,
-    replace: bool,
-    call: &Call,
-) -> Result<WriteReport, String> {
-    // The file's text before the write, read only for the diff: an absent
-    // file reads as empty, a binary one as `None`.
-    let before = call.diff.then(|| earlier_text(path)).flatten();
-    let done = direct::write_overwrite(path, content, replace).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => TilthError::AlreadyExists {
-            path: path.to_path_buf(),
-        }
-        .to_string(),
-        _ => e.to_string(),
-    })?;
-    let line_count = content.lines().count();
-    let size = format!(
-        "{} {}, {line_count} {}",
-        content.len(),
-        noun(content.len(), "byte", "bytes"),
-        noun(line_count, "line", "lines"),
-    );
-    let said = match done {
-        Overwrite::Created => format!("created: {size}"),
-        Overwrite::Replaced => format!("overwrote: {size}"),
-        Overwrite::Unchanged => OVERWRITE_UNCHANGED.to_owned(),
-    };
-    let said = format!("## {}\n{said}\n", resolved_display(path));
-    let mut echo = crate::format::hashlines(content, 1);
-    if call.diff && done != Overwrite::Unchanged {
-        echo.push_str(&render_text_diff(before.as_deref(), Some(content)));
-    }
-    let warn = crossed_worktree(given, path, call).unwrap_or_default();
-    Ok(WriteReport {
-        full: format!("{said}{echo}{warn}"),
-        brief: Some(format!("{}{warn}", said.trim_end())),
-    })
-}
-
-/// Append `content` to `path`: its section, or why it was not written.
-fn append(path: &Path, given: &str, content: &str, call: &Call) -> Result<WriteReport, String> {
-    // Read before the append, and the echo is made from it and `content`: a
-    // read after it could see another writer's lines too, and every anchor
-    // echoed would be numbered wrong.
-    let before = earlier_text(path);
-    direct::write_append(path, content).map_err(|e| e.to_string())?;
-    let heading = format!("## {}\n", resolved_display(path));
-    let (echo, said) = append_echo(before.as_deref(), content, call.diff);
-    let warn = crossed_worktree(given, path, call).unwrap_or_default();
-    Ok(WriteReport {
-        full: format!("{heading}{echo}{warn}"),
-        brief: Some(format!("{heading}{}{warn}", said.trim_end())),
-    })
-}
-
-/// The line diff of a direct write, every line removed then every line
-/// added. `None` is a binary side: its header says so, and it shows no lines.
-fn render_text_diff(before: Option<&str>, after: Option<&str>) -> String {
-    let binary = |text: Option<&str>| if text.is_some() { "" } else { " (binary)" };
-    let mut out = format!(
-        "── diff ──\n--- before{}\n+++ after{}\n",
-        binary(before),
-        binary(after)
-    );
-    for line in before.unwrap_or_default().lines() {
-        let _ = writeln!(out, "- {line}");
-    }
-    for line in after.unwrap_or_default().lines() {
-        let _ = writeln!(out, "+ {line}");
-    }
-    out
-}
-
-/// What an append of `content` reports, given the file's text `before` it
-/// (`None` for a binary file). A text file echoes the appended region's
-/// hashlines alone, so a log-shaped file does not balloon the response; a
-/// binary file has no lines to number, so it echoes none.
-///
-/// Also returns the same without the echo: the line that says what was
-/// appended where.
-fn append_echo(before: Option<&str>, content: &str, show_diff: bool) -> (String, String) {
-    let bytes = format!("{} {}", content.len(), noun(content.len(), "byte", "bytes"));
-    let Some(before) = before else {
-        let said = format!("append: {bytes} to a binary file, not echoed\n");
-        let mut echo = said.clone();
-        if show_diff {
-            echo.push_str(&render_text_diff(None, None));
-        }
-        return (echo, said);
-    };
-    let after = format!("{before}{content}");
-    // No trailing newline on the prior content means the first appended line
-    // merges onto the last existing line, so the echoed region starts one
-    // line earlier.
-    let merged = !before.is_empty() && !before.ends_with('\n');
-    let pre_count = before.lines().count();
-    let after_lines: Vec<&str> = after.lines().collect();
-    let total = after_lines.len();
-    let start_idx = if merged {
-        pre_count.saturating_sub(1)
-    } else {
-        pre_count
-    }
-    .min(total);
-    let start_line = (start_idx + 1) as u32;
-    let mut echo = format!(
-        "append: {bytes} (echoing last {} of {total} {})\n{}",
-        total - start_idx,
-        noun(total, "line", "lines"),
-        // The counted lines themselves: joined and split again, a final
-        // empty line would be counted and not shown.
-        crate::format::hashlines_of(after_lines[start_idx..].iter().copied(), start_line),
-    );
-    if show_diff {
-        echo.push_str(&render_text_diff(Some(before), Some(&after)));
-    }
-    let said = if start_idx == total {
-        format!("append: {bytes}, no new line of the file's {total}\n")
-    } else {
-        format!(
-            "append: {bytes}, {} {}-{total} of {total}\n",
-            noun(total - start_idx, "line", "lines"),
-            start_idx + 1,
-        )
-    };
-    (echo, said)
-}
-
-/// The text of the file at `path` before a write, by the one rule of
-/// [`tilth_core::source::into_text`], for the echo and the diff alone:
-/// `None` for a binary file. A file that is absent or cannot be read has
-/// no earlier text, so it reads as empty.
-fn earlier_text(path: &Path) -> Option<String> {
-    tilth_core::source::read(path)
-        .map_or_else(|_| Some(String::new()), tilth_core::source::into_text)
-}
-
-/// Returns the resolved absolute path of `path` for success output, falling
-/// back to `path` itself if canonicalize fails. Callers must only invoke
-/// this after a successful write so the file exists.
-fn resolved_display(path: &Path) -> String {
-    shown::path(&canonical::path(path).unwrap_or_else(|_| path.to_path_buf())).to_string()
-}
-
-/// A piece with no echo to leave out, such as a failure or a warning.
-const fn plain(full: String) -> WriteReport {
-    WriteReport { full, brief: None }
-}
-
-/// The response the `pieces` make, each after the text before it. Over
-/// `budget`, the largest pieces show their brief form, which leaves out
-/// the echo of what was written, until the response fits, and the last
-/// line says so. What a write did is never left out: a response whose
-/// brief forms alone run over the budget goes out whole.
-fn within_cap(pieces: &[(&str, WriteReport)], budget: u64) -> String {
-    let render = |brief: &[bool]| {
-        let mut out = String::new();
-        for ((before, piece), &brief) in pieces.iter().zip(brief) {
-            out.push_str(before);
-            out.push_str(
-                piece
-                    .brief
-                    .as_ref()
-                    .filter(|_| brief)
-                    .unwrap_or(&piece.full),
-            );
-        }
-        out
-    };
-    let mut brief = vec![false; pieces.len()];
-    let full = render(&brief);
-    if crate::fit::fits(&full, budget) {
-        return full;
-    }
-    let mut largest: Vec<usize> = (0..pieces.len())
-        .filter(|&i| pieces[i].1.brief.is_some())
-        .collect();
-    largest.sort_by_key(|&i| std::cmp::Reverse(pieces[i].1.full.len()));
-    let mut out = full;
-    for (shortened, i) in largest.into_iter().enumerate() {
-        brief[i] = true;
-        let files = shortened + 1;
-        let note = crate::fit::left_out(
-            &format!("the echo of {files} {}", noun(files, "file", "files")),
-            budget,
-            "Read a file with tilth_read for its anchors.",
-        );
-        let shown = render(&brief);
-        // One blank line before the note, whether or not the last section
-        // ends in a newline.
-        let gap = if shown.ends_with('\n') { "\n" } else { "\n\n" };
-        out = format!("{shown}{gap}{note}");
-        if crate::fit::fits(&out, budget) {
-            break;
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The echo counted an empty last line and did not show it, so the
-    /// caller had no anchor for it: the tail was joined with `\n` and split
-    /// again, which drops a final empty line. Every counted line is shown.
-    #[test]
-    fn append_echo_shows_an_empty_last_line() {
-        let anchors = |echo: &str| -> Vec<(usize, u16)> {
-            echo.lines()
-                .skip(1)
-                .map(|line| crate::format::parse_anchor(line.split('|').next().unwrap()).unwrap())
-                .collect()
-        };
-        let empty = crate::format::line_hash(b"");
-        let (echo, _) = append_echo(Some("line1\n"), "line2\n\n", false);
-        assert!(
-            echo.starts_with("append: 7 bytes (echoing last 2 of 3 lines)\n"),
-            "{echo}"
-        );
-        assert_eq!(
-            anchors(&echo),
-            [(2, crate::format::line_hash(b"line2")), (3, empty)]
-        );
-        // Onto a last line with no break, the merged line comes first.
-        let (echo, _) = append_echo(Some("a"), "b\n\n", false);
-        assert_eq!(
-            anchors(&echo),
-            [(1, crate::format::line_hash(b"ab")), (2, empty)]
-        );
-    }
+/// The path a write to `path` landed at.
+fn landed(path: &Path) -> PathBuf {
+    canonical::path(path).unwrap_or_else(|_| path.to_path_buf())
 }

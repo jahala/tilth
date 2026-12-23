@@ -1,6 +1,5 @@
 //! `tilth_write`: reads the call into a [`write::Request`] and hands it on.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,10 +7,12 @@ use serde_json::Value;
 
 use super::args::Args;
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
+use crate::budget::DEFAULT_BUDGET;
 use crate::scope::require_root;
 use crate::timeout::TimeLimit;
-use crate::write::edit::{normalize_path_key, Edit};
+use crate::write::edit::{repeated, Edit};
 use crate::write::place::Boundary;
+use crate::write::print::print;
 use crate::write::{self, Call, Entry, Op, Refused};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
@@ -46,14 +47,15 @@ impl<'a> Request<'a> {
         }
         // By the names given, so a call that names one file twice is
         // refused before any of its files is written.
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        let mut given = self
+        let given: Vec<&str> = self
             .files
             .iter()
-            .filter_map(|file| file.get("path")?.as_str());
-        if let Some(path) = given.find(|path| !seen.insert(normalize_path_key(Path::new(path)))) {
+            .filter_map(|file| file.get("path")?.as_str())
+            .collect();
+        if let Some(i) = repeated(given.iter().map(Path::new)) {
             return Err(format!(
-                "duplicate file path in batch: {path} — each path may appear at most once per call"
+                "duplicate file path in batch: {} — each path may appear at most once per call",
+                given[i]
             ));
         }
         let root = self.root.map(Path::new);
@@ -85,7 +87,13 @@ pub(in crate::mcp) fn tool_write(
     limit: &TimeLimit,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?.read(server_root)?;
-    write::write(request, bloom, walk, limit)
+    let report = write::write(request, bloom, walk, limit);
+    let text = print(&report, DEFAULT_BUDGET);
+    if report.is_error() {
+        Err(text)
+    } else {
+        Ok(text)
+    }
 }
 
 /// The entry `files[index]`. Of two things wrong with it, the first in this
@@ -505,6 +513,59 @@ mod tests {
         assert!(err.contains("duplicate file path"), "unexpected err: {err}");
         // Nothing written: the batch is refused before any file op.
         assert!(!p.exists(), "no file should be created on a rejected batch");
+    }
+
+    /// Two names of one file in one call are refused, and the file is left
+    /// as it was: through a symlink, through `..`, in another case on a Mac,
+    /// and as a relative and an absolute path under the call's `root`.
+    #[test]
+    fn two_names_of_one_file_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let absolute = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let mut pairs = vec![
+            (absolute("a.txt"), absolute("sub/../a.txt")),
+            (absolute("new.txt"), absolute("gone/../new.txt")),
+            ("a.txt".to_owned(), absolute("a.txt")),
+        ];
+        if cfg!(target_os = "macos") {
+            pairs.push((absolute("a.txt"), absolute("A.TXT")));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, root.join("link.txt")).unwrap();
+            pairs.push((absolute("a.txt"), absolute("link.txt")));
+            pairs.push(("a.txt".to_owned(), "link.txt".to_owned()));
+        }
+        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        for (first, second) in pairs {
+            let edit = |path: &str| {
+                serde_json::json!({
+                    "path": path,
+                    "edits": [{"start": anchor, "content": "two"}],
+                })
+            };
+            let args = serde_json::json!({
+                "root": root.to_str().unwrap(),
+                "files": [edit(&first), edit(&second)],
+            });
+            let out = tool_write(
+                &args,
+                &fresh_bloom(),
+                WalkConfig::default(),
+                None,
+                &no_limit(),
+            )
+            .unwrap_err();
+            assert!(
+                out.starts_with("duplicate file path in batch: "),
+                "{first} and {second}: {out}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+        }
     }
 
     #[test]

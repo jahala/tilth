@@ -30,6 +30,16 @@ pub(crate) mod write;
 pub mod __fuzz {
     use std::collections::HashSet;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::budget::DEFAULT_BUDGET;
+    use crate::timeout::{ThreadTracker, TimeLimit};
+    use crate::write::edit::Edit;
+    use crate::write::place::Boundary;
+    use crate::write::print::print;
+    use crate::write::{self, Call, Entry, Op};
+    use tilth_core::{BloomFilterCache, WalkConfig};
 
     pub use crate::read::outline::code::outline;
     use tilth_core::types::FileType;
@@ -73,14 +83,35 @@ pub mod __fuzz {
         let (Some(start_hash), Some(end_hash)) = (anchor(start), anchor(end)) else {
             return Err(format!("lines {start}-{end} are not all lines of the text"));
         };
-        let edit = crate::write::edit::Edit {
+        let edit = Edit {
             start_line: start,
             start_hash,
             end_line: end,
             end_hash,
             content: content.to_owned(),
         };
-        crate::write::edit::render_applied(path, &[edit], true).map(drop)
+        let entry = Entry {
+            path: path.to_path_buf(),
+            given: String::new(),
+            op: Ok(Op::Hash(Ok(vec![edit]))),
+        };
+        let request = write::Request {
+            entries: vec![Ok(entry)],
+            call: Call {
+                boundary: Boundary::of(path.parent(), None),
+                server_root: None,
+                diff: true,
+            },
+        };
+        let limit = TimeLimit::starting_now(Arc::new(ThreadTracker::new()), Duration::MAX);
+        let bloom = Arc::new(BloomFilterCache::new());
+        let report = write::write(request, &bloom, WalkConfig::default(), &limit);
+        let text = print(&report, DEFAULT_BUDGET);
+        if report.is_error() {
+            Err(text)
+        } else {
+            Ok(())
+        }
     }
 
     /// `output` cut to `budget` tokens by `budget::apply`.
