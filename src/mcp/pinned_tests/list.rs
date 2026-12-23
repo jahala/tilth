@@ -7,9 +7,8 @@ use tilth_core::shown;
 use super::{assert_pinned, tool, Pin};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
-/// The tree of every Rust file at budgets that cut it. Fault, named in
-/// #585: the tree is cut by position, so each shows one corner and names
-/// none of the folders after it.
+/// The tree of every Rust file at budgets that show its floor, some of its
+/// top folders, and all of them with files of the first.
 fn pins() -> Vec<Pin> {
     let tree = |what, budget: u64| {
         let args = json!({"patterns": ["**/*.rs"], "budget": budget});
@@ -23,9 +22,7 @@ fn pins() -> Vec<Pin> {
 }
 
 /// The CLI's flat list: a glob over more files than it lists, the same at
-/// a budget, and a glob that matches nothing. Fault, named in #585: at the
-/// budget the header still says 20 files over 2, and the line counting the
-/// rest is cut away.
+/// a budget, and a glob that matches nothing.
 const CLI: [(&str, &str, Option<u64>); 3] = [
     ("list_cli", "*.rs", None),
     ("list_cli_budget80", "*.rs", Some(80)),
