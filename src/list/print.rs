@@ -136,7 +136,7 @@ pub(super) fn files(files: &Files<'_>, kept: usize, budget: u64) -> String {
         let _ = write!(out, "\n  {}", rel(path, files.scope));
         if let Some(preview) = preview {
             if preview.binary {
-                let mime = crate::read::mime_from_ext(path);
+                let mime = format::mime_from_ext(path);
                 let _ = write!(out, "  ({})", format::binary_summary(preview.bytes, mime));
             } else {
                 let _ = write!(out, "  (~{} tokens)", estimate_tokens(preview.bytes));

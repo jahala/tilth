@@ -8,8 +8,7 @@ use rayon::prelude::*;
 
 use crate::diff::matching::{build_diff_symbols, match_symbols};
 use crate::diff::ChangeType;
-use crate::format::{noun, rel};
-use crate::search::{names_phrase, skipped_files_note};
+use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;

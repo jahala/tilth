@@ -14,8 +14,8 @@ use super::answer::{
     Outline, Overview, Part, Preview, Site,
 };
 use super::callers::{called_name, matched_by_name_note};
-use super::{format_token_count, names_phrase, skipped_files_note, skipped_large_note, window};
-use crate::format::{self, noun, rel};
+use super::{format_token_count, skipped_large_note, window};
+use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
 

@@ -467,7 +467,7 @@ fn answer_file(
     let mut reader = file.reader().map_err(|e| path_error(path, e))?;
     let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
     if detection::is_binary(&head) {
-        let mime = mime_from_ext(path);
+        let mime = format::mime_from_ext(path);
         return Ok(in_room(byte_len, 0, Body::Binary { mime }));
     }
 
@@ -561,7 +561,7 @@ fn answer_file(
     // The head was not binary, so the bytes are text, unless the file was
     // rewritten since the head was read.
     let Some(content) = tilth_core::source::into_text(bytes) else {
-        let mime = mime_from_ext(path);
+        let mime = format::mime_from_ext(path);
         return Ok(in_room(byte_len, 0, Body::Binary { mime }));
     };
     // Decoding leaves every line break where it was.
@@ -1220,28 +1220,6 @@ fn suggest_similar(path: &Path) -> Option<String> {
 /// (`suggest_headings`).
 fn edit_distance(a: &str, b: &str) -> usize {
     strsim::levenshtein(a, b)
-}
-
-/// Guess MIME type from extension for binary file headers.
-pub(crate) fn mime_from_ext(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("svg") => "image/svg+xml",
-        Some("webp") => "image/webp",
-        Some("ico") => "image/x-icon",
-        Some("pdf") => "application/pdf",
-        Some("zip") => "application/zip",
-        Some("gz" | "tgz") => "application/gzip",
-        Some("tar") => "application/x-tar",
-        Some("wasm") => "application/wasm",
-        Some("woff" | "woff2") => "font/woff2",
-        Some("ttf" | "otf") => "font/ttf",
-        Some("mp3") => "audio/mpeg",
-        Some("mp4") => "video/mp4",
-        _ => "application/octet-stream",
-    }
 }
 
 #[cfg(test)]
