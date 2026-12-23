@@ -14,12 +14,12 @@ use tilth_core::canonical;
 
 use rayon::prelude::*;
 
-use crate::error::Error;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::shown;
 use tilth_core::source::OpenFile;
 use tilth_core::types::OutlineKind;
 
+use crate::error::Error;
 use crate::git::{self, Git, GitError};
 use crate::read;
 
