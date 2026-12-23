@@ -7,7 +7,7 @@
 //! searched, parsed and shown alike, and a binary one is skipped alike.
 //! Only the hash-anchored writes read strictly, through [`read_to_string`]:
 //! they write lines back, and must never turn a byte into U+FFFD. The
-//! structural diff reads strictly too, until #312 rebuilds it.
+//! structural diff reads strictly too, until #536.
 //!
 //! [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
 //!

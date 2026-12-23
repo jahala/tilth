@@ -8,8 +8,8 @@ use crate::format::and_more;
 
 /// What a budget keeps or leaves out. The variants are in the order the fit
 /// takes them: every warning, then every commit or file, and so on. A
-/// conflict and a changed symbol are named before any line, and what did not
-/// change comes last.
+/// conflict and a changed symbol are named before any line, and the lines
+/// outside symbols come last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Item {
     Warning,
@@ -19,11 +19,10 @@ pub(super) enum Item {
     Symbol,
     Line,
     Outside,
-    Unchanged,
 }
 
 impl Item {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::Warning,
         Self::Commit,
         Self::File,
@@ -31,7 +30,6 @@ impl Item {
         Self::Symbol,
         Self::Line,
         Self::Outside,
-        Self::Unchanged,
     ];
 
     pub(super) fn noun(self) -> (&'static str, &'static str) {
@@ -43,7 +41,6 @@ impl Item {
             Self::Symbol => ("symbol", "symbols"),
             Self::Line => ("line", "lines"),
             Self::Outside => ("line outside symbols", "lines outside symbols"),
-            Self::Unchanged => ("unchanged symbol", "unchanged symbols"),
         }
     }
 }
@@ -204,9 +201,10 @@ mod tests {
         }
     }
 
-    fn unchanged() -> Section {
-        let heading = "\n## [ ] f (L1-1, unchanged)\n";
-        section(heading, Some(Item::Unchanged), Item::Line, &[])
+    /// A changed symbol whose lines all lie in smaller changed ones.
+    fn heading_only() -> Section {
+        let heading = "\n## [~] f — body changed (L1-1)\n";
+        section(heading, Some(Item::Symbol), Item::Line, &[])
     }
 
     /// The sections of every mode with the shortest headings and lines it can
@@ -246,11 +244,11 @@ mod tests {
         ];
         let named = |lines| section("\n## [+] f — added (L1-1)\n", Some(Symbol), Line, lines);
         let file = [
-            unchanged(),
+            heading_only(),
             named(&[blank]),
             named(&[patch, blank]),
             named(&[blank; 101]),
-            unchanged(),
+            heading_only(),
             section("\n## outside symbols\n", None, Outside, &[blank; 3]),
             warnings(),
         ];
@@ -289,7 +287,7 @@ mod tests {
     /// With the last line a longer prefix can print shorter, as the step that
     /// takes the last of a kind ends its count there. The fit keeps the
     /// longest prefix that fits all the same, wherever its search looks: each
-    /// unchanged symbol more moves that.
+    /// heading more moves that.
     #[test]
     fn a_cut_answer_is_the_longest_prefix_that_fits() {
         let mut shrinks = false;
@@ -312,7 +310,7 @@ mod tests {
                     let want = format!("{text}\n{}", note(left));
                     assert_eq!(doc.fit(Some(budget), "How."), want);
                 }
-                doc.sections.push(unchanged());
+                doc.sections.push(heading_only());
             }
         }
         assert!(shrinks, "the data no longer tests this");

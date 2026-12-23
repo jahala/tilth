@@ -301,7 +301,7 @@ mod tests {
         })
         .unwrap();
         super::super::assert_fitted(&capped, &full);
-        let heading = format!("## {} (3000 symbols)", shown::path(&b));
+        let heading = format!("## {} (+3000/−3000, 3000 symbols)", shown::path(&b));
         assert!(capped.lines().any(|l| l == heading), "{capped:.400}");
     }
 

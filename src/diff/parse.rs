@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk};
+use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk, ModeChange};
 use tilth_core::lang::detection::is_generated_by_name;
 
 /// A lockfile or other file a tool writes, by its name.
@@ -14,7 +14,7 @@ pub(crate) fn is_generated(path: &Path) -> bool {
 /// Parse a unified diff into a list of `FileDiff`s. A file starts at a
 /// `diff --git` line, as git writes it, or at a `--- `/`+++ ` header pair
 /// followed by a hunk, as `diff -u` writes it.
-#[expect(clippy::too_many_lines, reason = "the diff model is rebuilt in #312")]
+#[expect(clippy::too_many_lines, reason = "split by responsibility in #544")]
 pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
     if raw.is_empty() {
         return Vec::new();
@@ -26,6 +26,8 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
     let mut path: Option<PathBuf> = None;
     let mut old_path: Option<PathBuf> = None;
     let mut status = FileStatus::Modified;
+    let mut old_mode: Option<u32> = None;
+    let mut mode: Option<ModeChange> = None;
     let mut is_binary = false;
     let mut hunks: Vec<Hunk> = Vec::new();
     // A `diff --git` line came, and the `--- ` line naming the same file has
@@ -51,12 +53,14 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
             }
             let file_hunks = std::mem::take(&mut hunks);
             let file_old_path = old_path.take();
+            let file_mode_change = mode.take();
             if let Some(p) = path.take() {
                 let generated = is_generated(&p);
                 results.push(FileDiff {
                     path: p,
                     old_path: file_old_path,
                     status,
+                    mode: file_mode_change,
                     hunks: file_hunks,
                     is_generated: generated,
                     is_binary,
@@ -120,20 +124,52 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
             continue;
         }
 
-        // ── Rename markers ───────────────────────────────────────────────────
+        // ── Status markers ───────────────────────────────────────────────────
+        // An empty or a binary file has no `--- ` line, so only these tell
+        // that it is new or gone.
+        if line.starts_with("new file mode ") {
+            status = FileStatus::Added;
+            continue;
+        }
+        if line.starts_with("deleted file mode ") {
+            status = FileStatus::Deleted;
+            continue;
+        }
+        if let Some(old) = line.strip_prefix("old mode ") {
+            old_mode = file_mode(old);
+            continue;
+        }
+        if let Some(new) = line.strip_prefix("new mode ") {
+            mode = old_mode
+                .take()
+                .zip(file_mode(new))
+                .map(|(old, new)| ModeChange { old, new });
+            continue;
+        }
         if let Some(from) = line.strip_prefix("rename from ") {
             status = FileStatus::Renamed;
             old_path = Some(path_from_bytes(&name(from)));
             continue;
         }
-        if line.starts_with("rename to ") || line.starts_with("similarity index ") {
-            // `rename to` confirms the new path (already captured from `b/` above).
-            // `similarity index` is metadata — skip.
+        if let Some(from) = line.strip_prefix("copy from ") {
+            status = FileStatus::Copied;
+            old_path = Some(path_from_bytes(&name(from)));
+            continue;
+        }
+        if ["rename to ", "copy to ", "similarity index "]
+            .iter()
+            .any(|marker| line.starts_with(marker))
+        {
+            // The new path is already captured from `b/` above, and the
+            // similarity is metadata — skip.
             continue;
         }
 
         // ── Binary marker ────────────────────────────────────────────────────
-        if line.starts_with("Binary files ") && line.ends_with("differ") {
+        // `git diff --binary` writes the file's bytes instead of naming it.
+        if line == "GIT binary patch"
+            || (line.starts_with("Binary files ") && line.ends_with("differ"))
+        {
             is_binary = true;
             continue;
         }
@@ -233,6 +269,11 @@ pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
     flush_file!();
 
     results
+}
+
+/// The file mode a header line gives, which git writes in octal.
+fn file_mode(text: &str) -> Option<u32> {
+    u32::from_str_radix(text, 8).ok()
 }
 
 /// The path and status of a file that a `--- src`/`+++ dst` header pair
@@ -497,6 +538,53 @@ rename to new_name.rs
         assert_eq!(f.status, FileStatus::Renamed);
         assert_eq!(f.old_path, Some(PathBuf::from("old_name.rs")));
         assert_eq!(f.path, PathBuf::from("new_name.rs"));
+    }
+
+    /// A file whose patch holds no line still says what happened to it: a
+    /// new or deleted file that is empty or binary, a rename, a copy, a
+    /// change of mode, and a binary file whose bytes the patch holds.
+    #[test]
+    fn a_file_without_hunks_keeps_what_happened_to_it() {
+        use FileStatus::{Added, Copied, Deleted, Modified, Renamed};
+        let runs = ModeChange {
+            old: 0o100_644,
+            new: 0o100_755,
+        };
+        for (headers, status, mode, is_binary) in [
+            ("new file mode 100644\nindex 0000000..e69de29\n", Added, None, false),
+            ("deleted file mode 100644\nindex e69de29..0000000\n", Deleted, None, false),
+            (
+                "new file mode 100644\nindex 0000000..1b\nBinary files /dev/null and b/f differ\n",
+                Added,
+                None,
+                true,
+            ),
+            ("old mode 100644\nnew mode 100755\n", Modified, Some(runs), false),
+            (
+                "old mode 100644\nnew mode 100755\nsimilarity index 100%\nrename from e\nrename to f\n",
+                Renamed,
+                Some(runs),
+                false,
+            ),
+            ("similarity index 100%\ncopy from e\ncopy to f\n", Copied, None, false),
+            (
+                "index 1b..2c 100644\nGIT binary patch\nliteral 4\nLcmZQzWMT#Y01f~L\n\nliteral 0\nHcmV?d00001\n\n",
+                Modified,
+                None,
+                true,
+            ),
+        ] {
+            let raw = format!("diff --git a/f b/f\n{headers}diff --git a/g b/g\n");
+            let files = parse_unified_diff(&raw);
+            let read: Vec<_> = files
+                .iter()
+                .map(|f| (f.status, f.mode, f.is_binary))
+                .collect();
+            let plain = (Modified, None, false);
+            assert_eq!(read, [(status, mode, is_binary), plain], "{raw}");
+            let from = matches!(status, Renamed | Copied).then(|| PathBuf::from("e"));
+            assert_eq!(files[0].old_path, from, "{raw}");
+        }
     }
 
     /// A pair of directories outside git names each side's file from its

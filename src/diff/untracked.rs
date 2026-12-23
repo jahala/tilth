@@ -1,4 +1,5 @@
-//! Files git does not track yet, shown by an uncommitted diff as added.
+//! Files git does not track yet, shown as added by a diff against the
+//! working tree.
 
 use std::io;
 use std::path::Path;
@@ -12,12 +13,11 @@ use super::{
 };
 use crate::git::{Git, GitError};
 
-/// How many untracked files an uncommitted diff reads and shows. The rest
-/// are counted, so a tree nobody ignored cannot flood the answer.
+/// How many untracked files a diff reads and shows. The rest are counted,
+/// so a tree nobody ignored cannot flood the answer.
 pub(super) const CAP: usize = 100;
 
-/// The untracked files an uncommitted diff shows, and how many more it
-/// left out.
+/// The untracked files a diff shows, and how many more it left out.
 pub(super) struct Untracked {
     pub files: Vec<FileOverlay>,
     pub left_out: usize,
@@ -68,6 +68,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         path: path.to_path_buf(),
         old_path: None,
         status: FileStatus::Added,
+        mode: None,
         hunks: Vec::new(),
         is_generated: parse::is_generated(path),
         is_binary: false,
@@ -87,7 +88,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         }
     }
     let mut overlay = compute_overlay(&file_diff, sides, repo);
-    overlay.untracked = true;
+    overlay.status = FileStatus::Untracked;
     overlay
 }
 
@@ -96,15 +97,15 @@ fn unread(path: &Path, why: Unread) -> FileOverlay {
     FileOverlay {
         path: path.to_path_buf(),
         old_path: None,
+        status: FileStatus::Untracked,
+        mode: None,
         symbol_changes: Vec::new(),
         other_lines: Vec::new(),
-        added: 0,
-        removed: 0,
+        lines: None,
         conflicts: Vec::new(),
         is_generated: false,
         is_binary: false,
         read_error: Some(why),
-        untracked: true,
     }
 }
 
