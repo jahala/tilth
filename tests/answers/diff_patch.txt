@@ -1,3 +1,3 @@
-# Diff: patch: REPO/fixtures/change.patch — 1 file, 0 modified, 0 added (~N tokens)
+# Diff: patch: REPO/fixtures/change.patch — 1 file (~N tokens)
 
 ## src/draw.rs (+1/−1)

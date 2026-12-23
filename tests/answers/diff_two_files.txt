@@ -1,4 +1,4 @@
-# Diff: TREE/pkg_00/use_000.rs vs TREE/pkg_00/use_001.rs — 1 file, 0 modified, 0 added (~271 tokens)
+# Diff: TREE/pkg_00/use_000.rs vs TREE/pkg_00/use_001.rs — 1 file; symbols: 4 deleted and 3 renamed (~274 tokens)
 
 ## TREE/pkg_00/use_001.rs (+3/−43, 7 symbols)
   [→]      use_1_0                                  L3

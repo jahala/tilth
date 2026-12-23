@@ -1,4 +1,4 @@
-# Diff: uncommitted — 1 file, 1 modified, 0 added (~71 tokens)
+# Diff: uncommitted — 1 file; symbols: 1 changed (~71 tokens)
 
 ## src/shapes.rs (+4/−0, 1 symbol)
   [~]      perimeter                                L12  (body, 3→7 lines)

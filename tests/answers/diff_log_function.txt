@@ -1,4 +1,4 @@
-# Log: wide — 2 commits, 2 files, 2 functions touched
+# Log: wide — 2 commits, 2 files; symbols: 1 changed and 1 new
 
 ## f8c6294 — "change the shapes" (100d ago, @tilth)
   src/shapes.rs (+6/−2):  [~] perimeter

@@ -1,4 +1,4 @@
-# Diff: REPO/fixtures/pair_a.rs vs REPO/fixtures/pair_b.rs — 1 file, 1 modified, 1 added (~N tokens)
+# Diff: REPO/fixtures/pair_a.rs vs REPO/fixtures/pair_b.rs — 1 file; symbols: 1 changed and 1 new (~N tokens)
 
 ## REPO/fixtures/pair_b.rs (+5/−1, 2 symbols)
   [~]      one                                      L1  (body, 3→3 lines)

@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use crate::fit::counted;
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
@@ -49,7 +50,7 @@ fn nothing_line(nothing: &Nothing) -> String {
 ///
 /// Layout:
 /// ```text
-/// # Diff: {source_label} — N files, M modified, K added (~X tokens)
+/// # Diff: {source_label} — N files; symbols: M changed and K new (~X tokens)
 ///
 /// ## path (+A/−B, N symbols)
 ///   [~:sig]  name — fn name(old) → fn name(new)    L42
@@ -78,29 +79,9 @@ fn format_overview(
 ) -> String {
     let scope = Path::new(".");
 
-    // Count stats for header.
-    let file_count = overlays.len();
-    let mut fn_modified: usize = 0;
-    let mut fn_added: usize = 0;
-    for overlay in overlays {
-        for change in &overlay.symbol_changes {
-            match &change.change {
-                ChangeType::BodyChanged | ChangeType::SignatureChanged => fn_modified += 1,
-                ChangeType::Added => fn_added += 1,
-                _ => {}
-            }
-        }
-    }
-
+    let counts = tally(overlays);
     let header = |tokens: Option<u64>| {
-        let mut header = format!(
-            "# Diff: {} — {} {}, {} modified, {} added",
-            source_label,
-            file_count,
-            noun(file_count, "file", "files"),
-            fn_modified,
-            fn_added,
-        );
+        let mut header = format!("# Diff: {source_label} — {counts}");
         if let Some(tokens) = tokens {
             let _ = write!(header, " (~{tokens} tokens)");
         }
@@ -133,6 +114,39 @@ fn format_overview(
         budget,
         "Narrow with search or scope, or pass a larger budget.",
     )
+}
+
+/// How many files, and how many symbols of each kind of change, as the lines
+/// below a header show them: `3 files; symbols: 2 changed and 1 new`. A
+/// symbol moved between two files shows in both and counts in both.
+fn tally<'a>(files: impl IntoIterator<Item = &'a FileOverlay>) -> String {
+    let [mut n, mut changed, mut new, mut deleted, mut renamed, mut moved] = [0_usize; 6];
+    for file in files {
+        n += 1;
+        for symbol in &file.symbol_changes {
+            match symbol.change {
+                ChangeType::BodyChanged | ChangeType::SignatureChanged => changed += 1,
+                ChangeType::Added => new += 1,
+                ChangeType::Deleted => deleted += 1,
+                ChangeType::Renamed { .. } => renamed += 1,
+                ChangeType::Moved { .. } | ChangeType::RenamedAndMoved { .. } => moved += 1,
+                ChangeType::Unchanged => {}
+            }
+        }
+    }
+    let files = format!("{n} {}", noun(n, "file", "files"));
+    let symbols = counted([
+        (changed, ("changed", "changed")),
+        (new, ("new", "new")),
+        (deleted, ("deleted", "deleted")),
+        (renamed, ("renamed", "renamed")),
+        (moved, ("moved", "moved")),
+    ]);
+    if symbols.is_empty() {
+        files
+    } else {
+        format!("{files}; symbols: {symbols}")
+    }
 }
 
 /// One file's section of an overview: its changed symbols.
@@ -360,7 +374,7 @@ fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
 ///
 /// Layout:
 /// ```text
-/// # Log: range — N commits, M files, K functions touched
+/// # Log: range — N commits, M files; symbols: J changed and K new
 ///
 /// ## abc1234 — "message" (2h ago, @author)
 ///   path (+A/−B):  [~:sig] name, [+] name
@@ -369,14 +383,6 @@ fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
 ///
 /// Each commit's age counts to `now`, in seconds since the Unix epoch.
 fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option<u64>) -> String {
-    let total_files: usize = summaries.iter().map(|s| s.overlays.len()).sum();
-    let total_fns: usize = summaries
-        .iter()
-        .flat_map(|s| s.overlays.iter())
-        .flat_map(|o| o.symbol_changes.iter())
-        .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-        .count();
-
     let n_commits = summaries.len();
     let sections = summaries
         .iter()
@@ -396,10 +402,9 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         .collect();
     let doc = Doc {
         head: format!(
-            "# Log: {scope} — {n_commits} {}, {total_files} {}, {total_fns} {} touched\n",
+            "# Log: {scope} — {n_commits} {}, {}\n",
             noun(n_commits, "commit", "commits"),
-            noun(total_files, "file", "files"),
-            noun(total_fns, "function", "functions"),
+            tally(summaries.iter().flat_map(|s| &s.overlays)),
         ),
         sections,
     };

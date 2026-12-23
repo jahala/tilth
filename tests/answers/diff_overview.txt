@@ -1,4 +1,4 @@
-# Diff: one..two — 4 files, 6 modified, 1 added (~187 tokens)
+# Diff: one..two — 4 files; symbols: 6 changed and 1 new (~189 tokens)
 
 ## Cargo.lock (+1/−1, generated)
 

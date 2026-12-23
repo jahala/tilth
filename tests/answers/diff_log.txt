@@ -1,4 +1,4 @@
-# Log: two — 2 commits, 13 files, 26 functions touched
+# Log: two — 2 commits, 13 files; symbols: 6 changed and 20 new
 
 ## f8c6294 — "change the shapes" (100d ago, @tilth)
   Cargo.lock (+1/−1, generated)

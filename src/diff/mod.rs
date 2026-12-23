@@ -1890,7 +1890,10 @@ diff --git a/src/main.rs b/src/main.rs
 
         for root in [Path::new(""), dir.path()] {
             let out = pair(root.join("d1"), root.join("d2"));
-            assert!(out.contains("4 files, 2 modified, 1 added"), "{out}");
+            assert!(
+                out.contains("4 files; symbols: 2 changed, 1 new and 1 deleted"),
+                "{out}"
+            );
             if root.is_absolute() {
                 for file in ["d1/gone.rs", "d2/fresh.rs", "d2/x.rs", "d2/sub/s.rs"] {
                     let heading = format!("## {} (+", shown::path(&root.join(file)));
@@ -3509,5 +3512,38 @@ diff --git a/src/main.rs b/src/main.rs
             let out = diff_at(p, source, None).unwrap();
             assert!(out.contains("\n## y.toml (+2/−1)\n"), "{out}");
         }
+    }
+
+    /// The header counts files as files and symbols as symbols, each kind of
+    /// change by its own word, so its numbers add up from the lines below.
+    #[test]
+    fn the_header_counts_files_and_each_kind_of_symbol_change() {
+        let before = [
+            ("a.rs", "fn edited() {\n    1\n}\n\nfn gone() {\n    let x = 5;\n    x * x\n}\n\nfn moves() {}\n"),
+            ("b.rs", "fn stays() {}\n"),
+            ("notes.md", "one\n"),
+        ];
+        let after = [
+            ("a.rs", "fn edited() {\n    2\n}\n"),
+            ("b.rs", "fn stays() {}\n\nfn moves() {}\n\nstruct Fresh;\n"),
+            ("notes.md", "two\n"),
+        ];
+        let dir = repo_with(&before);
+        write_files(dir.path(), &after);
+        commit_all(dir.path(), "each kind");
+
+        let overview = diff_at(dir.path(), last_commit(), None).unwrap();
+        let counts = "3 files; symbols: 1 changed, 1 new, 1 deleted and 2 moved";
+        let head = format!("# Diff: HEAD~1..HEAD — {counts} (~");
+        assert!(overview.starts_with(&head), "{overview}");
+        for (marker, n) in [("[~]", 1), ("[+]", 1), ("[-]", 1), ("[↦]", 2)] {
+            assert_eq!(overview.matches(marker).count(), n, "{marker}: {overview}");
+        }
+        let log = log_at(dir.path(), "HEAD~1..HEAD", None).unwrap();
+        let head = format!("# Log: HEAD~1..HEAD — 1 commit, {counts}\n");
+        assert!(log.starts_with(&head), "{log}");
+
+        let notes = diff_from(last_commit(), dir.path(), None, Some("two"), None, 0, None).unwrap();
+        assert!(notes.contains(" — 1 file (~"), "{notes}");
     }
 }

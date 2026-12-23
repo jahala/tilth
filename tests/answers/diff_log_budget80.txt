@@ -1,4 +1,4 @@
-# Log: wide — 3 commits, 21 files, 50 functions touched
+# Log: wide — 3 commits, 21 files; symbols: 6 changed and 44 new
 
 ## 5fd7bee — "add the parts" (100d ago, @tilth)
   ... and 8 more
