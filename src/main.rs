@@ -12,9 +12,10 @@ use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
+use tilth::error::Error;
 use tilth::{diag, scope};
 use tilth_core::cache::OutlineCache;
-use tilth_core::{BloomFilterCache, TilthError, WalkConfig};
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -249,9 +250,9 @@ enum Failure {
     /// The command line asks for something tilth cannot do.
     Usage(String),
     /// A query or `--deps` failed.
-    Query(TilthError),
+    Query(Error),
     /// `grok` failed.
-    Grok(TilthError),
+    Grok(Error),
     /// A command or mode whose errors have no kind failed.
     Command { name: &'static str, error: String },
     /// The overview had nothing to print.
@@ -272,8 +273,7 @@ impl Failure {
     fn code(&self) -> u8 {
         match self {
             Self::Command { .. } | Self::NoOverview | Self::Output(_) => 1,
-            // 2 to 4, so the cast keeps it.
-            Self::Query(e) | Self::Grok(e) => e.exit_code() as u8,
+            Self::Query(e) | Self::Grok(e) => e.exit_code(),
             Self::Usage(_) => 3,
         }
     }

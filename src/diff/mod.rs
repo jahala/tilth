@@ -13,7 +13,7 @@ use tilth_core::canonical;
 
 use rayon::prelude::*;
 
-use tilth_core::error::TilthError;
+use crate::error::Error;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::shown;
 use tilth_core::source::OpenFile;
@@ -542,7 +542,7 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, S
 /// Open one side of a file pair the way a read opens it, so a side that is
 /// missing or unreadable fails with the read's error. A directory is left to
 /// git, which walks it.
-fn open_side(path: &Path) -> Result<(), TilthError> {
+fn open_side(path: &Path) -> Result<(), Error> {
     let meta = fs::metadata(path).map_err(|e| read::path_error(path, e))?;
     if !meta.is_dir() {
         OpenFile::open(path).map_err(|e| read::path_error(path, e))?;

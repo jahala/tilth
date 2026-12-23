@@ -16,11 +16,11 @@ use super::{
     WriteError,
 };
 use crate::blast::{blast_query, blast_within, BlastQuery};
+use crate::error::Error;
 use crate::format;
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
 use tilth_core::canonical;
-use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
@@ -115,11 +115,11 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
     )]
     let content = tilth_core::source::read_to_string(path).map_err(|e| {
         WriteError::Edit(match e.kind() {
-            io::ErrorKind::InvalidData => TilthError::IoError {
+            io::ErrorKind::InvalidData => Error::Io {
                 path: path.to_path_buf(),
                 source: io::Error::new(io::ErrorKind::InvalidData, NOT_UTF8),
             },
-            _ => TilthError::from_io(path, e, || None),
+            _ => Error::from_io(path, e, || None),
         })
     })?;
     let lines = Line::split(&content);
@@ -129,7 +129,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
     }
     let mut by_line: Vec<&Edit> = edits.iter().collect();
     by_line.sort_by_key(|edit| edit.start_line);
-    refuse_overlap(&by_line).map_err(WriteError::Edit)?;
+    refuse_overlap(&by_line)?;
 
     let replaced: Vec<Lines> = by_line
         .iter()
@@ -154,12 +154,10 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
         match written {
             Ok(WriteOutcome::Written) => {}
             Ok(WriteOutcome::Stale) => {
-                return Err(WriteError::Edit(TilthError::ConcurrentModification {
-                    path: path.to_path_buf(),
-                }));
+                return Err(WriteError::Changed(path.to_path_buf()));
             }
             Err(source) => {
-                return Err(WriteError::Edit(TilthError::IoError {
+                return Err(WriteError::Edit(Error::Io {
                     path: path.to_path_buf(),
                     source,
                 }));
@@ -230,15 +228,12 @@ fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
 }
 
 /// Refuse edits, given in line order, that share a line.
-fn refuse_overlap(by_line: &[&Edit]) -> Result<(), TilthError> {
+fn refuse_overlap(by_line: &[&Edit]) -> Result<(), WriteError> {
     let span = |edit: &Edit| (edit.start_line, edit.end_line);
     for pair in by_line.windows(2) {
-        let ((start, end), (next_start, next_end)) = (span(pair[0]), span(pair[1]));
-        if end >= next_start {
-            return Err(TilthError::InvalidQuery {
-                query: format!("lines {start}-{end} and {next_start}-{next_end}"),
-                reason: "overlapping edit ranges in batch".into(),
-            });
+        let (first, next) = (span(pair[0]), span(pair[1]));
+        if first.1 >= next.0 {
+            return Err(WriteError::Overlap { first, next });
         }
     }
     Ok(())
@@ -1278,7 +1273,7 @@ mod tests {
                 result
             });
             match result {
-                Err(WriteError::Edit(TilthError::ConcurrentModification { .. })) => {
+                Err(WriteError::Changed(_)) => {
                     assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs\n");
                     true
                 }
