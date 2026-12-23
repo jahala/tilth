@@ -255,9 +255,8 @@ mod tests {
     }
 
     /// #422: a file-pair diff of two 3,000-function files answered with
-    /// ~80,000 tokens, over the host's limit. With no `budget` it fits the
-    /// default cap, keeps whole lines, names the file and says what it left
-    /// out.
+    /// ~80,000 tokens. With no `budget` it fits the default cap, keeps whole
+    /// lines, names the file and says what it left out.
     #[test]
     fn tool_diff_without_budget_fits_the_default_cap() {
         let dir = tempfile::tempdir().unwrap();
