@@ -1,11 +1,10 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
-use tilth_core::{shown, Parsed};
+use tilth_core::{conflict, shown, Parsed};
 
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
@@ -171,7 +170,8 @@ pub(crate) fn signature_warnings<'a>(
         .collect()
 }
 
-/// Scan a file for merge conflict markers and extract conflict blocks.
+/// The merge conflicts in the working-tree file at `path`, each with the
+/// function it lies in.
 pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     let disk = repo.join(path);
     #[expect(
@@ -181,59 +181,29 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     let Ok(content) = tilth_core::source::read_to_string(&disk) else {
         return Vec::new();
     };
-
-    let lines: Vec<&str> = content.lines().collect();
-    // The outline, made at the first conflict, finds each one's function.
-    let entries = OnceCell::new();
-    let mut conflicts = Vec::new();
-    let mut i = 0;
-
-    while i < lines.len() {
-        if lines[i].starts_with("<<<<<<<") {
-            let start = i;
-            let mut separator = None;
-            let mut end = None;
-
-            // Find ======= and >>>>>>>.
-            let mut j = i + 1;
-            while j < lines.len() {
-                if lines[j].starts_with("=======") {
-                    separator = Some(j);
-                } else if lines[j].starts_with(">>>>>>>") {
-                    end = Some(j);
-                    break;
-                }
-                j += 1;
-            }
-
-            if let (Some(sep), Some(e)) = (separator, end) {
-                let ours = lines[start + 1..sep].join("\n");
-                let theirs = lines[sep + 1..e].join("\n");
-
-                let entries =
-                    entries.get_or_init(|| match detect_file_type_with_content(path, &content) {
-                        FileType::Code(lang) => Parsed::new(content.clone(), lang)
-                            .as_ref()
-                            .map_or_else(Vec::new, outline_entries),
-                        _ => Vec::new(),
-                    });
-                let enclosing_fn = find_enclosing_function(entries, (start + 1) as u32);
-
-                conflicts.push(Conflict {
-                    line: (start + 1) as u32,
-                    ours,
-                    theirs,
-                    enclosing_fn,
-                });
-
-                i = e + 1;
-                continue;
-            }
-        }
-        i += 1;
+    let found = conflict::find(&content);
+    if found.is_empty() {
+        return Vec::new();
     }
-
-    conflicts
+    let side = |range: &tree_sitter::Range| content[range.start_byte..range.end_byte].to_string();
+    let entries = match detect_file_type_with_content(path, &content) {
+        FileType::Code(lang) => Parsed::new(content.clone(), lang)
+            .as_ref()
+            .map_or_else(Vec::new, outline_entries),
+        _ => Vec::new(),
+    };
+    found
+        .iter()
+        .map(|conflict| {
+            let line = conflict.whole.start_point.row as u32 + 1;
+            Conflict {
+                line,
+                ours: side(&conflict.ours),
+                theirs: side(&conflict.theirs),
+                enclosing_fn: find_enclosing_function(&entries, line),
+            }
+        })
+        .collect()
 }
 
 /// Added and removed lines in a file's patch.
@@ -417,19 +387,42 @@ mod tests {
     use super::*;
     use crate::diff::{resolve_sides, Source};
 
-    /// A file with several conflicts is parsed once for all of them.
-    #[test]
-    fn the_conflicts_of_a_file_share_one_parse() {
+    /// Each conflict of a file `name` that holds `content`: its line, its
+    /// function, and its two sides.
+    fn conflicts_of(name: &str, content: &str) -> Vec<(u32, Option<String>, String, String)> {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(name), content).unwrap();
+        detect_conflicts(Path::new(name), dir.path())
+            .into_iter()
+            .map(|c| (c.line, c.enclosing_fn, c.ours, c.theirs))
+            .collect()
+    }
+
+    /// Both conflicts are placed from one parse of the file.
+    #[test]
+    fn each_conflict_is_placed_in_its_own_function() {
         let content = "fn one() {\n<<<<<<< ours\n    1;\n=======\n    2;\n>>>>>>> theirs\n}\n\
                        fn two() {\n<<<<<<< ours\n    3;\n=======\n    4;\n>>>>>>> theirs\n}\n";
-        std::fs::write(dir.path().join("a.rs"), content).unwrap();
-        let lines: Vec<u32> = detect_conflicts(Path::new("a.rs"), dir.path())
-            .iter()
-            .map(|c| c.line)
-            .collect();
-        assert_eq!(lines, [2, 9]);
+        let conflict = |line, name: &str, ours: &str, theirs: &str| {
+            (line, Some(name.into()), ours.into(), theirs.into())
+        };
+        assert_eq!(
+            conflicts_of("a.rs", content),
+            [
+                conflict(2, "one", "    1;\n", "    2;\n"),
+                conflict(9, "two", "    3;\n", "    4;\n"),
+            ]
+        );
         assert_eq!(tilth_core::parsed::parses::of(content), 1);
+    }
+
+    #[test]
+    fn the_base_of_a_conflict_is_on_neither_side() {
+        let content = "<<<<<<< ours\n1\n||||||| base\n0\n=======\n2\n>>>>>>> theirs\n";
+        assert_eq!(
+            conflicts_of("a.txt", content),
+            [(1, None, "1\n".into(), "2\n".into())]
+        );
     }
 
     #[test]

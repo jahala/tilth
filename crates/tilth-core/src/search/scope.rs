@@ -441,7 +441,7 @@ fn definition_at<'t>(
 #[must_use]
 pub fn definition_owner_at(parsed: &Parsed, line: u32, name: &str) -> Option<String> {
     let lang = parsed.lang();
-    let lines: Vec<&str> = parsed.text().lines().collect();
+    let lines = parsed.lines();
     let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     definition_owner(def, &lines, lang)
 }
@@ -452,7 +452,7 @@ pub fn definition_owner_at(parsed: &Parsed, line: u32, name: &str) -> Option<Str
 #[must_use]
 pub fn definition_holder_at(parsed: &Parsed, path: &Path, line: u32, name: &str) -> Option<Holder> {
     let lang = parsed.lang();
-    let lines: Vec<&str> = parsed.text().lines().collect();
+    let lines = parsed.lines();
     let def = definition_at(parsed.root(), &lines, lang, line, name)?;
     Some(definition_owner(def, &lines, lang).map_or_else(
         || Holder::Module(module_names(path, parsed.root(), &lines)),
@@ -588,7 +588,7 @@ pub fn enclosing_definition_at(
         return None;
     }
     let parsed = cache.parsed(path)?;
-    let lines: Vec<&str> = parsed.text().lines().collect();
+    let lines = parsed.lines();
     let row = (line - 1) as usize;
     if row >= lines.len() {
         return None;
