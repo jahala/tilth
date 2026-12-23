@@ -57,6 +57,8 @@ tilth <symbol> --glob "*.rs" --scope <dir>  # file pattern filter
 
 Symbol search also surfaces **markdown headings as soft definitions** — `tilth StreamingResponse --scope docs/` finds `## StreamingResponse` headings, listed after code definitions and before usages. Section body inlines automatically in the default preview (capped at 40 lines; pass `--expand` for the rest).
 
+When there are more matches than shown, `## Every location` lists where all of them are (`src/a.rs:12,40-42`), so no grep is needed. Past 1,000 tokens it is `## Files by number of matches` instead: narrow with `--scope` or `--glob` for the lines.
+
 Output per match:
 ```
 ## <path>:<start>-<end> [definition|usage|impl]

@@ -651,11 +651,12 @@ mod tests {
     }
 
     /// How many of the `n` numbered `<prefix>_NN.rs` fixture files the output
-    /// names. Counting file names instead of a header phrase keeps these
-    /// assertions independent of the header and facet wording.
+    /// shows a match of, under a heading of its own: the location list names
+    /// the others too. Counting file names instead of a header phrase keeps
+    /// these assertions independent of the header and facet wording.
     fn files_shown(out: &str, prefix: &str, n: usize) -> usize {
         (0..n)
-            .filter(|i| out.contains(&format!("{prefix}_{i:02}.rs")))
+            .filter(|i| out.contains(&format!("# {prefix}_{i:02}.rs:")))
             .count()
     }
 

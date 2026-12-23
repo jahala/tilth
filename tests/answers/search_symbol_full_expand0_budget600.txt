@@ -56,6 +56,6 @@ Line 38 of the section on the context.
   tests/context_04.rs:3 — let ctx = Context::new();
   tests/context_05.rs:3 — let ctx = Context::new();
 
-... truncated: 92 matches and 1 section left out (budget: 600). Raise budget, or narrow with scope.
+... truncated: 92 matches, 176 location rows and 1 section left out (budget: 600). Raise it.
 
-(~594 tokens)
+(~592 tokens)

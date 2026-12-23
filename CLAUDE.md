@@ -114,12 +114,13 @@ src/
     answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
     enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
-    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
+    locations.rs       Where every match is, in an answer that does not show them all: every location, or counts per file, in 1,000 tokens.
+    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, location rows, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts. InstallError says why it could not.
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
-  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest).
+  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
   overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.

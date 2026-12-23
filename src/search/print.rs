@@ -11,7 +11,7 @@ use tilth_core::shown;
 
 use super::answer::{
     Body, CallSites, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut,
-    Outline, Overview, Part, Preview, Site,
+    Locations, Outline, Overview, Part, Preview, Rows, Site,
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::{format_token_count, skipped_large_note, window};
@@ -19,20 +19,24 @@ use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 use tilth_core::search::siblings::ResolvedSibling;
 
-/// A facet's heading, and the nouns of the line that counts what it leaves
-/// out.
-fn facet_names(kind: FacetKind) -> (&'static str, (&'static str, &'static str)) {
+/// What a search calls its hits, and a caller search its own, singular and
+/// plural.
+pub(super) const MATCHES: (&str, &str) = ("match", "matches");
+pub(super) const CALL_SITES: (&str, &str) = ("call site", "call sites");
+
+/// A facet's heading.
+fn facet_name(kind: FacetKind) -> &'static str {
     match kind {
-        FacetKind::Definitions => ("Definitions", ("definition", "definitions")),
-        FacetKind::Implementations => ("Implementations", ("implementation", "implementations")),
-        FacetKind::Tests => ("Tests", ("test", "tests")),
-        FacetKind::UsagesLocal => ("Usages — same package", ("usage", "usages")),
-        FacetKind::UsagesCross => ("Usages — other", ("usage", "usages")),
+        FacetKind::Definitions => "Definitions",
+        FacetKind::Implementations => "Implementations",
+        FacetKind::Tests => "Tests",
+        FacetKind::UsagesLocal => "Usages — same package",
+        FacetKind::UsagesCross => "Usages — other",
     }
 }
 
-/// `part`: its header, overview, entries and notes, and what the fit left
-/// out.
+/// `part`: its header, overview, entries, location list and notes, and what
+/// the fit left out.
 pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
     let [shown, ..] = part.counts();
@@ -48,39 +52,25 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
     if let Some(overview) = &part.overview {
         file_overview(out, overview, &facts.scope);
     }
-    // A part the fit cut ends in one line that says what it left out, in
-    // place of a line under each list.
-    let tail = |out: &mut String, shown, total, nouns| {
-        if part.left_out.is_none() {
-            and_more(out, shown, total, nouns);
-        }
-    };
-    let more_matches = |out: &mut String| tail(out, shown, facts.total_found, ("match", "matches"));
     match &part.layout {
-        Layout::Linear(list) => {
-            entries(out, list, facts);
-            more_matches(out);
-        }
+        Layout::Linear(list) => entries(out, list, facts),
         Layout::Faceted(facets) => {
-            let totals = &facts.facet_totals;
             for facet in facets.iter().filter(|facet| !facet.entries.is_empty()) {
-                let (title, nouns) = facet_names(facet.kind);
                 let shown = facet.entries.iter().map(Entry::hits).sum();
-                let total = totals[facet.kind as usize];
+                let total = facts.facet_totals[facet.kind as usize];
+                let title = facet_name(facet.kind);
                 let _ = write!(out, "\n\n## {title} ({})", count_label(shown, total));
                 entries(out, &facet.entries, facts);
-                tail(out, shown, total, nouns);
-            }
-            // A text or regex search counts no facets, so only the line under
-            // all of them can say what its cap left out.
-            if totals.iter().all(|&total| total == 0) {
-                more_matches(out);
             }
         }
     }
+    if let Some(list) = &part.locations {
+        out.push('\n');
+        locations(out, list, &facts.scope, MATCHES);
+    }
     out.push_str(&skipped_large_note(facts));
     if let Some(left) = &part.left_out {
-        let _ = write!(out, "\n\n{}", left_out(left, ("match", "matches")));
+        let _ = write!(out, "\n\n{}", left_out(left, MATCHES));
     }
 }
 
@@ -100,26 +90,90 @@ fn count_label(shown: usize, total: usize) -> String {
     }
 }
 
-/// `... and 4 more definitions. Narrow with scope.`, when `shown` of
-/// `total` leaves some out.
-fn and_more(out: &mut String, shown: usize, total: usize, (one, many): (&str, &str)) {
-    if shown < total {
-        let hidden = total - shown;
-        let kind = format::noun(hidden, one, many);
-        let _ = write!(out, "\n\n... and {hidden} more {kind}. Narrow with scope.");
+/// Where the matches are, under a heading that says how much of that the
+/// rows hold: every location, `src/a.rs:12,40-42`, or how many matches each
+/// file has, `src/a.rs (37)`, and of either the first rows when some are
+/// missing. Rows that only count end in how to get the lines, unless a
+/// budget cut them: then the answer's last line says it.
+pub(super) fn locations(
+    out: &mut String,
+    list: &Locations,
+    root: &Path,
+    (one, many): (&str, &str),
+) {
+    let kept = list.kept;
+    match &list.rows {
+        Rows::Lines(files) => {
+            let _ = if kept < files.len() {
+                write!(
+                    out,
+                    "\n## Locations in the first {kept} of {} files",
+                    files.len()
+                )
+            } else if files
+                .iter()
+                .any(|file| file.lines.windows(2).any(|pair| pair[0] == pair[1]))
+            {
+                write!(out, "\n## Every location (a line with several {many} once)")
+            } else {
+                write!(out, "\n## Every location")
+            };
+            for file in &files[..kept] {
+                let _ = write!(
+                    out,
+                    "\n{}:{}",
+                    rel(&file.path, root),
+                    line_list(&file.lines)
+                );
+            }
+        }
+        &Rows::Counts {
+            ref first,
+            more_files,
+            more_matches,
+        } => {
+            let files = first.len() + more_files;
+            let _ = if kept < files {
+                write!(
+                    out,
+                    "\n## First {kept} of {files} files by number of {many}"
+                )
+            } else {
+                write!(out, "\n## Files by number of {many}")
+            };
+            for (path, count) in &first[..kept] {
+                let _ = write!(out, "\n{} ({count})", rel(path, root));
+            }
+            if kept == files {
+                out.push_str("\nNarrow with scope or glob to list their lines.");
+            } else if kept == first.len() {
+                let _ = write!(
+                    out,
+                    "\n... and {more_files} more {} with {more_matches} {}. Narrow with scope or glob.",
+                    noun(more_files, "file", "files"),
+                    noun(more_matches, one, many)
+                );
+            }
+        }
     }
 }
 
 /// The line that ends a part the fit cut: `... truncated: 7 matches, 2
 /// expansions and 1 section left out (budget: 1500). Raise budget, or
-/// narrow with scope.`, its hits named by `hit`.
+/// narrow with scope.`, its hits named by `hit`. The advice is short when
+/// the line counts location rows too, so that no hit gives way to them.
 fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
     let what = crate::fit::counted([
         (left.hits, hit),
+        (left.rows, ("location row", "location rows")),
         (left.bodies, ("expansion", "expansions")),
         (left.sections, ("section", "sections")),
     ]);
-    crate::fit::left_out(&what, left.budget, "Raise budget, or narrow with scope.")
+    let how = match left.rows {
+        0 => "Raise budget, or narrow with scope.",
+        _ => "Raise it.",
+    };
+    crate::fit::left_out(&what, left.budget, how)
 }
 
 /// The overview of the file the query names: its path, size and outline.
@@ -355,13 +409,13 @@ fn siblings(out: &mut String, siblings: &Capped<ResolvedSibling>, path: &str) {
     }
 }
 
-/// Line numbers, comma-separated, a run of three or more as a range:
-/// `[50, 55, 56, 57, 58, 63]` is `50,55-58,63`.
+/// Line numbers, comma-separated, a run of three or more as a range and a
+/// repeated one once: `[50, 55, 56, 57, 57, 58, 63]` is `50,55-58,63`.
 fn line_list(lines: &[u32]) -> String {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for &line in lines {
         match runs.last_mut() {
-            Some((_, end)) if line == *end + 1 => *end = line,
+            Some((_, end)) if line == *end || line == *end + 1 => *end = line,
             _ => runs.push((line, line)),
         }
     }
@@ -439,6 +493,7 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
         by_name,
         marker,
         sites,
+        locations: list,
         impact,
         left_out: left,
     } = part;
@@ -448,25 +503,23 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
     if hidden > 0 {
         let _ = write!(out, "{} of ", sites.len());
     }
-    let _ = writeln!(out, "{total} {}", noun(*total, "call site", "call sites"));
+    let (one, many) = CALL_SITES;
+    let _ = writeln!(out, "{total} {}", noun(*total, one, many));
     if *by_name {
         let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
     }
     for site in sites {
         call_site(out, site, marker, answer.root);
     }
-    if hidden > 0 && left.is_none() {
-        let _ = writeln!(
-            out,
-            "\n... and {hidden} more {}. Narrow with scope.",
-            noun(hidden, "call site", "call sites")
-        );
+    if let Some(list) = list {
+        locations(out, list, answer.root, CALL_SITES);
+        out.push('\n');
     }
     if let Some(impact) = impact {
         second_hop(out, impact, answer.root);
     }
     if let Some(left) = left {
-        let _ = writeln!(out, "\n{}", left_out(left, ("call site", "call sites")));
+        let _ = writeln!(out, "\n{}", left_out(left, CALL_SITES));
     }
 }
 
@@ -579,6 +632,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::search::{content, enrich::Reader};
+    use crate::types::FileMatches;
 
     /// What a printer that reads nothing never names: the file system,
     /// tilth's reads, caches and walk, the caller walks, and the `Path`
@@ -631,33 +685,71 @@ pub(crate) mod tests {
         assert!(reads.is_empty(), "print.rs names {reads:?}");
     }
 
+    /// A location list's heading says "every location" only over the lines
+    /// of every file. A list of counts, and the first rows of either, say
+    /// what they are, and a list that counts ends in how to get the lines.
     #[test]
-    fn and_more_counts_only_what_is_left_out() {
-        let mut out = String::new();
-        let definitions = ("definition", "definitions");
-        and_more(&mut out, 3, 3, definitions);
-        assert!(out.is_empty(), "no truncation → no tail line, got {out:?}");
+    fn a_location_list_says_what_it_leaves_out() {
+        let file = |name: &str, lines: &[u32]| FileMatches {
+            path: Path::new("/r").join(name),
+            lines: lines.to_vec(),
+        };
+        let printed = |rows: &Rows, kept| {
+            let mut out = String::new();
+            let rows = rows.clone();
+            locations(
+                &mut out,
+                &Locations { rows, kept },
+                Path::new("/r"),
+                MATCHES,
+            );
+            out
+        };
+        let lines = Rows::Lines([file("a.rs", &[3, 4, 5, 9]), file("b.rs", &[1])].into());
+        assert_eq!(
+            printed(&lines, 2),
+            "\n## Every location\na.rs:3-5,9\nb.rs:1"
+        );
+        assert_eq!(
+            printed(&lines, 1),
+            "\n## Locations in the first 1 of 2 files\na.rs:3-5,9"
+        );
+        let twice = Rows::Lines([file("a.rs", &[3, 4, 4, 5])].into());
+        assert_eq!(
+            printed(&twice, 1),
+            "\n## Every location (a line with several matches once)\na.rs:3-5"
+        );
 
-        let mut out = String::new();
-        and_more(&mut out, 10, 14, definitions);
-        assert_eq!(out, "\n\n... and 4 more definitions. Narrow with scope.");
-
-        let mut out = String::new();
-        and_more(&mut out, 3, 4, definitions);
-        assert_eq!(out, "\n\n... and 1 more definition. Narrow with scope.");
-
-        let mut out = String::new();
-        and_more(&mut out, 3, 27, ("usage", "usages"));
-        assert_eq!(out, "\n\n... and 24 more usages. Narrow with scope.");
+        let counts = |more_files, more_matches| Rows::Counts {
+            first: [("/r/a.rs".into(), 4), ("/r/b.rs".into(), 1)].into(),
+            more_files,
+            more_matches,
+        };
+        assert_eq!(
+            printed(&counts(0, 0), 2),
+            "\n## Files by number of matches\na.rs (4)\nb.rs (1)\n\
+             Narrow with scope or glob to list their lines."
+        );
+        assert_eq!(
+            printed(&counts(1, 1), 2),
+            "\n## First 2 of 3 files by number of matches\na.rs (4)\nb.rs (1)\n\
+             ... and 1 more file with 1 match. Narrow with scope or glob."
+        );
+        assert_eq!(
+            printed(&counts(7, 8), 1),
+            "\n## First 1 of 9 files by number of matches\na.rs (4)"
+        );
     }
 
     /// The line that ends a cut part names each kind it left out, and
-    /// only those.
+    /// only those. One that counts location rows is no longer than it would
+    /// be without them.
     #[test]
     fn the_left_out_line_names_what_the_fit_left_out() {
-        let line = |hits, bodies, sections| {
+        let line = |hits, rows, bodies, sections| {
             let left = LeftOut {
                 hits,
+                rows,
                 bodies,
                 sections,
                 budget: 1500,
@@ -665,19 +757,27 @@ pub(crate) mod tests {
             left_out(&left, ("match", "matches"))
         };
         assert_eq!(
-            line(7, 2, 1),
+            line(7, 0, 2, 1),
             "... truncated: 7 matches, 2 expansions and 1 section left out (budget: 1500). \
              Raise budget, or narrow with scope."
         );
         assert_eq!(
-            line(1, 0, 0),
+            line(1, 0, 0, 0),
             "... truncated: 1 match left out (budget: 1500). Raise budget, or narrow with scope."
         );
         assert_eq!(
-            line(0, 1, 2),
+            line(0, 0, 1, 2),
             "... truncated: 1 expansion and 2 sections left out (budget: 1500). \
              Raise budget, or narrow with scope."
         );
+        assert_eq!(
+            line(7, 40, 2, 0),
+            "... truncated: 7 matches, 40 location rows and 2 expansions left out (budget: 1500). \
+             Raise it."
+        );
+        for (hits, bodies) in [(7, 0), (7, 2)] {
+            assert!(line(hits, 999, bodies, 0).len() <= line(hits, 0, bodies, 0).len());
+        }
     }
 
     #[test]

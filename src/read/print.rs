@@ -10,7 +10,7 @@ use super::outline;
 use super::{
     outline_saves_enough, Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, Whole,
 };
-use crate::fit::{bytes, counted, left_out, longest, prefix};
+use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use tilth_core::types::{OutlineEntry, OutlineKind};
@@ -290,20 +290,6 @@ pub(super) fn batch(answer: &Batch, budget: Option<u64>) -> String {
         |more| batch.joined(floors(1 + more), None),
         |more| batch.joined(floors(1 + more), left(1 + more)),
     )
-}
-
-/// The most each file of a batch may take so that all of them fit in
-/// `budget`, where each takes no less than the first and no more than the
-/// second of its `costs`: what the small files leave is split evenly between
-/// the bigger ones. `None` when the least of each does not fit. It never
-/// shrinks as `budget` grows, so neither does what a file shows.
-pub(super) fn fair_share(costs: &[(u64, u64)], budget: u64) -> Option<u64> {
-    let largest = costs.iter().map(|&(_, most)| most).max().unwrap_or(0);
-    let total = |share: u64| -> u64 {
-        let costs = costs.iter();
-        costs.map(|&(least, most)| share.clamp(least, most)).sum()
-    };
-    prefix(largest as usize, |share| total(share as u64) <= budget).map(|share| share as u64)
 }
 
 /// The "Related:" hint naming `units`, each as `related` shows it: the

@@ -1,13 +1,12 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::file_metadata;
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FacetTotals, Hit, HitKind, SearchResult};
+use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
@@ -56,9 +55,8 @@ fn search_capped(
     })?;
 
     let matches: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
+    let places: Mutex<Vec<FileMatches>> = Mutex::new(Vec::new());
     let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    // Relaxed is correct: walker.run() joins all threads before we read the final value.
-    let total_found = AtomicUsize::new(0);
 
     let walker = tilth_core::search::walk::walker(walk)?;
     // One clock for the per-file bound and the final sort, so both rank by
@@ -68,8 +66,8 @@ fn search_capped(
     walker.run(|| {
         let matcher = &matcher;
         let matches = &matches;
+        let places = &places;
         let past_line_bound = &past_line_bound;
-        let total_found = &total_found;
         let mut blocks = LineBlocks::new();
 
         Box::new(move |entry| {
@@ -93,7 +91,7 @@ fn search_capped(
             let (file_lines, mtime) = file_metadata(path);
 
             let mut file_matches = Vec::new();
-            let mut file_found = 0;
+            let mut lines = Vec::new();
             let mut searcher = Searcher::new();
 
             // The file streams in blocks of whole lines, so a file of any
@@ -108,10 +106,11 @@ fn search_capped(
                     matcher,
                     text.as_bytes(),
                     UTF8(|line_num, line| {
-                        file_found += 1;
+                        let line_num = (lines_before as u64 + line_num) as u32;
+                        lines.push(line_num);
                         file_matches.push(Hit::new(
                             path,
-                            (lines_before as u64 + line_num) as u32,
+                            line_num,
                             line,
                             false,
                             file_lines,
@@ -138,12 +137,18 @@ fn search_capped(
                 ControlFlow::Continue(())
             });
 
-            if file_found > 0 {
-                total_found.fetch_add(file_found, Ordering::Relaxed);
-                let mut all = matches
+            if !lines.is_empty() {
+                matches
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                all.extend(file_matches);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(file_matches);
+                places
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(FileMatches {
+                        path: path.to_path_buf(),
+                        lines,
+                    });
             }
             if blocks.cut_a_line() && hit_past_bound(path, matcher) {
                 past_line_bound
@@ -160,8 +165,13 @@ fn search_capped(
     // discovered set no longer depends on thread timing — quitting on a racy
     // shared counter made identical calls return different totals and silently
     // miss whole files. What bounds the work is the per-file cap above, which
-    // is deterministic because it is decided inside one file.
-    let total = total_found.load(Ordering::Relaxed);
+    // is deterministic because it is decided inside one file. Of a match past
+    // that cap only the line number is kept.
+    let mut places = places
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let total = FileMatches::total(&places);
     let mut all_matches = matches
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -178,6 +188,7 @@ fn search_capped(
         scope: walk.scope.to_path_buf(),
         searched: walk.searched().to_path_buf(),
         matches: all_matches,
+        places: places.into(),
         total_found: total,
         definitions: 0,
         code_definitions: 0,

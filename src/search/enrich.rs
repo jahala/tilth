@@ -68,6 +68,7 @@ pub(super) fn enrich<'a>(
         facts: found,
         overview,
         layout,
+        locations: None,
         left_out: None,
     }
 }
@@ -108,6 +109,7 @@ impl<'r> Reader<'r> {
             facts: found,
             overview: None,
             layout: Layout::Linear(self.entries(&found.matches.iter().collect::<Vec<_>>())),
+            locations: None,
             left_out: None,
         }
     }
