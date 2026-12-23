@@ -61,7 +61,7 @@ src/
     direct.rs          Overwrite and append: create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation. An append's echo is numbered from the text read before it.
     edit.rs            Hash-anchored line edits: anchor checks, the guarded atomic write, and apply_batch() over a call's files.
     parse_check.rs     Post-edit tree-sitter parse check: diffs pre/post ERROR/MISSING nodes, so only errors the edit introduced are reported.
-    place.rs           Boundary, the folder a call may write in, checked on canonical paths; and Crossed, a write that landed in another git worktree than the server's.
+    place.rs           Where a path lands, resolved in one place: Boundary, the folder a call may write in, whose admit() alone makes a Place; Named, which refuses every entry of a file the call names twice; and Crossed, a write that landed in another git worktree than the server's.
     print.rs           print(): writes a Report, leaving out the largest echoes until it fits its budget. Reads nothing; a test in it fails if it names a read.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/

@@ -25,24 +25,29 @@
 //! in-scope symlink can't be used to append outside the scope. This keeps the
 //! two write modes symmetric — neither follows a symlink. Non-Unix falls back
 //! to a plain create+append open.
+//!
+//! Both open [`Place::name`], so a link is refused at the last name alone. The
+//! folder before it was resolved when the boundary judged it.
 
 use std::path::Path;
 use std::{fs, io};
 
-use super::place::crossed;
-use super::{landed, Asked, Call, Diff, Echo, Lines, Outcome, Said, Size, Tail, WriteError};
+use super::place::{crossed, Place};
+use super::{Asked, Call, Diff, Echo, Lines, Outcome, Said, Size, Tail, WriteError};
 
-/// Overwrite `path`, given as `given`, with `content`.
+/// Overwrite the file at `place`, which the call names `path` and gave as
+/// `given`, with `content`.
 pub(super) fn overwrite(
     path: &Path,
     given: &str,
+    place: &Place,
     content: &str,
     replace: bool,
     call: &Call,
 ) -> Outcome {
     // Read only for the diff.
-    let before = call.diff.then(|| earlier_text(path));
-    let done = match write_overwrite(path, content, replace) {
+    let before = call.diff.then(|| earlier_text(place.name()));
+    let done = match write_overwrite(place.name(), content, replace) {
         Ok(done) => done,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             return Outcome::failed(path, WriteError::Exists(path.to_path_buf()));
@@ -59,15 +64,15 @@ pub(super) fn overwrite(
         Overwrite::Replaced => Said::Replaced(size),
         Overwrite::Unchanged => {
             return Outcome::Unchanged {
-                path: landed(path),
+                path: place.file().to_path_buf(),
                 asked: Asked::Content,
                 lines: vec![lines],
-                crossed: crossed(given, path, call),
+                crossed: crossed(given, place.file(), call),
             };
         }
     };
     Outcome::Written {
-        path: landed(path),
+        path: place.file().to_path_buf(),
         said,
         echo: Echo {
             lines: vec![lines],
@@ -78,22 +83,28 @@ pub(super) fn overwrite(
         },
         parse: None,
         blast: None,
-        crossed: crossed(given, path, call),
+        crossed: crossed(given, place.file(), call),
     }
 }
 
-/// Append `content` to `path`, given as `given`.
-pub(super) fn append(path: &Path, given: &str, content: &str, call: &Call) -> Outcome {
+/// Append `content` to the file at `place`, named as for [`overwrite`].
+pub(super) fn append(
+    path: &Path,
+    given: &str,
+    place: &Place,
+    content: &str,
+    call: &Call,
+) -> Outcome {
     // Read before the append, and the echo is made from it and `content`: a
     // read after it could see another writer's lines too, and number every
     // echoed anchor wrong.
-    let before = earlier_text(path);
-    if let Err(e) = write_append(path, content) {
+    let before = earlier_text(place.name());
+    if let Err(e) = write_append(place.name(), content) {
         return Outcome::failed(path, WriteError::Io(e));
     }
     let (tail, echo) = appended(before, content, call.diff);
     Outcome::Written {
-        path: landed(path),
+        path: place.file().to_path_buf(),
         said: Said::Appended {
             bytes: content.len(),
             tail,
@@ -101,7 +112,7 @@ pub(super) fn append(path: &Path, given: &str, content: &str, call: &Call) -> Ou
         echo,
         parse: None,
         blast: None,
-        crossed: crossed(given, path, call),
+        crossed: crossed(given, place.file(), call),
     }
 }
 
@@ -302,13 +313,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_append_is_echoed_without_a_second_read() {
+        let path = Path::new("/dev/null");
         let call = Call {
-            boundary: crate::write::place::Boundary::of(None, None),
+            boundary: crate::write::place::Boundary::of(Some(path), None),
             server_root: None,
             diff: false,
         };
-        let path = Path::new("/dev/null");
-        let outcome = append(path, "/dev/null", "one\ntwo\n", &call);
+        let place = call.boundary.admit(path).unwrap();
+        let outcome = append(path, "/dev/null", &place, "one\ntwo\n", &call);
         let Outcome::Written { echo, .. } = &outcome else {
             panic!("the append must land: {outcome:?}");
         };
