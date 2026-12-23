@@ -1,10 +1,11 @@
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde_json::{json, Value};
+use thiserror::Error;
+use tilth_core::shown;
 
 use crate::diag;
-use tilth_core::shown;
 
 // Supported MCP hosts and their config locations.
 //
@@ -58,6 +59,48 @@ const SUPPORTED_HOSTS: &[&str] = &[
     "pi",
 ];
 
+/// Why tilth was not added to a host.
+#[derive(Debug, Error)]
+pub enum InstallError {
+    #[error("unknown host: {host}. Supported: {}", SUPPORTED_HOSTS.join(", "))]
+    UnknownHost { host: String },
+    #[error("home directory not found ($HOME / $USERPROFILE)")]
+    NoHome,
+    /// Windows keeps the host's config under `%APPDATA%`, which is not set.
+    #[error("APPDATA not set")]
+    NoAppData,
+    /// Where the host keeps `file` on this system is not known.
+    #[error("{file} path unknown on this OS")]
+    UnknownPlace { file: &'static str },
+    /// The system refused to `action` the config file or its directory.
+    #[error("failed to {action} {}: {source}", shown::path(path))]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+    #[error("invalid JSON in {}: {source}", shown::path(path))]
+    InvalidJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    /// The config is valid JSON, but `part` of it is no object to add to.
+    #[error("{part} is not a JSON object")]
+    NotAnObject { part: &'static str },
+}
+
+impl InstallError {
+    /// The failure of `action` on `path`, once the system says why.
+    fn io(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_path_buf();
+        move |source| Self::Io {
+            action,
+            path,
+            source,
+        }
+    }
+}
+
 /// The tilth server entry as JSON. Format depends on the host's [`ConfigFormat`] variant.
 fn tilth_server_entry(edit: bool, format: &ConfigFormat) -> Value {
     let (command, args) = tilth_command_and_args(edit);
@@ -79,12 +122,11 @@ fn tilth_server_entry(edit: bool, format: &ConfigFormat) -> Value {
 }
 
 /// Write MCP config for the given host, preserving existing config.
-pub fn run(host: &str, edit: bool) -> Result<(), String> {
+pub fn run(host: &str, edit: bool) -> Result<(), InstallError> {
     let host_info = resolve_host(host)?;
 
     if let Some(parent) = host_info.path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create {}: {e}", shown::path(parent)))?;
+        fs::create_dir_all(parent).map_err(InstallError::io("create", parent))?;
     }
 
     match host_info.format {
@@ -113,16 +155,16 @@ pub fn run(host: &str, edit: bool) -> Result<(), String> {
 
 /// Write `content` to `path` atomically: write to a sibling temp file first,
 /// then rename over the target so an interrupted write never truncates `path`.
-fn atomic_write(path: &std::path::Path, content: &str) -> Result<(), String> {
+fn atomic_write(path: &Path, content: &str) -> Result<(), InstallError> {
     crate::util::atomic_write_bytes(path, content.as_bytes())
-        .map_err(|e| format!("failed to write {}: {e}", shown::path(path)))
+        .map_err(InstallError::io("write", path))
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "by design: a host's own config file, at a path tilth names, never a walked one"
 )]
-fn write_json_config(host_info: &HostInfo, edit: bool) -> Result<(), String> {
+fn write_json_config(host_info: &HostInfo, edit: bool) -> Result<(), InstallError> {
     let servers_key = match host_info.format {
         ConfigFormat::Json { servers_key } | ConfigFormat::JsonLocal { servers_key } => servers_key,
         ConfigFormat::Toml => unreachable!("write_json_config called for TOML host"),
@@ -130,9 +172,11 @@ fn write_json_config(host_info: &HostInfo, edit: bool) -> Result<(), String> {
 
     let mut config: Value = if host_info.path.exists() {
         let raw = fs::read_to_string(&host_info.path)
-            .map_err(|e| format!("failed to read {}: {e}", shown::path(&host_info.path)))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid JSON in {}: {e}", shown::path(&host_info.path)))?
+            .map_err(InstallError::io("read", &host_info.path))?;
+        serde_json::from_str(&raw).map_err(|source| InstallError::InvalidJson {
+            path: host_info.path.clone(),
+            source,
+        })?
     } else {
         json!({})
     };
@@ -154,7 +198,7 @@ fn write_json_config(host_info: &HostInfo, edit: bool) -> Result<(), String> {
     clippy::disallowed_methods,
     reason = "by design: a host's own config file, at a path tilth names, never a walked one"
 )]
-fn write_toml_config(host_info: &HostInfo, edit: bool) -> Result<(), String> {
+fn write_toml_config(host_info: &HostInfo, edit: bool) -> Result<(), InstallError> {
     let (command, args) = tilth_command_and_args(edit);
 
     // Escape backslashes for TOML basic strings (Windows paths like C:\Users\...).
@@ -169,8 +213,7 @@ fn write_toml_config(host_info: &HostInfo, edit: bool) -> Result<(), String> {
     );
 
     let existing = if host_info.path.exists() {
-        fs::read_to_string(&host_info.path)
-            .map_err(|e| format!("failed to read {}: {e}", shown::path(&host_info.path)))?
+        fs::read_to_string(&host_info.path).map_err(InstallError::io("read", &host_info.path))?
     } else {
         String::new()
     };
@@ -321,7 +364,7 @@ struct HostInfo {
     clippy::too_many_lines,
     reason = "by design: one match arm per supported host; its length is the host table"
 )]
-fn resolve_host(host: &str) -> Result<HostInfo, String> {
+fn resolve_host(host: &str) -> Result<HostInfo, InstallError> {
     let home = home_dir()?;
 
     match host {
@@ -540,47 +583,52 @@ fn resolve_host(host: &str) -> Result<HostInfo, String> {
             note: Some("User scope — available in all projects."),
         }),
 
-        _ => Err(format!(
-            "unknown host: {host}. Supported: {}",
-            SUPPORTED_HOSTS.join(", ")
-        )),
+        _ => Err(InstallError::UnknownHost {
+            host: host.to_string(),
+        }),
     }
 }
 
-/// Cross-platform home-directory lookup, with an actionable error message.
-fn home_dir() -> Result<PathBuf, String> {
-    home::home_dir().ok_or_else(|| "home directory not found ($HOME / $USERPROFILE)".into())
+/// Cross-platform home-directory lookup.
+fn home_dir() -> Result<PathBuf, InstallError> {
+    home::home_dir().ok_or(InstallError::NoHome)
 }
 
 /// The Windows roaming application-data folder, `%APPDATA%`.
 #[cfg(target_os = "windows")]
-fn appdata_dir() -> Result<PathBuf, String> {
+fn appdata_dir() -> Result<PathBuf, InstallError> {
     crate::config::env_var("APPDATA")
         .map(PathBuf::from)
-        .ok_or_else(|| "APPDATA not set".into())
+        .ok_or(InstallError::NoAppData)
 }
 
 /// Merge a tilth server entry into a JSON config under the given servers key.
 /// Extracted for testability — used by `write_json_config` and unit tests.
-fn upsert_json_server(config: &mut Value, servers_key: &str, entry: Value) -> Result<(), String> {
+fn upsert_json_server(
+    config: &mut Value,
+    servers_key: &'static str,
+    entry: Value,
+) -> Result<(), InstallError> {
     config
         .as_object_mut()
-        .ok_or("config root is not a JSON object")?
+        .ok_or(InstallError::NotAnObject {
+            part: "config root",
+        })?
         .entry(servers_key)
         .or_insert(json!({}))
         .as_object_mut()
-        .ok_or_else(|| format!("{servers_key} is not a JSON object"))?
+        .ok_or(InstallError::NotAnObject { part: servers_key })?
         .insert("tilth".into(), entry);
     Ok(())
 }
 
 /// Returns the VS Code globalStorage path for a given extension and settings filename.
-fn vscode_global_storage_path(extension_id: &str, filename: &str) -> Result<PathBuf, String> {
+fn vscode_global_storage_path(extension_id: &str, filename: &str) -> Result<PathBuf, InstallError> {
     let base = vscode_global_storage_base()?;
     Ok(base.join(extension_id).join("settings").join(filename))
 }
 
-fn vscode_global_storage_base() -> Result<PathBuf, String> {
+fn vscode_global_storage_base() -> Result<PathBuf, InstallError> {
     #[cfg(target_os = "macos")]
     {
         let home = home_dir()?;
@@ -600,11 +648,13 @@ fn vscode_global_storage_base() -> Result<PathBuf, String> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        Err("VS Code globalStorage path unknown on this OS".into())
+        Err(InstallError::UnknownPlace {
+            file: "VS Code globalStorage",
+        })
     }
 }
 
-fn claude_desktop_path() -> Result<PathBuf, String> {
+fn claude_desktop_path() -> Result<PathBuf, InstallError> {
     #[cfg(target_os = "macos")]
     {
         let home = home_dir()?;
@@ -618,12 +668,16 @@ fn claude_desktop_path() -> Result<PathBuf, String> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        Err("claude-desktop config path unknown on this OS".into())
+        Err(InstallError::UnknownPlace {
+            file: "claude-desktop config",
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
+
     use super::*;
 
     const TILTH_HEADER: &str = "[mcp_servers.tilth]";
@@ -822,7 +876,8 @@ mod tests {
         let entry = json!({"command": "tilth", "args": ["--mcp"]});
         let err = upsert_json_server(&mut config, "amp.mcpServers", entry).unwrap_err();
         assert!(
-            err.contains("amp.mcpServers is not a JSON object"),
+            err.to_string()
+                .contains("amp.mcpServers is not a JSON object"),
             "error should mention the key, got: {err}"
         );
     }
@@ -864,7 +919,7 @@ mod tests {
             .err()
             .expect("unknown host should return an error");
         assert!(
-            err.contains("droid"),
+            err.to_string().contains("droid"),
             "error should list droid in supported hosts, got: {err}"
         );
     }
@@ -908,7 +963,7 @@ mod tests {
             .err()
             .expect("unknown host should return an error");
         assert!(
-            err.contains("antigravity"),
+            err.to_string().contains("antigravity"),
             "error should list antigravity in supported hosts, got: {err}"
         );
     }
@@ -1147,7 +1202,7 @@ mod tests {
             .err()
             .expect("unknown host should return an error");
         assert!(
-            err.contains("amp"),
+            err.to_string().contains("amp"),
             "error should list amp in supported hosts, got: {err}"
         );
     }
@@ -1209,5 +1264,103 @@ mod tests {
         assert!(config.get("mcpServers").is_none());
         assert_eq!(config["mcp"]["tilth"]["type"], json!("local"));
         assert!(config["mcp"]["tilth"]["command"].is_array());
+    }
+
+    /// A host whose config is the file at `path`.
+    fn host_at(path: PathBuf) -> HostInfo {
+        HostInfo {
+            path,
+            format: ConfigFormat::Json {
+                servers_key: "mcpServers",
+            },
+            note: None,
+        }
+    }
+
+    #[test]
+    fn each_failure_has_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            write_json_config(&host_at(path), false).unwrap_err()
+        };
+        let rows = [
+            (
+                resolve_host("nohost").err().unwrap(),
+                format!(
+                    "unknown host: nohost. Supported: {}",
+                    SUPPORTED_HOSTS.join(", ")
+                ),
+            ),
+            (
+                config("list.json", "[]"),
+                "config root is not a JSON object".into(),
+            ),
+            (
+                config("key.json", r#"{"mcpServers": []}"#),
+                "mcpServers is not a JSON object".into(),
+            ),
+            // No system a test runs on gives these.
+            (
+                InstallError::NoHome,
+                "home directory not found ($HOME / $USERPROFILE)".into(),
+            ),
+            (InstallError::NoAppData, "APPDATA not set".into()),
+            (
+                InstallError::UnknownPlace {
+                    file: "claude-desktop config",
+                },
+                "claude-desktop config path unknown on this OS".into(),
+            ),
+        ];
+        for (error, words) in rows {
+            assert_eq!(error.to_string(), words);
+            assert!(error.source().is_none(), "{error:?}");
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: a test makes the system fail a read, to compare its words"
+    )]
+    fn a_config_that_cannot_be_read_or_written_carries_its_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let shown = shown::path(&path).to_string();
+        fs::write(&path, "{").unwrap();
+        let cause = serde_json::from_str::<Value>("{").unwrap_err();
+        let error = write_json_config(&host_at(path), false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid JSON in {shown}: {cause}")
+        );
+        let source = error.source().and_then(|e| e.downcast_ref());
+        assert!(source.is_some_and(serde_json::Error::is_eof), "{source:?}");
+
+        // A directory is there, and is no file to read.
+        let cause = fs::read_to_string(dir.path()).unwrap_err();
+        let unread = write_json_config(&host_at(dir.path().into()), false).unwrap_err();
+        let nowhere = dir.path().join("gone/config.toml");
+        let unwritten = write_toml_config(&host_at(nowhere.clone()), false).unwrap_err();
+        let rows = [
+            (unread, "read", dir.path(), cause),
+            (
+                unwritten,
+                "write",
+                &nowhere,
+                fs::write(&nowhere, "").unwrap_err(),
+            ),
+        ];
+        for (error, action, path, cause) in rows {
+            let path = shown::path(path);
+            assert_eq!(
+                error.to_string(),
+                format!("failed to {action} {path}: {cause}")
+            );
+            let source = error.source().and_then(|e| e.downcast_ref::<io::Error>());
+            assert_eq!(source.map(io::Error::kind), Some(cause.kind()));
+        }
     }
 }

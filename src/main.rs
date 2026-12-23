@@ -14,6 +14,7 @@ use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::diff::DiffError;
 use tilth::error::Error;
+use tilth::install::InstallError;
 use tilth::scope::ScopeError;
 use tilth::{diag, scope};
 use tilth_core::cache::OutlineCache;
@@ -257,6 +258,8 @@ enum Failure {
     Query(Error),
     /// `grok` failed.
     Grok(Error),
+    /// `install` failed.
+    Install(InstallError),
     /// `diff` failed.
     Diff(DiffError),
     /// The working directory, which `command` starts from, has no path.
@@ -266,8 +269,6 @@ enum Failure {
     },
     /// The MCP server stopped.
     Mcp(io::Error),
-    /// A command or mode whose errors have no kind failed.
-    Command { name: &'static str, error: String },
     /// The overview had nothing to print.
     NoOverview,
     /// Stdout did not take the output.
@@ -275,17 +276,10 @@ enum Failure {
 }
 
 impl Failure {
-    fn command(name: &'static str, error: &impl fmt::Display) -> Self {
-        Self::Command {
-            name,
-            error: error.to_string(),
-        }
-    }
-
     /// The code the process ends with.
     fn code(&self) -> u8 {
         match self {
-            Self::Command { .. }
+            Self::Install(_)
             | Self::Diff(_)
             | Self::LaunchDir { .. }
             | Self::Mcp(_)
@@ -306,10 +300,10 @@ impl fmt::Display for Failure {
             Self::Scope(e) => write!(f, "{e}"),
             Self::Query(e) => write!(f, "{e}"),
             Self::Grok(e) => write!(f, "grok error: {e}"),
+            Self::Install(e) => write!(f, "install error: {e}"),
             Self::Diff(e) => write!(f, "diff error: {e}"),
             Self::LaunchDir { command, source } => write!(f, "{command} error: {source}"),
             Self::Mcp(e) => write!(f, "mcp error: {e}"),
-            Self::Command { name, error } => write!(f, "{name} error: {error}"),
             Self::NoOverview => f.write_str("No project fingerprint could be generated."),
             Self::Output(e) => write!(f, "output error: {e}"),
         }
@@ -343,7 +337,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
         return match command {
             Command::Install { host, edit } => tilth::install::run(&host, edit)
                 .map(|()| Output::Nothing)
-                .map_err(|e| Failure::command("install", &e)),
+                .map_err(Failure::Install),
             Command::Overview => overview(config.walk, launch_dir).map(Output::Plain),
             Command::Grok(args) => grok(args, &config).map(Output::Paged),
             Command::Diff(args) => diff(&args, config.walk, launch_dir).map(Output::Paged),
