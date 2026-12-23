@@ -1549,10 +1549,12 @@ again after deleting the repository it came from, and another fails if
    with `b`, a bare revision compares it with the working tree.
 4. **`parse::parse_unified_diff`** turns the raw text into
    `Vec<FileDiff>` — header, hunks, and lines numbered in the old file
-   (removed lines) or the new file (the rest). A file starts at a
-   `diff --git` line, or, in a patch from `diff -u`, at a `--- `/`+++ `
-   pair that a hunk follows. A patch file with text but no file is an
-   error, never "No changes."
+   (removed lines) or the new file (the rest). What happened to the file
+   (`FileStatus`, and `ModeChange` for its mode) comes from git's own
+   header lines, as an empty or binary file has no others. A file starts
+   at a `diff --git` line, or, in a patch from `diff -u`, at a
+   `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
+   file is an error, never "No changes."
 5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
    outlines them and matches their symbols (`matching::match_symbols`:
    identity, then structural hash, then fuzzy similarity). Members are
@@ -1564,19 +1566,20 @@ again after deleting the repository it came from, and another fails if
    innermost symbol of any kind, so an unchanged symbol keeps its own
    context out of sight. Lines no symbol takes, and all lines of a
    non-code file, stay in `other_lines`. The overlay's `+N/−M` counts
-   come from the patch itself. Each side reads the file by the path the
+   (`LineCounts`) come from the patch itself; a binary file has none. Each side reads the file by the path the
    patch names on that side; in a file pair that path starts at the
    side's own root. When a side cannot be read, the file keeps its lines
    and has no symbols, and the formatters say why (`read_error`).
-6. **Untracked files** (`untracked::untracked`) — an uncommitted diff
-   adds each file git neither tracks nor ignores
+6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
+   the working tree, uncommitted or from a revision, adds each file git neither tracks nor ignores
    (`git ls-files --others --exclude-standard`), as an added file whose
    every line is new; the overview's `git status --untracked-files=all`
    counts the same files. Only those the scope names are taken, the first
    `untracked::CAP` (100) in git's order are read, and the overview says
    how many more it left out. A binary file is named, and a file over the
-   read limit (`MAX_FILE_SIZE`) is named and not read. A staged diff has
-   none: git stages nothing it does not track.
+   read limit (`MAX_FILE_SIZE`) is named and not read. A staged diff and a
+   range of revisions have none: neither side holds a file git does not
+   track.
 7. **`overlay::cross_file_matching`** detects symbols moved between
    files, untracked ones included.
 8. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
@@ -1602,17 +1605,21 @@ again after deleting the repository it came from, and another fails if
 13. **Print** (`format::print`) — `format_overview` (no scope, or a
     directory), `format_file_detail` (one file) or `format_function_detail`
     (`file:fn`, where `fn` may be qualified as `Type::fn`, looked up while
-    answering). Marker line prefixes are
+    answering). `what_happened` says how a file changed, in every heading
+    and log line: `+a/−b` always, unless it is binary or was not read, then
+    what the counts do not say (new, renamed from, a mode, why it has no
+    symbols). `tally` counts files, and symbols by kind of change, in the
+    header of an overview and a log, so its numbers add up from the lines
+    below. Only `file:fn` shows a symbol that did not change, when asked for
+    it by name. Marker line prefixes are
     `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds a `fit::Doc`, a head and
     sections, and `Doc::fit` cuts it to the budget. The steps of every
     mode have one order, that of `fit::Item`: the warnings, the headings
     that name a commit, a file, a conflict or a changed symbol, then the
-    lines under them, one of each section before a second of any, then the
-    lines outside symbols, and last the headings of unchanged symbols. A
-    conflict's step is one line of each of its two sides, and both sides
-    print a label and a count, so neither is read without the other. The
-    longest prefix that fits
-    is kept, so a larger budget keeps all a smaller one kept. The head and
+    lines under them, one of each section before a second of any, and last
+    the lines outside symbols. A conflict's step is one line of each of its
+    two sides, and both sides print a label and a count, so neither is read
+    without the other. The longest prefix that fits is kept, so a larger budget keeps all a smaller one kept. The head and
     the last line, which counts by kind what was left out, print under any
     budget. A section cut short counts its rest ("and 3 more"), unless the
     rest is no longer than that count: then the rest prints.

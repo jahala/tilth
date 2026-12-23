@@ -187,21 +187,25 @@ In MCP mode tilth keeps no record of what it has shown. A host can run one serve
 
 ```
 $ tilth diff HEAD~1
-# Diff: HEAD~1 — 10 files, 10 modified, 9 added (~447 tokens)
+# Diff: HEAD~1 — 10 files; symbols: 8 changed and 17 new (~586 tokens)
 ...
-## binding/bson.go (3 symbols)
+## binding/bson.go (+30/−0, new, 4 symbols)
+  [+]      bsonBinding                              L14  (new, 1 line)
   [+]      Name                                     L16  (new, 3 lines)
   [+]      Bind                                     L20  (new, 7 lines)
   [+]      BindBody                                 L28  (new, 3 lines)
 
-## context.go (3 symbols)
-  [~]      <const>                                  L31  (body, 13→14 lines)
+## context.go (+11/−0, 4 symbols)
+  [+]      MIMEBSON                                 L43  (new, 1 line)
+  [+]      BSON                                     L1242  (new, 3 lines)
+  [~]      Negotiate                                L1343  (body, 11→12 lines)
   [~]      Negotiate                                L1357  (body, 30→34 lines)
-  [+]      BSON                                     L1242
+...
+## go.mod (+9/−4)
 ...
 ```
 
-The diff reports changes per function: what was added, what was removed, and whether a signature or only a body changed. Narrow it with `--scope`, or summarise a range of commits with `--log`.
+The diff reports changes per function: what was added, what was removed, and whether a signature or only a body changed. A file with no changed function, such as a document, shows its line counts. Narrow it with `--scope`, or summarise a range of commits with `--log`.
 
 ## Why
 
