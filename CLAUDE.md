@@ -61,8 +61,9 @@ src/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
     print.rs           print(): writes an Answer to its budget (the degrader's levels, apply_budget_truncation) and reads nothing; a test in it fails if it names a read.
   list/
-    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, printed, then cut by budget::apply.
-    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query); reads nothing, and a test in it fails if it names a read.
+    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
+    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
     mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.

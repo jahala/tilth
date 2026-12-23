@@ -18,20 +18,18 @@ and_a_project_directory_with_another_long_name/      ~17.8k tokens   284 files
 │   ├── use_010.rs      ~63 tokens
 │   ├── use_011.rs      ~63 tokens
 │   ├── use_012.rs      ~63 tokens
-│   ├── use_013.rs      ~63 tokens
-│   ├── use_014.rs      ~63 tokens
-│   ├── use_015.rs      ~63 tokens
-│   ├── use_016.rs      ~63 tokens
-│   ├── use_017.rs      ~63 tokens
-│   ├── use_018.rs      ~63 tokens
-│   └── use_019.rs      ~63 tokens
+│   └── ... 7 more files
 ├── pkg_01/      ~1.2k tokens   20 files
-│   ├── use_020.rs      ~63 tokens
-│   ├── use_021.rs      ~63 tokens
-│   ├── use_022.rs      ~63 tokens
-│   ├── use_023.rs      ~63 tokens
-│   ├── use_024.rs      ~63 tokens
-│   ├── use_025.rs      ~63 tokens
-│   ├── use_026.rs      ~63 tokens
+├── pkg_02/      ~1.3k tokens   20 files
+├── pkg_03/      ~1.2k tokens   20 files
+├── pkg_04/      ~1.5k tokens   20 files
+├── pkg_05/      ~1.3k tokens   20 files
+├── pkg_06/      ~1.3k tokens   20 files
+├── pkg_07/      ~1.3k tokens   20 files
+├── pkg_08/      ~1.5k tokens   20 files
+├── pkg_09/      ~1.3k tokens   20 files
+├── pkg_10/      ~1.3k tokens   20 files
+├── pkg_11/      ~1.3k tokens   20 files
+└── tests/      ~850 tokens   40 files
 
-... truncated (2860 tokens omitted, budget: 400)
+... truncated: 267 files left out (budget: 400). Raise budget, or narrow with scope.

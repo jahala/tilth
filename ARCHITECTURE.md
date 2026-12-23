@@ -132,7 +132,8 @@ src/
 ├── list/            Which files are here: tilth_list's tree and the
 │   │                CLI's flat list of a glob query, from one walk
 │   ├── mod.rs           Request, Ask; list() walks once into an answer
-│   │                    (Tree or Files), prints it and cuts it
+│   │                    (Tree or Files)
+│   ├── fit.rs           Cuts either answer to its budget
 │   └── print.rs         Writes the tree and the flat list; reads no
 │                        file (a test in it holds that)
 ├── timeout.rs       Per-request time limit: worker thread, bounded
@@ -961,17 +962,27 @@ machinery:
 Both doors list files through `list::list` with a `list::Request`: the
 walk the door resolved and an `Ask`. `Ask::Tree` is `tilth_list`: up
 to 20 patterns, a `depth` and a budget (the door makes none
-`DEFAULT_BUDGET`). `Ask::Files` is the CLI's glob query: one pattern,
-and `--budget` if given. One parallel walk serves both: it bounds
+`DEFAULT_BUDGET`; it takes the tokens of its scope fallback note off the
+budget). `Ask::Files` is the CLI's glob query: one pattern, and
+`--budget`, with the same default. One parallel walk serves both: it bounds
 itself by `depth`, matches each file's name and its path from the scope
 against the patterns, and returns the matches in path order with every
-extension it saw. The tree's answer holds every match with its size;
-the flat list's holds the first 20 with their previews (size, and
+extension it saw. The tree's answer holds every match with its size, and
+the folders that lead to them, level by level; the flat list's holds the first 20 with their previews (size, and
 whether the file is binary by content, read while answering) and the
-count of all. The printers in `print.rs` read nothing. The cut is
-`budget::apply` by position: on the tree alone, before the line saying
-nothing matched, and on the whole flat list. The token estimate comes
-from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
+count of all. The printers in `print.rs` read nothing.
+
+An answer over its budget is cut in `fit.rs` to the longest prefix of its
+steps that fits (`fit::prefix`). The tree's steps go level by level, and
+within a level folders before files: a folder's line sums up all that is
+below it, so a hidden folder hides more than a hidden file. Each entry
+prints under its folder in tree order, whenever it was taken. A folder
+that shows only some of its own entries counts the others, and the last
+line counts every file and folder not shown. The flat list's steps are
+its files in path order, and its header and last line count from what was
+kept. The tree's root line, the flat list's header, the line saying
+nothing matched and the last line print under any budget. The token
+estimate comes from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
 
 ## Read subsystem (`src/read/`)
 
@@ -1674,12 +1685,13 @@ A handful of small files cut across every subsystem.
   as fit, and only when the headings alone do not fit, the first
   sections. Each section that lost entries counts them, and the last
   line (`left_out`) says what the budget left out and how to get it.
-  On the CLI, a symbol, text or regex search with no `--budget` is
-  fitted to `DEFAULT_BUDGET`; callers and the other commands apply a
-  budget only when `--budget` is given. Over MCP,
+  On the CLI, a search or a glob's file list with no `--budget` is
+  fitted to `DEFAULT_BUDGET`; the other commands apply a budget only
+  when `--budget` is given. Over MCP,
   every tool caps its response at `DEFAULT_BUDGET` (24,000 tokens) when
-  the call passes no `budget` (#422): `tilth_read`, `tilth_search` and
-  `tilth_list` cut with `apply`, `tilth_diff` and `tilth_grok` fit
+  the call passes no `budget` (#422): `tilth_read` cuts with
+  `apply`, `tilth_search` and `tilth_list` keep the first steps that fit
+  (see their fits), `tilth_diff` and `tilth_grok` fit
   their `Sections`, `tilth_deps` degrades in steps (see Deps), and
   `tilth_write` leaves out the echo of the largest files (see Edit).
   A response under the cap is the same bytes as without one.
