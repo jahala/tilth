@@ -108,7 +108,7 @@ src/
   edit_parse_check.rs  Post-edit tree-sitter parse check — diffs pre/post ERROR/MISSING nodes so tilth_write reports only errors the edit introduced.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
   format.rs            Output formatting helpers.
-  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps).
+  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest).
   budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
   overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.

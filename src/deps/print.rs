@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use super::Answer;
-use crate::fit::{counted, fits, left_out, prefix};
+use crate::fit::{counted, left_out, longest};
 use crate::format::{and_more, noun, rel, rel_unit};
 use crate::scope::Fallback;
 use tilth_core::search::callers::Caller;
@@ -89,17 +89,12 @@ fn count(steps: &[Step], step: Step) -> usize {
 pub(crate) fn print(answer: &Answer, fallback: Option<&Fallback>, budget: u64) -> String {
     let page = Page::new(answer, fallback, budget);
     let steps = page.steps();
-    let cut = |n: usize| page.text(&steps[..n], &steps[n..]);
-    // The lines that count what is left out shrink as more is kept, so with
-    // them a longer prefix can print shorter. With nothing counted as left
-    // out it never does: that finds the longest prefix that could fit, and
-    // the few steps those lines take come off its end.
-    let most = prefix(steps.len(), |n| fits(&page.text(&steps[..n], &[]), budget));
-    (1..=most.unwrap_or(0))
-        .rev()
-        .map(cut)
-        .find(|text| fits(text, budget))
-        .unwrap_or_else(|| cut(0))
+    longest(
+        steps.len(),
+        budget,
+        |n| page.text(&steps[..n], &[]),
+        |n| page.text(&steps[..n], &steps[n..]),
+    )
 }
 
 /// The parts of a printed answer, before a budget chooses among them.
@@ -403,6 +398,7 @@ fn assemble(parts: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::deps::{deps, Request};
+    use crate::fit::fits;
     use std::path::PathBuf;
     use tilth_core::search::deps::{Call, LocalDep};
     use tilth_core::search::scope::SymbolPath;

@@ -6,7 +6,7 @@
 use std::iter::repeat_n;
 
 use super::Answer;
-use crate::fit::{fits, prefix};
+use crate::fit::longest;
 
 /// One thing a budget keeps or leaves out: the next of its kind, in the
 /// order the answer holds them.
@@ -109,18 +109,12 @@ pub(super) fn fit(
     print: impl Fn(&[Step], &[Step]) -> String,
 ) -> String {
     let steps = steps(answer);
-    // The counts of what is left out shrink as more is kept, so with them a
-    // longer prefix can print shorter: a blank body line adds one byte and
-    // can take a digit off two counts. With nothing counted as left out it
-    // never does. That finds the longest prefix that could fit, and the few
-    // steps the counts take come off its end.
-    let most = prefix(steps.len(), |n| fits(&print(&steps[..n], &[]), budget));
-    let cut = |n: usize| print(&steps[..n], &steps[n..]);
-    (1..=most.unwrap_or(0))
-        .rev()
-        .map(cut)
-        .find(|text| fits(text, budget))
-        .unwrap_or_else(|| cut(0))
+    longest(
+        steps.len(),
+        budget,
+        |n| print(&steps[..n], &[]),
+        |n| print(&steps[..n], &steps[n..]),
+    )
 }
 
 #[cfg(test)]
@@ -129,7 +123,7 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::fit::counted;
+    use crate::fit::{counted, fits};
     use crate::grok::print::print;
     use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;

@@ -143,7 +143,8 @@ src/
 │                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines
 ├── git.rs           The one git runner: Git, GitError
-├── fit.rs           What every fit shares: fits, the left-out line, prefix
+├── fit.rs           What every fit shares: fits, the left-out line, prefix,
+│                    longest
 ├── budget.rs        DEFAULT_BUDGET, and the older cut by position: apply
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
