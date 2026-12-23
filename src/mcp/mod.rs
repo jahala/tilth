@@ -21,7 +21,6 @@ mod pinned_tests;
 #[cfg(test)]
 mod session_tests;
 mod tools;
-pub(crate) mod write;
 
 use tools::{
     tool_definitions, tool_deps, tool_diff, tool_grok, tool_list, tool_read, tool_search,

@@ -40,7 +40,7 @@ pub fn test_entries(parsed: &Parsed) -> Vec<TestEntry> {
         return extract_bats_cases(parsed.root(), parsed.text());
     }
 
-    let lines: Vec<&str> = parsed.text().lines().collect();
+    let lines = parsed.lines();
     let mut entries = Vec::new();
     extract_test_calls(parsed.root(), &lines, 0, &mut entries);
     entries

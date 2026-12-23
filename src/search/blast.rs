@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tilth_core::canonical;
@@ -9,6 +9,7 @@ use rayon::prelude::*;
 use crate::diff::matching::{build_diff_symbols, match_symbols};
 use crate::diff::ChangeType;
 use crate::format::{noun, rel};
+use crate::search::{names_phrase, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
@@ -109,14 +110,14 @@ pub(crate) fn blast_query(
 }
 
 impl BlastQuery {
-    /// The touched definitions as a phrase, for notes that name them.
-    fn names(&self) -> String {
-        crate::search::names_phrase(self.touched.iter().map(|t| t.name.as_str()))
+    /// The names of the touched definitions, in the order they are defined.
+    fn names(&self) -> Vec<String> {
+        self.touched.iter().map(|t| t.name.clone()).collect()
     }
 
-    /// Walks the scope for callers of the touched definitions. Returns the
-    /// formatted blast radius, or `None` when no other file calls them.
-    pub(crate) fn walk(&self, bloom: &BloomFilterCache, walk: WalkConfig) -> Option<String> {
+    /// Walks the scope for callers of the touched definitions. `None` when
+    /// no other file calls them.
+    fn walk(&self, bloom: &BloomFilterCache, walk: WalkConfig) -> Option<Blast> {
         let symbol_names: HashSet<String> = self.touched.iter().map(|t| t.name.clone()).collect();
         let canonical = &self.file;
         let scope = &self.scope;
@@ -184,25 +185,43 @@ impl BlastQuery {
             return None;
         }
 
-        // A file skipped for size may hold callers the counts miss.
-        let mut out = format_blast_radius(&self.touched, &files, &walked.retired, scope);
-        if let Some(sentence) =
-            crate::search::skipped_files_note(&skipped_large, &self.names(), scope)
-        {
-            out.push_str("> ");
-            out.push_str(&sentence);
-            out.push('\n');
-        }
-        Some(out)
+        Some(Blast::Callers(Callers {
+            touched: self.names(),
+            files,
+            retired: walked.retired,
+            skipped_large,
+            scope: scope.clone(),
+        }))
     }
+}
 
-    /// The blast radius section of a write whose walk did not finish.
-    fn not_checked(&self, why: &str) -> String {
-        format!(
-            "\n── blast radius ──\ncallers of {} not checked: {why}\n",
-            self.names()
-        )
-    }
+/// The callers an edit may have broken.
+#[derive(Debug)]
+pub(crate) enum Blast {
+    Callers(Callers),
+    /// The search did not finish, and why.
+    NotChecked {
+        touched: Vec<String>,
+        why: String,
+    },
+}
+
+/// The calls of the definitions an edit touched, outside the edited file.
+#[derive(Debug)]
+pub(crate) struct Callers {
+    /// The definitions, in the order they are defined.
+    touched: Vec<String>,
+    /// In path order, so the calls listed of a definition are its first by
+    /// path and line.
+    files: Vec<FileCallers>,
+    /// The definitions the walk stopped looking for at `BLAST_STOP_AFTER`
+    /// sites: their counts are lower bounds. It counted every call of the
+    /// others.
+    retired: HashSet<String>,
+    /// Files skipped for size, which may hold callers the counts miss.
+    skipped_large: Vec<PathBuf>,
+    /// The directory paths are shown relative to.
+    scope: PathBuf,
 }
 
 /// The blast radius of each query, in order, walked together within
@@ -214,9 +233,9 @@ pub(crate) fn blast_within(
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
     limit: &TimeLimit,
-) -> Vec<Option<String>> {
+) -> Vec<Option<Blast>> {
     if queries.iter().all(Option::is_none) {
-        return vec![None; queries.len()];
+        return queries.iter().map(|_| None).collect();
     }
     let queries = Arc::new(queries);
     let walked = {
@@ -249,7 +268,12 @@ pub(crate) fn blast_within(
     };
     queries
         .iter()
-        .map(|q| q.as_ref().map(|q| q.not_checked(&why)))
+        .map(|query| {
+            query.as_ref().map(|query| Blast::NotChecked {
+                touched: query.names(),
+                why: why.clone(),
+            })
+        })
         .collect()
 }
 
@@ -275,7 +299,7 @@ const TEST_FILES_LISTED: usize = 5;
 
 /// One file's calls to the touched symbols: production calls counted per
 /// symbol with the first few kept, test calls counted.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct FileCallers {
     by_symbol: HashMap<String, SymbolCallers>,
     /// Set when the file is a test file with at least one call.
@@ -283,7 +307,7 @@ struct FileCallers {
     tests: usize,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct SymbolCallers {
     total: usize,
     /// Some call's syntax does not name the definition's holder.
@@ -292,24 +316,37 @@ struct SymbolCallers {
     first: Vec<(PathBuf, u32, Caller)>,
 }
 
-/// `files` come in path order, so a symbol's listed callers are its first
-/// by (path, line). The walk stopped looking for each `retired` symbol at
-/// `BLAST_STOP_AFTER` sites, so its counts are lower bounds; it counted
-/// every call of the others.
-fn format_blast_radius(
-    touched: &[TouchedSymbol],
-    files: &[FileCallers],
-    retired: &HashSet<String>,
-    scope: &Path,
-) -> String {
-    let mut out = String::from("\n── blast radius ──\n");
+impl fmt::Display for Blast {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\n── blast radius ──\n")?;
+        match self {
+            Self::Callers(callers) => f.write_str(&format_callers(callers)),
+            Self::NotChecked { touched, why } => {
+                let names = names_phrase(touched.iter().map(String::as_str));
+                writeln!(f, "callers of {names} not checked: {why}")
+            }
+        }
+    }
+}
+
+/// The lines under the heading: each definition's calls, then the test
+/// files' and the files not searched.
+fn format_callers(callers: &Callers) -> String {
+    let Callers {
+        touched,
+        files,
+        retired,
+        skipped_large,
+        scope,
+    } = callers;
+    let mut out = String::new();
 
     // Emit per-symbol prod callers in touched order (preserves definition order).
-    for ts in touched {
-        let partial = retired.contains(&ts.name);
+    for name in touched {
+        let partial = retired.contains(name);
         let total: usize = files
             .iter()
-            .filter_map(|f| f.by_symbol.get(&ts.name))
+            .filter_map(|f| f.by_symbol.get(name))
             .map(|c| c.total)
             .sum();
         if total == 0 {
@@ -318,8 +355,7 @@ fn format_blast_radius(
             if partial {
                 let _ = writeln!(
                     out,
-                    "{}: callers not counted (the search stopped at {BLAST_STOP_AFTER} call sites)",
-                    ts.name
+                    "{name}: callers not counted (the search stopped at {BLAST_STOP_AFTER} call sites)",
                 );
             }
             continue;
@@ -327,26 +363,25 @@ fn format_blast_radius(
 
         let _ = writeln!(
             out,
-            "{}: {} {}",
-            ts.name,
+            "{name}: {} {}",
             lower_bound(total, partial),
             noun(total, "caller", "callers")
         );
         if files
             .iter()
-            .filter_map(|f| f.by_symbol.get(&ts.name))
+            .filter_map(|f| f.by_symbol.get(name))
             .any(|c| c.matched_by_name)
         {
             let _ = writeln!(
                 out,
                 "{}",
-                crate::search::callers::matched_by_name_note(&ts.name)
+                crate::search::callers::matched_by_name_note(name)
             );
         }
 
         let listed = files
             .iter()
-            .filter_map(|f| f.by_symbol.get(&ts.name))
+            .filter_map(|f| f.by_symbol.get(name))
             .flat_map(|c| c.first.iter())
             .take(PROD_CALLERS_LISTED);
         for (path, line, caller) in listed {
@@ -391,6 +426,10 @@ fn format_blast_radius(
         let _ = writeln!(out, "tests: {summary}");
     }
 
+    let names = names_phrase(touched.iter().map(String::as_str));
+    if let Some(sentence) = skipped_files_note(skipped_large, &names, scope) {
+        let _ = writeln!(out, "> {sentence}");
+    }
     out
 }
 
@@ -416,7 +455,9 @@ mod tests {
             "`{now}` is not in {}",
             tilth_core::shown::path(path)
         );
-        blast_query(path, &before, &after, scope)?.walk(bloom, walk)
+        blast_query(path, &before, &after, scope)?
+            .walk(bloom, walk)
+            .map(|blast| blast.to_string())
     }
 
     /// The functions an edit touches are the ones whose callers it may

@@ -59,9 +59,12 @@ crates/tilth-core/src/
 │                    it prints as a path Windows takes back
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
-│                    goes through its tree(), bounded by the work it
+│                    goes through its one parser, bounded by the work it
 │                    does and the levels of its tree (clippy.toml forbids
 │                    tree_sitter::Parser::new elsewhere)
+├── conflict.rs      Merge conflicts in a text: the one place their
+│                    markers are recognised, and the ranges a parse
+│                    reads without them
 ├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
@@ -125,10 +128,9 @@ src/
 │                    the environment
 ├── mcp/             MCP server
 │   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
-│   ├── tools/           One tool_* per tool; the schemas
-│   │                    (definitions.rs); argument reading (args.rs);
-│   │                    unknown argument names (unknown.rs)
-│   └── write.rs         tilth_write overwrite/append primitives
+│   └── tools/           One tool_* per tool; the schemas
+│                        (definitions.rs); argument reading (args.rs);
+│                        unknown argument names (unknown.rs)
 ├── list/            Which files are here: tilth_list's tree and the
 │   │                CLI's flat list of a glob query, from one walk
 │   ├── mod.rs           Request, Ask; list() walks once into an answer
@@ -149,9 +151,18 @@ src/
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
-├── edit.rs          Hash-anchored line edits + EditResult diff preview
-├── edit_parse_check.rs  Post-edit parse check: the ERROR/MISSING
-│                    nodes an edit introduced
+│
+├── write/           File writes (`tilth_write`)
+│   ├── mod.rs           Request; write() does every read and write into a
+│   │                    Report, an Outcome per file
+│   ├── direct.rs        Overwrite and append
+│   ├── edit.rs          Hash-anchored line edits, and a call's batch of
+│   │                    them
+│   ├── parse_check.rs   The ERROR/MISSING nodes an edit introduced
+│   ├── place.rs         Boundary, the folder a call may write in; the
+│   │                    warning for a write in another worktree
+│   └── print.rs         Writes a Report to its budget; reads nothing (a
+│                        test in it holds that)
 │
 ├── search/          Search engine
 │   ├── mod.rs           Query, Find and answer(): dispatch, several
@@ -1324,6 +1335,22 @@ Parsing grows linearly with size, about 0.2 ms per KB for Rust and
 Python, so a 1 MB file costs about twice what a 500 KB one does; that
 is why the limit stays where it is.
 
+To a grammar, the markers of a merge conflict are errors, and its
+recovery can swallow every definition after them (#616). So where a parse
+leaves part of a text unread, and the text holds complete conflicts,
+`parsed::tree` parses it again without the marker lines and the `diff3`
+base: with both sides of each conflict, then ours alone, then theirs
+alone. It keeps the tree that leaves the fewest bytes unread, the earlier
+of equals, and stops at one that leaves none. The parser is given the
+ranges to read (`set_included_ranges`) of the text as it stands, so every
+node keeps its line and offset, and a body that spans a conflict prints
+with its markers. `Parsed::lines` empties the lines left out, so a
+signature holds none. When both sides cannot be read together, a
+definition on the side left out is not found, and its name shows as a
+usage. Markdown's grammar reads any text and gives no sign of an error,
+but `=======` under a line makes that line a heading, so `parse_markdown`
+always leaves the markers out.
+
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
 seconds and 3.9 GB (#584). So every parse, in both crates, goes through
@@ -1500,8 +1527,10 @@ again after deleting the repository it came from, and another fails if
     symbol, count its callers, gated on `--blast` (`Warning::Blast`, and
     `Warning::BlastSkipped` for files too large to search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
-    `overlay::detect_conflicts` scans each tracked file the answer keeps
-    for git merge-conflict markers, into its `FileOverlay.conflicts`.
+    `overlay::detect_conflicts` reads each tracked file the answer keeps
+    for merge conflicts (`tilth_core::conflict::find`), into its
+    `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
+    neither side.
 13. **Print** (`format::print`) — `format_overview` (no scope, or a
     directory), `format_file_detail` (one file) or `format_function_detail`
     (`file:fn`, where `fn` may be qualified as `Type::fn`, looked up while
@@ -1533,75 +1562,83 @@ parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
 the epoch, from the request's clock) each commit's age counts to.
 
-### Edit (`src/edit.rs`, `src/mcp/tools/write.rs`, `src/mcp/write.rs`)
+### Write (`src/write/`)
 
-`tilth_write` (`tool_write`) takes up to 20 files in one call and
-refuses two entries for the same path. Each file has one of three
-modes. `hash` (the default) applies anchored line edits through
-`edit::apply_batch`. `overwrite` writes the whole file and is
-create-only unless the entry passes `overwrite: true`; the replacement
-goes through a sibling temp file and a rename, and a file that already
-holds the content byte for byte is not written: the file reports
-`unchanged`, as a hash edit that changes nothing does. `append` adds to
-the end. `overwrite` and `append` must land inside the call's write
-boundary (its `scope`, else its `root`, else the server's root,
-checked on canonical paths), and on Unix both refuse to write through
-a symlink (`O_NOFOLLOW`, in `src/mcp/write.rs`). One file's failure
-does not stop the others. The call is an error (`isError: true`) when
-every file failed, however each failed; when a file was written it is
-not, and each failed file's section says why.
-
-Hash mode's `Edit` struct carries a start line
-and hash (`<line>:<hash>`), an end line and hash (equal to the start
-for single-line edits — `tool_write`'s parser fills these in
-when the JSON payload omits `end`), and a content string (empty =
-delete). `Edit::lines` is the one rule for the lines a content string
-puts in place: a line break ends a line, as in a file, so a final `\n`
-adds no empty line (`"}\n"` is the one line `}`) and `"}\n\n"` adds
-one. The other rule, a final `\n` meaning an empty line after, would
-add a blank line to every edit whose content ends with a line break out
-of habit, and would read `content` unlike overwrite and append, where a
-final `\n` ends the file's last line. `apply_edits` reads the file,
-hashes each line, validates that the supplied anchors match, and
-rewrites the file with the
-substituted content. The hash mismatch case is the primary safety: if
-the file changed since `tilth_read`, the agent gets a `HashMismatch`
-back with hashlined context around each failing site, and is forced
-to re-read.
-
-`EditResult` is the enum
-`Applied { diff, context, parse } | Unchanged { context } |
-HashMismatch(String)`. `Unchanged` is edits that leave every byte as it
-was: nothing is written, no blast radius runs, and the section says so
-first, with a note on the final-`\n` rule when an edit's content ends in
-a line break. In `Applied`, `diff` is a
-compact `-`/`+` rendering of every edit site, `context` is the
-hashlined window around each rewrite, and `parse` is a `── parse ──`
-block when the edit introduced tree-sitter `ERROR` or `MISSING` nodes
-(`edit_parse_check.rs` compares the file's errors before and after,
-so errors already there stay silent). The formatter (`format_diffs`,
-also in `edit.rs`) produces the diff string itself.
-
-The callee-callers warning lives one layer up. `apply_batch` applies
-every file's edits first, takes a `search::blast::blast_query` for each
-successful `Applied` result from the file's text before and after, then walks them
-all with `blast_within` and appends each output to its file's section.
-It searches the file's package, or, for a file outside any package, the
+`tilth_write` takes up to 20 files in one call and refuses two entries
+for the same path. The door (`tool_write`) reads every entry once into a
+`write::Request` before anything is written; `write::write` then does
+every read and every write and gives a `Report`, and `print` turns that
+into the response. Each file has one of three modes. `hash` (the
+default) applies anchored line edits through `edit::apply_batch`.
+`overwrite` writes the whole file and is create-only unless the entry
+passes `overwrite: true`; the replacement goes through a sibling temp
+file and a rename, and a file that already holds the content byte for
+byte is not written: the file reports `unchanged`, as a hash edit that
+changes nothing does. `append` adds to the end, and its echo is numbered
+from the text read before it. A write in any mode must land inside the
 call's write boundary (its `scope`, else its `root`, else the server's
-root). Only that walk is bounded by the call's time limit; a walk that
-runs out of time is left behind, and the section says the callers were
-not checked. The check runs on every successful edit in MCP; the
-`diff: true` argument controls whether the per-edit `-`/`+` block is
-shown alongside the hashlined context, *not* whether the blast
-radius runs.
+root, checked on canonical paths in `place.rs`), and on Unix `overwrite`
+and `append` refuse to write through a symlink (`O_NOFOLLOW`, in
+`direct.rs`). Overwrites and appends land first, in the order of the
+call, each checked against the boundary when its turn comes, since an
+earlier one can make the folder a later path goes through; the hash
+edits follow. One file's failure does not stop the others. The call is
+an error (`isError: true`) when every file failed, however each failed;
+when a file was written it is not, and each failed file's section says
+why.
 
-Every file's section is an `edit::WriteReport`: the whole section, and a
-brief form without the echo (the hashlines, diff and context). The brief
-form keeps the line that says what was written where (`created: N bytes,
-M lines`, `append: N bytes, lines A-B of T`, `edited: L3-4 replaced with
-2 lines, 40 bytes`), the parse block, the blast radius and any warning.
-A response over `DEFAULT_BUDGET` shows the brief form of the largest
-sections until it fits, and its last line says how many echoes it left
+Hash mode's `Edit` struct carries a start line and hash
+(`<line>:<hash>`), an end line and hash (equal to the start for
+single-line edits — `tool_write`'s parser fills these in when the JSON
+payload omits `end`), and a content string (empty = delete).
+`Edit::lines` is the one rule for the lines a content string puts in
+place: a line break ends a line, as in a file, so a final `\n` adds no
+empty line (`"}\n"` is the one line `}`) and `"}\n\n"` adds one. The
+other rule, a final `\n` meaning an empty line after, would add a blank
+line to every edit whose content ends with a line break out of habit,
+and would read `content` unlike overwrite and append, where a final `\n`
+ends the file's last line. `apply_edits` reads the file, hashes each
+line, validates that the supplied anchors match, and rewrites the file
+with the substituted content. The hash mismatch case is the primary
+safety: if the file changed since `tilth_read`, the agent gets a hash
+mismatch back with hashlined context around each failing site, and is
+forced to re-read. The file is compared once more just before the
+rename, and one that changed since the check is left as it is
+(`atomic_write_bytes_if_unchanged`); a lock per file (`IN_FLIGHT`) keeps
+two calls of one server from editing it at once.
+
+What becomes of a file is an `Outcome`. `Unchanged` is a write that
+leaves every byte as it was: nothing is written, no blast radius runs,
+and the section says so first, with a note on the final-`\n` rule when
+an edit's content ends in a line break. `Failed` holds a `WriteError`,
+for stale anchors with the lines around each as they are now.
+`Written` holds what was done (`Said`), the lines around each rewrite
+and the lines removed and added (`Echo`), and the tree-sitter `ERROR`
+or `MISSING` nodes the edit introduced: `parse_check.rs` compares the
+file's errors before and after, so errors already there stay silent.
+
+`apply_batch` applies every file's edits first, takes a
+`search::blast::blast_query` for each file it wrote from the text before
+and after, then walks them all with `blast_within` and puts each `Blast`
+in its file's outcome. It searches the file's package, or, for a file
+outside any package, the call's write boundary (its `scope`, else its
+`root`, else the server's root). Only that walk is bounded by the call's
+time limit; a walk that runs out of time is left behind, and the section
+says the callers were not checked. The check runs on every successful
+edit in MCP; the `diff: true` argument controls whether the per-edit
+`-`/`+` block is shown alongside the hashlined context, *not* whether
+the blast radius runs.
+
+`write/print.rs` writes the `Report` and reads nothing: a test in it
+fails if it names a read, and another deletes the written files before
+it prints. The files with hash edits print first, the others after, each
+in the order of the call. A section with an echo (the hashlines, diff
+and context) also has a brief form without it, which keeps the line that
+says what was written where (`created: N bytes, M lines`, `append: N
+bytes, lines A-B of T`, `edited: L3-4 replaced with 2 lines, 40 bytes`),
+the parse block, the blast radius and any warning. A response over
+`DEFAULT_BUDGET` shows the brief form of the largest sections until it
+fits (`fit::longest`), and its last line says how many echoes it left
 out. The write itself never depends on the cap.
 
 ## MCP server (`src/mcp/`)
@@ -1843,7 +1880,7 @@ Concrete "if you wanted to change X, edit Y":
   `lang::detect_file_type` → outline file in `read/outline/` →
   dispatch arm in `read/outline/mod.rs`.
 - **Add a new edit policy** (e.g. structured-edit instead of
-  hash-anchored). New `Edit*` struct in `edit.rs`; new MCP tool
+  hash-anchored). New `write::Op` variant and its struct; new MCP tool
   schema. The current `apply_edits` is small enough that adding a
   variant rather than abstracting is the right move.
 - **Add an MCP host** for `tilth install`. New `HostInfo` arm in

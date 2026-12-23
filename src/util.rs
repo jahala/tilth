@@ -1,4 +1,4 @@
-//! Shared utilities used by both `edit` and `install`.
+//! Atomic file writes, used by both `write` and `install`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

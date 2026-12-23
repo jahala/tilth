@@ -106,7 +106,7 @@ pub(crate) fn format_report(report: &ParseReport) -> String {
 }
 
 fn parse_errors(grammar: &tree_sitter::Language, source: &str) -> Option<Vec<ParseError>> {
-    let tree = tilth_core::parsed::tree(grammar, source)?;
+    let tree = tilth_core::parsed::tree_as_written(grammar, source)?;
     let mut errors = Vec::new();
     collect_errors(tree.root_node(), source.as_bytes(), &mut errors);
     errors.sort_by_key(|e| (e.line, e.col));
@@ -245,6 +245,19 @@ mod tests {
         assert!(
             check(&path, before, after).is_none(),
             "edit inside a pre-existing unterminated region should stay silent"
+        );
+    }
+
+    /// A read leaves a conflict's markers out; a check of what was written
+    /// may not.
+    #[test]
+    fn conflict_markers_an_edit_leaves_are_reported() {
+        let after = "fn a() {\n<<<<<<< ours\n    f();\n=======\n    g();\n>>>>>>> theirs\n}\n";
+        let report = check(&rust("markers"), "fn a() {\n    f();\n}\n", after).unwrap();
+        assert!(
+            report.new_errors.iter().any(|error| error.line == 2),
+            "{:?}",
+            report.new_errors
         );
     }
 

@@ -17,6 +17,9 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 
 /// Parse markdown content into a tree-sitter block tree.
 ///
+/// Merge conflict markers are left out: `=======` would make a heading of
+/// the line above it.
+///
 /// `None` as for [`crate::parsed::tree`]. The block grammar is what tilth's outline / definition
 /// scanners need: it emits `atx_heading`, `setext_heading`, `section`, and
 /// `fenced_code_block` nodes. Inline structure (emphasis, links inside the
@@ -28,7 +31,7 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 /// way.
 #[must_use]
 pub fn parse_markdown(content: &str) -> Option<tree_sitter::Tree> {
-    crate::parsed::tree(&tree_sitter_md::LANGUAGE.into(), content)
+    crate::parsed::tree_without_markers(&tree_sitter_md::LANGUAGE.into(), content)
 }
 
 /// Map an `atx_heading` or `setext_heading` node to its 1-6 level by
@@ -1351,7 +1354,7 @@ pub fn extract_import_source(text: &str, lang: Option<crate::types::Lang>) -> St
 /// The definitions `parsed` declares at its top level, each with its members.
 #[must_use]
 pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
-    let lines: Vec<&str> = parsed.text().lines().collect();
+    let lines = parsed.lines();
     walk_top_level(parsed.root(), &lines, parsed.lang())
 }
 
