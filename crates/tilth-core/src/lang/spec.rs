@@ -1,6 +1,6 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
-//! `spec(lang)`. Import extraction and resolution (`imports.rs`) and a few
-//! outline rules still match on `Lang` themselves.
+//! `spec(lang)`. Import resolution (`imports`) and a few outline rules still
+//! match on `Lang` themselves.
 //!
 //! Shared, language-agnostic behavior (the default definition kinds, default
 //! definition-name extraction and weight) lives once as `DEFAULT_*` items; only
@@ -8,6 +8,7 @@
 
 use tree_sitter_language::LanguageFn;
 
+use crate::lang::import_rules::ImportRules;
 use crate::lang::treesitter::{
     definition_weight as default_definition_weight,
     extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
@@ -54,6 +55,8 @@ pub struct LangSpec {
     /// apply. An enclosing-scope label never names one, so a usage in a
     /// field's initializer stays in its class.
     pub declaration_kinds: &'static [&'static str],
+    /// How its files name other modules (`imports`).
+    pub(crate) imports: ImportRules,
     /// What a name is made of (`Lang::names`).
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.

@@ -1,5 +1,55 @@
-//! How a language's files name other modules: the references its import
-//! reader gives, and the node helpers the readers share.
+//! How a language's files name other modules: the record each language's
+//! spec holds, the references its reader gives, and the node helpers the
+//! readers share.
+
+use tree_sitter::Node;
+
+/// How a language's files name other modules.
+pub(crate) struct ImportRules {
+    /// How its import statements are found and read.
+    pub(crate) statements: Statements,
+    /// Whether a line, without its indent, opens an import statement
+    /// (`imports::is_import_line`).
+    pub(crate) is_line: fn(&str) -> bool,
+    /// Whether an import's source, read alone, names code outside the
+    /// project (`imports::is_external`).
+    pub(crate) is_external: fn(&str) -> bool,
+    /// The package a file declares, given its root and its text. `None` for
+    /// a language whose files declare none.
+    pub(crate) package: Option<fn(Node, &str) -> Option<String>>,
+}
+
+impl ImportRules {
+    /// The rules of a language whose imports tilth does not read.
+    pub(crate) const NONE: Self = Self {
+        statements: Statements::None,
+        is_line: |_| false,
+        is_external: |_| true,
+        package: None,
+    };
+}
+
+/// How a language's import statements are found and read.
+pub(crate) enum Statements {
+    /// tilth reads none.
+    None,
+    /// Each line `is_line` accepts names one file.
+    Lines,
+    /// The syntax tree holds them, for a language whose statement can name
+    /// several modules, span lines, or carry an alias or modifier that is
+    /// not part of the module.
+    Tree {
+        /// Matches the nodes that can be a statement.
+        query: &'static str,
+        /// The deepest level below the root a match may start at, for a
+        /// grammar that allows imports only at the top of a file. `None`
+        /// looks at every level.
+        max_depth: Option<u32>,
+        /// Adds each module a matched node names to the references. A node
+        /// that is no import after all adds none.
+        read: fn(Node, &str, &mut Vec<Reference>),
+    },
+}
 
 /// One module an import statement names.
 ///
@@ -23,6 +73,19 @@ pub struct Import {
     /// import that binds none: a side-effect `import "./x"`, Go's
     /// `import _ "m"`, a re-export `export { a } from "m"`.
     pub bindings: Vec<Binding>,
+}
+
+impl Import {
+    /// The import of `source`, which `statement` names at its node `at`.
+    pub(crate) fn new(statement: Node, at: Node, source: String, bindings: Vec<Binding>) -> Self {
+        Self {
+            source,
+            line: line_of(at),
+            start_line: line_of(statement),
+            end_line: last_line_of(statement),
+            bindings,
+        }
+    }
 }
 
 /// A name an import binds in the importing file, and what it stands for.
@@ -92,6 +155,17 @@ pub(crate) enum Reference {
     Mod(ModDecl),
 }
 
+impl From<Import> for Reference {
+    /// An import at its file's top level, none of which the file exports.
+    fn from(import: Import) -> Self {
+        Self::Import {
+            import,
+            within: Vec::new(),
+            exports: None,
+        }
+    }
+}
+
 impl Reference {
     /// The 1-based first and last lines of the statement or declaration.
     pub(crate) fn lines(&self) -> (u32, u32) {
@@ -127,17 +201,17 @@ pub(crate) enum CommonJsExport {
     Module,
 }
 
-pub(crate) fn text<'a>(node: tree_sitter::Node, src: &'a str) -> &'a str {
+pub(crate) fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
 }
 
 /// A path's text with the whitespace a formatter may put inside it removed.
-pub(crate) fn compact(node: tree_sitter::Node, src: &str) -> String {
+pub(crate) fn compact(node: Node, src: &str) -> String {
     text(node, src).split_whitespace().collect()
 }
 
 /// A string literal's content.
-pub(crate) fn unquote(node: tree_sitter::Node, src: &str) -> String {
+pub(crate) fn unquote(node: Node, src: &str) -> String {
     text(node, src)
         .trim_matches(|c| c == '"' || c == '\'' || c == '`')
         .to_string()
@@ -159,17 +233,31 @@ pub(crate) fn last_name(path: &str, separator: &str) -> Binding {
     Binding::source(path.rsplit(separator).next().unwrap_or(path))
 }
 
-pub(crate) fn line_of(node: tree_sitter::Node) -> u32 {
+pub(crate) fn line_of(node: Node) -> u32 {
     node.start_position().row as u32 + 1
 }
 
 /// The last line a node covers; a node that ends at the start of a line
 /// (after its newline) ends on the line before.
-pub(crate) fn last_line_of(node: tree_sitter::Node) -> u32 {
+fn last_line_of(node: Node) -> u32 {
     let end = node.end_position();
     if end.column == 0 && end.row > node.start_position().row {
         end.row as u32
     } else {
         end.row as u32 + 1
     }
+}
+
+/// The name of the first `declaration` under `root`: its one child that is
+/// not an annotation.
+pub(crate) fn declared_name(root: Node, declaration: &str, src: &str) -> Option<String> {
+    let mut cursor = root.walk();
+    let clause = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == declaration)?;
+    let mut cursor = clause.walk();
+    let name = clause
+        .named_children(&mut cursor)
+        .find(|n| !n.kind().ends_with("annotation"))?;
+    Some(compact(name, src))
 }

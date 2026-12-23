@@ -6,6 +6,9 @@
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 
+use crate::lang::import_rules::{
+    compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
+};
 use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
@@ -95,6 +98,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
     declaration_kinds: &[],
+    imports: IMPORTS,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],
@@ -108,6 +112,90 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         weight: elixir_definition_weight,
     },
 };
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(call target: (identifier)) @statement",
+        max_depth: None,
+        read: read_directive,
+    },
+    is_line: |line| {
+        ["alias ", "import ", "use ", "require "]
+            .iter()
+            .any(|directive| line.starts_with(directive))
+    },
+    is_external: |_| true,
+    package: None,
+};
+
+/// `alias`, `import`, `use` and `require` name the module in their first
+/// argument; `alias A.{B, C}` names `A.B` and `A.C`. Any other call names
+/// none. An `alias` binds the module's last name or its `as:`, and an
+/// `import` every public function, unless `only:` or `except:` picks some;
+/// `require` and `use` bind no name.
+fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) {
+    let Some(target) = node.child_by_field_name("target") else {
+        return;
+    };
+    let directive = text(target, src);
+    if target.kind() != "identifier" || !matches!(directive, "alias" | "import" | "use" | "require")
+    {
+        return;
+    }
+    let mut cursor = node.walk();
+    let Some(arguments) = node.children(&mut cursor).find(|c| c.kind() == "arguments") else {
+        return;
+    };
+    let mut args = arguments.walk();
+    let Some(first) = arguments
+        .named_children(&mut args)
+        .find(|c| !c.kind().ends_with("comment"))
+    else {
+        return;
+    };
+    let option = |key: &str| {
+        let mut args = arguments.walk();
+        let keywords = arguments
+            .named_children(&mut args)
+            .find(|c| c.kind() == "keywords")?;
+        let mut pairs = keywords.walk();
+        let pair = keywords.named_children(&mut pairs).find(|pair| {
+            pair.child_by_field_name("key")
+                .is_some_and(|k| text(k, src).trim_end().trim_end_matches(':') == key)
+        })?;
+        pair.child_by_field_name("value")
+    };
+    let bindings = |module: &str| match directive {
+        "alias" => vec![option("as").map_or_else(
+            || last_name(module, "."),
+            |alias| Binding::source(text(alias, src)),
+        )],
+        "import" if option("only").is_none() && option("except").is_none() => {
+            vec![Binding::Glob]
+        }
+        _ => Vec::new(),
+    };
+    let group = (first.kind() == "dot")
+        .then(|| first.child_by_field_name("right"))
+        .flatten()
+        .filter(|right| right.kind() == "tuple");
+    let modules: Vec<(String, tree_sitter::Node)> =
+        if let (Some(tuple), Some(left)) = (group, first.child_by_field_name("left")) {
+            let stem = compact(left, src);
+            let mut members = tuple.walk();
+            tuple
+                .named_children(&mut members)
+                .filter(|member| !member.kind().ends_with("comment"))
+                .map(|member| (join_path(&stem, &compact(member, src), "."), member))
+                .collect()
+        } else {
+            vec![(compact(first, src), first)]
+        };
+    out.extend(modules.into_iter().map(|(source, at)| {
+        let bound = bindings(&source);
+        Import::new(node, at, source, bound).into()
+    }));
+}
 
 /// Check if a tree-sitter node is an Elixir definition.
 /// In Elixir all definitions are `call` nodes whose `target` identifier

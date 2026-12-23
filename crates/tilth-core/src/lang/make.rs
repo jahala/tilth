@@ -1,5 +1,6 @@
 //! Makefile spec. No tree-sitter grammar shipped — outline returns `None`.
 
+use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -13,6 +14,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: ImportRules::NONE,
     names: NameRule::PLAIN,
     strip_family: None,
     extract_receiver: None,

@@ -1,5 +1,6 @@
 //! C language spec.
 
+use crate::lang::import_rules::{ImportRules, Statements};
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS};
 
 const CALLEE_QUERY: &str = concat!(
@@ -36,12 +37,21 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: C_DEFINITION_KINDS,
     declaration_kinds: C_DECLARATION_KINDS,
+    imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
     extract_receiver: None,
     callee_filter: None,
     test_site: None,
     definitions: DEFAULT_DEFS,
+};
+
+/// The import rules of C and C++: one `#include` per line.
+pub(crate) const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Lines,
+    is_line: |line| line.starts_with("#include"),
+    is_external: |source| !source.starts_with('"'),
+    package: None,
 };
 
 /// C definitions of every shape the outline, symbol search and grok must see,

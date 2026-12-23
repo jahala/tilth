@@ -1,5 +1,6 @@
 //! Bash language spec.
 
+use crate::lang::import_rules::{ImportRules, Statements};
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -17,6 +18,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: IMPORTS,
     names: NameRule {
         letters: &['-'],
         marks: &[],
@@ -26,4 +28,17 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     test_site: None,
     definitions: DEFAULT_DEFS,
+};
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Lines,
+    is_line: |line| {
+        line.strip_prefix("source")
+            .or_else(|| line.strip_prefix('.'))
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    },
+    // A path relative to the script is local; a bare name, which the shell
+    // looks up on its `PATH`, and an absolute path are not.
+    is_external: |source| !source.starts_with('.'),
+    package: None,
 };

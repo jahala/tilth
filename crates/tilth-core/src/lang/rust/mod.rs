@@ -1,6 +1,8 @@
 //! Rust language spec. Diverges on: stdlib prefix rule, lifetime ticks,
 //! callee filtering, test-site detection.
 
+mod imports;
+
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -102,6 +104,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["Cargo.toml"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: RUST_DECLARATION_KINDS,
+    imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Rust),
     extract_receiver: None,

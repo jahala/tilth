@@ -1,5 +1,7 @@
 //! Python language spec. Diverges on: stdlib first-segment rule (`.` separator).
 
+mod imports;
+
 use crate::lang::spec::{
     DefinitionOps, LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -65,6 +67,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["pyproject.toml", "setup.py"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: PYTHON_DECLARATION_KINDS,
+    imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Python),
     extract_receiver: None,
