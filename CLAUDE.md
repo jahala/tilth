@@ -59,7 +59,7 @@ src/
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
-    print.rs           print(): writes an Answer to its budget (the degrader's levels, apply_budget_truncation) and reads nothing; a test in it fails if it names a read.
+    print.rs           print(): writes an Answer to its budget, as the longest prefix of its steps (Step, Page::steps) that fits with the lines that count the rest, and reads nothing; a test in it fails if it names a read.
   list/
     mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
     fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
@@ -70,7 +70,8 @@ src/
     matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
-    format.rs          print(): writes an Answer and reads nothing; a test in it fails if it names a read. Formatters: overview, file detail, function detail, log, conflicts.
+    format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
+    fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, symbols, lines), so more budget never shows less.
   grok/
     mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
     print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.

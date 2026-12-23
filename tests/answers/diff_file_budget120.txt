@@ -15,4 +15,4 @@
 ## [~:sig] area — signature changed (L8-10)
   ... and 6 more
 
-... truncated: 6 lines and 3 sections left out (budget: 120). Scope to src/shapes.rs:<symbol> for one symbol, or pass a larger budget.
+... truncated: 2 symbols and 16 lines left out (budget: 120). Scope to src/shapes.rs:<symbol> for one symbol, or pass a larger budget.

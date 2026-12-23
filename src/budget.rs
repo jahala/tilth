@@ -4,20 +4,18 @@ use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
 /// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. `tilth_search` and `tilth_list` fit their
-/// answers to it; `tilth_read` cuts with [`apply`];
-/// `tilth_diff` and `tilth_grok` fit their [`Sections`]; `tilth_deps`
-/// degrades its sections in steps; `tilth_write` leaves out the echo of
-/// what it wrote, never the write or the statement of it. On the CLI, a
-/// search or a file list with no `--budget` is fitted to this cap as one
-/// answer, as over MCP; the other commands have no default cap.
+/// refuses a larger response. Each tool fits its answer to it by its own
+/// steps, but `tilth_read` cuts with `apply`, `tilth_grok` fits its
+/// `Sections`, and `tilth_write` leaves out the echo of what it wrote, never
+/// the write or the statement of it. The CLI has the same default, except
+/// for a file read, `tilth grok` and `--map`, which have none.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// A response as a budget fits it: a head kept whole, then sections, each a
 /// heading kept whole and entries a budget takes from the end. An entry is
 /// one rendered line (or one multi-line item, such as a signature), shown
 /// whole or not at all, so a fitted response never ends inside one. Its
-/// last users go with rows 4 of diff and of grok in #585.
+/// last user goes with row 4 of grok in #585.
 pub(crate) struct Sections {
     /// The first line or lines, ending in a newline.
     pub head: String,

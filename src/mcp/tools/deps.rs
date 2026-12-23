@@ -14,7 +14,7 @@ pub(super) struct Request<'a> {
     path: &'a Path,
     scope: Option<&'a str>,
     root: Option<&'a Path>,
-    budget: u64,
+    budget: Option<u64>,
     full: bool,
 }
 
@@ -27,9 +27,7 @@ impl<'a> Request<'a> {
                 .ok_or("missing required parameter: path")?,
             scope: args.string("scope")?,
             root: args.string("root")?.map(Path::new),
-            budget: args
-                .whole_number("budget", 1)?
-                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+            budget: args.whole_number("budget", 1)?,
             full: args.boolean("full")?.unwrap_or(false),
         })
     }
@@ -56,7 +54,7 @@ pub(in crate::mcp) fn tool_deps(
             scope,
             fallback,
             full: request.full,
-            budget: Some(request.budget),
+            budget: request.budget,
         },
         bloom,
         walk,
@@ -174,14 +172,19 @@ mod tests {
         std::fs::write(tmp.path().join("user.rs"), user).unwrap();
         let args = serde_json::json!({ "path": target.to_str().unwrap() });
         let capped = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path())).unwrap();
-        let request = deps::Request {
-            path: target,
-            scope: tmp.path().to_path_buf(),
-            fallback: None,
-            full: false,
-            budget: None,
+        // The answer as the CLI asks for it.
+        let cli = |budget| {
+            let request = deps::Request {
+                path: target.clone(),
+                scope: tmp.path().to_path_buf(),
+                fallback: None,
+                full: false,
+                budget,
+            };
+            deps::deps(&request, &bloom(), WalkConfig::default()).unwrap()
         };
-        let full = deps::deps(&request, &bloom(), WalkConfig::default()).unwrap();
+        assert_eq!(cli(None), capped, "both doors have one default");
+        let full = cli(Some(u64::MAX));
         // Both end in a `[~N tokens]` line whose count differs.
         let body = |out: &str| out.rsplit_once("\n\n[~").unwrap().0.to_string();
         assert!(crate::fit::fits(&capped, crate::budget::DEFAULT_BUDGET));
