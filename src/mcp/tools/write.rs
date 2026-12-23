@@ -879,10 +879,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line1\n");
     }
 
-    /// #422: a write echoes what it wrote, so a large write answered far
-    /// over the host's limit. Over the default cap the echoes of the largest
-    /// files go, every byte is still written, and each file's section says
-    /// what was written where. A small file keeps its echo.
+    /// #422: a write echoes what it wrote, however large. Over the default
+    /// cap the echoes of the largest files go, every byte is still written,
+    /// and each file's section says what was written where. A small file
+    /// keeps its echo.
     #[test]
     fn write_over_the_cap_writes_everything_and_says_what() {
         let dir = tempfile::tempdir().unwrap();

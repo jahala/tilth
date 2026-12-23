@@ -3,12 +3,12 @@ use crate::format::noun;
 use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
-/// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. Each tool keeps the longest prefix of its own
-/// steps that fits, but `tilth_read` cuts with `apply`, and `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement of
-/// it. The CLI has the same default, except for a file read and `--map`,
-/// which have none.
+/// The tools ask the host to show longer answers than this whole
+/// (`mcp::tools::definitions`), so tilth decides what is left out, and says
+/// it. Each tool keeps the longest prefix of its own steps that fits, but
+/// `tilth_read` cuts with `apply`, and `tilth_write` leaves out the echo of
+/// what it wrote, never the write or the statement of it. The CLI has the
+/// same default, except for a file read and `--map`, which have none.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// `output` whole when it fits `budget`; otherwise its first line, as much
