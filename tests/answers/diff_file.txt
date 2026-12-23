@@ -1,16 +1,4 @@
-# Diff: src/shapes.rs — 3 symbols touched, +6/−2 lines
-
-## [ ] unit_0 (L1-1, unchanged)
-
-## [ ] unit_1 (L2-2, unchanged)
-
-## [ ] unit_2 (L3-3, unchanged)
-
-## [ ] unit_3 (L4-4, unchanged)
-
-## [ ] unit_4 (L5-5, unchanged)
-
-## [ ] unit_5 (L6-6, unchanged)
+# Diff: src/shapes.rs (+6/−2, 3 symbols)
 
 ## [~:sig] area — signature changed (L8-10)
   BEFORE: pub fn area(w: u32, h: u32) -> u32

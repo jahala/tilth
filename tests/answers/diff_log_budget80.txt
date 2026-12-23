@@ -1,9 +1,9 @@
-# Log: wide — 3 commits, 21 files, 50 functions touched
+# Log: wide — 3 commits, 21 files; symbols: 6 changed and 44 new
 
 ## 5fd7bee — "add the parts" (100d ago, @tilth)
   ... and 8 more
 
 ## f8c6294 — "change the shapes" (100d ago, @tilth)
-  ... and 2 more
+  ... and 4 more
 
-... truncated: 1 commit and 16 files left out (budget: 80). Narrow the range or scope, or pass a larger budget.
+... truncated: 1 commit and 21 files left out (budget: 80). Narrow the range or scope, or pass a larger budget.

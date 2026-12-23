@@ -9,7 +9,7 @@ use tilth_core::{conflict, Parsed};
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
     ChangeType, Conflict, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk,
-    MatchConfidence, Side, Sides, SymbolChange, Unread, Warning,
+    LineCounts, MatchConfidence, Side, Sides, SymbolChange, Unread, Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -25,29 +25,33 @@ use crate::git::{Git, GitError};
 /// all lines of a file with no outline, stay visible in `other_lines`.
 /// `repo` anchors git commands and working-tree reads.
 pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> FileOverlay {
-    let (added, removed) = count_changed_lines(&file_diff.hunks);
     let heading_side = if file_diff.status == FileStatus::Deleted {
         &sides.old
     } else {
         &sides.new
     };
+    // Git drops the leading `/` of an absolute root of a file pair.
+    let named = |side: &Side, path: &Path| match side {
+        Side::File(root) if root.is_absolute() => {
+            file_under(root, path).unwrap_or_else(|| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
     let mut overlay = FileOverlay {
-        path: match heading_side {
-            Side::File(root) if root.is_absolute() => {
-                file_under(root, &file_diff.path).unwrap_or_else(|| file_diff.path.clone())
-            }
-            _ => file_diff.path.clone(),
-        },
-        old_path: file_diff.old_path.clone(),
+        path: named(heading_side, &file_diff.path),
+        old_path: file_diff
+            .old_path
+            .as_deref()
+            .map(|path| named(&sides.old, path)),
+        status: file_diff.status,
+        mode: file_diff.mode,
         symbol_changes: Vec::new(),
         other_lines: Vec::new(),
-        added,
-        removed,
+        lines: (!file_diff.is_binary).then(|| count_changed_lines(&file_diff.hunks)),
         conflicts: Vec::new(),
         is_generated: file_diff.is_generated,
         is_binary: file_diff.is_binary,
         read_error: None,
-        untracked: false,
     };
 
     // Binary or generated files: counts only, the formatter summarizes them.
@@ -176,7 +180,7 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     let disk = repo.join(path);
     #[expect(
         clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #312"
+        reason = "the structural diff reads strictly until #536"
     )]
     let Ok(content) = tilth_core::source::read_to_string(&disk) else {
         return Vec::new();
@@ -207,10 +211,13 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
 }
 
 /// Added and removed lines in a file's patch.
-pub(crate) fn count_changed_lines(hunks: &[Hunk]) -> (usize, usize) {
+pub(crate) fn count_changed_lines(hunks: &[Hunk]) -> LineCounts {
     let lines = || hunks.iter().flat_map(|h| &h.lines);
     let count = |kind| lines().filter(|l| l.kind == kind).count();
-    (count(DiffLineKind::Added), count(DiffLineKind::Removed))
+    LineCounts {
+        added: count(DiffLineKind::Added),
+        removed: count(DiffLineKind::Removed),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +327,7 @@ fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
     let path_str = path.to_string_lossy();
     #[expect(
         clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #312"
+        reason = "the structural diff reads strictly until #536"
     )]
     let read = |file: &Path| {
         tilth_core::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {
@@ -514,6 +521,7 @@ mod tests {
             path: file,
             old_path: Some(missing.clone()),
             status: FileStatus::Modified,
+            mode: None,
             hunks: vec![Hunk {
                 old_start: 1,
                 old_count: 1,
@@ -542,7 +550,11 @@ mod tests {
             "{overlay:?}"
         );
         assert_eq!(overlay.other_lines.len(), 2, "{overlay:?}");
-        assert_eq!((overlay.added, overlay.removed), (1, 1));
+        let lines = LineCounts {
+            added: 1,
+            removed: 1,
+        };
+        assert_eq!(overlay.lines, Some(lines));
     }
 
     #[test]
@@ -568,7 +580,11 @@ mod tests {
             ]),
             hunk(vec![line(DiffLineKind::Removed)]),
         ];
-        assert_eq!(count_changed_lines(&hunks), (2, 2));
+        let lines = LineCounts {
+            added: 2,
+            removed: 2,
+        };
+        assert_eq!(count_changed_lines(&hunks), lines);
     }
 
     /// Each side of a diff is parsed in its own language. A header that

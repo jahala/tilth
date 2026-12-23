@@ -1,13 +1,18 @@
-# Log: two — 2 commits, 13 files, 26 functions touched
+# Log: two — 2 commits, 13 files; symbols: 6 changed and 20 new
 
 ## f8c6294 — "change the shapes" (100d ago, @tilth)
-  src/runs.rs:  [~] impl A, [~] A::run, [~] impl B, [~] B::run
-  src/shapes.rs:  [~:sig] area, [~] perimeter, [+] diagonal
+  Cargo.lock (+1/−1, generated)
+  logo.png (binary, changed)
+  src/runs.rs (+2/−2):  [~] impl A, [~] A::run, [~] impl B, [~] B::run
+  src/shapes.rs (+6/−2):  [~:sig] area, [~] perimeter, [+] diagonal
 
 ## 6d1b20e — "add the shapes" (100d ago, @tilth)
-  fixtures/latin1.rs:  [+] one
-  fixtures/pair_a.rs:  [+] one
-  fixtures/pair_b.rs:  [+] one, [+] two
-  src/draw.rs:  [+] tile
-  src/runs.rs:  [+] A, [+] B, [+] impl A, [+] A::run, [+] impl B, [+] B::run
-  src/shapes.rs:  [+] unit_0, [+] unit_1, [+] unit_2, [+] unit_3, [+] unit_4, [+] unit_5, [+] area, [+] perimeter
+  Cargo.lock (+1/−0, generated, new)
+  fixtures/change.patch (+8/−0, new)
+  fixtures/latin1.rs (+3/−0, new):  [+] one
+  fixtures/pair_a.rs (+3/−0, new):  [+] one
+  fixtures/pair_b.rs (+7/−0, new):  [+] one, [+] two
+  logo.png (binary, new)
+  src/draw.rs (+5/−0, new):  [+] tile
+  src/runs.rs (+14/−0, new):  [+] A, [+] B, [+] impl A, [+] A::run, [+] impl B, [+] B::run
+  src/shapes.rs (+14/−0, new):  [+] unit_0, [+] unit_1, [+] unit_2, [+] unit_3, [+] unit_4, [+] unit_5, [+] area, [+] perimeter
