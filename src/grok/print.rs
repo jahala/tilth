@@ -4,10 +4,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::Answer;
+use super::{Answer, Body};
 use crate::budget::{Section, Sections};
-use crate::format::rel;
+use crate::format::{noun, rel};
 use crate::scope::Fallback;
+use crate::search::window;
 use tilth_core::search::callees::ResolvedCallee;
 use tilth_core::search::callers::CallerMatch;
 use tilth_core::types::OutlineKind;
@@ -44,14 +45,23 @@ pub(crate) fn print(
     doc.fit(budget, &how)
 }
 
-/// The lines of a body, each without its newline. A body line holds no
-/// hit, so one longer than the line width shows its start.
-fn body_entries(body: &str) -> Vec<String> {
-    body.split_inclusive('\n')
-        .map(|line| {
-            crate::search::window::line(line.strip_suffix('\n').unwrap_or(line), None).to_string()
-        })
-        .collect()
+/// The lines of a body, with one in place of those the cap left out. A body
+/// line holds no hit, so one longer than the line width shows its start.
+fn body_entries(body: &Body) -> Vec<String> {
+    let mut entries: Vec<String> = body
+        .lines
+        .iter()
+        .map(|line| window::line(line, None).to_string())
+        .collect();
+    if body.left_out > 0 {
+        let elision = format!(
+            "... ({} {} elided — use tilth_read for full body)",
+            body.left_out,
+            noun(body.left_out, "line", "lines")
+        );
+        entries.insert(body.head, elision);
+    }
+    entries
 }
 
 #[expect(
@@ -97,14 +107,14 @@ fn grok_sections(result: &Answer, scope: &Path) -> Sections {
     if let Some(doc) = &result.target.doc {
         let first = doc.lines().next().unwrap_or("").trim();
         if !first.is_empty() {
-            let first = crate::search::window::line(first, None).to_string();
+            let first = window::line(first, None).to_string();
             push("\n## doc\n".to_string(), vec![first]);
         }
     }
 
     // Body — the target's own source. Skipped when empty (degenerate range)
     // or when caps suppressed it.
-    if !result.body.is_empty() {
+    if !result.body.lines.is_empty() {
         push("\n## body\n".to_string(), body_entries(&result.body));
     }
 
@@ -298,14 +308,12 @@ mod tests {
     #[test]
     fn a_long_body_line_shows_its_start() {
         let long = format!("let s = \"{}\";", "x".repeat(1000));
-        let entries = body_entries(&format!("fn f() {{\n{long}\n}}"));
+        let content = format!("fn f() {{\n{long}\n}}");
+        let entries = body_entries(&Body::slice(&content, 1, 3, 60));
         assert_eq!(entries[0], "fn f() {");
         assert_eq!(
             entries[1],
-            format!(
-                "{}… [1011 chars]",
-                &long[..crate::search::window::LINE_WIDTH]
-            )
+            format!("{}… [1011 chars]", &long[..window::LINE_WIDTH])
         );
         assert_eq!(entries[2], "}");
     }
@@ -324,7 +332,7 @@ mod tests {
         };
         let result = Answer {
             target,
-            body: String::new(),
+            body: Body::slice("", 1, 1, 0),
             callees_internal: Vec::new(),
             callees_external: Vec::new(),
             callees_maybe_in: Vec::new(),
@@ -360,7 +368,7 @@ mod tests {
         // Manually construct a result where callers count > total displayed.
         let result = Answer {
             target,
-            body: String::new(),
+            body: Body::slice("", 1, 1, 0),
             callees_internal: Vec::new(),
             callees_external: Vec::new(),
             callees_maybe_in: Vec::new(),

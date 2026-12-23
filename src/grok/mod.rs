@@ -7,13 +7,11 @@
 pub(crate) mod print;
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tilth_core::canonical;
 
 use crate::config::Config;
-use crate::format::noun;
 use crate::scope::{Fallback, Scope};
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -459,16 +457,48 @@ pub(crate) struct TestMatch {
     pub test_name: Caller,
 }
 
+/// A definition's source as a cap on its lines holds it: the first two
+/// thirds and the last third of the cap, or every line when they are no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Body {
+    lines: Vec<String>,
+    /// How many of `lines` stand before the ones the cap left out.
+    head: usize,
+    /// How many lines the cap left out.
+    left_out: usize,
+}
+
+impl Body {
+    /// Lines `start..=end` (from 1) of `content`, at most `cap` of them. Holds
+    /// none for a range that names no lines.
+    fn slice(content: &str, start: u32, end: u32, cap: usize) -> Self {
+        let before = start.checked_sub(1).map_or(usize::MAX, |n| n as usize);
+        let all: Vec<&str> = content.lines().take(end as usize).skip(before).collect();
+        let (head, tail) = if all.len() <= cap {
+            (all.len(), 0)
+        } else {
+            let head = cap * 2 / 3;
+            (head, cap - head)
+        };
+        let ends = all[..head].iter().chain(&all[all.len() - tail..]);
+        let mut lines: Vec<String> = ends.map(ToString::to_string).collect();
+        // The range of a C macro ends on the line after it.
+        lines.pop_if(|line| line.is_empty());
+        Self {
+            head: head.min(lines.len()),
+            left_out: all.len() - head - tail,
+            lines,
+        }
+    }
+}
+
 /// The assembled grok bundle. `total_*` fields are pre-truncation counts so the
 /// formatter can render "shown N of M" headings.
 #[derive(Debug)]
 pub(crate) struct Answer {
     pub target: ResolvedTarget,
-    /// The target's own source body, sliced from the file. Empty when the
-    /// body span is degenerate (`start_line > end_line`) or when the target
-    /// resolution didn't surface a real outline entry. Stored as a string
-    /// so the formatter can wrap it in a fenced block without re-reading.
-    pub body: String,
+    /// The target's own source.
+    pub body: Body,
     pub callees_internal: Vec<ResolvedCallee>,
     pub callees_external: Vec<String>,
     /// Imported code files over the size limit that hold an extern
@@ -494,8 +524,8 @@ pub(crate) struct Answer {
     pub tests_matched_by_name: bool,
     /// When the target is a thin wrapper (small body delegating to exactly one
     /// internal callee with no external callees), this holds that callee and
-    /// its sliced body so the formatter can render it inline. `None` otherwise.
-    pub delegate_body: Option<(ResolvedCallee, String)>,
+    /// its body. `None` otherwise.
+    pub delegate_body: Option<(ResolvedCallee, Body)>,
     /// Code files the caller walk skipped for size although they name the
     /// target.
     pub skipped_large: Vec<PathBuf>,
@@ -670,7 +700,7 @@ fn gather(
         .collect();
     tests.truncate(caps.max_tests);
 
-    let body = slice_body(
+    let body = Body::slice(
         &content,
         target.start_line,
         target.end_line,
@@ -691,7 +721,7 @@ fn gather(
         // `lone_internal_callee` is the pre-cap single callee, so it is `Some`
         // here whatever `caps.max_callees` is. The `start_line > 0` guard skips a
         // degenerate/unresolved target (line numbers are 1-based; 0 means
-        // unresolved), mirroring `slice_body`.
+        // unresolved), mirroring `Body::slice`.
         lone_internal_callee.as_ref().and_then(|callee| {
             let callee_content = read_delegate_content(
                 &callee.file,
@@ -701,7 +731,7 @@ fn gather(
             );
             callee_content.map(|cc| {
                 let sliced =
-                    slice_body(&cc, callee.start_line, callee.end_line, caps.max_body_lines);
+                    Body::slice(&cc, callee.start_line, callee.end_line, caps.max_body_lines);
                 (callee.clone(), sliced)
             })
         })
@@ -743,48 +773,6 @@ fn oversized_imports_holding(path: &Path, parsed: &Parsed, names: &[String]) -> 
         .into_iter()
         .filter(|p| tilth_core::search::callers::oversized_code_holding(p, &words))
         .collect()
-}
-
-/// Slice the target's source body out of `content`. Caps at `max_lines` total
-/// — when the body is longer, keeps the first 2/3 and last 1/3, separated by
-/// an elided-line marker. Returns "" on degenerate ranges or `max_lines == 0`
-/// (used by callers that want to suppress the body section entirely).
-fn slice_body(content: &str, start_line: u32, end_line: u32, max_lines: usize) -> String {
-    if start_line == 0 || end_line < start_line || max_lines == 0 {
-        return String::new();
-    }
-    let start_idx = (start_line as usize).saturating_sub(1);
-    let end_idx = end_line as usize;
-    let lines: Vec<&str> = content
-        .lines()
-        .skip(start_idx)
-        .take(end_idx.saturating_sub(start_idx))
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    if lines.len() <= max_lines {
-        return lines.join("\n");
-    }
-    let head_n = max_lines.saturating_mul(2) / 3;
-    let tail_n = max_lines.saturating_sub(head_n);
-    let elided = lines.len() - head_n - tail_n;
-    let mut out = String::with_capacity(content.len() / 4);
-    for line in &lines[..head_n] {
-        out.push_str(line);
-        out.push('\n');
-    }
-    let _ = writeln!(
-        out,
-        "... ({elided} {} elided — use tilth_read for full body)",
-        noun(elided, "line", "lines")
-    );
-    for line in &lines[lines.len() - tail_n..] {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.pop(); // strip trailing newline
-    out
 }
 
 /// Is `callee` the target's own definition? (Recursive call resolved back to
@@ -870,6 +858,7 @@ fn collect_siblings(entries: &[OutlineEntry], target: &ResolvedTarget) -> Vec<Si
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::io::Write;
     use tilth_core::search::walk::WalkConfig;
 
@@ -2013,50 +2002,50 @@ pub fn target() {
         assert!(!rendered.contains("## tests"), "actual: {rendered}");
     }
 
-    // -- slice_body --------------------------------------------------------
+    // -- Body --------------------------------------------------------------
+
+    /// The lines of `body`, joined, how many stand before the ones the cap
+    /// left out, and how many it left out.
+    fn held(body: &Body) -> (String, usize, usize) {
+        (body.lines.join("\n"), body.head, body.left_out)
+    }
 
     #[test]
-    fn slice_body_returns_full_body_when_under_cap() {
+    fn a_body_under_the_cap_is_whole() {
         let content = "fn foo() {\n    let x = 1;\n    x + 1\n}\n";
-        // start_line=1, end_line=4, cap=60 → full body
-        let body = slice_body(content, 1, 4, 60);
-        assert_eq!(body, "fn foo() {\n    let x = 1;\n    x + 1\n}");
+        let whole = content.trim_end().to_owned();
+        assert_eq!(held(&Body::slice(content, 1, 4, 60)), (whole, 4, 0));
     }
 
     #[test]
-    fn slice_body_elides_long_bodies() {
+    fn a_body_over_the_cap_holds_its_first_two_thirds_and_last_third() {
         let lines: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
-        let content = lines.join("\n");
-        let body = slice_body(&content, 1, 30, 9);
-        // head_n = 9 * 2 / 3 = 6, tail_n = 3, elided = 30 - 6 - 3 = 21
-        assert!(body.contains("line 1\n"));
-        assert!(body.contains("line 6\n"));
-        assert!(body.contains("21 lines elided"));
-        assert!(body.contains("line 28\n"));
-        assert!(body.contains("line 30"));
-        assert!(!body.contains("line 7\n"), "head must stop at line 6");
-        assert!(!body.contains("line 27\n"), "tail must start at line 28");
+        let ends = [&lines[..6], &lines[27..]].concat().join("\n");
+        let body = Body::slice(&lines.join("\n"), 1, 30, 9);
+        assert_eq!(held(&body), (ends, 6, 21));
     }
 
     #[test]
-    fn slice_body_handles_degenerate_range() {
-        assert_eq!(slice_body("anything", 0, 5, 60), "");
-        assert_eq!(slice_body("anything", 5, 3, 60), "");
+    fn a_body_of_no_lines_or_no_cap_holds_none() {
+        for (start, end, cap) in [(0, 5, 60), (5, 3, 60), (1, 3, 0)] {
+            let body = Body::slice("a\nb\nc", start, end, cap);
+            assert_eq!(body.lines, Vec::<String>::new());
+        }
     }
 
     #[test]
-    fn slice_body_zero_cap_suppresses_body() {
-        // max_lines=0 = caller wants to suppress the body section entirely.
-        // Without this guard, the function would emit just the elision marker.
-        assert_eq!(slice_body("a\nb\nc", 1, 3, 0), "");
+    fn a_body_ends_where_the_file_does() {
+        let body = Body::slice("a\nb\nc", 1, 10, 60);
+        assert_eq!(held(&body), ("a\nb\nc".to_owned(), 3, 0));
     }
 
+    /// The range of a C macro ends on the line after it, which is no line of
+    /// its body when it is blank.
     #[test]
-    fn slice_body_clamps_when_end_past_eof() {
-        let content = "a\nb\nc";
-        // Asking for lines 1..=10 against a 3-line file → should still return what exists.
-        let body = slice_body(content, 1, 10, 60);
-        assert_eq!(body, "a\nb\nc");
+    fn a_body_holds_no_blank_last_line() {
+        let body = |cap| held(&Body::slice("a\nb\nc\nd\n\n", 1, 5, cap));
+        assert_eq!(body(60), ("a\nb\nc\nd".to_owned(), 4, 0));
+        assert_eq!(body(3), ("a\nb".to_owned(), 2, 2));
     }
 
     // -- grok body integration --------------------------------------------
@@ -2081,7 +2070,7 @@ pub fn target_fn() -> u32 {
         )
         .unwrap();
         assert!(
-            result.body.contains("let x = 42"),
+            held(&result.body).0.contains("let x = 42"),
             "body should contain target source, got {:?}",
             result.body
         );
@@ -2169,11 +2158,8 @@ fn h() {}
         };
 
         let first = grok_big();
-        assert!(
-            first.body.ends_with("    let v19 = 19;\n}"),
-            "{}",
-            first.body
-        );
+        let (text, ..) = held(&first.body);
+        assert!(text.ends_with("    let v19 = 19;\n}"), "{text}");
         assert_eq!(first.body, grok_big().body);
     }
 
@@ -2203,7 +2189,8 @@ fn h() {}
             (ta.join().unwrap(), tb.join().unwrap())
         });
 
-        assert!(a.body.ends_with("    let v19 = 19;\n}"), "{}", a.body);
+        let (text, ..) = held(&a.body);
+        assert!(text.ends_with("    let v19 = 19;\n}"), "{text}");
         assert_eq!(a.body, b.body);
     }
 
@@ -2224,7 +2211,7 @@ fn h() {}
         };
 
         let first = grok_tiny();
-        assert_eq!(first.body, "pub fn tiny() { 1 }");
+        assert_eq!(held(&first.body).0, "pub fn tiny() { 1 }");
         assert_eq!(first.body, grok_tiny().body);
     }
 
@@ -2245,13 +2232,13 @@ fn h() {}
             .unwrap()
         };
 
-        let before = grok_edited();
+        let (before, ..) = held(&grok_edited().body);
         let changed = long_body_fixture("edited").replace("let v19 = 19;", "let v19 = 1900;");
         write_fixture(tmp.path(), "src/lib.rs", &changed);
-        let after = grok_edited();
+        let (after, ..) = held(&grok_edited().body);
 
-        assert!(before.body.contains("let v19 = 19;"), "{}", before.body);
-        assert!(after.body.contains("let v19 = 1900;"), "{}", after.body);
+        assert!(before.contains("let v19 = 19;"), "{before}");
+        assert!(after.contains("let v19 = 1900;"), "{after}");
     }
 
     /// A definition whose annotations, decorators or return type sit above
@@ -2306,11 +2293,8 @@ fn h() {}
             let grokked = grok_it();
             let found = search();
             let again = grok_it();
-            assert!(
-                grokked.body.contains("v19 = 19"),
-                "{file}: {}",
-                grokked.body
-            );
+            let (text, ..) = held(&grokked.body);
+            assert!(text.contains("v19 = 19"), "{file}: {text}");
             assert!(
                 found.contains("v19 = 19"),
                 "{file}: grok, then search: {found}"
@@ -2475,7 +2459,8 @@ pub fn wrapper(x: u32) -> u32 {
 
         // The callee's implementation line must be present in the delegate body,
         // not just in the wrapper's own body (which only contains `do_work(x)`).
-        let (_, delegate_text) = result.delegate_body.as_ref().unwrap();
+        let (_, delegate) = result.delegate_body.as_ref().unwrap();
+        let (delegate_text, ..) = held(delegate);
         assert!(
             delegate_text.contains("step1 = x * 2"),
             "delegate body must contain callee implementation, got: {delegate_text:?}"
@@ -2483,7 +2468,7 @@ pub fn wrapper(x: u32) -> u32 {
 
         // The wrapper's own body does NOT contain `step1`.
         assert!(
-            !result.body.contains("step1"),
+            !held(&result.body).0.contains("step1"),
             "wrapper body should not contain callee internals, got: {:?}",
             result.body
         );
@@ -2613,7 +2598,8 @@ pub fn outer(x: u32) -> u32 {
             "outer is a thin wrapper — must produce delegate_body"
         );
 
-        let (callee, delegate_text) = result.delegate_body.as_ref().unwrap();
+        let (callee, delegate) = result.delegate_body.as_ref().unwrap();
+        let (delegate_text, ..) = held(delegate);
         // The immediate callee is `mid`, not `inner_impl`.
         assert_eq!(
             callee.name, "mid",
