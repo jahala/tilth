@@ -1,18 +1,11 @@
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::format::noun;
-use crate::types::ViewMode;
+use crate::read::{Related, Show, View};
 use tilth_core::cache::OutlineCache;
-use tilth_core::error::TilthError;
-use tilth_core::lang::detect_file_type;
-use tilth_core::shown;
-use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
 
-use super::apply_budget;
 use super::args::Args;
 
 /// What a `tilth_read` call asks for, read from its arguments.
@@ -55,393 +48,143 @@ impl<'a> Request<'a> {
             root: args.string("root")?.map(Path::new),
         })
     }
+
+    /// The read this call asks for, or why its arguments name none: the
+    /// combinations [`crate::read::Request`] cannot hold are refused here.
+    fn read(self, config: &Config, edit_mode: bool) -> Result<crate::read::Request, String> {
+        // With no `budget` argument, the read is fitted to the default cap
+        // the response gets anyway, so an outline is fitted to it instead
+        // of being cut there mid-entry.
+        let budget = Some(self.budget.unwrap_or(crate::budget::DEFAULT_BUDGET));
+        // Signature and stripped win over `full`, so `full: true` beside
+        // `mode: signature` yields signatures, not the whole file.
+        let view = match self.mode {
+            Mode::Signature => View::Signature,
+            Mode::Stripped => View::Stripped,
+            Mode::Full => View::Full {
+                cap: config.full_size_cap,
+                anchors: edit_mode,
+            },
+            Mode::Auto if self.full => View::Full {
+                cap: config.full_size_cap,
+                anchors: edit_mode,
+            },
+            Mode::Auto => View::Auto { anchors: edit_mode },
+        };
+
+        // Multi-file batch read (capped at 20 to bound I/O)
+        if let Some(paths) = self.paths {
+            if paths.len() > 20 {
+                return Err(format!(
+                    "batch read limited to 20 files (got {})",
+                    paths.len()
+                ));
+            }
+            // `paths` names every file of a batch, so a `path` beside it would
+            // be dropped, and the caller not told.
+            if self.path.is_some() {
+                return Err(
+                    "`path` cannot be combined with `paths`: put every file in `paths`."
+                        .to_string(),
+                );
+            }
+            // A section names lines of one file; applied to each file of a batch
+            // it is rarely what the caller means, and dropped it is a silent loss.
+            let with = if self.section.is_some() {
+                Some("section")
+            } else {
+                self.sections.as_ref().map(|_| "sections")
+            };
+            if let Some(name) = with {
+                return Err(format!(
+                    "`paths` cannot be combined with `{name}`: a section names lines of one file. \
+                     Read each file with its own `path` and `section`, or several ranges of one \
+                     file with `path` and `sections`."
+                ));
+            }
+            // The deadline is checked between files, so a single massive file can
+            // still exceed it. The per-request timeout (handle_tool_call) catches
+            // that case. A deadline beyond the range of Instant means no batch limit.
+            let deadline = std::time::Instant::now().checked_add(config.batch_timeout);
+            let paths = paths
+                .iter()
+                .map(|path| super::resolve_read_path(Path::new(path), self.root))
+                .collect::<Result<_, _>>()?;
+            return Ok(crate::read::Request::Batch {
+                paths,
+                view,
+                budget,
+                deadline,
+            });
+        }
+
+        let path = self
+            .path
+            .ok_or("missing required parameter: path (or use paths for batch read)")?;
+        let path = super::resolve_read_path(path, self.root)?;
+
+        if self.section.is_some() && self.sections.is_some() {
+            return Err("provide either section (single) or sections (array), not both".into());
+        }
+
+        // signature/stripped reshape the whole file; a section selection has no
+        // meaning there. Error rather than silently dropping the mode.
+        if matches!(view, View::Signature | View::Stripped)
+            && (self.section.is_some() || self.sections.is_some())
+        {
+            let mode = if view == View::Signature {
+                "signature"
+            } else {
+                "stripped"
+            };
+            return Err(format!(
+                "mode={mode} cannot be combined with section/sections — \
+                 {mode} reshapes the whole file. Drop section/sections or pick mode=auto/full."
+            ));
+        }
+
+        let show = if let Some(ranges) = self.sections {
+            if ranges.len() > 20 {
+                return Err(format!(
+                    "sections limited to 20 per call (got {})",
+                    ranges.len()
+                ));
+            }
+            Show::Sections {
+                ranges: ranges.into_iter().map(str::to_owned).collect(),
+                anchors: edit_mode,
+            }
+        } else if let Some(range) = self.section {
+            Show::Section {
+                range: range.to_owned(),
+                anchors: edit_mode,
+            }
+        } else {
+            Show::View {
+                view,
+                related: Related::Fitted,
+            }
+        };
+        Ok(crate::read::Request::One { path, show, budget })
+    }
 }
 
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub(in crate::mcp) fn tool_read(
     args: &Value,
     cache: &OutlineCache,
     edit_mode: bool,
     config: &Config,
 ) -> Result<String, String> {
-    let request = Request::parse(&Args::new(args)?)?;
-    let budget = request.budget;
-    // The budget every read is fitted to. With no `budget` argument it is
-    // the default cap the response gets anyway, so the outline is fitted
-    // to it instead of being cut there mid-entry.
-    let read_budget = budget.unwrap_or(crate::budget::DEFAULT_BUDGET);
-    // A relative path without an absolute `root` is unresolvable (the server
-    // cannot see the caller's shell cwd) — propagate that refusal at each
-    // path-resolution site.
-    let root = request.root;
-    let mode = request.mode;
-    // Precedence when full:true is combined with a reshaping mode: signature and
-    // stripped win over full. The dispatch below checks force_signature/force_stripped
-    // before falling back to force_full, so `full:true` + `mode:signature` yields a
-    // signature view, not a full dump. Pinned by tool_read_signature_beats_full_flag.
-    let force_full = request.full || mode == Mode::Full;
-    let full_cap = force_full.then_some(config.full_size_cap);
-    let force_signature = mode == Mode::Signature;
-    let force_stripped = mode == Mode::Stripped;
-    let section = request.section;
-    let sections = request.sections;
-
-    // Multi-file batch read (capped at 20 to bound I/O)
-    if let Some(paths) = request.paths {
-        if paths.len() > 20 {
-            return Err(format!(
-                "batch read limited to 20 files (got {})",
-                paths.len()
-            ));
-        }
-        // `paths` names every file of a batch, so a `path` beside it would
-        // be dropped, and the caller not told.
-        if request.path.is_some() {
-            return Err(
-                "`path` cannot be combined with `paths`: put every file in `paths`.".to_string(),
-            );
-        }
-        // A section names lines of one file; applied to each file of a batch
-        // it is rarely what the caller means, and dropped it is a silent loss.
-        let with = if section.is_some() {
-            Some("section")
-        } else {
-            sections.as_ref().map(|_| "sections")
-        };
-        if let Some(name) = with {
-            return Err(format!(
-                "`paths` cannot be combined with `{name}`: a section names lines of one file. \
-                 Read each file with its own `path` and `section`, or several ranges of one \
-                 file with `path` and `sections`."
-            ));
-        }
-
-        // The deadline is checked between files, so a single massive file can
-        // still exceed it. The per-request timeout (handle_tool_call) catches
-        // that case. A deadline beyond the range of Instant means no batch limit.
-        let deadline = std::time::Instant::now().checked_add(config.batch_timeout);
-
-        // Every file is read at its own size first. Only when the batch is
-        // over the budget do the biggest files shrink, each to a fair share
-        // (`fair_share`), so small files stay whole.
-        let mut results = Vec::with_capacity(paths.len());
-        // The files whose view a budget can shrink, by index in `results`.
-        let mut fitted: Vec<(usize, PathBuf)> = Vec::new();
-        for (i, path_str) in paths.iter().enumerate() {
-            // Check deadline before each file
-            if deadline.is_some_and(|end| std::time::Instant::now() > end) {
-                results.push(format!(
-                    "# batch read stopped — deadline exceeded after {i}/{} {}. \
-                     Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
-                    paths.len(),
-                    noun(paths.len(), "file", "files")
-                ));
-                break;
-            }
-
-            let path = super::resolve_read_path(Path::new(path_str), root)?;
-            let read = if force_signature {
-                read_signature_file(&path, cache)
-            } else if force_stripped {
-                read_stripped_file(&path, cache)
-            } else {
-                let read = crate::read::read_file(
-                    &path,
-                    None,
-                    full_cap,
-                    cache,
-                    edit_mode,
-                    Some(read_budget),
-                );
-                if read.is_ok() {
-                    fitted.push((results.len(), path.clone()));
-                }
-                read
-            };
-            results.push(match read {
-                Ok(output) => output,
-                Err(e) => format!("# {} — error: {}", shown::path(&path), e),
-            });
-        }
-        // Each file's cost in the joined batch, its separator included.
-        let cost = |view: &str| crate::types::estimate_tokens(view.len() as u64 + 2);
-        let sizes: Vec<u64> = results.iter().map(|r| cost(r)).collect();
-        if let Some(share) = fair_share(&sizes, read_budget) {
-            for (i, path) in fitted {
-                if sizes[i] > share {
-                    if let Ok(view) = crate::read::read_file(
-                        &path,
-                        None,
-                        full_cap,
-                        cache,
-                        edit_mode,
-                        // One token of the share is the separator's.
-                        Some(share.saturating_sub(1)),
-                    ) {
-                        results[i] = view;
-                    }
-                }
-            }
-        }
-        let combined = results.join("\n\n");
-        return Ok(apply_budget(&combined, budget));
-    }
-
-    // Single file read
-    let path = request
-        .path
-        .ok_or("missing required parameter: path (or use paths for batch read)")?;
-    let path = super::resolve_read_path(path, root)?;
-
-    if section.is_some() && sections.is_some() {
-        return Err("provide either section (single) or sections (array), not both".into());
-    }
-
-    // signature/stripped reshape the whole file; a section selection has no
-    // meaning there. Error rather than silently dropping the mode.
-    if (force_signature || force_stripped) && (section.is_some() || sections.is_some()) {
-        let mode = if force_signature {
-            "signature"
-        } else {
-            "stripped"
-        };
-        return Err(format!(
-            "mode={mode} cannot be combined with section/sections — \
-             {mode} reshapes the whole file. Drop section/sections or pick mode=auto/full."
-        ));
-    }
-
-    // Multi-section path: bypass smart view + related-file hints (those only
-    // apply to whole-file reads).
-    if let Some(ranges) = sections {
-        if ranges.len() > 20 {
-            return Err(format!(
-                "sections limited to 20 per call (got {})",
-                ranges.len()
-            ));
-        }
-        return crate::read::read_ranges_with_budget(&path, &ranges, edit_mode, read_budget)
-            .map_err(|e| e.to_string());
-    }
-
-    // The related-file hint for outlined code files (not section reads, not
-    // batch). It is built first, so the read is fitted to the room it leaves
-    // and the final cut never removes the note that says what a fit left out.
-    let related_hint = if section.is_none() && crate::read::would_outline(&path) {
-        let related = tilth_core::imports::resolve_related_units(&path, cache);
-        crate::read::related_hint(
-            related
-                .iter()
-                .map(|unit| crate::format::shown_unit(unit, unit.path())),
-        )
-    } else {
-        String::new()
-    };
-    let file_budget =
-        read_budget.saturating_sub(crate::types::estimate_tokens(related_hint.len() as u64));
-
-    let mut output = if section.is_none() && force_signature {
-        read_signature_file(&path, cache).map_err(|e| e.to_string())?
-    } else if section.is_none() && force_stripped {
-        read_stripped_file(&path, cache).map_err(|e| e.to_string())?
-    } else {
-        crate::read::read_file(
-            &path,
-            section,
-            full_cap,
-            cache,
-            edit_mode,
-            Some(file_budget),
-        )
-        .map_err(|e| e.to_string())?
-    };
-    output.push_str(&related_hint);
-
-    Ok(apply_budget(&output, budget))
-}
-
-fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-    // The path says whether a file is code; its content only settles which
-    // language a `.h` is. Any other file gets its default view, streamed.
-    let FileType::Code(lang) = detect_file_type(path) else {
-        return crate::read::default_view(path, cache);
-    };
-    // A binary file, and a pipe, socket or device, show as a read shows them.
-    let Some((content, byte_len)) = crate::read::read_text(path)? else {
-        return crate::read::default_view(path, cache);
-    };
-    let lang = tilth_core::lang::refine_lang(lang, path, &content);
-    let line_count = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-
-    // Build the signature header only on the code path — the non-code fallback
-    // above returns the normal read and never uses it.
-    let header = crate::format::file_header(path, byte_len, line_count, ViewMode::Signature);
-    // Parse without the byte-order mark, so a line-1 import is still one,
-    // but print the file's own lines: their hash anchors must match what
-    // `tilth_write` reads from disk. Removing the mark keeps line numbers.
-    let outline = cache.outline(path, tilth_core::source::strip_bom(&content), lang);
-    let entries = outline.as_ref().map_or(&[][..], |outline| &outline.entries);
-    let lines: Vec<&str> = content.lines().collect();
-    let mut body = String::new();
-    render_signature_entries(entries, &lines, &mut body);
-    if body.is_empty() {
-        body = crate::format::hashlines(&content, 1);
-    }
-    Ok(format!("{header}\n\n{}", body.trim_end()))
-}
-
-fn render_signature_entries(entries: &[OutlineEntry], lines: &[&str], out: &mut String) {
-    let mut previous_start = None;
-    for entry in entries {
-        // The specifiers of one export clause are entries on the same line;
-        // the line prints once.
-        if previous_start == Some(entry.start_line) && entry.kind == OutlineKind::Export {
-            continue;
-        }
-        previous_start = Some(entry.start_line);
-        let idx = entry.start_line.saturating_sub(1) as usize;
-        if let Some(line) = lines.get(idx) {
-            let hash = crate::format::line_hash(line.as_bytes());
-            let _ = writeln!(out, "{}:{hash:03x}|{line}", entry.start_line);
-        }
-        render_signature_entries(&entry.children, lines, out);
-    }
-}
-
-fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
-    // Any file that is not code gets its default view, streamed.
-    if !matches!(detect_file_type(path), FileType::Code(_)) {
-        return crate::read::default_view(path, cache);
-    }
-    // A binary file, and a pipe, socket or device, show as a read shows them.
-    let Some((raw, byte_len)) = crate::read::read_text(path)? else {
-        return crate::read::default_view(path, cache);
-    };
-    // A non-editable view, so it reads like search does: without the mark.
-    let content = tilth_core::source::strip_bom(&raw);
-    let total_lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-
-    let skip_lines = crate::search::strip::strip_noise(content, path, Some((1, total_lines)));
-    let width = total_lines.max(1).to_string().len();
-    let mut body = String::with_capacity(content.len());
-    let mut kept: u32 = 0;
-    for (i, line) in content.lines().enumerate() {
-        let line_num = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        if skip_lines.contains(&line_num) {
-            continue;
-        }
-        let _ = writeln!(body, "{line_num:>width$}  {line}");
-        kept += 1;
-    }
-
-    let stripped = total_lines.saturating_sub(kept);
-    let header = crate::format::file_header(path, byte_len, total_lines, ViewMode::Stripped);
-    let note = format!(
-        "// stripped {stripped} of {total_lines} {} (plain comments, debug logs, blank collapse) — non-editable view",
-        noun(total_lines, "line", "lines")
-    );
-    Ok(format!("{header}\n{note}\n\n{}", body.trim_end()))
-}
-
-/// The most each file of a batch may take so the batch fits in `budget`,
-/// when its files' `sizes` add up to more: files under the share keep their
-/// size, and what they leave is split evenly between the bigger ones.
-/// `None` when the batch fits as it is.
-fn fair_share(sizes: &[u64], budget: u64) -> Option<u64> {
-    if sizes.iter().sum::<u64>() <= budget {
-        return None;
-    }
-    let mut sorted = sizes.to_vec();
-    sorted.sort_unstable();
-    let mut left = budget;
-    for (k, &size) in sorted.iter().enumerate() {
-        let share = left / (sorted.len() - k) as u64;
-        if size > share {
-            return Some(share);
-        }
-        left -= size;
-    }
-    None
+    let request = Request::parse(&Args::new(args)?)?.read(config, edit_mode)?;
+    crate::read::read(&request, cache).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A pipe, socket or device shows as empty in the signature and stripped
-    /// views too. Both used to open the path with a blocking read, which
-    /// hung on a pipe that has no writer.
-    #[cfg(unix)]
-    #[test]
-    fn signature_and_stripped_views_show_a_pipe_as_empty() {
-        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
-        let dir = tempfile::tempdir().unwrap();
-        let pipe = dir.path().join("pipe.rs");
-        make_pipe(&pipe);
-        let null = std::path::Path::new("/dev/null");
-        for path in [pipe.as_path(), null] {
-            let views = unless_blocked_on(&pipe, || {
-                let cache = OutlineCache::new();
-                [
-                    read_signature_file(path, &cache),
-                    read_stripped_file(path, &cache),
-                ]
-                .map(Result::unwrap)
-            })
-            .expect("a view blocked on the pipe");
-            for view in views {
-                assert_eq!(view, crate::read::empty_view(path));
-            }
-        }
-    }
-
-    /// A file that is not code gets its default view in the signature and
-    /// stripped views, one that is not UTF-8 included.
-    #[test]
-    fn signature_and_stripped_views_of_a_non_code_file() {
-        use std::fmt::Write as _;
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("app.log");
-        let mut text = String::new();
-        for i in 0..2_000 {
-            writeln!(text, "2026-11-11T12:00:00 line {i}").unwrap();
-        }
-        std::fs::write(&log, &text).unwrap();
-        let cache = OutlineCache::new();
-        let default = crate::read::read_file(&log, None, None, &cache, false, None).unwrap();
-        assert!(default.contains("[outline]"), "{default}");
-        assert_eq!(read_signature_file(&log, &cache).unwrap(), default);
-        assert_eq!(read_stripped_file(&log, &cache).unwrap(), default);
-
-        let bad = dir.path().join("bad.log");
-        std::fs::write(&bad, b"ok\n\xff\n").unwrap();
-        let default = crate::read::read_file(&bad, None, None, &cache, false, None).unwrap();
-        assert!(default.ends_with("ok\n\u{fffd}\n"), "{default}");
-        assert_eq!(read_signature_file(&bad, &cache).unwrap(), default);
-        assert_eq!(read_stripped_file(&bad, &cache).unwrap(), default);
-    }
-
-    /// The signature and stripped views read a code file that is not UTF-8
-    /// from its lossy text, as search and the default read do, and show a
-    /// binary one as the default read does.
-    #[test]
-    fn signature_and_stripped_views_of_a_code_file_that_is_not_utf8() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = OutlineCache::new();
-        let latin1 = dir.path().join("latin1.rs");
-        std::fs::write(&latin1, b"// caf\xe9\nfn alpha() {}\n").unwrap();
-        let signature = read_signature_file(&latin1, &cache).unwrap();
-        assert!(signature.ends_with("|fn alpha() {}"), "{signature}");
-        let stripped = read_stripped_file(&latin1, &cache).unwrap();
-        assert!(stripped.ends_with("2  fn alpha() {}"), "{stripped}");
-
-        let binary = dir.path().join("blob.rs");
-        std::fs::write(&binary, b"fn alpha() {}\n\0\n").unwrap();
-        let default = crate::read::read_file(&binary, None, None, &cache, false, None).unwrap();
-        assert!(default.contains("(binary, "), "{default}");
-        assert_eq!(read_signature_file(&binary, &cache).unwrap(), default);
-        assert_eq!(read_stripped_file(&binary, &cache).unwrap(), default);
-    }
+    use std::fmt::Write as _;
+    use std::path::PathBuf;
+    use tilth_core::shown;
 
     use crate::mcp::tools::tool_definitions;
 
@@ -849,6 +592,23 @@ mod tests {
         assert!(implicit.contains("[outline]"), "{}", &implicit[..200]);
     }
 
+    /// A whole file far over the default budget, read with no `budget`, is
+    /// cut there: otherwise a broad read blows the host's ~25K-token
+    /// response limit.
+    #[test]
+    fn tool_read_without_a_budget_caps_a_full_read_at_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.txt");
+        let oversized = "filler content that repeats and repeats\n".repeat(20_000);
+        std::fs::write(&path, &oversized).unwrap();
+        let out = read_args(&serde_json::json!({ "path": path.to_str().unwrap(), "full": true }));
+        assert!(
+            out.len() < oversized.len(),
+            "not cut below the default budget"
+        );
+        assert!(out.contains("... truncated"), "{}", tail(&out));
+    }
+
     /// The `> Related:` line went on after the outline was fitted, so the
     /// final cut removed the note that says what the fit left out.
     #[test]
@@ -959,13 +719,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fair_share_caps_only_the_files_over_it() {
-        assert_eq!(fair_share(&[5_000, 100, 100], 24_000), None);
-        assert_eq!(fair_share(&[30_000, 100], 24_000), Some(23_900));
-        assert_eq!(fair_share(&[20_000, 100, 20_000], 24_000), Some(11_950));
-    }
-
     /// Over the budget, the biggest files shrink first and the small ones
     /// stay whole.
     #[test]
@@ -1043,6 +796,47 @@ mod tests {
                 err.contains("`paths`") && err.contains(&format!("`{name}`")),
                 "{name}: {err}"
             );
+        }
+    }
+
+    /// What an agent reads when a read call is wrong, word for word.
+    #[test]
+    fn tool_read_refusals_say_exactly_what_is_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn one() {}\n").unwrap();
+        let root = dir.path();
+        let names = |n: usize| (0..n).map(|i| format!("{i}.rs")).collect::<Vec<_>>();
+        let cases = [
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "section": "1", "sections": ["1"] }),
+                "provide either section (single) or sections (array), not both",
+            ),
+            (
+                serde_json::json!({ "root": root, "paths": names(21) }),
+                "batch read limited to 20 files (got 21)",
+            ),
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "paths": ["a.rs"] }),
+                "`path` cannot be combined with `paths`: put every file in `paths`.",
+            ),
+            (
+                serde_json::json!({ "root": root, "paths": ["a.rs"], "sections": ["1"] }),
+                "`paths` cannot be combined with `sections`: a section names lines of one file. \
+                 Read each file with its own `path` and `section`, or several ranges of one \
+                 file with `path` and `sections`.",
+            ),
+            (
+                serde_json::json!({ "root": root, "path": "a.rs", "sections": names(21) }),
+                "sections limited to 20 per call (got 21)",
+            ),
+            (
+                serde_json::json!({ "root": root }),
+                "missing required parameter: path (or use paths for batch read)",
+            ),
+        ];
+        for (args, refusal) in cases {
+            let err = tool_read(&args, &OutlineCache::new(), false, &Config::default());
+            assert_eq!(err.unwrap_err(), refusal, "{args}");
         }
     }
 

@@ -172,25 +172,31 @@ pub fn run(
     } else {
         classify(query, walk.scope)?
     };
-    let output = match classified {
+    match classified {
         Classified::Read(path) => {
-            let mut out = read::read_file(
-                &path,
-                flags.section,
-                flags.full_cap,
-                cache,
-                false,
-                flags.budget,
-            )?;
-            if flags.section.is_none() && flags.full_cap.is_none() && read::would_outline(&path) {
-                let related = tilth_core::imports::resolve_related_units(&path, cache);
-                out.push_str(&read::related_hint(
-                    related
-                        .iter()
-                        .map(|unit| format::rel_unit(unit, walk.scope)),
-                ));
-            }
-            out
+            let show = match (flags.section, flags.full_cap) {
+                (Some(range), _) => read::Show::Section {
+                    range: range.to_owned(),
+                    anchors: false,
+                },
+                (None, Some(cap)) => read::Show::View {
+                    view: read::View::Full {
+                        cap,
+                        anchors: false,
+                    },
+                    related: read::Related::Off,
+                },
+                (None, None) => read::Show::View {
+                    view: read::View::Auto { anchors: false },
+                    related: read::Related::Appended(walk.scope.to_path_buf()),
+                },
+            };
+            let request = read::Request::One {
+                path,
+                show,
+                budget: flags.budget,
+            };
+            read::read(&request, cache)
         }
         Classified::Glob(query) => {
             let pattern = globset::Glob::new(query)
@@ -200,13 +206,13 @@ pub fn run(
                 })?
                 .compile_matcher();
             // The query is the pattern, so the walk's own glob is not applied.
-            return list::list(list::Request {
+            list::list(list::Request {
                 ask: list::Ask::Files {
                     pattern,
                     budget: flags.budget,
                 },
                 walk: Walk { glob: None, ..walk },
-            });
+            })
         }
         Classified::Search(find) => {
             let expand = flags.expand.unwrap_or(match &find {
@@ -223,14 +229,9 @@ pub fn run(
                 expand,
                 budget,
             };
-            return search::answer(&query, cache, &tilth_core::BloomFilterCache::new());
+            search::answer(&query, cache, &tilth_core::BloomFilterCache::new())
         }
-    };
-    // Only a read reaches here: a search and a glob fit their own budget.
-    Ok(match flags.budget {
-        Some(b) => budget::apply(&output, b),
-        None => output,
-    })
+    }
 }
 
 #[cfg(test)]

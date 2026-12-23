@@ -1,0 +1,166 @@
+//! The two views that reshape a whole code file: its signatures, and its
+//! text without plain comments and debug logs. Each reads the file once
+//! into its answer; `print` writes it.
+
+use std::path::Path;
+
+use super::{answered, default_view, read_text, Body, FileAnswer};
+use tilth_core::cache::OutlineCache;
+use tilth_core::error::TilthError;
+use tilth_core::lang::detect_file_type;
+use tilth_core::source::strip_bom;
+use tilth_core::types::FileType;
+
+/// A code file's text and what it declares, for its signature view.
+pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+    // The path says whether a file is code; its content only settles which
+    // language a `.h` is. Any other file gets its default view, streamed.
+    let FileType::Code(lang) = detect_file_type(path) else {
+        return default_view(path, cache);
+    };
+    // A binary file, and a pipe, socket or device, show as a read shows them.
+    let Some((text, byte_len)) = read_text(path)? else {
+        return default_view(path, cache);
+    };
+    let lang = tilth_core::lang::refine_lang(lang, path, &text);
+    let line_count = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+    // Parse without the byte-order mark, so a line-1 import is still one,
+    // but print the file's own lines: their hash anchors must match what
+    // `tilth_write` reads from disk. Removing the mark keeps line numbers.
+    let outline = cache.outline(path, strip_bom(&text), lang);
+    Ok(answered(
+        path,
+        byte_len,
+        line_count,
+        Body::Signature { text, outline },
+    ))
+}
+
+/// A code file's text and the lines its stripped view leaves out.
+pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+    // Any file that is not code gets its default view, streamed.
+    if !matches!(detect_file_type(path), FileType::Code(_)) {
+        return default_view(path, cache);
+    }
+    // A binary file, and a pipe, socket or device, show as a read shows them.
+    let Some((mut text, byte_len)) = read_text(path)? else {
+        return default_view(path, cache);
+    };
+    // A non-editable view, so it reads like search does: without the mark.
+    text.drain(..text.len() - strip_bom(&text).len());
+    let total_lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+    let skip = crate::search::strip::strip_noise(&text, path, Some((1, total_lines)));
+    Ok(answered(
+        path,
+        byte_len,
+        total_lines,
+        Body::Stripped { text, skip },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view as a read prints it: whole, since these views are not fitted.
+    fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+        signature(path, cache).map(|answer| super::super::print::body(&answer))
+    }
+
+    fn read_stripped_file(path: &Path, cache: &OutlineCache) -> Result<String, TilthError> {
+        stripped(path, cache).map(|answer| super::super::print::body(&answer))
+    }
+
+    /// A pipe, socket or device shows as empty in the signature and stripped
+    /// views too. Both used to open the path with a blocking read, which
+    /// hung on a pipe that has no writer.
+    #[cfg(unix)]
+    #[test]
+    fn signature_and_stripped_views_show_a_pipe_as_empty() {
+        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe.rs");
+        make_pipe(&pipe);
+        let null = std::path::Path::new("/dev/null");
+        for path in [pipe.as_path(), null] {
+            let views = unless_blocked_on(&pipe, || {
+                let cache = OutlineCache::new();
+                [
+                    read_signature_file(path, &cache),
+                    read_stripped_file(path, &cache),
+                ]
+                .map(Result::unwrap)
+            })
+            .expect("a view blocked on the pipe");
+            for view in views {
+                assert_eq!(view, super::super::print::empty_view(path));
+            }
+        }
+    }
+
+    /// A file that is not code gets its default view in the signature and
+    /// stripped views, one that is not UTF-8 included.
+    #[test]
+    fn signature_and_stripped_views_of_a_non_code_file() {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("app.log");
+        let mut text = String::new();
+        for i in 0..2_000 {
+            writeln!(text, "2026-11-11T12:00:00 line {i}").unwrap();
+        }
+        std::fs::write(&log, &text).unwrap();
+        let cache = OutlineCache::new();
+        let default = crate::read::tests::read_whole(
+            &log,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
+        assert!(default.contains("[outline]"), "{default}");
+        assert_eq!(read_signature_file(&log, &cache).unwrap(), default);
+        assert_eq!(read_stripped_file(&log, &cache).unwrap(), default);
+
+        let bad = dir.path().join("bad.log");
+        std::fs::write(&bad, b"ok\n\xff\n").unwrap();
+        let default = crate::read::tests::read_whole(
+            &bad,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
+        assert!(default.ends_with("ok\n\u{fffd}\n"), "{default}");
+        assert_eq!(read_signature_file(&bad, &cache).unwrap(), default);
+        assert_eq!(read_stripped_file(&bad, &cache).unwrap(), default);
+    }
+
+    /// The signature and stripped views read a code file that is not UTF-8
+    /// from its lossy text, as search and the default read do, and show a
+    /// binary one as the default read does.
+    #[test]
+    fn signature_and_stripped_views_of_a_code_file_that_is_not_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OutlineCache::new();
+        let latin1 = dir.path().join("latin1.rs");
+        std::fs::write(&latin1, b"// caf\xe9\nfn alpha() {}\n").unwrap();
+        let signature = read_signature_file(&latin1, &cache).unwrap();
+        assert!(signature.ends_with("|fn alpha() {}"), "{signature}");
+        let stripped = read_stripped_file(&latin1, &cache).unwrap();
+        assert!(stripped.ends_with("2  fn alpha() {}"), "{stripped}");
+
+        let binary = dir.path().join("blob.rs");
+        std::fs::write(&binary, b"fn alpha() {}\n\0\n").unwrap();
+        let default = crate::read::tests::read_whole(
+            &binary,
+            crate::read::View::Auto { anchors: false },
+            None,
+            &cache,
+        )
+        .unwrap();
+        assert!(default.contains("(binary, "), "{default}");
+        assert_eq!(read_signature_file(&binary, &cache).unwrap(), default);
+        assert_eq!(read_stripped_file(&binary, &cache).unwrap(), default);
+    }
+}

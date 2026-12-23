@@ -50,10 +50,6 @@ pub(super) fn resolve_read_path(
     anchor_path(path, root, "path")
 }
 
-pub(super) fn apply_budget(output: &str, budget: Option<u64>) -> String {
-    crate::budget::apply(output, budget.unwrap_or(crate::budget::DEFAULT_BUDGET))
-}
-
 /// Check that `capped`, a response to a call with no `budget`, is `full`
 /// fitted to `DEFAULT_BUDGET`: within it by tilth's own estimate, built of
 /// whole lines of `full` and lines that count what was left out, and
@@ -84,27 +80,6 @@ fn assert_fitted(capped: &str, full: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn apply_budget_none_caps_at_default() {
-        // An output far larger than DEFAULT_BUDGET must be truncated even with
-        // no explicit budget — otherwise a broad read/regex/list blows the host
-        // ~25K tool-response limit.
-        let oversized = format!(
-            "# header line\n{}",
-            "filler content that repeats and repeats\n".repeat(20_000)
-        );
-        let capped = apply_budget(&oversized, None);
-        assert!(
-            capped.len() < oversized.len(),
-            "output should be truncated below the default budget"
-        );
-        assert!(
-            capped.contains("truncated"),
-            "truncation notice should be present: {}",
-            &capped[capped.len().saturating_sub(120)..]
-        );
-    }
 
     #[test]
     fn resolve_read_path_relative_anchors_under_absolute_root() {

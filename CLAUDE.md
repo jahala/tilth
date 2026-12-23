@@ -45,12 +45,12 @@ src/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
     write.rs           tilth_write overwrite/append primitives — create-only guard, atomic replace, O_NOFOLLOW symlink refusal (Unix only), parent-dir creation.
     tools/
-      mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path), budget application.
+      mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
       unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
       search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support.
-      read.rs          tool_read — smart file reads, batch/section/sections slicing.
+      read.rs          tool_read — reads a call into a read::Request, refusing the argument combinations it cannot hold (paths with section, section with sections, a reshaping mode with either).
       write.rs         tool_write — batch writes in hash/overwrite/append modes; hash mode delegates to edit::apply_batch.
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
@@ -74,10 +74,12 @@ src/
     mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
     print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             File reading with smart view (full vs outline based on token count).
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, the room it was answered for), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
+    print.rs           Writes an Answer to its budget: the view of each file, the outline fit, the ranges' shared budget, a batch's fair share, and the final cut. Reads nothing; a test in it fails if it names a read, another if it takes from the read module anything but the answer's types and pure rules.
+    views.rs           The signature and stripped views of a code file, read into their answers.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit.
+      mod.rs           FileOutline (a code file's cached Outline, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       structured.rs    JSON/YAML/TOML structured outlines.

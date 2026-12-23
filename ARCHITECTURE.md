@@ -180,9 +180,14 @@ src/
 │   └── blast.rs         Symbol-level blast radius
 │
 ├── read/            Read engine
-│   ├── mod.rs           read_file decision tree, multi-section reader
-│   │                    (`read_ranges`), heading resolver, suggestion
+│   ├── mod.rs           Request (One, Batch; Show, View, Related);
+│   │                    answer() reads each file once into a FileAnswer;
+│   │                    read() is answer() then print(); the decision
+│   │                    tree, line ranges, heading resolver, suggestion
 │   │                    fallback
+│   ├── print.rs         Writes an Answer to its budget; reads nothing
+│   │                    (a test in it holds that)
+│   ├── views.rs         The signature and stripped views, as answers
 │   ├── ends.rs          A text's first and last lines and line count,
 │   │                    from memory or a stream
 │   └── outline/
@@ -409,11 +414,12 @@ the codebase.
         │             │           │                  │
       Read          Glob       Search(Find)          │
         │             │           │                  │
-    read_file    list::list       └──────┬───────────┘
-        │                                ↓
-        │                        search::answer(&Query)
-        │                         (fitted to the budget)
-        └────► budget::apply
+   read::read    list::list       └──────┬───────────┘
+        │             │                  ↓
+        │             │          search::answer(&Query)
+        │             │          (fitted to the budget)
+        ↓             ↓
+  each fits and cuts its own budget
 ```
 
 `answer` dispatches on `Find`: a symbol search of one name or of
@@ -969,9 +975,43 @@ from `estimate_tokens(byte_len)` — `bytes / 4` ceiling division.
 
 ## Read subsystem (`src/read/`)
 
-`read::read_file(path, section, full_cap, cache, edit_mode, budget)` is
-the gateway. `full_cap` is `Some(cap)` for a full read (`full`, or a
-piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
+Both doors build one `read::Request`. `Request::One` reads one file and
+shows it as its `Show` says: a `View` (`Auto`, `Full { cap }`,
+`Signature`, `Stripped`) with the rule for the related hint, one
+`Section`, or several `Sections`. Hash anchors are asked for only where
+they change the lines: `Auto`, `Full` and the sections.
+`Request::Batch` reads up to 20 files in one `View`. The type cannot
+hold a section beside a reshaping view, a hint beside a section, or a
+batch beside a section;
+the MCP door refuses those calls as it parses them, and the CLI builds
+only `One` with `Auto`, `Full` (`--full`, or a piped read) or `Section`.
+`read::read` is `answer`, then `print`. `answer` reads each file once
+into a `FileAnswer`: its header facts, its `Body` (the text where the
+whole file may show, the outline, the line ranges, or why there is
+nothing to show) and the room it was answered for; a lone read's answer
+adds the local imports the related hint names. `print`
+writes it and reads nothing: `read/print.rs` has a test that fails if
+it names a read, another that fails if it takes from the read module
+anything but the answer's types, the outline module and OGATE's rule,
+and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
+answer again after deleting the tree it was read from. A line range
+holds its lines; the printer numbers them or adds their hash anchors.
+
+The cuts, and where each happens: the outline fit (`outline::shown`)
+and OGATE's choice between the whole file and its outline happen in
+`print::view`; the ranges' shared budget in `print::ranges_within`; a
+batch's fair share (`print::fair_share`) in `print::batch`, which prints
+each file of the batch again at its share from the answer it holds; and
+one `budget::apply` at the end of every read but `sections`, in
+`print::one` and `print::batch`.
+
+A small file holds its outline only when the room it is answered for
+needs one: the budget, less a fitted hint, or for a batch the least
+share a file can get (an even split), so a small file that fits is never
+parsed. The answer keeps that room, and the printer prints it in no less
+(`print::within`): a lone read prints in exactly that room, and a batch
+file's fair share is never under the even split (a unit test holds it). The decision tree `answer_file` follows, in order (`full_cap` is
+`Some(cap)` for a full read and bounds it at `cap` bytes):
 
 1. `metadata` and open errors → typed `TilthError::NotFound` /
    `PermissionDenied` / `IoError` (`TilthError::from_io`, one mapping
@@ -982,7 +1022,7 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    `ViewMode::Empty`. A pipe, socket or device has no fixed contents and
    is not opened. The path's metadata decides this before any open, so
    an empty file shows as empty whatever its section or permissions.
-4. **`section: Some(...)` or `sections: [...]`** → `read_ranges`.
+4. **`Show::Section` or `Show::Sections`** → `answer_ranges`.
    Each range is a line range (`"45-89"`), one line number (`"45"`,
    read as `"45-45"`) or a heading address
    (`"## Architecture"`, resolved by `resolve_heading`'s walk over
@@ -1020,15 +1060,15 @@ piped CLI read) and bounds it at `cap` bytes. The decision tree, in order:
    it whole.
 7. **Full mode + oversized.** This guards `--full` on huge files. Caps
    at `Config::full_size_cap` (`TILTH_FULL_SIZE_CAP`, 2 MB by default),
-   which reaches `read_file` as its `full_cap` argument; above
+   which reaches `answer_file` as its `full_cap` argument; above
    the cap, returns the outline with a banner explaining how to
    override. From this step on the file is read whole, up to the length
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
-   (with `format::hashlines` if `edit_mode`, plain `number_lines`
-   otherwise). Without `--full`, a full view over the caller's budget
+   (with `format::hashlines` when the request asks for anchors, the
+   text as it is otherwise). Without `--full`, a full view over the caller's budget
    goes on to the outline instead.
-9. **Otherwise** → `outline::Outline::of`, the one choice of outline per
+9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
    `FileType`: a code file's rows (`code::Rows`) over the `Outline`
    cached by `OutlineCache::outline`, so a repeated read parses nothing,
    or text for anything else, cached in
@@ -1087,18 +1127,17 @@ The `outline/` submodule dispatches on `FileType` through
 - `fallback.rs`: last-resort head/tail and the log view, rendered from
   the text's `Ends`.
 
-Two helpers feed the MCP layer:
-
-- `would_outline(path)` lets MCP decide whether to append related-file
-  hints (`"Related: foo.ts, bar.ts"`) — only meaningful when the user
-  is going to see an outline.
-- `tilth_core::imports::resolve_related_units` does the related-file
-  resolution for the same hint. It returns every local import as a
-  `Unit`: a file, or the package a Go import names, which the hint
-  shows as its directory (`binding/`, which a read lists). The hint
-  names the first `RELATED_HINT_LIMIT` (8) and counts the rest
-  (`and 4 more`). `read::related_hint` writes the line for the CLI and
-  MCP reads alike. Callee resolution reads the same imports as files.
+A whole-file read of a file large enough to outline (`would_outline`)
+gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
+`Related` asks for it. `tilth_core::imports::resolve_related_units`
+does the resolution: it returns every local import as a `Unit`: a file,
+or the package a Go import names, which the hint shows as its directory
+(`binding/`, which a read lists). The hint names the first
+`RELATED_HINT_LIMIT` (8) and counts the rest (`and 4 more`). The doors
+differ (#585, section 4): MCP fits the hint within the budget and names
+paths as shown (`Related::Fitted`); the CLI appends it after the fit,
+relative to its scope, and not to a full read (`Related::Appended`).
+Callee resolution reads the same imports as files.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
