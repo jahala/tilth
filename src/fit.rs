@@ -63,6 +63,20 @@ pub(crate) fn prefix(steps: usize, fits: impl Fn(usize) -> bool) -> Option<usize
     Some(lo)
 }
 
+/// The most each part of an answer may take so that all of them fit in
+/// `budget`, where each takes no less than the first and no more than the
+/// second of its `costs`: what the small parts leave is split evenly between
+/// the bigger ones. `None` when the least of each does not fit. It never
+/// shrinks as `budget` grows, so neither does what a part shows.
+pub(crate) fn fair_share(costs: &[(u64, u64)], budget: u64) -> Option<u64> {
+    let largest = costs.iter().map(|&(_, most)| most).max().unwrap_or(0);
+    let total = |share: u64| -> u64 {
+        let costs = costs.iter();
+        costs.map(|&(least, most)| share.clamp(least, most)).sum()
+    };
+    prefix(largest as usize, |share| total(share as u64) <= budget).map(|share| share as u64)
+}
+
 /// The text of the most first steps, of `steps`, that fit `budget` with the
 /// lines that count the rest, as `cut` prints them; that of none when no
 /// step fits.
@@ -127,6 +141,61 @@ mod tests {
             let most = (0..=11).rev().find(|&n| fits(&cut(n), budget));
             let expected = cut(most.unwrap_or(0));
             assert_eq!(longest(11, budget, bare, cut), expected, "{budget}");
+        }
+    }
+
+    #[test]
+    fn fair_share_caps_only_the_parts_over_it() {
+        let small = (40, 100);
+        assert_eq!(fair_share(&[(60, 5_000), small], 24_000), Some(5_000));
+        assert_eq!(fair_share(&[(60, 30_000), small], 24_000), Some(23_900));
+        let big = (60, 20_000);
+        assert_eq!(fair_share(&[big, small, big], 24_000), Some(11_950));
+        // The least of each comes first: 100 of 160 leaves the others 30.
+        assert_eq!(
+            fair_share(&[(100, 900), (10, 900), (10, 900)], 160),
+            Some(30)
+        );
+        assert_eq!(fair_share(&[big, small, big], 159), None);
+    }
+
+    /// What a part may take never shrinks as the budget grows,
+    /// whatever the sizes beside it, and is the most that fits.
+    #[test]
+    fn a_fair_share_never_shrinks_as_the_budget_grows() {
+        let mut seed: u64 = 605;
+        let mut random = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for parts in 1..=20 {
+            for _ in 0..20 {
+                let costs: Vec<(u64, u64)> = (0..parts)
+                    .map(|_| (random(60), random(300)))
+                    .map(|(least, more)| (least, least + more))
+                    .collect();
+                let total = |share: u64| -> u64 {
+                    let costs = costs.iter();
+                    costs.map(|&(least, most)| share.clamp(least, most)).sum()
+                };
+                let mut before = None;
+                for budget in 0..=total(u64::MAX) {
+                    let share = fair_share(&costs, budget);
+                    assert!(share >= before, "{costs:?} in {budget}");
+                    match share {
+                        Some(share) => {
+                            assert!(total(share) <= budget, "{costs:?} in {budget}");
+                            let more = total(share + 1);
+                            assert!(
+                                more > budget || more == total(share),
+                                "{costs:?} in {budget}"
+                            );
+                        }
+                        None => assert!(total(0) > budget, "{costs:?} in {budget}"),
+                    }
+                    before = share;
+                }
+            }
         }
     }
 }

@@ -1279,22 +1279,6 @@ pub(crate) mod tests {
         crate::config::Config::default().full_size_cap
     }
 
-    #[test]
-    fn fair_share_caps_only_the_files_over_it() {
-        use print::fair_share;
-        let small = (40, 100);
-        assert_eq!(fair_share(&[(60, 5_000), small], 24_000), Some(5_000));
-        assert_eq!(fair_share(&[(60, 30_000), small], 24_000), Some(23_900));
-        let big = (60, 20_000);
-        assert_eq!(fair_share(&[big, small, big], 24_000), Some(11_950));
-        // The least of each comes first: 100 of 160 leaves the others 30.
-        assert_eq!(
-            fair_share(&[(100, 900), (10, 900), (10, 900)], 160),
-            Some(30)
-        );
-        assert_eq!(fair_share(&[big, small, big], 159), None);
-    }
-
     /// A batch the deadline stops says how far it got, word for word.
     #[test]
     fn a_batch_past_its_deadline_says_where_it_stopped() {
@@ -1338,47 +1322,6 @@ pub(crate) mod tests {
             assert!(out.contains("deadline exceeded after 2/5 files"), "{out}");
             let cut = out.contains("1 file left out");
             assert!(cut || crate::fit::fits(&out, budget), "{budget}:\n{out}");
-        }
-    }
-
-    /// What a file of a batch may take never shrinks as the budget grows,
-    /// whatever the sizes beside it, and is the most that fits.
-    #[test]
-    fn a_fair_share_never_shrinks_as_the_budget_grows() {
-        use print::fair_share;
-        let mut seed: u64 = 605;
-        let mut random = |below: u64| {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            (seed >> 33) % below
-        };
-        for files in 1..=20 {
-            for _ in 0..20 {
-                let costs: Vec<(u64, u64)> = (0..files)
-                    .map(|_| (random(60), random(300)))
-                    .map(|(least, more)| (least, least + more))
-                    .collect();
-                let total = |share: u64| -> u64 {
-                    let costs = costs.iter();
-                    costs.map(|&(least, most)| share.clamp(least, most)).sum()
-                };
-                let mut before = None;
-                for budget in 0..=total(u64::MAX) {
-                    let share = fair_share(&costs, budget);
-                    assert!(share >= before, "{costs:?} in {budget}");
-                    match share {
-                        Some(share) => {
-                            assert!(total(share) <= budget, "{costs:?} in {budget}");
-                            let more = total(share + 1);
-                            assert!(
-                                more > budget || more == total(share),
-                                "{costs:?} in {budget}"
-                            );
-                        }
-                        None => assert!(total(0) > budget, "{costs:?} in {budget}"),
-                    }
-                    before = share;
-                }
-            }
         }
     }
 

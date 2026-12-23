@@ -163,7 +163,7 @@ src/
 ├── blast.rs         The callers an edit may have broken
 ├── git.rs           The one git runner: Git, GitError
 ├── fit.rs           What every fit shares: fits, the left-out line, prefix,
-│                    longest
+│                    longest, fair_share
 ├── budget.rs        DEFAULT_BUDGET, and the map's cut by position: apply
 ├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
@@ -1121,7 +1121,7 @@ than the whole budget, the last line gives a budget that shows it and the
 lines to read after it. An outline is cut by `outline::shown` (step 9
 below) and a listing by whole entries, counting the rest.
 
-A batch over its budget gives each file a fair share (`print::fair_share`):
+A batch over its budget gives each file a fair share (`fit::fair_share`):
 small files stay whole, and what they leave is split evenly between the
 bigger ones, none under its floor, its head and last line. Each file then
 prints what a read of it alone prints in that share, which its last line
