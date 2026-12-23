@@ -4,6 +4,13 @@ use serde_json::Value;
 
 use super::unknown::Takes;
 
+/// The longest answer, in characters, that each tool asks the host to show
+/// whole: the most Claude Code grants. Without it Claude Code replaces an
+/// answer of over 50,000 characters, or 25,000 of its tokens, by a short
+/// preview. The budget decides how long an answer is, and an answer it cut
+/// says what it left out.
+const LONGEST_ANSWER: u64 = 500_000;
+
 #[expect(
     clippy::too_many_lines,
     reason = "one schema per tool, split per tool in #315"
@@ -311,6 +318,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
     }
 
     for tool in &mut tools {
+        tool["_meta"] = serde_json::json!({ "anthropic/maxResultSizeChars": LONGEST_ANSWER });
         let name = tool["name"].as_str().unwrap_or("");
         if name == "tilth_search" || name == "tilth_list" {
             tool["inputSchema"]["properties"]["gitignore"] = serde_json::json!({
@@ -447,6 +455,18 @@ mod tests {
             text.contains(r"A final \\n ends the last line; \\n\\n adds an empty line."),
             "{text}"
         );
+    }
+
+    /// Claude Code replaces an answer of over 50,000 characters by a short
+    /// preview unless its tool declares a higher limit, and a default budget
+    /// allows 96,000 bytes: 30 answers were lost that way in 45 days (#537).
+    #[test]
+    fn every_tool_declares_a_limit_its_default_answer_fits() {
+        let largest = crate::fit::bytes(crate::budget::DEFAULT_BUDGET) as u64;
+        for tool in tool_definitions(true) {
+            let declared = tool["_meta"]["anthropic/maxResultSizeChars"].as_u64();
+            assert!(declared >= Some(largest), "{}: {declared:?}", tool["name"]);
+        }
     }
 
     /// Each tool `dispatch_tool` runs, with a call that holds the arguments
