@@ -43,7 +43,7 @@ pub(crate) fn counted<const N: usize>(counts: [(usize, (&str, &str)); N]) -> Str
 /// that breaks this still gets an `n` that fits, maybe not the largest.
 /// `budget::Sections::fit` breaks it for very short entries, whose "and k
 /// more" line can outweigh an entry; the check of this contract comes with
-/// the fits that replace it (#585, row 4 of diff and of grok).
+/// the fits that replace it (#585, row 4 of grok).
 pub(crate) fn prefix(steps: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
     if !fits(0) {
         return None;

@@ -1,3 +1,4 @@
+mod fit;
 pub mod format;
 pub mod matching;
 pub mod overlay;
@@ -21,12 +22,15 @@ use tilth_core::types::OutlineKind;
 use crate::git::{self, Git, GitError};
 use crate::read;
 
+pub use crate::budget::DEFAULT_BUDGET;
+
 /// One question to [`diff`], as both doors ask it.
 #[derive(Debug)]
 pub struct Request<'a> {
     /// The caller's checkout: the CLI's working directory, or the MCP
     /// call's `root` or the server's root.
     pub base: PathBuf,
+    /// `None` cuts nothing; a door given no budget passes [`DEFAULT_BUDGET`].
     pub budget: Option<u64>,
     pub ask: Ask<'a>,
 }

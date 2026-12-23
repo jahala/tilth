@@ -7,9 +7,6 @@
 ## src/runs.rs (4 symbols)
   ... and 4 more
 
-## src/shapes.rs (3 symbols)
-  ... and 3 more
+⚠ blast: `area` signature changed — 2 callers may need updating
 
-... and 1 more
-
-... truncated: 8 lines left out (budget: 100). Narrow with search or scope, or pass a larger budget.
+... truncated: 1 file and 7 symbols left out (budget: 100). Narrow with search or scope, or pass a larger budget.

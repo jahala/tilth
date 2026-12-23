@@ -1,11 +1,11 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::budget::{Section, Sections};
 use crate::format::{noun, rel};
 use crate::types::estimate_tokens;
 use tilth_core::shown;
 
+use super::fit::{Doc, Item, Section};
 use super::{
     Answer, ChangeType, CommitSummary, Conflict, DiffLine, DiffLineKind, FileOverlay, Function,
     MatchConfidence, Nothing, SymbolChange, Warning,
@@ -94,10 +94,9 @@ fn with_conflicts(mut text: String, files: &[FileOverlay], budget: Option<u64>) 
 /// The sections at the end belong to the `expanded` symbols, after the
 /// warnings.
 ///
-/// Over `budget`, each section shows the same number of its first lines
-/// (symbols, warnings or patch lines), as many as fit, under its heading, so
-/// every file is still named while the headings alone fit
-/// ([`Sections::fit`]).
+/// Over `budget`, the warnings come first, then every file's heading, then
+/// the symbol lines and last the patch lines, a line of each section at a
+/// time ([`Doc::fit`]).
 fn format_overview(
     overlays: &[FileOverlay],
     warnings: &[Warning],
@@ -136,66 +135,66 @@ fn format_overview(
         header.push('\n');
         header
     };
-    let mut doc = Sections {
+    let mut sections: Vec<Section> = overlays
+        .iter()
+        .map(|overlay| file_section(overlay, scope))
+        .collect();
+    // Warnings at the bottom, then the expanded symbols.
+    sections.extend(warnings_section(warnings));
+    sections.extend(expanded.iter().map(|&(file, symbol)| {
+        let overlay = &overlays[file];
+        let change = &overlay.symbol_changes[symbol];
+        // Named as a scope names it.
+        let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
+        Section {
+            names: None,
+            ..change_section(&name, change)
+        }
+    }));
+    let mut doc = Doc {
         head: header(None),
-        sections: Vec::new(),
+        sections,
     };
 
-    for overlay in overlays {
-        let rel_path = rel(&overlay.path, scope);
-
-        if overlay.is_binary {
-            doc.sections
-                .push(Section::new(format!("\n## {rel_path} (binary)\n"), "  "));
-            continue;
-        }
-
-        if overlay.is_generated {
-            let changed_lines = overlay.added + overlay.removed;
-            let heading = format!(
-                "\n## {rel_path} (generated, {changed_lines} {} changed — summarized)\n",
-                noun(changed_lines, "line", "lines")
-            );
-            doc.sections.push(Section::new(heading, "  "));
-            continue;
-        }
-
-        if let Some(error) = &overlay.read_error {
-            let heading = format!("\n## {rel_path} (symbols unavailable: {error})\n");
-            doc.sections.push(Section::new(heading, "  "));
-            continue;
-        }
-
-        // Normal file — show non-Unchanged symbol changes.
-        let visible: Vec<&SymbolChange> = overlay
-            .symbol_changes
-            .iter()
-            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-            .collect();
-
-        let sym_count = visible.len();
-        let symbols = noun(sym_count, "symbol", "symbols");
-        let mut section = Section::new(format!("\n## {rel_path} ({sym_count} {symbols})\n"), "  ");
-        section.entries = visible
-            .iter()
-            .map(|change| format!("  {}", format_symbol_line(change)))
-            .collect();
-        doc.sections.push(section);
-    }
-
-    // Warnings at the bottom, then the expanded symbols.
-    doc.sections.extend(warnings_section(warnings));
-    doc.sections
-        .extend(expanded_sections(overlays, scope, expanded));
-
     // The header counts the tokens of the whole diff, whatever a budget keeps.
-    let tokens = estimate_tokens(doc.render().len() as u64);
+    let tokens = estimate_tokens(doc.whole().len() as u64);
     doc.head = header(Some(tokens));
-    fit(
-        &doc,
+    doc.fit(
         budget,
         "Narrow with search or scope, or pass a larger budget.",
     )
+}
+
+/// One file's section of an overview: its changed symbols, or why it shows
+/// none.
+fn file_section(overlay: &FileOverlay, scope: &Path) -> Section {
+    let rel_path = rel(&overlay.path, scope);
+    let mut lines = Vec::new();
+    let about = if overlay.is_binary {
+        "binary".to_string()
+    } else if overlay.is_generated {
+        let changed = overlay.added + overlay.removed;
+        format!(
+            "generated, {changed} {} changed — summarized",
+            noun(changed, "line", "lines")
+        )
+    } else if let Some(error) = &overlay.read_error {
+        format!("symbols unavailable: {error}")
+    } else {
+        lines = overlay
+            .symbol_changes
+            .iter()
+            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+            .map(|change| format!("  {}", format_symbol_line(change)))
+            .collect();
+        format!("{} {}", lines.len(), noun(lines.len(), "symbol", "symbols"))
+    };
+    Section {
+        heading: format!("\n## {rel_path} ({about})\n"),
+        names: Some(Item::File),
+        holds: Item::Symbol,
+        lines,
+    }
 }
 
 /// Format detailed view of a single file's diff, with per-symbol sections.
@@ -233,28 +232,11 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
         },
         |error| format!("symbols unavailable: {error}"),
     );
-    let mut doc = Sections {
-        head: format!(
-            "# Diff: {rel_path} — {symbols}, +{}/\u{2212}{} lines\n",
-            overlay.added, overlay.removed
-        ),
-        sections: Vec::new(),
-    };
-
-    for change in &overlay.symbol_changes {
-        let (line, end_line) = change.span();
-        let name = change.qualified_name();
-
-        doc.sections
-            .push(if matches!(change.change, ChangeType::Unchanged) {
-                Section::new(
-                    format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n"),
-                    "  ",
-                )
-            } else {
-                change_section(&name, change)
-            });
-    }
+    let mut sections: Vec<Section> = overlay
+        .symbol_changes
+        .iter()
+        .map(|change| change_section(&change.qualified_name(), change))
+        .collect();
 
     // Lines no symbol holds: all of a text file, or imports and comments
     // between symbols. A file with no symbols needs no heading for them.
@@ -264,15 +246,24 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
         } else {
             "\n## outside symbols\n"
         };
-        let mut section = Section::new(heading, "  ");
-        section.entries = diff_entries(&overlay.other_lines).collect();
-        doc.sections.push(section);
+        sections.push(Section {
+            heading: heading.to_string(),
+            names: None,
+            holds: Item::Line,
+            lines: patch_lines(&overlay.other_lines).collect(),
+        });
     }
+    sections.extend(warnings_section(warnings));
 
-    doc.sections.extend(warnings_section(warnings));
-
+    let doc = Doc {
+        head: format!(
+            "# Diff: {rel_path} — {symbols}, +{}/\u{2212}{} lines\n",
+            overlay.added, overlay.removed
+        ),
+        sections,
+    };
     let how = format!("Scope to {rel_path}:<symbol> for one symbol, or pass a larger budget.");
-    fit(&doc, budget, &how)
+    doc.fit(budget, &how)
 }
 
 /// Format detailed view of the one function of a file's diff that `function`
@@ -318,18 +309,20 @@ fn format_function_detail(
     let name = change.qualified_name();
 
     let path = shown::path(&overlay.path);
-    let mut section = Section::new(format!("  {name} ({label})\n"), "  ");
-    section.entries = signature_entries(change)
-        .into_iter()
-        .chain(diff_entries(&change.lines))
-        .collect();
-    let doc = Sections {
-        head: format!("# Diff: {path} — {marker} {name} (L{line}-{end_line})\n"),
-        sections: vec![section],
+    let doc = Doc {
+        head: format!(
+            "# Diff: {path} — {marker} {name} (L{line}-{end_line})\n  {name} ({label})\n"
+        ),
+        sections: vec![Section {
+            heading: String::new(),
+            names: None,
+            holds: Item::Line,
+            lines: change_lines(change),
+        }],
     };
     let how =
         format!("Read L{line}-{end_line} of {path} with tilth_read, or pass a larger budget.");
-    fit(&doc, budget, &how)
+    doc.fit(budget, &how)
 }
 
 /// Format merge conflict blocks for a file.
@@ -391,61 +384,58 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         .count();
 
     let n_commits = summaries.len();
-    let mut doc = Sections {
+    let sections = summaries
+        .iter()
+        .map(|summary| {
+            let short_hash = &summary.hash[..summary.hash.len().min(7)];
+            let age = format_age(now - summary.timestamp);
+            Section {
+                heading: format!(
+                    "\n## {short_hash} — \"{}\" ({age}, @{})\n",
+                    summary.message, summary.author
+                ),
+                names: Some(Item::Commit),
+                holds: Item::File,
+                lines: summary
+                    .overlays
+                    .iter()
+                    .filter_map(|overlay| log_line(overlay, path_scope))
+                    .collect(),
+            }
+        })
+        .collect();
+    let doc = Doc {
         head: format!(
             "# Log: {scope} — {n_commits} {}, {total_files} {}, {total_fns} {} touched\n",
             noun(n_commits, "commit", "commits"),
             noun(total_files, "file", "files"),
             noun(total_fns, "function", "functions"),
         ),
-        sections: Vec::new(),
+        sections,
     };
-
-    for summary in summaries {
-        let short_hash = &summary.hash[..summary.hash.len().min(7)];
-        let age = format_age(now - summary.timestamp);
-        let mut section = Section::new(
-            format!(
-                "\n## {short_hash} — \"{}\" ({age}, @{})\n",
-                summary.message, summary.author
-            ),
-            "  ",
-        );
-
-        for overlay in &summary.overlays {
-            let rel_path = rel(&overlay.path, path_scope);
-            let changed: Vec<&SymbolChange> = overlay
-                .symbol_changes
-                .iter()
-                .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-                .collect();
-
-            if changed.is_empty() {
-                continue;
-            }
-
-            let markers: Vec<String> = changed
-                .iter()
-                .map(|c| {
-                    format!(
-                        "{} {}",
-                        format_marker(&c.change, &c.match_confidence),
-                        c.qualified_name()
-                    )
-                })
-                .collect();
-            section
-                .entries
-                .push(format!("  {rel_path}:  {}", markers.join(", ")));
-        }
-        doc.sections.push(section);
-    }
-
-    fit(
-        &doc,
+    doc.fit(
         budget,
         "Narrow the range or scope, or pass a larger budget.",
     )
+}
+
+/// One file's line under its commit: each changed symbol by its marker and
+/// name. None for a file with no changed symbol.
+fn log_line(overlay: &FileOverlay, scope: &Path) -> Option<String> {
+    let markers: Vec<String> = overlay
+        .symbol_changes
+        .iter()
+        .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+        .map(|c| {
+            format!(
+                "{} {}",
+                format_marker(&c.change, &c.match_confidence),
+                c.qualified_name()
+            )
+        })
+        .collect();
+    (!markers.is_empty())
+        .then(|| format!("  {}:  {}", rel(&overlay.path, scope), markers.join(", ")))
 }
 
 // ---------------------------------------------------------------------------
@@ -534,54 +524,38 @@ fn change_type_label(change: &ChangeType) -> &'static str {
     }
 }
 
-/// One changed symbol's section, under `name`: its heading, any signature
-/// change, and its patch lines.
+/// One symbol's section, under `name`: its heading, any signature change,
+/// and its patch lines, of which an unchanged symbol has none.
 fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (line, end_line) = change.span();
     let marker = format_marker(&change.change, &change.match_confidence);
     let label = change_type_label(&change.change);
-    let mut section = Section::new(
-        format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
-        "  ",
-    );
-    section.entries = signature_entries(change)
-        .into_iter()
-        .chain(diff_entries(&change.lines))
-        .collect();
-    section
-}
-
-/// The sections of the `expanded` symbols, each named `path:symbol` as a
-/// scope names it.
-fn expanded_sections(
-    overlays: &[FileOverlay],
-    scope: &Path,
-    expanded: &[(usize, usize)],
-) -> Vec<Section> {
-    expanded
-        .iter()
-        .map(|&(file, symbol)| {
-            let overlay = &overlays[file];
-            let change = &overlay.symbol_changes[symbol];
-            let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
-            change_section(&name, change)
-        })
-        .collect()
-}
-
-/// BEFORE and AFTER lines for a signature change.
-fn signature_entries(change: &SymbolChange) -> Vec<String> {
-    if !matches!(change.change, ChangeType::SignatureChanged) {
-        return Vec::new();
+    Section {
+        heading: if matches!(change.change, ChangeType::Unchanged) {
+            format!("\n## [ ] {name} (L{line}-{end_line}, unchanged)\n")
+        } else {
+            format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n")
+        },
+        names: Some(Item::Symbol),
+        holds: Item::Line,
+        lines: change_lines(change),
     }
-    let before = change.old_sig.iter().map(|sig| format!("  BEFORE: {sig}"));
-    let after = change.new_sig.iter().map(|sig| format!("  AFTER:  {sig}"));
-    before.chain(after).collect()
+}
+
+/// BEFORE and AFTER lines for a signature change, then the patch lines.
+fn change_lines(change: &SymbolChange) -> Vec<String> {
+    let signature = [("BEFORE:", &change.old_sig), ("AFTER: ", &change.new_sig)];
+    signature
+        .into_iter()
+        .filter(|_| matches!(change.change, ChangeType::SignatureChanged))
+        .filter_map(|(side, sig)| Some(format!("  {side} {}", sig.as_ref()?)))
+        .chain(patch_lines(&change.lines))
+        .collect()
 }
 
 /// Diff lines with +/-/space prefixes and their file line numbers: the
 /// old file's for a removed line, the new file's otherwise.
-fn diff_entries(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
+fn patch_lines(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
     lines.iter().map(|dl| {
         let prefix = match dl.kind {
             DiffLineKind::Added => '+',
@@ -594,14 +568,16 @@ fn diff_entries(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
 
 /// The warnings, after a blank line, or no section when there are none.
 fn warnings_section(warnings: &[Warning]) -> Option<Section> {
-    (!warnings.is_empty()).then(|| {
-        let mut section = Section::new("\n", "");
-        section.entries = warnings
-            .iter()
-            .filter_map(warning_line)
-            .map(|w| format!("⚠ {w}"))
-            .collect();
-        section
+    let lines: Vec<String> = warnings
+        .iter()
+        .filter_map(warning_line)
+        .map(|w| format!("⚠ {w}"))
+        .collect();
+    (!lines.is_empty()).then(|| Section {
+        heading: "\n".to_string(),
+        names: None,
+        holds: Item::Warning,
+        lines,
     })
 }
 
@@ -634,11 +610,6 @@ fn warning_line(warning: &Warning) -> Option<String> {
             noun(*n, "file", "files")
         ),
     })
-}
-
-/// The whole of `doc`, or `doc` fitted to `budget` when there is one.
-fn fit(doc: &Sections, budget: Option<u64>, how: &str) -> String {
-    budget.map_or_else(|| doc.render(), |budget| doc.fit(budget, how))
 }
 
 /// Format a duration in seconds as a human-readable age string.
@@ -1051,8 +1022,317 @@ mod tests {
         assert!(out.contains("foo"), "missing fn name:\n{out}");
     }
 
-    /// The printer takes only the answer: its code names no read of the
-    /// disk, git or the clock.
+    /// An answer, and the words that stand in its text for each kind of thing
+    /// it holds, under the noun the left-out line has for the kind.
+    type Generated = (Answer, Vec<(&'static str, Vec<String>)>);
+
+    /// The words `letter` and a number, for each of `numbers`.
+    fn words(letter: char, numbers: impl IntoIterator<Item = usize>) -> Vec<String> {
+        numbers
+            .into_iter()
+            .map(|n| format!("{letter}{n}"))
+            .collect()
+    }
+
+    /// Makes symbols `s0`, `s1` and so on, and patch lines `l0`, `l1`.
+    #[derive(Default)]
+    struct Maker {
+        symbols: usize,
+        lines: usize,
+    }
+
+    impl Maker {
+        fn change(&mut self, kind: ChangeType, lines: usize) -> SymbolChange {
+            let mut change = make_change(&format!("s{}", self.symbols), kind);
+            self.symbols += 1;
+            change.lines = self.patch(lines);
+            change
+        }
+
+        /// Two lines of three are shorter than the line that would count one.
+        fn patch(&mut self, n: usize) -> Vec<DiffLine> {
+            let numbers = self.lines..self.lines + n;
+            self.lines += n;
+            numbers
+                .map(|n| {
+                    let rest = if n % 3 == 1 { " = compute(value);" } else { "" };
+                    line(DiffLineKind::Added, 1, &format!("l{n}{rest}"))
+                })
+                .collect()
+        }
+    }
+
+    fn blasts(n: usize) -> Vec<Warning> {
+        words('w', 0..n)
+            .into_iter()
+            .map(|name| Warning::Blast {
+                name,
+                callers: 2,
+                at_least: false,
+            })
+            .collect()
+    }
+
+    /// Seven files of no, one and many symbols, three symbols expanded.
+    fn generated_overview() -> Generated {
+        let mut make = Maker::default();
+        let mut files: Vec<FileOverlay> = [3, 0, 1, 7, 2, 0, 5]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let changes = (0..n).map(|_| make.change(ChangeType::BodyChanged, 3));
+                make_overlay(&format!("f{i}"), changes.collect())
+            })
+            .collect();
+        files[1].is_binary = true;
+        let answer = Answer::Overview {
+            label: "HEAD".to_string(),
+            files,
+            warnings: blasts(3),
+            expanded: vec![(0, 0), (0, 2), (3, 1)],
+        };
+        let holds = vec![
+            ("warning", words('w', 0..3)),
+            ("file", words('f', 0..7)),
+            ("symbol", words('s', 0..18)),
+            // The expanded symbols are s0, s2 and s5.
+            ("line", words('l', (0..3).chain(6..9).chain(15..18))),
+        ];
+        (answer, holds)
+    }
+
+    /// Five symbols, two of them unchanged, and lines outside them.
+    fn generated_file() -> Generated {
+        let mut make = Maker::default();
+        let changes = vec![
+            make.change(ChangeType::Unchanged, 0),
+            make.change(ChangeType::BodyChanged, 1),
+            make.change(ChangeType::Unchanged, 0),
+            make.change(ChangeType::Added, 12),
+            make.change(ChangeType::BodyChanged, 4),
+        ];
+        let mut file = make_overlay("src/lib.rs", changes);
+        file.other_lines = make.patch(5);
+        let answer = Answer::File {
+            file,
+            warnings: blasts(2),
+        };
+        let holds = vec![
+            ("warning", words('w', 0..2)),
+            ("symbol", words('s', 0..5)),
+            ("line", words('l', 0..22)),
+        ];
+        (answer, holds)
+    }
+
+    fn generated_function() -> Generated {
+        let change = Maker::default().change(ChangeType::BodyChanged, 30);
+        let answer = Answer::Function {
+            file: make_overlay("src/lib.rs", vec![change]),
+            function: Function::Found(0),
+        };
+        (answer, vec![("line", words('l', 0..30))])
+    }
+
+    /// Five commits of no, one and several files.
+    fn generated_log() -> Generated {
+        let mut paths = words('f', 0..14).into_iter();
+        let commits = [1, 6, 0, 2, 5]
+            .into_iter()
+            .zip(words('c', 100_000..100_005))
+            .map(|(files, hash)| CommitSummary {
+                hash,
+                timestamp: 0,
+                message: "m".to_string(),
+                author: "a".to_string(),
+                overlays: paths
+                    .by_ref()
+                    .take(files)
+                    .map(|path| make_overlay(&path, vec![make_change("x", ChangeType::Added)]))
+                    .collect(),
+            })
+            .collect();
+        let answer = Answer::Log {
+            range: "HEAD".to_string(),
+            commits,
+            now: 60,
+        };
+        let holds = vec![
+            ("commit", words('c', 100_000..100_005)),
+            ("file", words('f', 0..14)),
+        ];
+        (answer, holds)
+    }
+
+    fn generated() -> [Generated; 4] {
+        [
+            generated_overview(),
+            generated_file(),
+            generated_function(),
+            generated_log(),
+        ]
+    }
+
+    /// Checks each generated answer, whole and as it prints at every budget
+    /// up to past its size.
+    fn each_fit(check: impl Fn(&Generated, &str, u64, &str)) {
+        for generated in generated() {
+            let whole = print(&generated.0, None);
+            for budget in 1..=estimate_tokens(whole.len() as u64) + 1 {
+                check(
+                    &generated,
+                    &whole,
+                    budget,
+                    &print(&generated.0, Some(budget)),
+                );
+            }
+        }
+    }
+
+    fn holds(text: &str, word: &str) -> bool {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == word)
+    }
+
+    /// The number before `noun`, singular or plural, in a left-out line.
+    fn counted_as(note: &str, noun: &str) -> usize {
+        let words: Vec<&str> = note.split([' ', ',']).collect();
+        words
+            .windows(2)
+            .find(|pair| pair[1].strip_suffix('s').unwrap_or(pair[1]) == noun)
+            .map_or(0, |pair| pair[0].parse().unwrap())
+    }
+
+    #[test]
+    fn every_warning_is_kept_before_any_file_or_symbol() {
+        each_fit(|(answer, _), _, budget, out| {
+            let (Answer::Overview { warnings, .. } | Answer::File { warnings, .. }) = answer else {
+                return;
+            };
+            let kept = out.lines().filter(|l| l.starts_with("⚠ ")).count();
+            assert!(
+                kept == warnings.len() || !out.contains("\n## "),
+                "{kept} of {} warnings at {budget}:\n{out}",
+                warnings.len()
+            );
+        });
+    }
+
+    /// A cut answer stops where its next line does not fit: the room it
+    /// leaves is less than its longest line and a line that counts the rest.
+    #[test]
+    fn a_cut_answer_leaves_no_room_for_its_next_line() {
+        each_fit(|_, whole, budget, out| {
+            let longest = whole.lines().map(str::len).max().unwrap();
+            let step = longest + "\n\n  ... and 99 more\n".len();
+            let unused = crate::fit::bytes(budget).saturating_sub(out.len());
+            assert!(
+                out == whole || unused < step,
+                "{unused} bytes unused at {budget}:\n{out}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_cut_answer_fits_or_is_its_floor() {
+        each_fit(|_, whole, budget, out| {
+            let floor = out
+                .split_once("\n\n... truncated: ")
+                .is_some_and(|(head, note)| {
+                    whole.starts_with(head) && !head.contains("\n\n") && !note.contains('\n')
+                });
+            assert!(
+                crate::fit::fits(out, budget) || floor,
+                "over {budget}:\n{out}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_larger_budget_keeps_every_line_a_smaller_one_kept() {
+        for (answer, _) in generated() {
+            let whole = print(&answer, None);
+            let mut before: Vec<String> = Vec::new();
+            for budget in 1..=estimate_tokens(whole.len() as u64) {
+                let out = print(&answer, Some(budget));
+                for line in &before {
+                    assert!(
+                        out.lines().any(|l| l == line),
+                        "{line:?} is lost at {budget}:\n{out}"
+                    );
+                }
+                before = out
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.trim_start().starts_with("... "))
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+    }
+
+    /// The last line of a cut answer counts what the text does not name, kind
+    /// by kind, and an answer without that line is whole.
+    #[test]
+    fn the_left_out_line_counts_everything_not_shown() {
+        each_fit(|(_, held), whole, budget, out| {
+            let Some((text, note)) = out.split_once("\n... truncated: ") else {
+                assert_eq!(out, whole, "at {budget}");
+                return;
+            };
+            let (what, _) = note.split_once(" left out").unwrap();
+            assert!(!what.is_empty() && !note.contains('\n'), "{out}");
+            for (noun, all) in held {
+                let hidden = all.iter().filter(|word| !holds(text, word)).count();
+                assert_eq!(counted_as(what, noun), hidden, "{noun} at {budget}:\n{out}");
+            }
+        });
+    }
+
+    /// A file whose diff is its head alone, as after a change of mode, has
+    /// nothing a budget can leave out.
+    #[test]
+    fn an_answer_with_nothing_to_leave_out_is_printed_whole() {
+        let answer = Answer::File {
+            file: make_overlay("src/lib.rs", vec![]),
+            warnings: vec![],
+        };
+        assert_eq!(print(&answer, Some(1)), print(&answer, None));
+    }
+
+    /// Under a heading, "and N more" counts the lines of that section the
+    /// text does not show, and a section with every line has no such count.
+    #[test]
+    fn each_section_counts_the_lines_it_does_not_show() {
+        each_fit(|_, whole, budget, out| {
+            let text = out.split("\n\n... truncated: ").next().unwrap();
+            for section in text.split("\n\n") {
+                let first = section.lines().next().unwrap();
+                let all = whole
+                    .split("\n\n")
+                    .find(|s| s.lines().next() == Some(first))
+                    .unwrap_or_else(|| panic!("no section {first:?} in:\n{whole}"));
+                let more = section
+                    .lines()
+                    .last()
+                    .and_then(|l| l.trim_start().strip_prefix("... and "))
+                    .and_then(|l| l.strip_suffix(" more"))
+                    .map(|n| n.parse::<usize>().unwrap());
+                if first.starts_with("# ") && more.is_none() {
+                    // The head, which the left-out line alone follows.
+                    continue;
+                }
+                let shown = section.lines().count() - usize::from(more.is_some());
+                assert_eq!(
+                    more,
+                    Some(all.lines().count() - shown).filter(|&n| n > 0),
+                    "{first:?} at {budget}:\n{out}"
+                );
+            }
+        });
+    }
+
+    /// The printer and its fit take only the answer: their code names no
+    /// read of the disk, git or the clock.
     #[test]
     #[expect(
         clippy::disallowed_methods,
@@ -1060,14 +1340,18 @@ mod tests {
     )]
     fn the_printer_reads_nothing() {
         use crate::search::print::tests::{identifiers, READS};
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/diff/format.rs");
-        let source = std::fs::read_to_string(path).unwrap();
-        let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
-        let reads: Vec<&str> = READS
-            .into_iter()
-            .chain(["git", "Git", "SystemTime", "Instant"])
-            .filter(|r| names.contains(r))
-            .collect();
-        assert!(reads.is_empty(), "format.rs names {reads:?}");
+        for file in ["format.rs", "fit.rs"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/diff")
+                .join(file);
+            let source = std::fs::read_to_string(path).unwrap();
+            let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
+            let reads: Vec<&str> = READS
+                .into_iter()
+                .chain(["git", "Git", "SystemTime", "Instant"])
+                .filter(|r| names.contains(r))
+                .collect();
+            assert!(reads.is_empty(), "{file} names {reads:?}");
+        }
     }
 }

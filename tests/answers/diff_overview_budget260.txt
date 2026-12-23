@@ -1,22 +1,28 @@
 # Diff: two..wide — 8 files, 0 modified, 24 added (~497 tokens)
 
 ## src/parts/p0.rs (3 symbols)
-  ... and 3 more
+  [+]      p0_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p1.rs (3 symbols)
-  ... and 3 more
+  [+]      p1_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p2.rs (3 symbols)
-  ... and 3 more
+  [+]      p2_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p3.rs (3 symbols)
-  ... and 3 more
+  [+]      p3_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p4.rs (3 symbols)
-  ... and 3 more
+  [+]      p4_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p5.rs (3 symbols)
-  ... and 3 more
+  [+]      p5_a                                     L1  (new, 1 line)
+  ... and 2 more
 
 ## src/parts/p6.rs (3 symbols)
   ... and 3 more
@@ -24,4 +30,4 @@
 ## src/parts/p7.rs (3 symbols)
   ... and 3 more
 
-... truncated: 24 lines left out (budget: 260). Narrow with search or scope, or pass a larger budget.
+... truncated: 18 symbols left out (budget: 260). Narrow with search or scope, or pass a larger budget.

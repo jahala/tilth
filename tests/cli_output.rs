@@ -278,3 +278,27 @@ fn diff_reads_a_file_whose_name_is_not_utf8() {
     let (code, _, stderr) = run(&args, dir.path());
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+/// `tilth diff` with no `--budget` prints what it prints at 24,000 tokens,
+/// the default over MCP too, and `--budget 0` cuts nothing.
+#[test]
+fn diff_has_the_default_budget_of_the_mcp_tool() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    for (file, ty) in [("a.rs", "u32"), ("b.rs", "u64")] {
+        let mut source = String::new();
+        for i in 0..2000 {
+            let _ = writeln!(source, "pub fn func_{i}(x: {ty}) -> {ty} {{ x }}");
+        }
+        std::fs::write(dir.path().join(file), source).expect("write file");
+    }
+    let diff = |budget: &[&str]| {
+        let args = [&["diff", "--a", "a.rs", "--b", "b.rs"], budget].concat();
+        let (code, stdout, stderr) = run(&args, dir.path());
+        assert_eq!(code, Some(0), "{stderr}");
+        stdout
+    };
+    let default = diff(&[]);
+    assert!(default.contains("left out (budget: 24000)"));
+    assert_eq!(default, diff(&["--budget", "24000"]));
+    assert!(!diff(&["--budget", "0"]).contains("left out"));
+}
