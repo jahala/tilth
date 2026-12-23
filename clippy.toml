@@ -41,7 +41,8 @@ allow-dbg-in-tests = true
 
 # Code is parsed through `tilth_core::Parsed::new`, which keeps a tree with
 # the text it was parsed from, so a node never reads another text's bytes.
-# Every parse runs in `tilth_core::parsed::tree`, which bounds its work (#584).
+# Every parse runs in `tilth_core::parsed::tree`, which bounds its work (#584)
+# and the levels of its tree (#607).
 
 # The environment is read in one place, `tilth::config::env_var`, and never
 # written: `main` builds one `Config` from it and passes it down. The working
@@ -76,6 +77,6 @@ disallowed-methods = [
   { path = "std::path::Path::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
   { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
   { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
-  { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text, or `parsed::tree`, which bounds its work" },
+  { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text, or `parsed::tree`, which bounds its work and its levels" },
   { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },
 ]

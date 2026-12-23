@@ -33,6 +33,7 @@ pub mod __fuzz {
     use std::path::Path;
 
     pub use crate::read::outline::code::outline;
+    use tilth_core::types::FileType;
     pub use tilth_core::types::Lang;
 
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
@@ -40,6 +41,14 @@ pub mod __fuzz {
     #[must_use]
     pub fn strip_noise(content: &str, path: &Path, def_range: Option<(u32, u32)>) -> HashSet<u32> {
         crate::search::strip::strip_noise(content, path, def_range)
+    }
+
+    /// The outline of `content` as a test file in `lang`: the path's name
+    /// makes it one, whatever the language.
+    #[must_use]
+    pub fn test_outline(content: &str, lang: Lang, max_lines: usize) -> String {
+        let path = Path::new("fuzzed.test.js");
+        crate::read::outline::generate(path, FileType::Code(lang), content, max_lines)
     }
 
     /// Wrapper: same pattern for `parse_unified_diff`.

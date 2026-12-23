@@ -39,16 +39,17 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # The release profile ships, and its panic strategy decides whether the
-  # MCP server survives a panic in a tool call. Only this job builds that
-  # profile, for the one test that checks it.
+  # The release profile ships. Its panic strategy decides whether the MCP
+  # server survives a panic in a tool call, and its stack frames decide how
+  # deep a tree the walks can go down. Only this job builds that profile, for
+  # the two tests that check it.
   release-panic:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # ratchet:Swatinem/rust-cache@v2
-      - run: cargo test --locked --release --features panic-probe --test mcp_panic
+      - run: cargo test --locked --release --features panic-probe --test mcp_panic --test deep_nesting
 
   # Both crates declare the oldest Rust they build on, in the root
   # Cargo.toml. This job checks them on exactly that version, so a change
