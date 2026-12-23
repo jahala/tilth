@@ -17,9 +17,42 @@ const fn work_bound(len: usize) -> usize {
     1_000 + len / 5
 }
 
-/// `text` parsed with `grammar`. `None` for a parse that fails or takes
-/// more work than `work_bound` allows, as a grammar's error recovery can
-/// on broken input.
+/// The most levels a tree may have. Both crates walk trees by recursion,
+/// and a walk that outgrows its stack aborts the process, which no guard
+/// against a panic catches. The deepest of 36,000 files of real code has 742
+/// levels. The walk that takes the most stack, about 800 bytes a level in a
+/// release build, ends a thread's 2 MiB at 2,600, and this many levels fit
+/// the 1 MiB of a main thread on Windows.
+const MAX_LEVELS: usize = 1_000;
+
+/// Whether `tree` has more than `levels` levels. A subtree has no more
+/// levels than nodes, and tree-sitter keeps its count of nodes, so only the
+/// few subtrees large enough to pass `levels` are walked.
+fn is_deeper_than(levels: usize, tree: &tree_sitter::Tree) -> bool {
+    let mut cursor = tree.walk();
+    let mut level = 1;
+    loop {
+        // The levels above this node, and at most one for each node from it.
+        let reach = level - 1 + cursor.node().descendant_count();
+        if reach > levels && cursor.goto_first_child() {
+            level += 1;
+            if level > levels {
+                return true;
+            }
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+            level -= 1;
+        }
+    }
+}
+
+/// `text` parsed with `grammar`. `None` for a parse that fails, for one that
+/// takes more work than `work_bound` allows, as a grammar's error recovery
+/// can on broken input, and for a tree of more than `MAX_LEVELS` levels.
 #[must_use]
 pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::Tree> {
     #[expect(
@@ -49,7 +82,7 @@ pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::
     };
     let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
     let tree = parser.parse_with_options(&mut read, None, Some(options))?;
-    (spent.get() <= bound).then_some(tree)
+    (spent.get() <= bound && !is_deeper_than(MAX_LEVELS, &tree)).then_some(tree)
 }
 
 /// A text and its syntax tree. The tree is always of this text: the fields
@@ -63,7 +96,7 @@ pub struct Parsed {
 
 impl Parsed {
     /// `text` parsed with `lang`'s grammar. `None` for a language with no
-    /// grammar, or a parse that fails or passes its bound of work ([`tree`]).
+    /// grammar, and where [`tree`] gives no tree.
     #[must_use]
     pub fn new(text: String, lang: Lang) -> Option<Self> {
         let tree = tree(&outline_language(lang)?, &text)?;
@@ -151,6 +184,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The levels of `tree`, counted node by node.
+    fn levels(tree: &tree_sitter::Tree) -> usize {
+        let mut deepest = 0;
+        let mut nodes = vec![(tree.root_node(), 1)];
+        while let Some((node, level)) = nodes.pop() {
+            deepest = deepest.max(level);
+            nodes.extend(node.children(&mut node.walk()).map(|n| (n, level + 1)));
+        }
+        deepest
+    }
+
+    /// The quick check agrees with a count of every node, at each number of
+    /// levels, on a tree with a deep branch before, between and after wide
+    /// ones.
+    #[test]
+    fn a_tree_is_deeper_than_every_number_under_its_levels() {
+        let deep = format!("x = {}1{};\n", "[".repeat(40), "]".repeat(40));
+        let wide = "f(a, b, c);\nif (a) { g(b); }\n".repeat(60);
+        let grammar = outline_language(Lang::JavaScript).unwrap();
+        for text in [
+            String::new(),
+            wide.clone(),
+            format!("{deep}{wide}"),
+            format!("{wide}{deep}{wide}"),
+            format!("{wide}{deep}"),
+        ] {
+            let tree = tree(&grammar, &text).unwrap();
+            let levels = levels(&tree);
+            for n in 1..levels + 60 {
+                assert_eq!(is_deeper_than(n, &tree), n < levels, "{n} of {levels}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_past_its_most_levels_is_no_tree() {
+        let nested = |n: usize| format!("x = {}1{};\n", "[".repeat(n), "]".repeat(n));
+        let parse = |n| Parsed::new(nested(n), Lang::JavaScript);
+        let above = levels(&parse(1).unwrap().tree) - 1;
+        let most = parse(MAX_LEVELS - above).expect("a tree");
+        assert_eq!(levels(&most.tree), MAX_LEVELS);
+        assert!(parse(MAX_LEVELS - above + 1).is_none());
     }
 
     #[test]
