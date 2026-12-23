@@ -13,7 +13,9 @@
     reason = "by design: tests read the files they check directly"
 )]
 
-use std::path::{Path, PathBuf};
+mod source;
+
+use std::path::Path;
 
 use syn::visit::Visit;
 
@@ -88,21 +90,6 @@ fn is_valid(reason: &str) -> bool {
         })
 }
 
-/// Every `.rs` file under `dir`, in a stable order.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(std::fs::DirEntry::path);
-    for entry in entries {
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            rust_files(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
 #[test]
 fn every_expect_reason_names_an_issue_or_is_by_design() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -111,7 +98,7 @@ fn every_expect_reason_names_an_issue_or_is_by_design() {
         for dir in TARGET_DIRS {
             let dir = root.join(package).join(dir);
             if dir.is_dir() {
-                rust_files(&dir, &mut files).expect("list the source files");
+                source::rust_files(&dir, &mut files).expect("list the source files");
             }
         }
     }
