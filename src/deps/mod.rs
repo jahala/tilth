@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::{canonical, BloomFilterCache, DepsResult, TilthError};
 
+use crate::budget::DEFAULT_BUDGET;
 use crate::scope::Fallback;
 
 /// One question to [`deps`], as both doors ask it.
@@ -22,7 +23,7 @@ pub struct Request {
     pub fallback: Option<Fallback>,
     /// List every dependent, where the default lists the first ones.
     pub full: bool,
-    /// Tokens the whole response may take; `None` prints it whole.
+    /// Tokens the whole response may take; `None` is the default, 24,000.
     pub budget: Option<u64>,
 }
 
@@ -42,8 +43,9 @@ pub fn deps(
     bloom: &BloomFilterCache,
     walk: WalkConfig,
 ) -> Result<String, TilthError> {
+    let budget = request.budget.unwrap_or(DEFAULT_BUDGET);
     answer(request, bloom, walk)
-        .map(|answer| print::print(&answer, request.fallback.as_ref(), request.budget))
+        .map(|answer| print::print(&answer, request.fallback.as_ref(), budget))
 }
 
 /// Answer `request`. Every read happens here, none in the printer.

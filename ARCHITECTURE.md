@@ -925,11 +925,13 @@ machinery:
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
   the second, or all of them with `--full` (`full` on `tilth_deps`), and
-  says how many of each it left out, under a budget too. Over a budget
-  it leaves out the tests first, then the "Used by" rows past the ones
-  that fit, then every dependent, then the external imports, then the
-  local imports' symbols; the budget counts the closing notes, and a
-  line says what was left out. Where the target is not `importable`, it
+  says how many of each no row shows. Over its budget (`DEFAULT_BUDGET`
+  when none is given, on the CLI too) it keeps the longest prefix that
+  fits of one order: the local imports' paths, their symbols, the
+  external imports, the "Used by" rows, the test rows. The scope
+  warning, the header and the notes on names and files not searched
+  print under any budget, and the last line counts what was left out.
+  Where the target is not `importable`, it
   lists every dependent found by name, since nothing tells them from
   real ones. The header counts the dependents found by a call alone; the
   note that explains them shows only with that count and stays with it
@@ -1674,13 +1676,13 @@ A handful of small files cut across every subsystem.
   as fit, and only when the headings alone do not fit, the first
   sections. Each section that lost entries counts them, and the last
   line (`left_out`) says what the budget left out and how to get it.
-  On the CLI, a symbol, text or regex search with no `--budget` is
-  fitted to `DEFAULT_BUDGET`; callers and the other commands apply a
-  budget only when `--budget` is given. Over MCP,
+  On the CLI, a search or `--deps` with no `--budget` is fitted to
+  `DEFAULT_BUDGET`; the other commands apply a budget only when
+  `--budget` is given. Over MCP,
   every tool caps its response at `DEFAULT_BUDGET` (24,000 tokens) when
   the call passes no `budget` (#422): `tilth_read`, `tilth_search` and
   `tilth_list` cut with `apply`, `tilth_diff` and `tilth_grok` fit
-  their `Sections`, `tilth_deps` degrades in steps (see Deps), and
+  their `Sections`, `tilth_deps` keeps a prefix of steps (see Deps), and
   `tilth_write` leaves out the echo of the largest files (see Edit).
   A response under the cap is the same bytes as without one.
 - **`git.rs`** — the one way tilth runs git, used by the diff and the
