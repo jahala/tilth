@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::error::{Error, SectionFault};
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use ends::EndsCollector;
 use outline::FileOutline;
 use tilth_core::cache::OutlineCache;
-use tilth_core::error::TilthError;
 use tilth_core::lang::detection;
 use tilth_core::lang::outline::{heading_level, heading_text, parse_markdown};
 use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
@@ -170,7 +170,7 @@ struct Outlined {
 
 /// What a batch read found, file by file, in the order asked.
 pub(crate) struct Batch {
-    files: Vec<Result<FileAnswer, (PathBuf, TilthError)>>,
+    files: Vec<Result<FileAnswer, (PathBuf, Error)>>,
     /// How many files were asked for: more than `files` holds when the
     /// deadline stopped the batch.
     asked: usize,
@@ -195,16 +195,13 @@ pub(crate) enum Answer<'r> {
 
 /// The text that answers `request`, cut to its budget: [`answer`], then
 /// [`print`].
-pub(crate) fn read(request: &Request, cache: &OutlineCache) -> Result<String, TilthError> {
+pub(crate) fn read(request: &Request, cache: &OutlineCache) -> Result<String, Error> {
     answer(request, cache).map(|answer| print(&answer))
 }
 
 /// Answer `request`. Every read of the disk happens here, each file once;
 /// none happens in [`print`].
-pub(crate) fn answer<'r>(
-    request: &'r Request,
-    cache: &OutlineCache,
-) -> Result<Answer<'r>, TilthError> {
+pub(crate) fn answer<'r>(request: &'r Request, cache: &OutlineCache) -> Result<Answer<'r>, Error> {
     Ok(match request {
         Request::One { path, show, budget } => {
             let mut file = answer_one(path, show, cache)?;
@@ -256,7 +253,7 @@ pub(crate) fn print(answer: &Answer) -> String {
 }
 
 /// Read one file once, into what `show` needs to print.
-fn answer_one(path: &Path, show: &Show, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+fn answer_one(path: &Path, show: &Show, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     match show {
         Show::View { view, .. } => answer_view(path, *view, cache),
         Show::Section { range, anchors } => answer_section(path, range, *anchors),
@@ -299,7 +296,7 @@ fn answer_batch(
 }
 
 /// Read `path` once, into what `view` prints.
-fn answer_view(path: &Path, view: View, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+fn answer_view(path: &Path, view: View, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     match view {
         View::Auto { anchors } => answer_file(path, None, anchors, cache),
         View::Full { cap, anchors } => answer_file(path, Some(cap), anchors, cache),
@@ -357,7 +354,7 @@ fn empty(path: &Path) -> FileAnswer {
 
 /// The answer of a directory, an empty file, or a pipe, socket or device,
 /// none of which has lines to show; `None` for a file that has.
-fn without_lines(path: &Path) -> Result<Option<FileAnswer>, TilthError> {
+fn without_lines(path: &Path) -> Result<Option<FileAnswer>, Error> {
     let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
     if meta.is_dir() {
         let entries = list_directory(path)?;
@@ -374,12 +371,12 @@ fn without_lines(path: &Path) -> Result<Option<FileAnswer>, TilthError> {
 
 /// One line range or heading of `path`: a directory lists, and an empty
 /// file shows as empty, before the range is looked at.
-fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<FileAnswer, TilthError> {
+fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<FileAnswer, Error> {
     without_lines(path)?.map_or_else(|| answer_ranges(path, &[range], anchors), Ok)
 }
 
 /// The line ranges or headings `ranges` of `path`.
-fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnswer, TilthError> {
+fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnswer, Error> {
     Ok(match collect_blocks(path, ranges)? {
         Some((blocks, bytes, lines)) => {
             let lines = u32::try_from(lines).unwrap_or(u32::MAX);
@@ -395,7 +392,7 @@ fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnsw
 /// [`default_view`] shows. It opens and fails the way [`answer_file`] does.
 ///
 /// [`into_text`]: tilth_core::source::into_text
-fn read_text(path: &Path) -> Result<Option<(String, u64)>, TilthError> {
+fn read_text(path: &Path) -> Result<Option<(String, u64)>, Error> {
     let Some(mut file) = open_file(path)? else {
         return Ok(None);
     };
@@ -405,7 +402,7 @@ fn read_text(path: &Path) -> Result<Option<(String, u64)>, TilthError> {
 
 /// The default view of `path`, for the signature and stripped views of a
 /// file they do not reshape: one that is not code, or has no text.
-fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, TilthError> {
+fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     answer_file(path, None, false, cache)
 }
 
@@ -432,7 +429,7 @@ fn answer_file(
     full_cap: Option<u64>,
     anchors: bool,
     cache: &OutlineCache,
-) -> Result<FileAnswer, TilthError> {
+) -> Result<FileAnswer, Error> {
     let full = full_cap.is_some();
     if let Some(answer) = without_lines(path)? {
         return Ok(answer);
@@ -716,14 +713,14 @@ fn stream(
 /// The error a read reports for an I/O failure on `path`, so a read fails
 /// the same way whichever step hit the error, as does a file that a diff
 /// compares. A missing path names a similar one.
-pub(crate) fn path_error(path: &Path, source: io::Error) -> TilthError {
-    TilthError::from_io(path, source, || suggest_similar(path))
+pub(crate) fn path_error(path: &Path, source: io::Error) -> Error {
+    Error::from_io(path, source, || suggest_similar(path))
 }
 
 /// Open `path` through [`OpenFile`], the one open path of every read, with
 /// its errors mapped through [`path_error`]. `None` for a pipe, socket or
 /// device, which has no fixed contents and shows as empty.
-fn open_file(path: &Path) -> Result<Option<OpenFile>, TilthError> {
+fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
     OpenFile::open(path).map_err(|e| path_error(path, e))
 }
 
@@ -896,22 +893,13 @@ fn collect_atx_headings(
 /// Resolve a single range string (line range like "45-89", line number like
 /// "45", or heading like "## Architecture") to a 1-indexed inclusive
 /// `(start, end)` pair.
-fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), TilthError> {
+fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), Error> {
     if range.starts_with('#') {
-        resolve_heading(content, range).ok_or_else(|| {
-            let suggestions = suggest_headings(content, range, 5);
-            let reason = if suggestions.is_empty() {
-                "heading not found in file".to_string()
-            } else {
-                format!(
-                    "heading not found in file. Closest matches:\n  {}",
-                    suggestions.join("\n  ")
-                )
-            };
-            TilthError::InvalidSection {
-                section: range.to_string(),
-                reason,
-            }
+        resolve_heading(content, range).ok_or_else(|| Error::InvalidSection {
+            section: range.to_string(),
+            reason: SectionFault::NoHeading {
+                closest: suggest_headings(content, range, 5),
+            },
         })
     } else {
         line_range(range)
@@ -919,12 +907,10 @@ fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), TilthErro
 }
 
 /// A line range or line number, or the error that names the accepted forms.
-fn line_range(range: &str) -> Result<(usize, usize), TilthError> {
-    parse_range(range).ok_or_else(|| TilthError::InvalidSection {
+fn line_range(range: &str) -> Result<(usize, usize), Error> {
+    parse_range(range).ok_or_else(|| Error::InvalidSection {
         section: range.to_string(),
-        reason: "expected a line range \"start-end\" (e.g. \"45-89\"), a line number \
-                 (e.g. \"45\") or a heading (e.g. \"## Architecture\")"
-            .into(),
+        reason: SectionFault::Malformed,
     })
 }
 
@@ -939,14 +925,11 @@ struct Block {
 /// or `None` for an empty file and for a pipe, socket or device, which has
 /// no fixed contents: both show as empty, whatever their well-formed
 /// ranges.
-fn collect_blocks(
-    path: &Path,
-    ranges: &[&str],
-) -> Result<Option<(Vec<Block>, u64, usize)>, TilthError> {
+fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, u64, usize)>, Error> {
     if ranges.is_empty() {
-        return Err(TilthError::InvalidSection {
+        return Err(Error::InvalidSection {
             section: String::new(),
-            reason: "at least one range is required".into(),
+            reason: SectionFault::Missing,
         });
     }
     let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
@@ -972,7 +955,7 @@ fn collect_blocks(
         reason = "by design: a section shows the lines asked for, binary or not"
     )]
     let decoded = text.as_deref().map(String::from_utf8_lossy);
-    let resolved: Vec<Result<(usize, usize), TilthError>> = ranges
+    let resolved: Vec<Result<(usize, usize), Error>> = ranges
         .iter()
         .map(|range| {
             decoded
@@ -995,12 +978,9 @@ fn collect_blocks(
     for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
         let (start, end) = resolved?;
         if start > total {
-            return Err(TilthError::InvalidSection {
+            return Err(Error::InvalidSection {
                 section: (*range).to_string(),
-                reason: format!(
-                    "starts past the end of the file, which has {total} {}",
-                    format::noun(total, "line", "lines")
-                ),
+                reason: SectionFault::PastEnd { lines: total },
             });
         }
         // An end past the last line clamps to it.
@@ -1040,7 +1020,7 @@ struct LineSelector {
 }
 
 impl LineSelector {
-    fn new(ranges: &[Result<(usize, usize), TilthError>]) -> Self {
+    fn new(ranges: &[Result<(usize, usize), Error>]) -> Self {
         let mut waiting: Vec<(usize, usize, usize)> = ranges
             .iter()
             .enumerate()
@@ -1129,9 +1109,9 @@ fn parse_range(s: &str) -> Option<(usize, usize)> {
 }
 
 /// A directory's entries, sorted by name, each as its line shows it.
-fn list_directory(path: &Path) -> Result<Vec<String>, TilthError> {
+fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
     let mut entries: Vec<String> = Vec::new();
-    let read_dir = fs::read_dir(path).map_err(|e| TilthError::IoError {
+    let read_dir = fs::read_dir(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
@@ -1214,7 +1194,7 @@ pub(crate) mod tests {
         view: View,
         budget: Option<u64>,
         cache: &OutlineCache,
-    ) -> Result<String, TilthError> {
+    ) -> Result<String, Error> {
         let show = Show::View {
             view,
             related: Related::Off,
@@ -1237,7 +1217,7 @@ pub(crate) mod tests {
         range: &str,
         anchors: bool,
         cache: &OutlineCache,
-    ) -> Result<String, TilthError> {
+    ) -> Result<String, Error> {
         let show = Show::Section {
             range: range.to_owned(),
             anchors,
@@ -1254,7 +1234,7 @@ pub(crate) mod tests {
     }
 
     /// The line ranges `ranges` of `path`, as a `sections` read shows them.
-    fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, TilthError> {
+    fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, Error> {
         read_ranges_with_budget(path, ranges, anchors, u64::MAX)
     }
 
@@ -1264,7 +1244,7 @@ pub(crate) mod tests {
         ranges: &[&str],
         anchors: bool,
         budget: u64,
-    ) -> Result<String, TilthError> {
+    ) -> Result<String, Error> {
         let show = Show::Sections {
             ranges: ranges.iter().map(ToString::to_string).collect(),
             anchors,
@@ -1689,7 +1669,7 @@ pub(crate) mod tests {
         std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         let err = read_ranges(&path, &["1-2", "not-a-range"], false).unwrap_err();
         assert!(
-            matches!(err, TilthError::InvalidSection { .. }),
+            matches!(err, Error::InvalidSection { .. }),
             "expected InvalidSection, got: {err:?}"
         );
     }
@@ -1701,7 +1681,7 @@ pub(crate) mod tests {
         std::fs::write(&path, "a\nb\n").unwrap();
         let err = read_ranges(&path, &[], false).unwrap_err();
         assert!(
-            matches!(err, TilthError::InvalidSection { .. }),
+            matches!(err, Error::InvalidSection { .. }),
             "expected InvalidSection for empty input, got: {err:?}"
         );
     }
@@ -1728,7 +1708,7 @@ pub(crate) mod tests {
         );
         for malformed in ["three", "0", "3-"] {
             assert!(
-                matches!(read(malformed), Err(TilthError::InvalidSection { ref section, .. }) if section == malformed),
+                matches!(read(malformed), Err(Error::InvalidSection { ref section, .. }) if section == malformed),
                 "{malformed}: {:?}",
                 read(malformed)
             );
@@ -2116,7 +2096,7 @@ pub(crate) mod tests {
     /// Run a [`LineSelector`] over `reader` the way `collect_blocks` streams.
     fn select(
         reader: impl Read,
-        ranges: &[Result<(usize, usize), TilthError>],
+        ranges: &[Result<(usize, usize), Error>],
     ) -> (Vec<Vec<u8>>, usize) {
         let mut selector = LineSelector::new(ranges);
         let mut buf = vec![0u8; STREAM_CHUNK];
@@ -2144,9 +2124,9 @@ pub(crate) mod tests {
     #[test]
     fn a_range_read_with_no_valid_range_stops_at_once() {
         use tilth_core::test_readers::ThenFail;
-        let invalid = TilthError::InvalidSection {
+        let invalid = Error::InvalidSection {
             section: "x".into(),
-            reason: "malformed".into(),
+            reason: SectionFault::Malformed,
         };
         let (selected, total) = select(ThenFail::new(b"a\nb\n"), &[Err(invalid)]);
         assert_eq!(selected, [Vec::<u8>::new()]);
@@ -2201,7 +2181,7 @@ pub(crate) mod tests {
             (10, 10),
             (3, 8),
         ];
-        let wrapped: Vec<Result<(usize, usize), TilthError>> =
+        let wrapped: Vec<Result<(usize, usize), Error>> =
             ranges.iter().map(|&range| Ok(range)).collect();
         for piece in [1, 2, 3, 7, text.len()] {
             let mut selector = LineSelector::new(&wrapped);

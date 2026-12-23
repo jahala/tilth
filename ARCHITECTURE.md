@@ -46,9 +46,8 @@ and reads, lists or searches; an MCP search enters at
 crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
 ├── types.rs         Shared types: Lang, FileType, OutlineEntry, OutlineKind
-├── error.rs         TilthError (NotFound, PermissionDenied,
-│                    AlreadyExists, InvalidQuery, InvalidSection,
-│                    IoError, ParseError, ConcurrentModification)
+├── error.rs         TilthError, what the library itself raises: a query
+│                    it cannot use, a file it cannot read
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
 │                    line cap) + parses (Parsed) keyed by path, both
 │                    checked by mtime, + code outlines (Outline) keyed
@@ -88,7 +87,7 @@ crates/tilth-core/src/
 │                    `/` between components on every platform, and quotes
 │                    and escapes a name holding a control character, so
 │                    it cannot end its line and forge a result line.
-│                    The binary's renderers and TilthError share it
+│                    The binary's renderers and every error share it
 │
 ├── search/          Cross-file queries
 │   ├── walk.rs          Walker and ignore policy (WalkConfig, SKIP_DIRS,
@@ -136,6 +135,8 @@ src/
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
+├── error.rs         Error: why a read, a search, --deps or grok has no
+│                    answer, and its exit code
 ├── config.rs        Config: built once from the environment and the
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
@@ -250,6 +251,8 @@ src/
 └── diff/            Structural diff
     ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
     │                    diff() is answer() then format::print()
+    ├── error.rs         DiffError: why a diff has no answer; Unread: why a
+    │                    file of one shows no symbols
     ├── parse.rs         Parse unified diff text → FileDiff structs
     ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
     │                    (changed symbols with confidence scores);
@@ -320,7 +323,7 @@ CLI uses that directory as its root (the overview, the `--deps`
 fallback, the diff's checkout), and the relative paths it hands the OS
 resolve against the same directory. The MCP server derives its root from
 it, keeps the root in `Services`, and passes it to every tool. A missing
-root fails a call with one message, `scope::NO_ROOT`.
+root fails a call with one error, `ScopeError::NoServerRoot`.
 
 ### CLI (`src/main.rs`)
 
@@ -352,13 +355,14 @@ verbatim to stdout. `--json` wraps that same text in a JSON object,
 function per command or mode. Each returns its text or a `Failure`, and
 `run` names where the text goes, as an `Output`: through the pager, to
 stdout as it is, or nowhere. Then `print` writes it, and `main` alone
-reports a failure and returns the exit code. `Failure` holds both the
-words for stderr (its `Display`) and the code (`Failure::code`):
+reports a failure and returns the exit code. `Failure` holds the error
+of the part that failed, as a type (see [Errors](#errors)), and gives
+the words for stderr (its `Display`) and the code (`Failure::code`):
 
 | Failure | Code |
 |---|---|
 | `install`, `overview`, `diff` or `--mcp` failed, or stdout did not take the output | 1 |
-| a query, `--deps` or `grok` failed | `TilthError::exit_code`: 2 for a missing file, 3 for a bad query or section, 4 for a file a query may not read (2 from `--deps` and `grok`) |
+| a query, `--deps` or `grok` failed | `Error::exit_code`: 2 for a missing file, 3 for a bad query or section, 4 for a file a query may not read (2 from `--deps` and `grok`) |
 | no query, or a `--scope` or `--glob` that cannot be used, outside `diff` | 3 |
 
 A reader that closes the pipe early ends a run with 0, except for the MCP
@@ -388,7 +392,7 @@ not a directory stops the launch with a usage error naming the close
 directories (`missing_scope_hint`). When the launch directory cannot be
 read and no other root arrives, the server warns on stderr once it knows
 none is coming, and each call that needs the root fails with
-`scope::NO_ROOT` in its result.
+the words of `ScopeError::NoServerRoot` in its result.
 
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
@@ -1136,8 +1140,8 @@ read, or the batch, does not fit its budget whole, so a small file that fits
 is never parsed. The decision tree `answer_file` follows, in order (`full_cap` is
 `Some(cap)` for a full read and bounds it at `cap` bytes):
 
-1. `metadata` and open errors → typed `TilthError::NotFound` /
-   `PermissionDenied` / `IoError` (`TilthError::from_io`, one mapping
+1. `metadata` and open errors → typed `Error::NotFound` /
+   `PermissionDenied` / `Io` (`Error::from_io`, one mapping
    for every step and for the edit read), with a `suggest_similar`
    fallback (Levenshtein on directory siblings).
 2. **Directory** → `list_directory` (sorted entries, file types).
@@ -1164,7 +1168,7 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    lines. An empty file shows as empty, whatever its well-formed ranges; a
    malformed range fails there as on any file. A range that names no lines
    (malformed, a heading the file lacks, a start past the end) is
-   `TilthError::InvalidSection`, which names the argument. A batch read (`paths`) refuses
+   `Error::InvalidSection`, which names the argument. A batch read (`paths`) refuses
    `section` and `sections`: a section names lines of one file.
 5. **The head decides first.** `detection::read_head` reads the first
    `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
@@ -1872,15 +1876,35 @@ A handful of small files cut across every subsystem.
   git's stderr, because git translates it. `clippy.toml` forbids
   `Command::new` anywhere else; the pager in `main.rs` is the one other
   program tilth starts.
-- **`error.rs`** (`tilth-core`) — `TilthError` enum (`NotFound`, `PermissionDenied`,
-  `AlreadyExists`, `InvalidQuery`, `InvalidSection`, `IoError`,
-  `ParseError`, `ConcurrentModification`) with `Display` impls that
-  format human-readable messages and include suggestions where
-  relevant.
 - **`types.rs`** — already covered above; the type alphabet that every
   module speaks. `Lang` / `FileType` / `OutlineEntry` / `OutlineKind`
   live in `tilth-core`; `Hit` / `SearchResult` / `FacetTotals` /
   `ViewMode` live in the binary.
+
+## Errors
+
+A failure is a type from where it happens to the door that prints it. A
+variant holds what went wrong as data, its `Display` is the message, and
+`source()` gives the error under it, where there is one. `thiserror`
+derives both, so no variant can lack its words. `write::WriteError` is
+the exception: it never leaves `write/`, whose `print.rs` words it.
+
+| Type | Holds |
+|---|---|
+| `TilthError` (`tilth-core`) | What the library raises: `InvalidQuery`, `IoError`. |
+| `error::Error` | Why a read, a search, `--deps` or `grok` has no answer. Takes in `TilthError` with `From`. `Error::from_io` maps the system's error to not found, not permitted or `Io`, and `Error::exit_code` gives the CLI's code. |
+| `scope::ScopeError` | Why a `scope`, or a path placed the same way, cannot be used. |
+| `git::GitError` | Why git gave no answer. |
+| `diff::DiffError` | Why a diff has no answer. Takes in `GitError` and `Error` whole. |
+| `diff::Unread` | Why one file of a diff shows no symbols; the diff still has an answer. |
+| `write::WriteError` | Why one file of a write batch was not written. |
+| `install::InstallError` | Why a host's config was not written. |
+
+A failure becomes text at a door only: `main.rs` prints a `Failure`, and
+an MCP tool returns the words, since its caller reads nothing else.
+`tests/typed_errors.rs` fails on a `Result` whose error is text, or a
+boxed `dyn Error`, outside `src/mcp/`, `src/write/` (a batch's entries
+carry the door's own refusals) and what the fuzz targets call.
 
 ## Auxiliary modules
 

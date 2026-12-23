@@ -5,7 +5,6 @@ use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 use tilth_core::shown;
-use tilth_core::TilthError;
 
 use super::parse_check::format_report;
 use super::place::Crossed;
@@ -282,11 +281,19 @@ fn failure(error: &WriteError) -> String {
         }
         WriteError::Exists(path) => {
             format!(
-                "error: {}",
-                TilthError::AlreadyExists { path: path.clone() }
+                "error: {} already exists — pass `overwrite: true` to replace it",
+                shown::path(path)
             )
         }
         WriteError::Io(e) => format!("error: {e}"),
+        WriteError::Overlap { first, next } => format!(
+            "invalid query \"lines {}-{} and {}-{}\": overlapping edit ranges in batch",
+            first.0, first.1, next.0, next.1
+        ),
+        WriteError::Changed(path) => format!(
+            "{} changed on disk while the edit was being applied — re-read the file and retry with the new hashes; nothing was written",
+            shown::path(path)
+        ),
         WriteError::Edit(e) => e.to_string(),
         WriteError::Mismatch(mismatches) => {
             let each: Vec<String> = mismatches.iter().map(mismatch).collect();
@@ -405,6 +412,23 @@ mod tests {
     use crate::write::place::Boundary;
     use crate::write::{self, Call, Echo, Entry, Op, Refused, Request};
     use tilth_core::{BloomFilterCache, WalkConfig};
+
+    #[test]
+    fn an_edit_that_cannot_land_says_why() {
+        let overlap = WriteError::Overlap {
+            first: (2, 5),
+            next: (4, 4),
+        };
+        assert_eq!(
+            failure(&overlap),
+            "invalid query \"lines 2-5 and 4-4\": overlapping edit ranges in batch"
+        );
+        assert_eq!(
+            failure(&WriteError::Changed(PathBuf::from("/r/a"))),
+            "/r/a changed on disk while the edit was being applied — re-read the file and \
+             retry with the new hashes; nothing was written"
+        );
+    }
 
     fn lines(text: &str) -> Vec<Lines> {
         vec![Lines::numbered(1, text.lines())]

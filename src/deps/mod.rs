@@ -5,8 +5,9 @@ pub(crate) mod print;
 
 use std::path::PathBuf;
 
+use crate::error::Error;
 use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, BloomFilterCache, DepsResult, TilthError};
+use tilth_core::{canonical, BloomFilterCache, DepsResult};
 
 use crate::budget::DEFAULT_BUDGET;
 use crate::scope::Fallback;
@@ -42,7 +43,7 @@ pub fn deps(
     request: &Request,
     bloom: &BloomFilterCache,
     walk: WalkConfig,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     let budget = request.budget.unwrap_or(DEFAULT_BUDGET);
     answer(request, bloom, walk)
         .map(|answer| print::print(&answer, request.fallback.as_ref(), budget))
@@ -53,7 +54,7 @@ pub(crate) fn answer(
     request: &Request,
     bloom: &BloomFilterCache,
     walk: WalkConfig,
-) -> Result<Answer, TilthError> {
+) -> Result<Answer, Error> {
     let result = tilth_core::analyze_deps(&request.path, &request.scope, bloom, walk)?;
     let scope = canonical::path(&request.scope).unwrap_or_else(|_| request.scope.clone());
     Ok(Answer {

@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::lang::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
-use tilth_core::{conflict, shown, Parsed};
+use tilth_core::{conflict, Parsed};
 
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
     ChangeType, Conflict, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk,
-    MatchConfidence, Side, Sides, SymbolChange, Warning,
+    MatchConfidence, Side, Sides, SymbolChange, Unread, Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -294,7 +294,7 @@ fn file_contents(
     file_diff: &FileDiff,
     sides: &Sides,
     repo: &Path,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), Unread> {
     let old = if file_diff.status == FileStatus::Added {
         String::new()
     } else {
@@ -312,7 +312,7 @@ fn file_contents(
 /// Read the file the patch names `path` from one side of a diff. Git runs
 /// in `repo` and names a file from there: from the repository top, or for
 /// a file pair from the side's own root.
-fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, String> {
+fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
@@ -323,19 +323,18 @@ fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, String> {
         reason = "the structural diff reads strictly until #312"
     )]
     let read = |file: &Path| {
-        tilth_core::source::read_to_string(&repo.join(file))
-            .map_err(|e| format!("cannot read {}: {e}", shown::path(file)))
+        tilth_core::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {
+            path: file.to_path_buf(),
+            source,
+        })
     };
     match side {
-        Side::Rev(rev) => git_show(&format!("{rev}:{path_str}"), repo).map_err(|e| e.to_string()),
-        Side::Index => git_show(&format!(":{path_str}"), repo).map_err(|e| e.to_string()),
+        Side::Rev(rev) => Ok(git_show(&format!("{rev}:{path_str}"), repo)?),
+        Side::Index => Ok(git_show(&format!(":{path_str}"), repo)?),
         Side::WorkingTree => read(path),
-        Side::File(root) => read(&file_under(root, path).ok_or_else(|| {
-            format!(
-                "cannot read {}: the patch names it outside {}",
-                shown::path(path),
-                shown::path(root)
-            )
+        Side::File(root) => read(&file_under(root, path).ok_or_else(|| Unread::Outside {
+            path: path.to_path_buf(),
+            root: root.clone(),
         })?),
         Side::Unavailable => Ok(String::new()),
     }
@@ -386,6 +385,7 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 mod tests {
     use super::*;
     use crate::diff::{resolve_sides, Source};
+    use crate::git::tests::{git_stderr, repo};
 
     /// Each conflict of a file `name` that holds `content`: its line, its
     /// function, and its two sides.
@@ -436,6 +436,34 @@ mod tests {
         // which would return empty here and silently mis-attribute the diff.
         let content = read_side(&Side::WorkingTree, &file, dir.path()).expect("working-tree read");
         assert!(content.contains("worktree_only"), "{content:?}");
+    }
+
+    /// `untracked` names the file it does not read for its size.
+    #[test]
+    fn a_side_that_cannot_be_read_says_why() {
+        use std::error::Error as _;
+        let repo = repo();
+        let file = Path::new("none.rs");
+        let system = std::fs::metadata(repo.path().join(file)).unwrap_err();
+        let git = git_stderr(repo.path(), &["show", "--end-of-options", ":none.rs"]);
+        let outside = Side::File("/p/a".into());
+        for (side, words, has_source) in [
+            (Side::Index, format!("git show failed: {git}"), false),
+            (
+                Side::WorkingTree,
+                format!("cannot read none.rs: {system}"),
+                true,
+            ),
+            (
+                outside,
+                "cannot read none.rs: the patch names it outside /p/a".to_owned(),
+                false,
+            ),
+        ] {
+            let error = read_side(&side, file, repo.path()).unwrap_err();
+            assert_eq!(error.to_string(), words);
+            assert_eq!(error.source().is_some(), has_source, "{error:?}");
+        }
     }
 
     #[test]
@@ -509,9 +537,8 @@ mod tests {
         };
         let overlay = compute_overlay(&file_diff, &sides, dir.path());
         assert!(overlay.symbol_changes.is_empty(), "{overlay:?}");
-        let error = overlay.read_error.as_deref().unwrap_or_default();
         assert!(
-            error.starts_with(&format!("cannot read {}: ", shown::path(&missing))),
+            matches!(&overlay.read_error, Some(Unread::Io { path, .. }) if *path == missing),
             "{overlay:?}"
         );
         assert_eq!(overlay.other_lines.len(), 2, "{overlay:?}");

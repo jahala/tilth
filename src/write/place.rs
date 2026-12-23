@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use tilth_core::canonical;
 
 use super::{Call, Entry, Refused, WriteError};
-use crate::scope::{anchor_path, require_root};
+use crate::scope::{anchor_path, require_root, ScopeError};
 
 /// The directory, or the one file, every write of a call must land inside.
 /// It is a limit alone: no path is resolved against it.
@@ -25,6 +25,7 @@ impl Boundary {
     pub(crate) fn of(scope: Option<&Path>, base: Option<&Path>) -> Self {
         Self {
             dir: write_boundary(scope, base)
+                .map_err(|e| e.to_string())
                 .and_then(|dir| canonical::path(&dir).map_err(|e| e.to_string())),
             by_scope: scope.is_some(),
         }
@@ -185,10 +186,9 @@ impl Named {
 /// `root` names the caller's checkout, and the server's root in its place
 /// would refuse every write there when the server runs for another directory.
 /// With no `base`, an absolute `scope` still sets it; otherwise there is no
-/// boundary, and the call's writes are refused with that cause ([`NO_ROOT`]).
-///
-/// [`NO_ROOT`]: crate::scope::NO_ROOT
-fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, String> {
+/// boundary, and the call's writes are refused with that cause
+/// ([`ScopeError::NoServerRoot`]).
+fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, ScopeError> {
     match scope {
         Some(scope) if scope.is_absolute() => Ok(scope.to_path_buf()),
         Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
@@ -306,14 +306,11 @@ mod tests {
         // a call that needs a root the server does not have.
         assert_eq!(
             write_boundary(Some(src), None),
-            Err(crate::scope::NO_ROOT.to_string())
+            Err(ScopeError::NoServerRoot)
         );
         // Without a scope the boundary is the base, and with no base there is none.
         assert_eq!(write_boundary(None, Some(base)), Ok(base.to_path_buf()));
-        assert_eq!(
-            write_boundary(None, None),
-            Err(crate::scope::NO_ROOT.to_string())
-        );
+        assert_eq!(write_boundary(None, None), Err(ScopeError::NoServerRoot));
     }
 
     #[test]

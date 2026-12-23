@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use globset::GlobMatcher;
 use ignore::{DirEntry, WalkState};
 
-use tilth_core::error::TilthError;
+use crate::error::Error;
 use tilth_core::search::walk::{walk_builder, ParallelWalk, Walk};
 
 /// Files the flat list shows at most; it counts the rest.
@@ -95,7 +95,7 @@ struct Preview {
 }
 
 /// The text that answers `request`.
-pub(crate) fn list(request: Request<'_>) -> Result<String, TilthError> {
+pub(crate) fn list(request: Request<'_>) -> Result<String, Error> {
     match request.ask {
         Ask::Tree {
             patterns,
@@ -106,11 +106,7 @@ pub(crate) fn list(request: Request<'_>) -> Result<String, TilthError> {
     }
 }
 
-fn tree(
-    walk: Walk<'_>,
-    depth: Option<usize>,
-    patterns: &[GlobMatcher],
-) -> Result<Tree, TilthError> {
+fn tree(walk: Walk<'_>, depth: Option<usize>, patterns: &[GlobMatcher]) -> Result<Tree, Error> {
     let (matched, extensions) = found(walk, depth, patterns)?;
     let files: Vec<_> = matched
         .iter()
@@ -186,7 +182,7 @@ impl<'a> Below<'a> {
 }
 
 /// Previews are read for the files listed only.
-fn files<'a>(walk: Walk<'a>, pattern: &'a GlobMatcher) -> Result<Files<'a>, TilthError> {
+fn files<'a>(walk: Walk<'a>, pattern: &'a GlobMatcher) -> Result<Files<'a>, Error> {
     let (matched, extensions) = found(walk, None, std::slice::from_ref(pattern))?;
     let found = matched.len();
     let listed = matched
@@ -215,7 +211,7 @@ fn found(
     walk: Walk<'_>,
     depth: Option<usize>,
     patterns: &[GlobMatcher],
-) -> Result<(Vec<DirEntry>, Vec<String>), TilthError> {
+) -> Result<(Vec<DirEntry>, Vec<String>), Error> {
     let mut builder = walk_builder(walk)?;
     builder.max_depth(depth);
     let matched = Mutex::new(Vec::new());

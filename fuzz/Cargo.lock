@@ -809,6 +809,7 @@ dependencies = [
  "serde_json",
  "strsim",
  "terminal_size",
+ "thiserror",
  "tilth-core",
  "toml",
  "tree-sitter",

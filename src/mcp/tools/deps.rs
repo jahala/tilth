@@ -41,12 +41,15 @@ pub(in crate::mcp) fn tool_deps(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let path = super::resolve_read_path(request.path, request.root)?;
-    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
-    let scope = scope.into_dir(
-        Path::new(request.scope.unwrap_or_default()),
-        "tilth_deps analyzes the file named by path, and scope is the directory it looks \
+    let (scope, fallback) =
+        scope::mcp(request.scope, request.root, server_root, walk).map_err(|e| e.to_string())?;
+    let scope = scope
+        .into_dir(
+            Path::new(request.scope.unwrap_or_default()),
+            "tilth_deps analyzes the file named by path, and scope is the directory it looks \
          for that file's dependents in",
-    )?;
+        )
+        .map_err(|e| e.to_string())?;
 
     deps::deps(
         &deps::Request {

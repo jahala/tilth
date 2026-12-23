@@ -872,6 +872,7 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "terminal_size",
+ "thiserror",
  "tilth-core",
  "toml",
  "tree-sitter",

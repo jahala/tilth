@@ -17,11 +17,11 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::error::{Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, FILES_SHOWN};
 use crate::read;
 use crate::types::SearchResult;
 use tilth_core::cache::OutlineCache;
-use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
 
@@ -162,7 +162,7 @@ pub(crate) fn answer(
     query: &Query<'_>,
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     let Query {
         walk,
         context,
@@ -199,7 +199,7 @@ fn guessed(
     query: &Query<'_>,
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     let Query {
         walk,
         context,
@@ -241,7 +241,7 @@ fn guessed(
             if text.total_found > 0 {
                 return show(&text);
             }
-            Err(TilthError::NotFound {
+            Err(Error::NotFound {
                 path: walk.scope.join(path),
                 suggestion: read::suggest_similar_file(walk.scope, path),
             })
@@ -284,7 +284,7 @@ impl<'a> Names<'a> {
 
     /// The one comma rule for both doors and both kinds: a repeated name
     /// counts once, and an empty one not at all.
-    pub(crate) fn parse(query: &'a str) -> Result<Self, TilthError> {
+    pub(crate) fn parse(query: &'a str) -> Result<Self, Error> {
         let mut names = Vec::new();
         for name in Self::split(query) {
             if !names.contains(&name) {
@@ -293,10 +293,13 @@ impl<'a> Names<'a> {
         }
         let reason = match names.len() {
             1..=Self::MAX => return Ok(Self(names)),
-            0 => "names no symbol".to_owned(),
-            n => format!("a search takes at most {} names, got {n}", Self::MAX),
+            0 => QueryFault::NoName,
+            given => QueryFault::TooManyNames {
+                most: Self::MAX,
+                given,
+            },
         };
-        Err(TilthError::InvalidQuery {
+        Err(Error::InvalidQuery {
             query: query.to_owned(),
             reason,
         })
@@ -327,7 +330,7 @@ fn several_symbols(
     query: &Query<'_>,
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
-) -> Result<String, TilthError> {
+) -> Result<String, Error> {
     let Query {
         walk,
         context,
@@ -438,7 +441,7 @@ mod tests {
     fn names_refuse_none_and_more_than_five() {
         for query in [",", " , ", "a,b,c,d,e,f"] {
             assert!(
-                matches!(Names::parse(query), Err(TilthError::InvalidQuery { .. })),
+                matches!(Names::parse(query), Err(Error::InvalidQuery { .. })),
                 "{query:?}"
             );
         }

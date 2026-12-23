@@ -47,7 +47,7 @@ pub(super) fn resolve_read_path(
     path: &std::path::Path,
     root: Option<&std::path::Path>,
 ) -> Result<PathBuf, String> {
-    anchor_path(path, root, "path")
+    anchor_path(path, root, "path").map_err(|e| e.to_string())
 }
 
 /// Check that `capped`, a response to a call with no `budget`, is `full`
