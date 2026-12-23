@@ -1,10 +1,10 @@
-# Diff: one..two — 4 files, 6 modified, 1 added (~203 tokens)
+# Diff: one..two — 4 files, 6 modified, 1 added (~204 tokens)
 
-## Cargo.lock (generated, 2 lines changed — summarized)
+## Cargo.lock (+1/−1, generated)
 
-## logo.png (binary)
+## logo.png (binary, changed)
 
-## src/runs.rs (4 symbols)
+## src/runs.rs (+2/−2, 4 symbols)
   ... and 4 more
 
 ⚠ blast: `area` signature changed — 2 callers may need updating

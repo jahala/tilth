@@ -1,4 +1,4 @@
-# Diff: src/shapes.rs — 3 symbols touched, +6/−2 lines
+# Diff: src/shapes.rs (+6/−2, 3 symbols)
 
 ## [ ] unit_0 (L1-1, unchanged)
 

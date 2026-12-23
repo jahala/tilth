@@ -85,6 +85,8 @@ pub enum FileStatus {
     Deleted,
     Renamed,
     Copied,
+    /// Git does not track the file yet, so a diff shows it as added.
+    Untracked,
 }
 
 /// A file's mode on both sides, when they differ: `0o100755` runs, and
@@ -212,13 +214,14 @@ pub struct FileOverlay {
     pub path: PathBuf,
     /// The old side's path, when it differs from `path`.
     pub old_path: Option<PathBuf>,
+    pub status: FileStatus,
+    pub mode: Option<ModeChange>,
     pub symbol_changes: Vec<SymbolChange>,
     /// Patch lines outside every changed symbol: all of them for a file
     /// with no outline.
     pub other_lines: Vec<DiffLine>,
-    /// Added and removed lines in the file's patch.
-    pub added: usize,
-    pub removed: usize,
+    /// `None` for a binary file, and for an untracked one that was not read.
+    pub lines: Option<LineCounts>,
     /// The merge conflicts in the working-tree file, read for an uncommitted
     /// diff.
     pub conflicts: Vec<Conflict>,
@@ -227,9 +230,21 @@ pub struct FileOverlay {
     pub is_binary: bool,
     /// Why the file has no symbols when a side of it could not be read.
     pub read_error: Option<Unread>,
-    /// Git does not track the file yet: an uncommitted diff shows it as
-    /// added.
-    pub untracked: bool,
+}
+
+impl FileOverlay {
+    pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
+        self.symbol_changes
+            .iter()
+            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+    }
+}
+
+/// Added and removed lines in a file's patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCounts {
+    pub added: usize,
+    pub removed: usize,
 }
 
 #[derive(Debug)]
@@ -708,7 +723,10 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
 
     // Git writes conflict markers only into files it tracks.
     if *from == Source::Uncommitted {
-        for file in files.iter_mut().filter(|f| !f.untracked) {
+        for file in files
+            .iter_mut()
+            .filter(|f| f.status != FileStatus::Untracked)
+        {
             file.conflicts = overlay::detect_conflicts(&file.path, repo);
         }
     }
@@ -1463,12 +1481,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            result.contains("# Diff: src/main.rs"),
-            "expected file detail header in:\n{result}"
-        );
-        assert!(
-            result.contains("1 symbol touched"),
-            "expected symbols touched in:\n{result}"
+            result.starts_with("# Diff: src/main.rs (+1/\u{2212}1, 1 symbol)\n"),
+            "{result}"
         );
     }
 
@@ -1787,7 +1801,7 @@ diff --git a/src/main.rs b/src/main.rs
         )
         .unwrap();
         assert!(
-            out.contains(&format!("\n## {} (1 symbol)\n", shown::path(&dst))),
+            out.contains(&format!("\n## {} (+1/−1, 1 symbol)\n", shown::path(&dst))),
             "{out}"
         );
         assert!(out.contains("[~]      f"), "{out}");
@@ -1879,15 +1893,15 @@ diff --git a/src/main.rs b/src/main.rs
             assert!(out.contains("4 files, 2 modified, 1 added"), "{out}");
             if root.is_absolute() {
                 for file in ["d1/gone.rs", "d2/fresh.rs", "d2/x.rs", "d2/sub/s.rs"] {
-                    let heading = format!("## {} (1 symbol)", shown::path(&root.join(file)));
+                    let heading = format!("## {} (+", shown::path(&root.join(file)));
                     assert!(out.contains(&heading), "{heading:?}: {out}");
                 }
             }
             for line in [
-                "x.rs (1 symbol)\n  [~]      a ",
-                "s.rs (1 symbol)\n  [~]      s ",
-                "fresh.rs (1 symbol)\n  [+]      fresh ",
-                "gone.rs (1 symbol)\n  [-]      gone ",
+                "x.rs (+1/−1, 1 symbol)\n  [~]      a ",
+                "s.rs (+1/−1, 1 symbol)\n  [~]      s ",
+                "fresh.rs (+1/−0, new, 1 symbol)\n  [+]      fresh ",
+                "gone.rs (+0/−1, deleted, 1 symbol)\n  [-]      gone ",
             ] {
                 assert!(out.contains(line), "{line:?} in:\n{out}");
             }
@@ -1895,7 +1909,7 @@ diff --git a/src/main.rs b/src/main.rs
         for (a, b) in [("d1/x.rs", "d2"), ("d1", "d2/x.rs")] {
             let out = pair(PathBuf::from(a), PathBuf::from(b));
             assert!(
-                out.contains("x.rs (1 symbol)\n  [~]      a "),
+                out.contains("x.rs (+1/−1, 1 symbol)\n  [~]      a "),
                 "{a} vs {b}:\n{out}"
             );
         }
@@ -1917,12 +1931,12 @@ diff --git a/src/main.rs b/src/main.rs
 
         let overview = run(None);
         assert!(
-            overview.contains(&format!("## b.rs ({why})\n")),
+            overview.contains(&format!("## b.rs (+1/−1, {why})\n")),
             "{overview}"
         );
         let file = run(Some("b.rs"));
         assert!(
-            file.starts_with(&format!("# Diff: b.rs — {why}, +1/−1 lines\n")),
+            file.starts_with(&format!("# Diff: b.rs (+1/−1, {why})\n")),
             "{file}"
         );
         let function = run(Some("b.rs:a"));
@@ -1942,7 +1956,7 @@ diff --git a/src/main.rs b/src/main.rs
         };
 
         let added = pair("fn a() {}\n", "fn a() {}\nfn b() {}\n");
-        assert!(added.contains("b.rs (1 symbol)\n"), "{added}");
+        assert!(added.contains("b.rs (+1/−0, 1 symbol)\n"), "{added}");
         assert!(added.contains("(new, 1 line)"), "{added}");
 
         let edited = pair("fn a() { 1 }\n", "fn a() { 2 }\n");
@@ -2543,7 +2557,7 @@ diff --git a/src/main.rs b/src/main.rs
         write_files(dir.path(), &[("notes.txt", "one\nthree\n")]);
         commit_all(dir.path(), "edit notes");
         let out = diff_at(dir.path(), last_commit(), Some("notes.txt")).unwrap();
-        assert!(out.contains("+1/\u{2212}1 lines"), "{out}");
+        assert!(out.contains("(+1/\u{2212}1"), "{out}");
         assert!(out.contains("-   2| two"), "removed line:\n{out}");
         assert!(out.contains("+   2| three"), "added line:\n{out}");
     }
@@ -2562,7 +2576,7 @@ diff --git a/src/main.rs b/src/main.rs
             )],
         );
         let out = diff_at(dir.path(), Source::Uncommitted, Some("src/lib.rs")).unwrap();
-        assert!(out.contains("+1/\u{2212}1 lines"), "{out}");
+        assert!(out.contains("(+1/\u{2212}1"), "{out}");
         // Real file line numbers, not counted from the symbol's first line.
         assert!(
             out.contains("-   7|     let b = 2;"),
@@ -2602,7 +2616,7 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(b.contains("value = 3") && !b.contains("value = 2"), "{b}");
         // Each changed line shows once, under its innermost symbol.
         assert_eq!(out.matches("+   3|").count(), 1, "{out}");
-        assert!(out.contains("+2/\u{2212}2 lines"), "{out}");
+        assert!(out.contains("(+2/\u{2212}2, 4 symbols)"), "{out}");
     }
 
     #[test]
@@ -2805,7 +2819,7 @@ diff --git a/src/main.rs b/src/main.rs
             None,
         )
         .unwrap();
-        assert!(out.contains("## src/lib.rs (1 symbol)"), "{out}");
+        assert!(out.contains("## src/lib.rs (+1/−1, 1 symbol)"), "{out}");
         assert!(!out.contains("generated"), "{out}");
     }
 
@@ -2817,7 +2831,7 @@ diff --git a/src/main.rs b/src/main.rs
             &[("package-lock.json", "{\n  \"a\": 2,\n  \"b\": 3\n}\n")],
         );
         let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
-        assert!(out.contains("generated, 3 lines changed"), "{out}");
+        assert!(out.contains("(+2/−1, generated)"), "{out}");
     }
 
     /// `file:name` picks the one changed symbol of that name. An unchanged
@@ -3160,8 +3174,12 @@ diff --git a/src/main.rs b/src/main.rs
             panic!("{changes:#?}");
         };
         assert_eq!(file.path, Path::new("src/new.rs"));
-        assert!(file.untracked);
-        assert_eq!((file.added, file.removed), (3, 0));
+        assert_eq!(file.status, FileStatus::Untracked);
+        let lines = LineCounts {
+            added: 3,
+            removed: 0,
+        };
+        assert_eq!(file.lines, Some(lines));
         let symbols: Vec<(&str, bool)> = file
             .symbol_changes
             .iter()
@@ -3182,17 +3200,17 @@ diff --git a/src/main.rs b/src/main.rs
             ],
         );
 
-        let files: Vec<(PathBuf, bool)> = uncommitted(dir.path())
+        let files: Vec<(PathBuf, FileStatus)> = uncommitted(dir.path())
             .files
             .into_iter()
-            .map(|f| (f.path, f.untracked))
+            .map(|f| (f.path, f.status))
             .collect();
 
         assert_eq!(
             files,
             [
-                (PathBuf::from("src/lib.rs"), false),
-                (PathBuf::from("src/new.rs"), true)
+                (PathBuf::from("src/lib.rs"), FileStatus::Modified),
+                (PathBuf::from("src/new.rs"), FileStatus::Untracked)
             ]
         );
     }
@@ -3288,7 +3306,9 @@ diff --git a/src/main.rs b/src/main.rs
         let [file] = changes.files.as_slice() else {
             panic!("{changes:#?}");
         };
-        assert!(file.is_binary && file.untracked, "{file:#?}");
+        assert!(file.is_binary, "{file:#?}");
+        assert_eq!(file.status, FileStatus::Untracked);
+        assert_eq!(file.lines, None);
     }
 
     /// Blast reads an untracked file as any added file: its callers count,
@@ -3306,7 +3326,10 @@ diff --git a/src/main.rs b/src/main.rs
 
         let out = run_diff_in(dir.path(), Source::Uncommitted, None, None, true, None).unwrap();
 
-        assert!(out.contains("\n## src/new.rs (1 symbol)\n"), "{out}");
+        assert!(
+            out.contains("\n## src/new.rs (+3/−0, untracked, 1 symbol)\n"),
+            "{out}"
+        );
         assert!(
             out.contains("blast: `hello` signature changed — 1 caller may need updating"),
             "{out}"
@@ -3346,5 +3369,145 @@ diff --git a/src/main.rs b/src/main.rs
             "{}",
             overview.text
         );
+    }
+
+    // ── what a changed file says of itself (#312) ────────────────────────────
+
+    /// A commit that changes one file of each kind, and a working tree with
+    /// two untracked files and one no side of which is UTF-8.
+    fn repo_with_each_kind_of_change() -> tempfile::TempDir {
+        let dir = repo_with(&[
+            ("code.rs", "fn f() {\n    1\n}\n"),
+            ("comment.rs", "// one\nfn f() {}\n"),
+            ("notes.md", "# Notes\n\none\n"),
+            ("data.toml", "a = 1\n"),
+            ("package-lock.json", "{\n  \"a\": 1\n}\n"),
+            ("logo.png", "PNG\0one"),
+            ("gone.png", "PNG\0gone"),
+            ("before.rs", "fn renamed() {}\n"),
+            ("before.md", "one\ntwo\nthree\nfour\nfive\n"),
+            ("run.sh", "echo run\n"),
+            ("gone.rs", "fn gone() {}\n"),
+            ("latin1.rs", "fn f() {}\n"),
+        ]);
+        let p = dir.path();
+        // A submodule: git diffs the commit it names and holds no text of it.
+        let submodule = |commit: &str| {
+            let info = format!("160000,{},sub", commit.repeat(40));
+            git(p, &["update-index", "--add", "--cacheinfo", &info]);
+            fs::create_dir_all(p.join("sub")).unwrap();
+        };
+        submodule("1");
+        git(p, &["commit", "-q", "-m", "a submodule"]);
+        write_files(
+            p,
+            &[
+                ("code.rs", "fn f() {\n    2\n}\n"),
+                ("comment.rs", "// two\n// lines\nfn f() {}\n"),
+                ("notes.md", "# Notes\n\ntwo\nthree\n"),
+                ("data.toml", "a = 2\n"),
+                ("package-lock.json", "{\n  \"a\": 2\n}\n"),
+                ("logo.png", "PNG\0two"),
+                ("new.png", "PNG\0new"),
+                ("after.rs", "fn renamed() {}\n"),
+                ("after.md", "one\ntwo\nthree\nfour\nsix\n"),
+                ("fresh.rs", "fn fresh() {}\n"),
+                ("empty.txt", ""),
+            ],
+        );
+        for gone in ["gone.png", "gone.rs", "before.rs", "before.md"] {
+            fs::remove_file(p.join(gone)).unwrap();
+        }
+        git(p, &["add", "-A"]);
+        git(p, &["update-index", "--chmod=+x", "run.sh"]);
+        submodule("2");
+        git(p, &["commit", "-q", "-m", "change each kind"]);
+        write_files(
+            p,
+            &[
+                ("untracked.rs", "fn new() {}\n"),
+                ("untracked.png", "PNG\0"),
+            ],
+        );
+        fs::write(p.join("latin1.rs"), b"fn f() {} // \xe9\n").unwrap();
+        dir
+    }
+
+    /// Every kind of changed file says that it changed and how, in the
+    /// overview, in its own diff and in a log. A row is the file's path and
+    /// what stands after it; the symbols follow where some changed.
+    #[test]
+    fn each_kind_of_changed_file_says_how_it_changed() {
+        const COMMITTED: [(&str, &str, &str); 15] = [
+            ("code.rs (+1/−1", ", 1 symbol)", "):  [~] f"),
+            ("comment.rs (+2/−1", ")", ")"),
+            ("notes.md (+2/−1", ")", ")"),
+            ("data.toml (+1/−1", ")", ")"),
+            ("package-lock.json (+1/−1, generated", ")", ")"),
+            ("logo.png (binary, changed", ")", ")"),
+            ("new.png (binary, new", ")", ")"),
+            ("gone.png (binary, deleted", ")", ")"),
+            ("after.rs (+0/−0, renamed from before.rs", ")", ")"),
+            ("after.md (+1/−1, renamed from before.md", ")", ")"),
+            ("run.sh (+0/−0, mode 100644→100755", ")", ")"),
+            ("fresh.rs (+1/−0, new", ", 1 symbol)", "):  [+] fresh"),
+            ("empty.txt (+0/−0, new", ")", ")"),
+            ("gone.rs (+0/−1, deleted", ", 1 symbol)", "):  [-] gone"),
+            // The reason that follows is git's own words.
+            ("sub (+1/−1, symbols unavailable: ", "", ""),
+        ];
+        const IN_THE_WORKING_TREE: [(&str, &str); 3] = [
+            ("untracked.rs (+1/−0, untracked", ", 1 symbol)"),
+            ("untracked.png (binary, untracked", ")"),
+            (
+                "latin1.rs (+1/−1, symbols unavailable: \
+                 cannot read latin1.rs: stream did not contain valid UTF-8",
+                ")",
+            ),
+        ];
+        let dir = repo_with_each_kind_of_change();
+        let p = dir.path();
+        let overview_and_detail = |source: fn() -> Source, what: &str, symbols: &str| {
+            let overview = diff_at(p, source(), None).unwrap();
+            let line = format!("\n## {what}{symbols}");
+            assert!(overview.contains(&line), "{line:?} in:\n{overview}");
+            let (path, _) = what.split_once(' ').unwrap();
+            let detail = diff_at(p, source(), Some(path)).unwrap();
+            let head = format!("# Diff: {what}{symbols}");
+            assert!(detail.starts_with(&head), "{head:?} in:\n{detail}");
+        };
+
+        let log = log_at(p, "HEAD~1..HEAD", None).unwrap();
+        for (what, symbols, named) in COMMITTED {
+            overview_and_detail(last_commit, what, symbols);
+            let line = format!("\n  {what}{named}");
+            assert!(log.contains(&line), "{line:?} in:\n{log}");
+        }
+        for (what, symbols) in IN_THE_WORKING_TREE {
+            overview_and_detail(|| Source::Uncommitted, what, symbols);
+        }
+    }
+
+    /// A file of a pair and of a patch says the same as one of a commit.
+    #[test]
+    fn a_pair_and_a_patch_show_a_text_file_s_line_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let patch = "--- a/y.toml\n+++ b/y.toml\n@@ -1 +1,2 @@\n-a = 1\n+a = 2\n+b = 3\n";
+        write_files(
+            p,
+            &[
+                ("x.toml", "a = 1\n"),
+                ("y.toml", "a = 2\nb = 3\n"),
+                ("change.patch", patch),
+            ],
+        );
+        for source in [
+            Source::Files(PathBuf::from("x.toml"), PathBuf::from("y.toml")),
+            Source::Patch(p.join("change.patch")),
+        ] {
+            let out = diff_at(p, source, None).unwrap();
+            assert!(out.contains("\n## y.toml (+2/−1)\n"), "{out}");
+        }
     }
 }

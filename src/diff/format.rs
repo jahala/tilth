@@ -7,7 +7,7 @@ use tilth_core::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
-    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, FileOverlay, Function,
+    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, FileOverlay, FileStatus, Function,
     MatchConfidence, Nothing, SymbolChange, Warning,
 };
 
@@ -51,14 +51,12 @@ fn nothing_line(nothing: &Nothing) -> String {
 /// ```text
 /// # Diff: {source_label} — N files, M modified, K added (~X tokens)
 ///
-/// ## path (N symbols)
+/// ## path (+A/−B, N symbols)
 ///   [~:sig]  name — fn name(old) → fn name(new)    L42
 ///   [~]      Type::name                            L88  (body, 44→51 lines)
 ///   [+]      name                                  L120 (new, 18 lines)
 ///
-/// ## package-lock.json (generated, N lines changed — summarized)
-///
-/// ## path (symbols unavailable: why a side could not be read)
+/// ## path (+A/−B, renamed from old_path)
 ///
 /// ## [~] path:Type::name — body changed (L88-138)
 ///   -  90| removed line (old-file line number)
@@ -109,10 +107,7 @@ fn format_overview(
         header.push('\n');
         header
     };
-    let mut sections: Vec<Section> = overlays
-        .iter()
-        .map(|overlay| file_section(overlay, scope))
-        .collect();
+    let mut sections: Vec<Section> = overlays.iter().map(file_section).collect();
     // Warnings at the bottom, then the expanded symbols.
     sections.extend(warnings_section(warnings));
     sections.extend(expanded.iter().map(|&(file, symbol)| {
@@ -140,43 +135,73 @@ fn format_overview(
     )
 }
 
-/// One file's section of an overview: its changed symbols, or why it shows
-/// none.
-fn file_section(overlay: &FileOverlay, scope: &Path) -> Section {
-    let rel_path = rel(&overlay.path, scope);
-    let mut lines = Vec::new();
-    let about = if overlay.is_binary {
-        "binary".to_string()
-    } else if overlay.is_generated {
-        let changed = overlay.added + overlay.removed;
-        format!(
-            "generated, {changed} {} changed — summarized",
-            noun(changed, "line", "lines")
-        )
-    } else if let Some(error) = &overlay.read_error {
-        format!("symbols unavailable: {error}")
-    } else {
-        lines = overlay
-            .symbol_changes
-            .iter()
-            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-            .map(|change| format!("  {}", format_symbol_line(change)))
-            .collect();
-        format!("{} {}", lines.len(), noun(lines.len(), "symbol", "symbols"))
-    };
+/// One file's section of an overview: its changed symbols.
+fn file_section(overlay: &FileOverlay) -> Section {
     Section {
-        heading: format!("\n## {rel_path} ({about})\n"),
+        heading: format!("\n## {}\n", title(overlay)),
         names: Some(Item::File),
         holds: Item::Symbol,
-        parts: vec![Part::plain(lines)],
+        parts: vec![Part::plain(
+            overlay
+                .changed_symbols()
+                .map(|change| format!("  {}", format_symbol_line(change)))
+                .collect(),
+        )],
     }
+}
+
+/// A file's path, what happened to it and how many of its symbols changed,
+/// where some did: `src/a.rs (+12/−3, 2 symbols)`.
+fn title(file: &FileOverlay) -> String {
+    let symbols = match file.changed_symbols().count() {
+        0 => String::new(),
+        n => format!(", {n} {}", noun(n, "symbol", "symbols")),
+    };
+    let path = rel(&file.path, Path::new("."));
+    format!("{path} ({}{symbols})", what_happened(file))
+}
+
+/// What happened to a file: its line counts, which a text file always has,
+/// and what they do not say, such as `+0/−0, renamed from a.rs`.
+fn what_happened(file: &FileOverlay) -> String {
+    let from = |how: &str| {
+        let old = file.old_path.as_deref()?;
+        Some(format!("{how} from {}", rel(old, Path::new("."))))
+    };
+    let lines = file
+        .lines
+        .map(|lines| format!("+{}/\u{2212}{}", lines.added, lines.removed));
+    let status = match file.status {
+        FileStatus::Modified => file.is_binary.then(|| "changed".to_string()),
+        FileStatus::Added => Some("new".to_string()),
+        FileStatus::Untracked => Some("untracked".to_string()),
+        FileStatus::Deleted => Some("deleted".to_string()),
+        FileStatus::Renamed => from("renamed"),
+        FileStatus::Copied => from("copied"),
+    };
+    let mode = file
+        .mode
+        .map(|mode| format!("mode {:o}→{:o}", mode.old, mode.new));
+    let unread = file
+        .read_error
+        .as_ref()
+        .map(|error| format!("symbols unavailable: {error}"));
+    let parts = [
+        lines,
+        file.is_binary.then(|| "binary".to_string()),
+        file.is_generated.then(|| "generated".to_string()),
+        status,
+        mode,
+        unread,
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// Format detailed view of a single file's diff, with per-symbol sections.
 ///
 /// Layout:
 /// ```text
-/// # Diff: path — N symbols touched, +X/−Y lines
+/// # Diff: path (+A/−B, N symbols)
 ///
 /// ## [~:sig] Type::name — signature changed (L42-93)
 ///   BEFORE: old_sig
@@ -197,19 +222,6 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
     let scope = Path::new(".");
     let rel_path = rel(&overlay.path, scope);
 
-    let sym_touched: usize = overlay
-        .symbol_changes
-        .iter()
-        .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-        .count();
-
-    let symbols = overlay.read_error.as_ref().map_or_else(
-        || {
-            let symbols = noun(sym_touched, "symbol", "symbols");
-            format!("{sym_touched} {symbols} touched")
-        },
-        |error| format!("symbols unavailable: {error}"),
-    );
     let mut sections: Vec<Section> = overlay
         .symbol_changes
         .iter()
@@ -235,10 +247,7 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
     sections.extend(conflict_sections(overlay));
 
     let doc = Doc {
-        head: format!(
-            "# Diff: {rel_path} — {symbols}, +{}/\u{2212}{} lines\n",
-            overlay.added, overlay.removed
-        ),
+        head: format!("# Diff: {}\n", title(overlay)),
         sections,
     };
     let how = format!("Scope to {rel_path}:<symbol> for one symbol, or pass a larger budget.");
@@ -354,13 +363,12 @@ fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
 /// # Log: range — N commits, M files, K functions touched
 ///
 /// ## abc1234 — "message" (2h ago, @author)
-///   path:  [~:sig] name, [+] name
+///   path (+A/−B):  [~:sig] name, [+] name
+///   path (+A/−B)
 /// ```
 ///
 /// Each commit's age counts to `now`, in seconds since the Unix epoch.
 fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option<u64>) -> String {
-    let path_scope = Path::new(".");
-
     let total_files: usize = summaries.iter().map(|s| s.overlays.len()).sum();
     let total_fns: usize = summaries
         .iter()
@@ -382,13 +390,7 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
                 ),
                 names: Some(Item::Commit),
                 holds: Item::File,
-                parts: vec![Part::plain(
-                    summary
-                        .overlays
-                        .iter()
-                        .filter_map(|overlay| log_line(overlay, path_scope))
-                        .collect(),
-                )],
+                parts: vec![Part::plain(summary.overlays.iter().map(log_line).collect())],
             }
         })
         .collect();
@@ -407,13 +409,11 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
     )
 }
 
-/// One file's line under its commit: each changed symbol by its marker and
-/// name. None for a file with no changed symbol.
-fn log_line(overlay: &FileOverlay, scope: &Path) -> Option<String> {
+/// One file's line under its commit: what happened to it, and each changed
+/// symbol by its marker and name.
+fn log_line(overlay: &FileOverlay) -> String {
     let markers: Vec<String> = overlay
-        .symbol_changes
-        .iter()
-        .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+        .changed_symbols()
         .map(|c| {
             format!(
                 "{} {}",
@@ -422,8 +422,13 @@ fn log_line(overlay: &FileOverlay, scope: &Path) -> Option<String> {
             )
         })
         .collect();
-    (!markers.is_empty())
-        .then(|| format!("  {}:  {}", rel(&overlay.path, scope), markers.join(", ")))
+    let path = rel(&overlay.path, Path::new("."));
+    let file = format!("  {path} ({})", what_happened(overlay));
+    if markers.is_empty() {
+        file
+    } else {
+        format!("{file}:  {}", markers.join(", "))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -633,7 +638,8 @@ fn format_age(secs: i64) -> String {
 mod tests {
     use super::*;
     use crate::diff::{
-        ChangeType, Conflict, DiffLine, DiffLineKind, FileOverlay, MatchConfidence, SymbolChange,
+        ChangeType, Conflict, DiffLine, DiffLineKind, FileOverlay, LineCounts, MatchConfidence,
+        SymbolChange,
     };
     use std::path::PathBuf;
     use tilth_core::types::OutlineKind;
@@ -642,15 +648,18 @@ mod tests {
         FileOverlay {
             path: PathBuf::from(path),
             old_path: None,
+            status: FileStatus::Modified,
+            mode: None,
             symbol_changes: changes,
             other_lines: Vec::new(),
-            added: 0,
-            removed: 0,
+            lines: Some(LineCounts {
+                added: 2,
+                removed: 1,
+            }),
             conflicts: Vec::new(),
             is_generated: false,
             is_binary: false,
             read_error: None,
-            untracked: false,
         }
     }
 
@@ -747,29 +756,20 @@ mod tests {
     #[test]
     fn test_overview_generated() {
         let mut overlay = make_overlay("package-lock.json", vec![]);
-        // The counts come from the patch; a generated file has no symbols.
-        overlay.added = 1;
-        overlay.removed = 1;
         overlay.is_generated = true;
         let out = format_overview(&[overlay], &[], "HEAD", &[], None);
-        assert!(out.contains("generated"), "missing 'generated':\n{out}");
-        assert!(
-            out.contains("lines changed"),
-            "missing 'lines changed':\n{out}"
-        );
-        assert!(
-            out.contains("2 lines changed"),
-            "expected 2 changed lines:\n{out}"
-        );
+        let heading = "## package-lock.json (+2/\u{2212}1, generated)\n";
+        assert!(out.contains(heading), "{out}");
     }
 
-    // 5. Binary files show "(binary)"
+    // 5. A binary file has no line counts, so it says that it changed
     #[test]
     fn test_overview_binary() {
         let mut overlay = make_overlay("image.png", vec![]);
         overlay.is_binary = true;
+        overlay.lines = None;
         let out = format_overview(&[overlay], &[], "HEAD", &[], None);
-        assert!(out.contains("(binary)"), "missing (binary):\n{out}");
+        assert!(out.contains("## image.png (binary, changed)\n"), "{out}");
     }
 
     // 6. Small budget truncates with "... truncated"
@@ -849,15 +849,13 @@ mod tests {
     // 10. File detail header — symbol count and the patch's +N/-N
     #[test]
     fn test_file_detail_header() {
-        let mut overlay = make_overlay(
+        let overlay = make_overlay(
             "src/lib.rs",
             vec![make_change("foo", ChangeType::BodyChanged)],
         );
-        overlay.added = 2;
-        overlay.removed = 1;
         let out = format_file_detail(&overlay, &[], None);
         assert!(
-            out.starts_with("# Diff: src/lib.rs — 1 symbol touched, +2/\u{2212}1 lines"),
+            out.starts_with("# Diff: src/lib.rs (+2/\u{2212}1, 1 symbol)\n"),
             "bad header:\n{out}"
         );
     }

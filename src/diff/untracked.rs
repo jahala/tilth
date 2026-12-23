@@ -88,7 +88,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         }
     }
     let mut overlay = compute_overlay(&file_diff, sides, repo);
-    overlay.untracked = true;
+    overlay.status = FileStatus::Untracked;
     overlay
 }
 
@@ -97,15 +97,15 @@ fn unread(path: &Path, why: Unread) -> FileOverlay {
     FileOverlay {
         path: path.to_path_buf(),
         old_path: None,
+        status: FileStatus::Untracked,
+        mode: None,
         symbol_changes: Vec::new(),
         other_lines: Vec::new(),
-        added: 0,
-        removed: 0,
+        lines: None,
         conflicts: Vec::new(),
         is_generated: false,
         is_binary: false,
         read_error: Some(why),
-        untracked: true,
     }
 }
 
