@@ -248,29 +248,21 @@ src/
 
 ## The order of the modules (`tests/layers.rs`)
 
-A module of the program uses only the modules below it. From the bottom
-up, with each tool on the lowest line of tools its uses allow:
+A module of the program uses only the modules below it, and the modules
+of one line do not use each other. The order is `PROGRAM` in
+`tests/layers.rs`, with the reason for each line beside it: what tilth
+says and measures with, then the cut of an answer, then the tools, then
+the doors.
 
-1. `types`, `diag`, `util`, `config`, `git`, `scope`, `strip`: they use
-   nothing of the program.
-2. `timeout`, `format`.
-3. `fit`, then `budget` above it: the cut of an answer to its budget.
-4. `read`, `list`, `deps`, `map`, `overview`, `install`: the tools that
-   use no other.
-5. `diff`, `search`: they show a file as `read` does.
-6. `grok`, `blast`, `classify`: they build on a search or a diff.
-7. `write`, then `mcp`, `lib.rs` and `main.rs`, each above the last.
+So a tool can be read, tested and changed with what lies below it in
+mind and nothing else. What two tools share goes below both: wording to
+`format`, a cut to `fit`. What needs two tools goes above both, as
+`blast` does with `diff` and `search`.
 
-The modules of one line do not use each other. So a tool can be read,
-tested and changed with what lies below it in mind and nothing else.
-What two tools share goes below both: wording to `format`, a cut to
-`fit`. What needs two tools goes above both, as `blast` does.
-
-`tests/layers.rs` holds the order as data and reads each module's
-production code through its syntax tree, `use` lines and paths alike. It
-fails with the file, the line and the module named, when a path does not
-go down the order, and when a module is missing from it. A new module
-gets its place there.
+The test reads each module's production code through its syntax tree,
+`use` lines and paths alike. It fails with the file, the line and the
+module named, when a path does not go down the order, and when a module
+is missing from it. A new module gets its place there.
 
 ## Two entry surfaces
 
