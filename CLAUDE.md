@@ -61,8 +61,9 @@ src/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
     print.rs           print(): writes an Answer to its budget, as the longest prefix of its steps (Step, Page::steps) that fits with the lines that count the rest, and reads nothing; a test in it fails if it names a read.
   list/
-    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, printed, then cut by budget::apply.
-    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query); reads nothing, and a test in it fails if it names a read.
+    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
+    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
     mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
@@ -70,7 +71,7 @@ src/
     overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
     untracked.rs       Files git neither tracks nor ignores, as added files of the uncommitted diff, capped at 100.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
-    fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, symbols, lines), so more budget never shows less.
+    fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols, unchanged symbols), so more budget never shows less.
   grok/
     mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
     print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.

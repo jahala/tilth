@@ -9,6 +9,7 @@ use tilth_core::search::walk::WalkConfig;
 use super::args::{refusal, Args};
 use super::walk_for_call;
 use crate::budget::DEFAULT_BUDGET;
+use crate::types::estimate_tokens;
 use crate::{list, scope};
 
 /// What a `tilth_list` call asks for, read from its arguments.
@@ -70,16 +71,21 @@ pub(in crate::mcp) fn tool_list(
 
     // `depth` bounds the walk itself: the scope is level 0, so `depth: 1`
     // keeps its own files. A file scope walks that file alone.
+    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
+    // The fallback note prints above the tree, inside the same budget.
+    let budget = request
+        .budget
+        .unwrap_or(DEFAULT_BUDGET)
+        .saturating_sub(estimate_tokens(result.len() as u64));
     let listed = list::list(list::Request {
         ask: list::Ask::Tree {
             patterns,
             depth: request.depth,
-            budget: request.budget.unwrap_or(DEFAULT_BUDGET),
+            budget,
         },
         walk: scope.walk(None, walk)?,
     })
     .map_err(|e| e.to_string())?;
-    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     result.push_str(&listed);
     Ok(result)
 }
@@ -241,9 +247,31 @@ mod tests {
         });
         let out = tool_list(&args, WalkConfig::default(), None).expect("tool_list should succeed");
         assert!(
-            out.contains("truncated ("),
-            "expected truncation note: {out}"
+            out.contains("2 files and 1 folder left out (budget: 1)"),
+            "expected a count of what was left out: {out}"
         );
+    }
+
+    /// The note naming the scope it fell back from counts against the budget.
+    #[test]
+    fn tool_list_fits_its_fallback_note_and_the_tree_together() {
+        let project = scratch_project();
+        for i in 0..80 {
+            std::fs::write(project.path().join(format!("f{i}.rs")), "fn f() {}").unwrap();
+        }
+        let args = serde_json::json!({
+            "patterns": ["*.rs"],
+            "scope": "no_such_folder",
+            "root": project.path().to_str().unwrap(),
+            "budget": 400,
+        });
+        let out =
+            tool_list(&args, WalkConfig::default(), None).expect("a missing scope lists the root");
+        assert!(
+            out.contains("no_such_folder") && out.contains("left out"),
+            "{out}"
+        );
+        assert!(crate::fit::fits(&out, 400), "{} bytes: {out}", out.len());
     }
 
     #[test]

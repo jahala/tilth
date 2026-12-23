@@ -593,8 +593,7 @@ mod tests {
     }
 
     /// A whole file far over the default budget, read with no `budget`, is
-    /// cut there: otherwise a broad read blows the host's ~25K-token
-    /// response limit.
+    /// cut there.
     #[test]
     fn tool_read_without_a_budget_caps_a_full_read_at_the_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -738,8 +737,8 @@ mod tests {
         assert!(!out.contains("... truncated"), "{}", tail(&out));
     }
 
-    /// `sections` with no budget had no cap at all, so two big ranges
-    /// went past the host's response limit. They share the default now.
+    /// `sections` with no budget had no cap at all. They share the default
+    /// now.
     #[test]
     fn tool_read_sections_without_a_budget_stay_under_the_default() {
         let dir = tempfile::tempdir().unwrap();
