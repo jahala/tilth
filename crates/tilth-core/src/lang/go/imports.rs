@@ -1,0 +1,190 @@
+//! How Go names packages: `import` specs and the `package` clause.
+
+use std::path::{Path, PathBuf};
+
+use tree_sitter::Node;
+
+use crate::canonical::normalize_path;
+use crate::lang::import_rules::{
+    declared_name, text, unquote, Binding, Import, ImportRules, Reference, Resolver, Statements,
+    Target,
+};
+use crate::manifests::Manifests;
+
+pub(crate) const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(import_declaration) @statement",
+        max_depth: Some(1),
+        read: |node, src, out| specs(node, node, src, out),
+    },
+    is_line: |line| line.starts_with("import "),
+    is_external: |_| true,
+    resolver: Some(Resolver { target, can_name }),
+    package: Some(|root, src| declared_name(root, "package_clause", src)),
+};
+
+/// `import "m"` and `import ( "a"; x "b" )`, one module per spec.
+fn specs(node: Node, statement: Node, src: &str, out: &mut Vec<Reference>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "import_spec" => {
+                if let Some(path) = child.child_by_field_name("path") {
+                    let source = unquote(path, src);
+                    let bindings = child.child_by_field_name("name").map_or_else(
+                        || vec![Binding::source(package_name(&source))],
+                        |name| match name.kind() {
+                            "dot" => vec![Binding::Glob],
+                            "blank_identifier" => Vec::new(),
+                            _ => vec![Binding::source(text(name, src))],
+                        },
+                    );
+                    out.push(Import::new(statement, path, source, bindings).into());
+                }
+            }
+            "import_spec_list" => specs(child, statement, src, out),
+            _ => {}
+        }
+    }
+}
+
+/// The name an import without an alias binds, by the rule `goimports` writes
+/// an alias by: the path's last element, or the one before it when that is a
+/// major version (`v2`), without a `go-` prefix and cut at the first
+/// character no identifier holds (`yaml.v3`). Where the package declares
+/// another name, `goimports` has written the alias.
+fn package_name(path: &str) -> &str {
+    let mut elements = path.rsplit('/');
+    let last = elements.next().unwrap_or(path);
+    let is_version = last
+        .strip_prefix('v')
+        .is_some_and(|number| number.parse::<u32>().is_ok());
+    let base = match elements.next() {
+        Some(parent) if is_version => parent,
+        _ => last,
+    };
+    let base = base.strip_prefix("go-").unwrap_or(base);
+    base.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(base, |end| &base[..end])
+}
+
+/// The package an import in `file` names, when the project's module holds it
+/// (see `package_dir`). A package with no file the go tool builds is none.
+fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<Target> {
+    let source = &reference.import()?.source;
+    let dir = package_dir(file.parent()?, source, manifests)?;
+    let files = package_files(&dir);
+    (!files.is_empty()).then_some(Target::Package { dir, files })
+}
+
+/// Whether an import can name the package `file` is part of: a package of a
+/// module, which holds no test file.
+fn can_name(file: &Path, manifests: &Manifests) -> bool {
+    file.file_name().is_some_and(is_package_file)
+        && file
+            .parent()
+            .is_some_and(|dir| manifests.go_module(dir).is_some())
+}
+
+/// The directory of the package a Go import names, from a file in `dir`:
+/// when the import path is the path of the module `dir` belongs to, or
+/// starts with it and a `/`, the package is the rest of the path under the
+/// module's root. Any other import names another module's package.
+fn package_dir(dir: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+    let module = manifests.go_module(dir)?;
+    let package = match source.strip_prefix(module.path.as_str())? {
+        "" => module.root.clone(),
+        rest => module.root.join(rest.strip_prefix('/')?),
+    };
+    Some(normalize_path(&package))
+}
+
+/// The files the go tool builds into the package in `dir`, sorted: each
+/// `.go` file but the tests (see `is_package_file`).
+fn package_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_package_file(&entry.file_name()))
+        .map(|entry| normalize_path(&entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Whether a file named `name` is part of its directory's package when
+/// another package imports it: a `.go` file that is no test (`_test.go`),
+/// and whose name starts with neither `_` nor `.`, which the go tool
+/// ignores.
+fn is_package_file(name: &std::ffi::OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == "go")
+        && name
+            .to_str()
+            .is_some_and(|name| !name.ends_with("_test.go") && !name.starts_with(['_', '.']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canonical;
+    use crate::imports::{resolve_units, Unit};
+    use crate::parsed::parse;
+    use crate::test_imports::{assert_binds, related, whole, write_tree};
+    use crate::types::Lang;
+
+    #[test]
+    fn go_import_binds_its_package_name_its_alias_or_everything() {
+        let go = "package m\n\nimport \"errors\"\n\nimport (\n\
+                  \t\"fmt\"\n\
+                  \tx \"example.com/m/core\"\n\
+                  \t. \"example.com/m/dot\"\n\
+                  \t_ \"example.com/m/seams\"\n\
+                  \t\"gopkg.in/yaml.v3\"\n\
+                  \t\"github.com/a/b/v2\"\n\
+                  \t\"github.com/mattn/go-isatty\"\n\
+                  )\n";
+        assert_binds(
+            go,
+            Lang::Go,
+            &[
+                ("errors", vec![whole("errors")]),
+                ("fmt", vec![whole("fmt")]),
+                ("example.com/m/core", vec![whole("x")]),
+                ("example.com/m/dot", vec![Binding::Glob]),
+                ("example.com/m/seams", vec![]),
+                ("gopkg.in/yaml.v3", vec![whole("yaml")]),
+                ("github.com/a/b/v2", vec![whole("b")]),
+                ("github.com/mattn/go-isatty", vec![whole("isatty")]),
+            ],
+        );
+    }
+    /// A package is the files the go tool builds, so its tests and the files
+    /// it ignores are none of it, and a directory of those alone is no
+    /// package.
+    #[test]
+    fn a_go_package_holds_only_the_files_the_go_tool_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let main = "package main\n\nimport (\n\t\"example.com/m/a\"\n\t\"example.com/m/b\"\n)\n";
+        write_tree(
+            &root,
+            &[
+                ("go.mod", "module example.com/m\n"),
+                ("main.go", main),
+                ("a/z.go", ""),
+                ("a/a.go", ""),
+                ("a/a_test.go", ""),
+                ("a/_old.go", ""),
+                ("a/.a.go", ""),
+                ("b/b_test.go", ""),
+            ],
+        );
+        assert_eq!(related(&root, "main.go"), ["a/a.go", "a/z.go"]);
+        assert_eq!(
+            resolve_units(&root.join("main.go"), &parse(main, Lang::Go)),
+            [Unit::Package(root.join("a"))]
+        );
+    }
+}

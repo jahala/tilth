@@ -3,6 +3,7 @@
 
 use tree_sitter::Node;
 
+use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{
     DefinitionOps, LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -179,6 +180,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: RUBY_DECLARATION_KINDS,
+    imports: ImportRules::NONE,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],

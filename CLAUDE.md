@@ -11,11 +11,12 @@ crates/tilth-core/src/
   lib.rs               Public API: the re-exports at the crate root. Every module is #[doc(hidden)] and shared with the binary.
   lang/
     mod.rs             Shared language infrastructure: detect_file_type(), package_root().
-    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, stdlib rule, name rule).
+    spec.rs            Per-language spec table (grammar, definition and declaration kinds, callee/sibling queries, import rules, stdlib rule, name rule).
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, the resolver, the declared package. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     outline.rs         Tree-sitter outline extraction: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
     treesitter.rs      Shared AST constants: DEFINITION_KINDS, extract_definition_name(), definition_weight(). compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
-    <lang>.rs          One spec per language. c.rs, cpp.rs and go.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
+    <lang>.rs          One spec per language, with its import rules. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
     walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
@@ -27,13 +28,15 @@ crates/tilth-core/src/
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
-  imports.rs           Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external(), resolve_related_files().
+  imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
+    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external().
+    resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through the one parser in it (tree(), tree_as_written()), which gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, and the ranges a parse reads without them.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
-  canonical.rs         canonical::path(), the one way a path is resolved: on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
+  canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
   error.rs             TilthError, with exit codes.

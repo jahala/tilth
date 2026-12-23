@@ -1,5 +1,10 @@
 //! C# language spec.
 
+use tree_sitter::Node;
+
+use crate::lang::import_rules::{
+    compact, text, Binding, Import, ImportRules, Reference, Statements,
+};
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -30,6 +35,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
@@ -37,3 +43,61 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     test_site: None,
     definitions: DEFAULT_DEFS,
 };
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(using_directive) @statement",
+        max_depth: None,
+        read: read_using,
+    },
+    is_line: |_| false,
+    is_external: |_| true,
+    resolver: None,
+    package: None,
+};
+
+/// `using A.B;`, `using static A.B;` and the alias `using X = A.B;` name the
+/// namespace or type `A.B`. The alias binds `X`; the others make every type,
+/// or every static member, of `A.B` visible.
+fn read_using(node: Node, src: &str, out: &mut Vec<Reference>) {
+    let alias = node.child_by_field_name("name");
+    let mut cursor = node.walk();
+    let target = node
+        .named_children(&mut cursor)
+        .find(|c| Some(*c) != alias && !c.kind().ends_with("comment"));
+    if let Some(target) = target {
+        let binding = alias.map_or(Binding::Glob, |alias| Binding::source(text(alias, src)));
+        out.push(Import::new(node, target, compact(target, src), vec![binding]).into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn csharp_imports_name_each_module_without_aliases() {
+        let csharp = "using System;\nusing Json = Newtonsoft.Json;\nusing static System.Math;\nnamespace N {\n  using Inner.Thing;\n  class A {}\n}\n";
+        assert_eq!(
+            sources(csharp, Lang::CSharp),
+            ["System", "Newtonsoft.Json", "System.Math", "Inner.Thing"]
+        );
+    }
+
+    #[test]
+    fn csharp_using_binds_everything_or_its_alias() {
+        let csharp = "using A.B;\nusing static A.C;\nusing D = A.E;\nglobal using F;\n";
+        assert_binds(
+            csharp,
+            Lang::CSharp,
+            &[
+                ("A.B", vec![Binding::Glob]),
+                ("A.C", vec![Binding::Glob]),
+                ("A.E", vec![whole("D")]),
+                ("F", vec![Binding::Glob]),
+            ],
+        );
+    }
+}

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
-use crate::imports::normalize_path;
+use crate::canonical::normalize_path;
 
 /// A Go module: the directory holding its `go.mod`, and the module path
 /// that file declares.

@@ -1,5 +1,7 @@
 //! Kotlin language spec.
 
+use crate::lang::import_rules::{declared_name, ImportRules, Statements};
+use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     LangSpec, NameRule, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
@@ -20,10 +22,23 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     extract_receiver: None,
     callee_filter: None,
     test_site: None,
     definitions: DEFAULT_DEFS,
+};
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(import) @statement",
+        max_depth: Some(1),
+        read: dotted_import,
+    },
+    is_line: |line| line.starts_with("import "),
+    is_external: |_| true,
+    resolver: None,
+    package: Some(|root, src| declared_name(root, "package_header", src)),
 };

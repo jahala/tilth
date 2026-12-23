@@ -1,4 +1,5 @@
-//! How a path is resolved to its canonical form.
+//! How a path is resolved: to its canonical form on disk, and by its text
+//! alone.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,33 @@ pub fn path(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(canonical)
+}
+
+/// Lexically collapse `.` and `..` components without touching the filesystem.
+/// `dir.join("../foo")` returns a `PathBuf` containing literal `..`; without this,
+/// distinct spellings of the same target file produce distinct `PathBuf`s and
+/// downstream callers (dedup loops, `HashMap` keys) treat them as different files.
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let pop_ok = matches!(
+                    out.components().next_back(),
+                    Some(Component::Normal(_) | Component::Prefix(_))
+                );
+                if pop_ok {
+                    out.pop();
+                } else {
+                    out.push(comp);
+                }
+            }
+            _ => out.push(comp),
+        }
+    }
+    out
 }
 
 /// The plain spelling of the verbatim Windows path `verbatim`, by the rule
@@ -94,7 +122,26 @@ fn is_device(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{path, plain};
+    use super::{normalize_path, path, plain};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn normalize_collapses_dot_and_parent_components() {
+        let p = Path::new("temporal/workflows/../utils/activityProxies.ts");
+        assert_eq!(
+            normalize_path(p),
+            PathBuf::from("temporal/utils/activityProxies.ts")
+        );
+        let p = Path::new("app/db/./db.ts");
+        assert_eq!(normalize_path(p), PathBuf::from("app/db/db.ts"));
+    }
+
+    #[test]
+    fn normalize_preserves_leading_parent_when_unresolvable() {
+        // No prior Normal component to pop, so ".." is kept.
+        let p = Path::new("../outside.ts");
+        assert_eq!(normalize_path(p), PathBuf::from("../outside.ts"));
+    }
 
     #[test]
     fn a_temp_folder_resolves_to_a_plain_path() {

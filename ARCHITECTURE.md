@@ -53,10 +53,12 @@ crates/tilth-core/src/
 │                    line cap) + parses (Parsed) keyed by path, both
 │                    checked by mtime, + code outlines (Outline) keyed
 │                    by path, checked by the text they were made from
-├── canonical.rs     canonical::path, the one way a path is resolved: on
-│                    Windows it spells `\\?\C:\…` as `C:\…` wherever
-│                    that names the same file, so git can open it and
-│                    it prints as a path Windows takes back
+├── canonical.rs     canonical::path, the one way a path is resolved on
+│                    disk: on Windows it spells `\\?\C:\…` as `C:\…`
+│                    wherever that names the same file, so git can open
+│                    it and it prints as a path Windows takes back.
+│                    normalize_path collapses `.` and `..` by the text
+│                    alone
 ├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
 │                    is the one door to a parse of code. Every parse
 │                    goes through its one parser, bounded by the work it
@@ -65,7 +67,13 @@ crates/tilth-core/src/
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
-├── imports.rs       Imports as data (one per module named, with its bindings), import lines, related-file resolution
+├── imports/         Imports as data. Never asks which language it reads:
+│   │                each language's ImportRules answers
+│   ├── mod.rs           extract_imports: the walk over a file's import
+│   │                    statements, one Import per module named, with
+│   │                    its bindings; import lines; declared packages
+│   └── resolve.rs       From references to the files and packages
+│                        (Unit) they name
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
 │                    per value
@@ -103,7 +111,12 @@ crates/tilth-core/src/
 │
 ├── lang/            Language detection + tree-sitter wrapper
 │   ├── mod.rs           detect_file_type, package_root, FileType ↔ Lang
-│   ├── spec.rs          Per-language spec table, one `<lang>.rs` per language
+│   ├── spec.rs          Per-language spec table, one `<lang>.rs` per
+│   │                    language, or `<lang>/` where its import rules
+│   │                    have a file of their own
+│   ├── import_rules.rs  ImportRules, how a language's files name other
+│   │                    modules; Import and the other data its reader
+│   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Binary / generated / minified detection
 │   ├── treesitter.rs    DEFINITION_KINDS, extract_definition_name,
 │   │                    compiled_query (the compiled-`Query` cache)
@@ -1242,9 +1255,20 @@ compiler tells you every site to update:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition and declaration kinds, callee and sibling queries, and its
-  `StripFamily`.
+  definition and declaration kinds, callee and sibling queries, its
+  `StripFamily`, and its `ImportRules`.
+- State the import rules in the same file, or in `lang/<lang>/imports.rs`
+  where they would bury the table entry. `statements` is the query that
+  finds an import statement and the function that reads one into
+  `Reference`s; `is_line` and `is_external` judge a line and a source by
+  their text; `resolver` finds the files or the package an import names,
+  and says which files an import can name; `package` reads the package a
+  file declares. A part the language lacks is `None`, and
+  `ImportRules::NONE` is a language whose imports tilth does not read.
+  Every field must be given, so the build fails until each is decided.
 - Add the arm to `lang::spec::spec`.
+- Add the language's rows to the table tests in `imports/mod.rs` and
+  `imports/resolve.rs`.
 
 The set today is 19 `Lang` values: Rust, TypeScript, TSX, JavaScript,
 Python, Go, Java, Scala, C, C++, Ruby, PHP, Swift, Kotlin, C#, Elixir,
@@ -1877,7 +1901,7 @@ Concrete "if you wanted to change X, edit Y":
 
 - **Add a new language.** `Lang` arm and `Lang::ALL` entry in
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
-  definition kinds, queries, `StripFamily`) → its arm in
+  definition kinds, queries, `StripFamily`, `ImportRules`) → its arm in
   `lang::spec::spec`. The compiler will tell you what else needs
   touching (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in

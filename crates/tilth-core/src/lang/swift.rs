@@ -1,5 +1,8 @@
 //! Swift language spec.
 
+use crate::lang::import_rules::{
+    compact, last_name, Binding, Import, ImportRules, Reference, Statements,
+};
 use crate::lang::spec::{LangSpec, NameRule, StdlibRule, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
@@ -48,6 +51,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: SWIFT_DECLARATION_KINDS,
+    imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
     extract_receiver: None,
@@ -55,3 +59,70 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     test_site: None,
     definitions: DEFAULT_DEFS,
 };
+
+const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "(import_declaration) @statement",
+        max_depth: None,
+        read: read_import,
+    },
+    is_line: |_| false,
+    is_external: |_| true,
+    resolver: None,
+    package: None,
+};
+
+/// `import A` binds the module and every public name in it;
+/// `import struct A.B` binds `B` alone.
+fn read_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) {
+    let mut cursor = node.walk();
+    let Some(path) = node
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "identifier")
+    else {
+        return;
+    };
+    let source = compact(path, src);
+    let mut cursor = node.walk();
+    let one_symbol = node
+        .children(&mut cursor)
+        .any(|c| !c.is_named() && c.kind() != "import");
+    let bindings = if one_symbol {
+        vec![last_name(&source, ".")]
+    } else {
+        let module = source.split('.').next().unwrap_or_default();
+        vec![Binding::source(module), Binding::Glob]
+    };
+    out.push(Import::new(node, path, source, bindings).into());
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::types::Lang;
+
+    #[test]
+    fn swift_imports_name_each_module_without_attributes() {
+        let swift =
+            "import Foundation\nimport struct Foo.Bar\n@testable import MyApp\nclass A {}\n";
+        assert_eq!(
+            sources(swift, Lang::Swift),
+            ["Foundation", "Foo.Bar", "MyApp"]
+        );
+    }
+
+    #[test]
+    fn swift_import_binds_its_module_and_everything_in_it() {
+        let swift = "import Foo\nimport struct Bar.Baz\n@testable import Qux\n";
+        assert_binds(
+            swift,
+            Lang::Swift,
+            &[
+                ("Foo", vec![whole("Foo"), Binding::Glob]),
+                ("Bar.Baz", vec![whole("Baz")]),
+                ("Qux", vec![whole("Qux"), Binding::Glob]),
+            ],
+        );
+    }
+}

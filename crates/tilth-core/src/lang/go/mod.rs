@@ -1,6 +1,8 @@
 //! Go language spec. Diverges on: stdlib rule, method-receiver extraction and
 //! definition kinds.
 
+mod imports;
+
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::outline_language;
@@ -112,6 +114,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["go.mod"],
     definition_kinds: GO_DEFINITION_KINDS,
     declaration_kinds: GO_DECLARATION_KINDS,
+    imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),
     extract_receiver: Some(extract_go_receiver_name),

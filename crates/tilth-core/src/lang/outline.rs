@@ -5,7 +5,8 @@ use crate::lang::treesitter::{
 };
 use std::path::Path;
 
-use crate::imports::{extract_imports, Import};
+use crate::imports::extract_imports;
+use crate::lang::import_rules::Import;
 use crate::parsed::Parsed;
 use crate::test_structure::{test_entries, TestEntry};
 use crate::types::{is_test_file, Lang, OutlineEntry, OutlineKind};

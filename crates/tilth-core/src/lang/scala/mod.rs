@@ -1,6 +1,8 @@
 //! Scala language spec. Diverges on: callee filtering, because Scala calls a
 //! method declared without a parameter list without one.
 
+mod imports;
+
 use tree_sitter::Node;
 
 use crate::lang::spec::{
@@ -382,6 +384,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["build.sbt"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    imports: imports::IMPORTS,
     names: NameRule {
         letters: &['$'],
         marks: &[],

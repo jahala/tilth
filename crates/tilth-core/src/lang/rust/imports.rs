@@ -1,0 +1,542 @@
+//! How Rust names other modules: `use` paths and `mod` declarations.
+
+use std::path::{Path, PathBuf};
+
+use tree_sitter::Node;
+
+use crate::lang::import_rules::{
+    compact, join_path, last_name, line_of, text, unquote, Binding, Import, ImportRules, ModDecl,
+    Reference, Resolver, Statements, Target,
+};
+use crate::manifests::Manifests;
+
+pub(crate) const IMPORTS: ImportRules = ImportRules {
+    statements: Statements::Tree {
+        query: "[(use_declaration) (mod_item)] @statement",
+        max_depth: None,
+        read,
+    },
+    is_line: |line| line.starts_with("use "),
+    is_external: |source| {
+        !(source.starts_with("crate::")
+            || source.starts_with("self::")
+            || source.starts_with("super::"))
+    },
+    resolver: Some(Resolver {
+        target,
+        can_name: |_, _| true,
+    }),
+    package: None,
+};
+
+/// Read a `use` declaration or a `mod` item, with the inline modules it
+/// sits in.
+fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
+    if node.kind() == "mod_item" {
+        out.extend(mod_declaration(node, src).map(Reference::Mod));
+        return;
+    }
+    let Some(tree) = node.child_by_field_name("argument") else {
+        return;
+    };
+    let mut imports = Vec::new();
+    use_tree(tree, "", node, src, &mut imports);
+    let within = inline_modules(node, src);
+    out.extend(imports.into_iter().map(|import| Reference::Import {
+        import,
+        within: within.clone(),
+        exports: None,
+    }));
+}
+
+/// Expand a use tree into one path per leaf. `crate::{core, seams::git}`
+/// gives `crate::core` and `crate::seams::git`; `foo::{self, bar as baz}`
+/// gives `foo` and `foo::bar`; a glob keeps its `*`. A leaf binds its last
+/// name or its alias, a glob every public name, and `as _` none.
+fn use_tree(node: Node, prefix: &str, statement: Node, src: &str, out: &mut Vec<Import>) {
+    match node.kind() {
+        "scoped_use_list" => {
+            let path = node
+                .child_by_field_name("path")
+                .map(|p| compact(p, src))
+                .unwrap_or_default();
+            if let Some(list) = node.child_by_field_name("list") {
+                use_tree(list, &join_path(prefix, &path, "::"), statement, src, out);
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for member in node.named_children(&mut cursor) {
+                use_tree(member, prefix, statement, src, out);
+            }
+        }
+        "use_as_clause" => {
+            if let Some(path) = node.child_by_field_name("path") {
+                let bindings = node
+                    .child_by_field_name("alias")
+                    .map(|alias| text(alias, src))
+                    .filter(|&alias| alias != "_")
+                    .map(Binding::source)
+                    .into_iter()
+                    .collect();
+                let source = join_path(prefix, &compact(path, src), "::");
+                out.push(Import::new(statement, node, source, bindings));
+            }
+        }
+        kind if kind.ends_with("comment") => {}
+        kind => {
+            let source = if kind == "self" && !prefix.is_empty() {
+                prefix.to_string()
+            } else {
+                join_path(prefix, &compact(node, src), "::")
+            };
+            let binding = if kind == "use_wildcard" {
+                Binding::Glob
+            } else {
+                last_name(&source, "::")
+            };
+            out.push(Import::new(statement, node, source, vec![binding]));
+        }
+    }
+}
+
+/// The declaration a `mod_item` is when it has no body. `mod foo { … }`
+/// holds its module inline and declares no file.
+fn mod_declaration(item: Node, src: &str) -> Option<ModDecl> {
+    if item.child_by_field_name("body").is_some() {
+        return None;
+    }
+    let name = item.child_by_field_name("name")?;
+    Some(ModDecl {
+        name: text(name, src).to_string(),
+        path_attr: path_attribute(item, src),
+        within: inline_modules(item, src),
+        line: line_of(name),
+    })
+}
+
+/// The file a `#[path = "…"]` attribute above `item` names. The attributes
+/// are the item's preceding siblings in tree-sitter-rust, and doc comments
+/// may sit between them.
+fn path_attribute(item: Node, src: &str) -> Option<String> {
+    let mut sibling = item.prev_sibling();
+    while let Some(node) = sibling {
+        match node.kind() {
+            "attribute_item" => {
+                let value = node
+                    .named_child(0)
+                    .filter(|attribute| {
+                        attribute
+                            .named_child(0)
+                            .is_some_and(|name| text(name, src) == "path")
+                    })
+                    .and_then(|attribute| attribute.child_by_field_name("value"))
+                    .filter(|value| value.kind() == "string_literal");
+                if let Some(value) = value {
+                    return Some(unquote(value, src));
+                }
+            }
+            kind if kind.ends_with("comment") => {}
+            _ => return None,
+        }
+        sibling = node.prev_sibling();
+    }
+    None
+}
+
+/// The names of the inline modules `node` sits in, outermost first.
+fn inline_modules(node: Node, src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut ancestor = node.parent();
+    while let Some(module) = ancestor {
+        if module.kind() == "mod_item" {
+            if let Some(name) = module.child_by_field_name("name") {
+                names.push(text(name, src).to_string());
+            }
+        }
+        ancestor = module.parent();
+    }
+    names.reverse();
+    names
+}
+
+/// The file a `use` path or a `mod` declaration in `file` names.
+fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<Target> {
+    match reference {
+        Reference::Import { import, within, .. } => {
+            use_file(file, &import.source, within, manifests)
+        }
+        Reference::Mod(decl) => mod_file(file, decl),
+    }
+    .map(Target::from)
+}
+
+/// The file a Rust `use` path in `file` names, by Rust's module tree, for
+/// a statement inside the inline modules `within`. `self` is the module the
+/// statement sits in, whose child modules live in its `module_scope`, and
+/// each `super` is one directory up. `crate::` paths start at the nearest
+/// `src/`. Any other path names another crate: one of the project's own
+/// libraries (see `library_file`), or another project's.
+fn use_file(
+    file: &Path,
+    source: &str,
+    within: &[String],
+    manifests: &Manifests,
+) -> Option<PathBuf> {
+    if let Some(rest) = source.strip_prefix("crate::") {
+        return try_path(find_src_ancestor(file.parent()?)?, rest);
+    }
+    if !(source.starts_with("self::") || source.starts_with("super::")) {
+        return library_file(file, source, manifests);
+    }
+    let mut base = module_scope(file, within)?;
+    let mut rest = source.strip_prefix("self::").unwrap_or(source);
+    while let Some(after) = rest.strip_prefix("super::") {
+        base = base.parent()?.to_path_buf();
+        rest = after;
+    }
+    try_path(&base, rest)
+}
+
+/// The file a path into one of the project's own libraries names, from
+/// `file`: `app_core::error::Failure` in a workspace whose member `app-core`
+/// has a library. Its modules hang off the library's root file as a crate
+/// root's do; a name that is no module, such as an item the root defines or
+/// re-exports, is the root file's.
+fn library_file(file: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+    let (name, rest) = source.split_once("::").unwrap_or((source, ""));
+    let root = manifests.rust_library(file.parent()?, name)?;
+    let module = root
+        .parent()
+        .filter(|_| !rest.is_empty())
+        .and_then(|dir| try_path(dir, rest));
+    Some(module.unwrap_or(root))
+}
+
+/// The file a `mod` declaration in `file` names: `name.rs` or
+/// `name/mod.rs` in the declaring module's `module_scope`. A `#[path]`
+/// names its file relative to the declaring file's directory, or, inside
+/// inline modules, relative to theirs.
+fn mod_file(file: &Path, decl: &ModDecl) -> Option<PathBuf> {
+    let scope = module_scope(file, &decl.within)?;
+    match &decl.path_attr {
+        Some(path) => {
+            let base = if decl.within.is_empty() {
+                file.parent()?
+            } else {
+                &scope
+            };
+            let file = base.join(path);
+            file.is_file().then_some(file)
+        }
+        None => try_module(&scope.join(decl.name.trim_start_matches("r#"))),
+    }
+}
+
+/// The directory holding the files of the child modules of the module
+/// that the inline modules `within` (outermost first) make inside `file`:
+/// `file`'s `module_dir`, one level down for each inline module.
+fn module_scope(file: &Path, within: &[String]) -> Option<PathBuf> {
+    Some(
+        within
+            .iter()
+            .fold(module_dir(file)?, |dir, module| dir.join(module)),
+    )
+}
+
+/// The directory holding the files of the modules `file` declares: a
+/// crate root's or a `mod.rs`'s own directory, and for any other `x.rs`
+/// the directory `x/` beside it.
+fn module_dir(file: &Path) -> Option<PathBuf> {
+    let dir = file.parent()?;
+    if file.file_name().is_some_and(|name| name == "mod.rs") || is_crate_root(file) {
+        Some(dir.to_path_buf())
+    } else {
+        Some(dir.join(file.file_stem()?))
+    }
+}
+
+/// Whether `file` is a crate root by Cargo's conventions: a `main.rs` or
+/// `lib.rs`, a package's `build.rs`, or a file directly in a package's
+/// `src/bin`, `tests`, `examples` or `benches`.
+fn is_crate_root(file: &Path) -> bool {
+    let (Some(name), Some(dir)) = (file.file_name(), file.parent()) else {
+        return false;
+    };
+    if name == "main.rs" || name == "lib.rs" {
+        return true;
+    }
+    let package = if name == "build.rs" {
+        Some(dir)
+    } else {
+        match dir.file_name().and_then(|n| n.to_str()) {
+            Some("tests" | "examples" | "benches") => dir.parent(),
+            Some("bin") => dir
+                .parent()
+                .filter(|src| src.file_name().is_some_and(|n| n == "src"))
+                .and_then(Path::parent),
+            _ => None,
+        }
+    };
+    package.is_some_and(|package| package.join("Cargo.toml").is_file())
+}
+
+/// Try progressively shorter paths until one resolves.
+/// `cache::OutlineCache` → try cache/OutlineCache.rs (no) → cache.rs (yes).
+/// `read::imports` → try read/imports.rs (yes) → stop.
+/// A module's name is spelled exactly: on a file system that ignores case,
+/// `OutlineCache.rs` would otherwise find `outlinecache.rs`.
+fn try_path(base: &Path, rest: &str) -> Option<PathBuf> {
+    let segments: Vec<&str> = rest.split("::").collect();
+    for len in (1..=segments.len()).rev() {
+        let rel: PathBuf = segments[..len].iter().collect();
+        if let Some(found) = try_module(&base.join(&rel)) {
+            if spelled_exactly(base, &found) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Whether each component of `path` below `base` is the name of an entry
+/// of its directory as spelled, which `exists` does not tell on a file
+/// system that ignores case.
+fn spelled_exactly(base: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .take_while(|ancestor| *ancestor != base)
+        .all(|entry| {
+            let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) else {
+                return false;
+            };
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|found| found.file_name() == name)
+        })
+}
+
+fn try_module(base: &Path) -> Option<PathBuf> {
+    let with_rs = base.with_extension("rs");
+    if with_rs.exists() {
+        return Some(with_rs);
+    }
+    let mod_rs = base.join("mod.rs");
+    if mod_rs.exists() {
+        return Some(mod_rs);
+    }
+    None
+}
+
+fn find_src_ancestor(start: &Path) -> Option<&Path> {
+    let mut current = start;
+    loop {
+        if current.file_name().and_then(|n| n.to_str()) == Some("src") {
+            return Some(current);
+        }
+        current = current.parent()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::canonical;
+    use crate::imports::{extract_imports, resolve_related_files, rust_mod_declarations};
+    use crate::parsed::parse;
+    use crate::test_imports::{assert_binds, related, sources, whole, write_tree};
+    use crate::types::Lang;
+
+    #[test]
+    fn rust_use_trees_expand_to_leaf_paths() {
+        let rust = "use foo::{self, bar as baz, *};\nuse x::*;\nfn f() {\n    use inner::q;\n}\n";
+        assert_eq!(
+            sources(rust, Lang::Rust),
+            ["foo", "foo::bar", "foo::*", "x::*", "inner::q"]
+        );
+    }
+
+    /// A Rust `use` group names one module per member, and each one that is
+    /// local resolves to its own file. Read off the line as one source, the
+    /// group was `crate` and resolved to nothing.
+    #[test]
+    fn rust_use_group_resolves_every_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("seams")).unwrap();
+        fs::write(src.join("core.rs"), "").unwrap();
+        fs::write(src.join("seams/git.rs"), "").unwrap();
+        let content = "use crate::{core, seams::git};\nuse std::fs;\n";
+        let related = resolve_related_files(&src.join("main.rs"), &parse(content, Lang::Rust));
+        assert_eq!(related, [src.join("core.rs"), src.join("seams/git.rs")]);
+    }
+
+    /// A bodiless `mod` declares a module whose code is in a file of its
+    /// own, so it imports that file. A crate root (`main.rs`, `lib.rs`, a
+    /// target Cargo finds by its place in a package) and a `mod.rs` hold
+    /// their modules beside them; any other `x.rs` holds them under `x/`.
+    /// `#[path]` names the file, and an inline module adds its name to the
+    /// directory. Matching `use` alone, a crate that reaches its modules by
+    /// `mod` and paths imported nothing.
+    #[test]
+    fn rust_mod_declarations_import_their_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write_tree(
+            &root,
+            &[
+                ("Cargo.toml", "[package]\nname = \"m\"\n"),
+                (
+                    "src/main.rs",
+                    "mod foo;\npub mod bar;\n/// Doc.\n#[cfg(unix)]\n#[path = \"sys/unix.rs\"]\nmod sys;\nmod inline {\n    fn f() {}\n}\nmod outer {\n    pub(crate) mod nested;\n}\nmod missing;\nfn main() {}\n",
+                ),
+                ("src/foo.rs", "mod child;\n"),
+                ("src/foo/child.rs", ""),
+                ("src/child.rs", ""),
+                ("src/bar/mod.rs", "mod baz;\n"),
+                ("src/bar/baz.rs", ""),
+                ("src/sys/unix.rs", ""),
+                ("src/sys.rs", ""),
+                ("src/inline.rs", ""),
+                ("src/outer/nested.rs", ""),
+                ("tests/it.rs", "mod common;\n"),
+                ("tests/common/mod.rs", ""),
+            ],
+        );
+        assert_eq!(
+            related(&root, "src/main.rs"),
+            [
+                "src/foo.rs",
+                "src/bar/mod.rs",
+                "src/sys/unix.rs",
+                "src/outer/nested.rs"
+            ]
+        );
+        assert_eq!(related(&root, "src/foo.rs"), ["src/foo/child.rs"]);
+        assert_eq!(related(&root, "src/bar/mod.rs"), ["src/bar/baz.rs"]);
+        assert_eq!(related(&root, "tests/it.rs"), ["tests/common/mod.rs"]);
+    }
+
+    /// A bodiless `mod` declares its module's file, with the `#[path]` and
+    /// the inline modules it sits in; an inline module declares none. Both
+    /// stay out of the import statements.
+    #[test]
+    fn rust_mod_declarations_carry_their_path_and_scope() {
+        let rust = "use a::b;\n#[path = \"x.rs\"]\nmod c;\nmod d { mod e; }\nmod f {}\n";
+        let decls: Vec<(String, Option<String>, Vec<String>, u32)> =
+            rust_mod_declarations(&parse(rust, Lang::Rust))
+                .into_iter()
+                .map(|d| (d.name, d.path_attr, d.within, d.line))
+                .collect();
+        assert_eq!(
+            decls,
+            [
+                ("c".to_string(), Some("x.rs".to_string()), vec![], 3),
+                ("e".to_string(), None, vec!["d".to_string()], 4),
+            ]
+        );
+        let sources: Vec<String> = extract_imports(&parse(rust, Lang::Rust))
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(sources, ["a::b"]);
+    }
+
+    /// `self` and `super` are the module a statement sits in and its
+    /// parent. A file `a.rs` is the module `a`, whose children are under
+    /// `a/`; read from the file's own directory, `self::b` named `src/b.rs`
+    /// and `super::c` looked above `src/`.
+    #[test]
+    fn rust_self_and_super_follow_the_module_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write_tree(
+            &root,
+            &[
+                (
+                    "src/a.rs",
+                    "mod b;\nuse self::b::X;\nuse super::c::Y;\nmod tests {\n    use super::b::Z;\n    use super::super::d::W;\n}\n",
+                ),
+                ("src/a/b.rs", ""),
+                ("src/b.rs", ""),
+                ("src/c.rs", ""),
+                ("src/d.rs", ""),
+                ("src/lib.rs", "mod a;\nmod tests {\n    use super::c::Y;\n}\n"),
+                ("src/x/mod.rs", "use super::d::W;\nuse self::e::V;\n"),
+                ("src/x/e.rs", ""),
+            ],
+        );
+        assert_eq!(
+            related(&root, "src/a.rs"),
+            ["src/a/b.rs", "src/c.rs", "src/d.rs"]
+        );
+        assert_eq!(related(&root, "src/lib.rs"), ["src/a.rs", "src/c.rs"]);
+        assert_eq!(related(&root, "src/x/mod.rs"), ["src/d.rs", "src/x/e.rs"]);
+    }
+
+    /// A Rust path names a module by its exact spelling: `crate::Engine`
+    /// is the type the crate root re-exports, not the module in
+    /// `engine.rs`. On a file system that ignores case, the lookup found
+    /// `src/Engine.rs` and `src/Searcher/mod.rs`, files that are not there
+    /// by those names.
+    #[test]
+    fn a_rust_path_names_a_module_by_its_exact_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write_tree(
+            &root,
+            &[
+                (
+                    "src/lib.rs",
+                    "mod engine;
+mod searcher;
+pub use engine::Engine;
+",
+                ),
+                (
+                    "src/engine.rs",
+                    "pub struct Engine;
+",
+                ),
+                (
+                    "src/searcher/mod.rs",
+                    "pub struct Searcher;
+",
+                ),
+                (
+                    "src/other.rs",
+                    "use crate::Engine;
+use crate::Searcher;
+use crate::engine::Engine as E;
+",
+                ),
+            ],
+        );
+        assert_eq!(related(&root, "src/other.rs"), ["src/engine.rs"]);
+    }
+
+    #[test]
+    fn rust_use_binds_the_last_name_of_each_path() {
+        let rust = "use crate::{color::ColorSpecs, util::PrinterPath};\n\
+                    use std::fmt::{self, Display as Show};\n\
+                    use std::io::*;\n\
+                    pub use crate::a::b;\n\
+                    use std::fmt::Write as _;\n";
+        assert_binds(
+            rust,
+            Lang::Rust,
+            &[
+                ("crate::color::ColorSpecs", vec![whole("ColorSpecs")]),
+                ("crate::util::PrinterPath", vec![whole("PrinterPath")]),
+                ("std::fmt", vec![whole("fmt")]),
+                ("std::fmt::Display", vec![whole("Show")]),
+                ("std::io::*", vec![Binding::Glob]),
+                ("crate::a::b", vec![whole("b")]),
+                ("std::fmt::Write", vec![]),
+            ],
+        );
+    }
+}

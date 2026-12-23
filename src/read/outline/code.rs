@@ -1,10 +1,9 @@
 use std::path::Path;
 
 use crate::format;
-use tilth_core::imports::Import;
 use tilth_core::lang::outline::extract_import_source;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
-use tilth_core::{Outline, Parsed};
+use tilth_core::{Import, Outline, Parsed};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
