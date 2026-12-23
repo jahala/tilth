@@ -192,6 +192,10 @@ enum Command {
         /// Widen output caps (more callers, callees, siblings, tests).
         #[arg(long)]
         full: bool,
+
+        /// Max tokens in response. Reduces detail to fit: 24000 when not given.
+        #[arg(long)]
+        budget: Option<u64>,
     },
 }
 
@@ -251,13 +255,14 @@ fn main() {
                 target,
                 scope,
                 full,
+                budget,
             } => {
                 let request = tilth::grok::Request {
                     target,
                     scope: scope::cli(&scope, config.walk).unwrap_or_else(|e| usage_exit(&e)),
                     fallback: None,
                     full,
-                    budget: None,
+                    budget,
                 };
                 match tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, &config) {
                     Ok(output) => emit_output(&output, stdout_is_terminal()),

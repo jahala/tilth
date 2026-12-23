@@ -55,7 +55,7 @@ src/
       deps.rs          tool_deps — file-level dependency analysis (imports + dependents), bloom-filtered.
       diff.rs          tool_diff — structural diff dispatch (uncommitted/staged/ref/file-pair/patch/log).
       list.rs          tool_list — reads a call into a list::Request for the tree, a `patterns` batch of up to 20.
-      grok.rs          tool_grok — builds a grok::Request (scope note, budget 24,000) and calls grok::grok.
+      grok.rs          tool_grok — builds a grok::Request (scope note, budget) and calls grok::grok.
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
@@ -74,7 +74,8 @@ src/
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols, unchanged symbols), so more budget never shows less.
   grok/
     mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
-    print.rs           print(): writes an Answer, fitted to its budget by Sections::fit when it has one, and reads nothing; a test in it fails if it names a read.
+    fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
+    print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
     mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body, the room it was answered for), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
     print.rs           Writes an Answer to its budget: the view of each file, the outline fit, the ranges' shared budget, a batch's fair share, and the final cut. Reads nothing; a test in it fails if it names a read, another if it takes from the read module anything but the answer's types and pure rules.
@@ -108,7 +109,7 @@ src/
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts.
   format.rs            Output formatting helpers.
   fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps).
-  budget.rs            DEFAULT_BUDGET, and the older cuts not yet rebuilt on fit: apply (by position), Sections (equal share).
+  budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
   overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
@@ -146,7 +147,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 121 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, 9 deps, 8 grok and 1 test-file read answers on small checkouts, and 2 maps of a small tree of several languages, through the CLI's map. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 123 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, 9 deps, 10 grok and 1 test-file read answers on small checkouts, and 2 maps of a small tree of several languages, through the CLI's map. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`. `rust-version` in `[workspace.package]` of the root `Cargo.toml` is the oldest Rust both crates build on, and CI's `rust-version` job checks both on exactly that version: a change that needs a newer Rust raises the field in the same PR, or that job fails.
 

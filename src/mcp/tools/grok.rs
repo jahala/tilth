@@ -16,6 +16,7 @@ pub(super) struct Request<'a> {
     scope: Option<&'a str>,
     root: Option<&'a Path>,
     full: bool,
+    budget: Option<u64>,
 }
 
 impl<'a> Request<'a> {
@@ -27,6 +28,7 @@ impl<'a> Request<'a> {
             scope: args.string("scope")?,
             root: args.string("root")?.map(Path::new),
             full: args.boolean("full")?.unwrap_or(false),
+            budget: args.whole_number("budget", 1)?,
         })
     }
 }
@@ -46,7 +48,7 @@ pub(in crate::mcp) fn tool_grok(
             scope,
             fallback,
             full: request.full,
-            budget: Some(crate::budget::DEFAULT_BUDGET),
+            budget: request.budget,
         },
         bloom,
         walk,
@@ -85,11 +87,27 @@ mod tests {
             scope: scope::Scope::Dir(dir.path().to_path_buf()),
             fallback: None,
             full: true,
-            budget: None,
+            budget: Some(u64::MAX),
         };
         let full = grok::grok(&request, &bloom, config.walk, &config).unwrap();
         super::super::assert_fitted(&capped, &full);
         assert!(capped.contains("\n## callers (1)\n"), "{capped:.400}");
+    }
+
+    #[test]
+    fn a_grok_fits_the_budget_of_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = String::from("function big() {\n");
+        for i in 0..50 {
+            let _ = writeln!(src, "  const v{i} = {i};");
+        }
+        std::fs::write(dir.path().join("big.js"), src + "}\n").unwrap();
+        let args = serde_json::json!({ "target": "big", "budget": 100 });
+        let config = Config::default();
+        let bloom = Arc::new(BloomFilterCache::new());
+        let out = tool_grok(&args, &bloom, config.walk, &config, Some(dir.path())).unwrap();
+        assert!(crate::fit::fits(&out, 100), "{out}");
+        assert!(out.contains(" left out (budget: 100). "), "{out}");
     }
 
     /// #515: a file as `scope` groks the target defined in that file, and

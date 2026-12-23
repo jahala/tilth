@@ -1,0 +1,67 @@
+# grok: settle [books/settle.py:9]
+
+## signature
+def settle(book)
+
+## body
+def settle(book):
+    total = opened(book)
+    total += book[0]
+    total += book[1]
+    total += book[2]
+    total += book[3]
+    total += book[4]
+    total += book[5]
+    total += book[6]
+    total += book[7]
+    total += book[8]
+    total += book[9]
+    total += book[10]
+    total += book[11]
+    total += book[12]
+    total += book[13]
+    total += book[14]
+    total += book[15]
+    total += book[16]
+    total += book[17]
+    total += book[18]
+    total += book[19]
+    total += book[20]
+    total += book[21]
+    total += book[22]
+    total += book[23]
+    total += book[24]
+... (30 lines elided — use tilth_read for full body)
+    total += book[55]
+    total += book[56]
+    total += book[57]
+    total += book[58]
+    total += book[59]
+    total += book[60]
+    total += book[61]
+    total += book[62]
+    total += book[63]
+    total += book[64]
+    total += book[65]
+    total += book[66]
+    return closed(total)
+
+## callees (2 internal, 0 extern)
+  books/settle.py
+    opened               [1-2]   def opened(book)
+... and 1 more
+
+## callers (1 of 4)
+  books/days.py
+    [5]   in day_0()
+... and 3 more
+
+## siblings (books/settle.py)
+closed                   [5-6]   def closed(book)
+... and 1 more
+
+## tests (1 of 4)
+test_settle_0                       tests/test_settle.py:5
+... and 3 more
+
+... truncated: 20 body lines, 1 callee, 3 callers, 1 sibling and 3 tests left out (budget: 400). Raise budget, or read L9-78 of books/settle.py. Set full to raise the caps, which left out 10 body lines more.
