@@ -1,7 +1,8 @@
 //! Where a write may land, and whether it landed in another worktree.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use tilth_core::canonical;
 
@@ -97,6 +98,91 @@ fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, 
         Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
         None => require_root(base).map(Path::to_path_buf),
     }
+}
+
+/// Build a stable dedup key for a path. Canonicalise first (resolves symlinks
+/// and `.`/`..` when the file exists), fall back to a lexical normalization
+/// (strips `CurDir` components, walks `ParentDir` against the in-memory
+/// stack — catches not-yet-created aliases like `new.rs` vs `./new.rs`)
+/// then to the raw path. On macOS (commonly case-insensitive APFS) the key
+/// is ASCII-lowercased so `Foo.rs` and `FOO.RS` collide; false-positive
+/// collisions on case-sensitive APFS configs are preferred over
+/// false-negatives that race two writers against the same inode.
+///
+/// **No working-directory reads.** `std::path::absolute(p)` was previously
+/// used here, but it reads the process's working directory, which a test
+/// used to change while others ran, so the same path could get two keys
+/// (a flaky `dedup_catches_nonexistent_alias_spellings`). Pure-lexical
+/// normalization keeps the key a function of the path alone.
+pub(super) fn normalize_path_key(path: &Path) -> PathBuf {
+    let mut key = canonical::path(path).unwrap_or_else(|_| lexical_normalize(path));
+    if cfg!(target_os = "macos") {
+        key.as_mut_os_string().make_ascii_lowercase();
+    }
+    key
+}
+
+/// Lexical-only path normalization: skip `CurDir`, walk `ParentDir`
+/// against the component stack, leave the rest in order. Does not touch
+/// the filesystem or the working directory, so it's deterministic under
+/// parallel tests.
+///
+/// `ParentDir` handling depends on what's already on the stack:
+///   * If the last component is a real (`Normal`) name, pop it —
+///     `a/../b.rs` collapses to `b.rs`.
+///   * If the stack is empty or only contains `..` markers AND the path
+///     is relative, push `..` — `../foo.rs` stays `../foo.rs` (else it
+///     would collapse to `foo.rs`, which is a different file on disk).
+///   * If absolute and at root, `..` is a no-op (Linux semantics:
+///     `/.. == /`).
+///
+/// The result is that two paths produce the same key iff they refer to
+/// the same logical target through the lexical lens — `foo.rs` and
+/// `./foo.rs` collide; `a/../b.rs` and `b.rs` collide; **`../foo.rs`
+/// and `foo.rs` do NOT collide** (different parent dirs).
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    let mut is_absolute = false;
+    // Count of `Normal` segments currently on the stack. Lets us decide
+    // in O(1) whether `..` can pop something real (vs. needing to be
+    // preserved as an unresolved `..` in a relative path).
+    let mut normal_count: usize = 0;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                is_absolute = true;
+                out.push(component.as_os_str());
+            }
+            Component::Normal(_) => {
+                out.push(component.as_os_str());
+                normal_count += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_count > 0 {
+                    out.pop();
+                    normal_count -= 1;
+                } else if !is_absolute {
+                    // Preserve unresolved `..` in relative paths.
+                    out.push("..");
+                }
+                // Absolute path with `..` at root → no-op.
+            }
+        }
+    }
+    out
+}
+
+/// The place in `paths` of the first that names a file an earlier one
+/// names. The guard of `edit` would serialize two edits of one file rather than
+/// lose one, but two entries for one file in a call are a malformed request:
+/// the second set of hashes was computed against content the first is about
+/// to replace, so it can only fail.
+pub(crate) fn repeated<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<usize> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    paths
+        .into_iter()
+        .position(|path| !seen.insert(normalize_path_key(path)))
 }
 
 /// Walk up from `path` to the nearest directory containing a `.git` entry
@@ -285,5 +371,128 @@ mod tests {
             crossed_worktree(&target, wt.path()).is_none(),
             "no cross-worktree warning expected for an in-tree hash-mode write"
         );
+    }
+
+    #[test]
+    fn dedup_catches_nonexistent_alias_spellings() {
+        let paths = [
+            "definitely_nonexistent_dedup_target.rs",
+            "./definitely_nonexistent_dedup_target.rs",
+        ];
+        assert_eq!(repeated(paths.map(Path::new)), Some(1));
+    }
+
+    #[test]
+    fn dedup_allows_distinct_nonexistent_paths() {
+        let paths = ["nonexistent_dedup_a.rs", "nonexistent_dedup_b.rs"];
+        assert_eq!(repeated(paths.map(Path::new)), None);
+    }
+
+    /// Pin the race fix: `normalize_path_key` MUST NOT depend on the
+    /// working directory, so two spellings of a not-yet-created path get
+    /// one key lexically.
+    ///
+    /// Regression: pre-fix this used `std::path::absolute()`, which reads
+    /// the working directory; the test was flaky on Linux CI while a
+    /// parallel test changed it.
+    #[test]
+    fn normalize_path_key_is_cwd_independent() {
+        let key_a = normalize_path_key(Path::new("foo.rs"));
+        let key_b = normalize_path_key(Path::new("./foo.rs"));
+        assert_eq!(
+            key_a, key_b,
+            "foo.rs and ./foo.rs must normalize identically"
+        );
+
+        // `a/../b.rs` should resolve lexically to `b.rs` — same key as `b.rs`.
+        let key_c = normalize_path_key(Path::new("a/../b.rs"));
+        let key_d = normalize_path_key(Path::new("b.rs"));
+        assert_eq!(
+            key_c, key_d,
+            "a/../b.rs and b.rs must normalize identically"
+        );
+    }
+
+    /// Two names that differ only in bytes that are not UTF-8 are two files,
+    /// so they get two keys.
+    #[cfg(unix)]
+    #[test]
+    fn normalize_path_key_keeps_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let key = |name: &[u8]| normalize_path_key(Path::new(std::ffi::OsStr::from_bytes(name)));
+        assert_ne!(key(b"a\xfe.rs"), key(b"a\xff.rs"));
+    }
+
+    /// Lexical normalization unit tests — these are the predicates the
+    /// `normalize_path_key_is_cwd_independent` test pins as a guarantee.
+    #[test]
+    fn lexical_normalize_strips_curdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("./foo.rs")),
+            PathBuf::from("foo.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("a/./b/./c.rs")),
+            PathBuf::from("a/b/c.rs")
+        );
+    }
+
+    #[test]
+    fn lexical_normalize_pops_on_parentdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("a/../b.rs")),
+            PathBuf::from("b.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("a/b/../../c.rs")),
+            PathBuf::from("c.rs")
+        );
+    }
+
+    #[test]
+    fn lexical_normalize_preserves_absolute() {
+        assert_eq!(
+            lexical_normalize(Path::new("/abs/./foo.rs")),
+            PathBuf::from("/abs/foo.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("/foo/../bar.rs")),
+            PathBuf::from("/bar.rs")
+        );
+        // `..` at absolute root is a no-op (Linux: /.. == /).
+        assert_eq!(lexical_normalize(Path::new("/..")), PathBuf::from("/"));
+    }
+
+    /// `../foo.rs` and `foo.rs` refer to DIFFERENT files (one in parent
+    /// dir, one in cwd). The dedup must NOT collide them. Tests the
+    /// fix to v1 of `lexical_normalize` which mistakenly popped at empty
+    /// stack and collapsed `../foo.rs` → `foo.rs`.
+    #[test]
+    fn lexical_normalize_preserves_unresolved_parentdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("../foo.rs")),
+            PathBuf::from("../foo.rs")
+        );
+        // Multi-level: foo/bar/../../../baz.rs → ../baz.rs
+        // (foo → +foo, bar → +bar, .. → pop bar, .. → pop foo, .. → push .., baz.rs → +baz.rs)
+        assert_eq!(
+            lexical_normalize(Path::new("foo/bar/../../../baz.rs")),
+            PathBuf::from("../baz.rs")
+        );
+        // ../foo.rs and foo.rs must NOT produce equal keys.
+        assert_ne!(
+            normalize_path_key(Path::new("../foo.rs")),
+            normalize_path_key(Path::new("foo.rs"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dedup_catches_case_aliases_on_macos() {
+        // Case-insensitive APFS resolves Foo.rs and FOO.RS to the same inode.
+        // normalize_path_key ASCII-lowercases on macOS so the keys collide
+        // before two workers can race writes.
+        let paths = ["nonexistent_case_target.rs", "NONEXISTENT_CASE_TARGET.RS"];
+        assert_eq!(repeated(paths.map(Path::new)), Some(1));
     }
 }
