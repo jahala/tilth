@@ -10,7 +10,7 @@ use super::definitions::{EDIT_TAKES, FILE_TAKES};
 use crate::budget::DEFAULT_BUDGET;
 use crate::scope::require_root;
 use crate::timeout::TimeLimit;
-use crate::write::edit::{repeated, Edit};
+use crate::write::edit::Edit;
 use crate::write::place::Boundary;
 use crate::write::print::print;
 use crate::write::{self, Call, Entry, Op, Refused};
@@ -45,22 +45,12 @@ impl<'a> Request<'a> {
         if count > 20 {
             return Err(format!("batch write limited to 20 files (got {count})"));
         }
-        // By the names given, so a call that names one file twice is
-        // refused before any of its files is written.
-        let given: Vec<&str> = self
-            .files
-            .iter()
-            .filter_map(|file| file.get("path")?.as_str())
-            .collect();
-        if let Some(i) = repeated(given.iter().map(Path::new)) {
-            return Err(format!(
-                "duplicate file path in batch: {} — each path may appear at most once per call",
-                given[i]
-            ));
-        }
         let root = self.root.map(Path::new);
         if let Some(given) = self.root.filter(|root| !Path::new(root).is_absolute()) {
-            return Err(format!("'root' must be an absolute path (got: {given})"));
+            return Err(format!(
+                "'root' must be an absolute path (got: {})",
+                shown::path(given)
+            ));
         }
         let base = root.or(server_root);
         Ok(write::Request {
@@ -98,8 +88,9 @@ pub(in crate::mcp) fn tool_write(
 
 /// The entry `files[index]`. Of two things wrong with it, the first in this
 /// order is the one reported: an argument it does not take, no path, a path
-/// with nothing to anchor it, a path outside the call's boundary (checked
-/// when its turn to be written comes), its mode, its content or edits.
+/// with nothing to anchor it, a path outside the call's boundary or a file
+/// another entry names (both checked when its turn to be written comes), its
+/// mode, its content or edits.
 fn read_entry(index: usize, file: &Value, base: Option<&Path>) -> Result<Entry, Refused> {
     let given = file.get("path").and_then(Value::as_str);
     let unnamed = || format!("files[{index}]");
@@ -112,7 +103,7 @@ fn read_entry(index: usize, file: &Value, base: Option<&Path>) -> Result<Entry, 
         reason: "missing 'path'".to_owned(),
     })?;
     let path = resolve_write_path(given, base).map_err(|reason| Refused {
-        label: given.to_owned(),
+        label: shown::path(given).to_string(),
         reason,
     })?;
     Ok(Entry {
@@ -490,81 +481,323 @@ mod tests {
         );
     }
 
-    #[test]
-    fn duplicate_path_rejected_up_front() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("dup.rs");
-        let ps = p.to_str().unwrap();
-        let args = serde_json::json!({
-            "scope": dir.path().to_str().unwrap(),
-            "files": [
-                {"path": ps, "mode": "overwrite", "content": "a"},
-                {"path": ps, "mode": "overwrite", "content": "b"},
-            ],
-        });
-        let err = tool_write(
-            &args,
+    /// `proj`, a checkout beside a folder `outside`, by its canonical path.
+    /// `proj/sub/a.txt`, `proj/c.txt` and `outside/a.txt` hold `one`.
+    fn checkout() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = canonical::path(tmp.path()).unwrap();
+        for file in ["proj/sub/a.txt", "proj/c.txt", "outside/a.txt"] {
+            let file = top.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "one\n").unwrap();
+        }
+        (tmp, top.join("proj"))
+    }
+
+    /// What a call that writes `files` under `root` answers.
+    fn write_under(root: &Path, files: &[Value]) -> Result<String, String> {
+        tool_write(
+            &serde_json::json!({ "root": root, "files": files }),
             &fresh_bloom(),
             WalkConfig::default(),
             None,
             &no_limit(),
         )
-        .expect_err("duplicate paths must be rejected");
-        assert!(err.contains("duplicate file path"), "unexpected err: {err}");
-        // Nothing written: the batch is refused before any file op.
-        assert!(!p.exists(), "no file should be created on a rejected batch");
     }
 
-    /// Two names of one file in one call are refused, and the file is left
-    /// as it was: through a symlink, through `..`, in another case on a Mac,
-    /// and as a relative and an absolute path under the call's `root`.
-    #[test]
-    fn two_names_of_one_file_are_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = canonical::path(tmp.path()).unwrap();
-        let file = root.join("a.txt");
-        std::fs::write(&file, "one\n").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        let absolute = |name: &str| root.join(name).to_str().unwrap().to_owned();
-        let mut pairs = vec![
-            (absolute("a.txt"), absolute("sub/../a.txt")),
-            (absolute("new.txt"), absolute("gone/../new.txt")),
-            ("a.txt".to_owned(), absolute("a.txt")),
+    /// The names under `root` of its file `file`: relative and absolute,
+    /// through `..` past a folder that exists and one that does not, and in
+    /// another case where the disk ignores case.
+    fn spellings(root: &Path, file: &str) -> Vec<PathBuf> {
+        let mut names = vec![
+            PathBuf::from(file),
+            root.join(file),
+            Path::new("sub/..").join(file),
+            root.join("gone/..").join(file),
         ];
-        if cfg!(target_os = "macos") {
-            pairs.push((absolute("a.txt"), absolute("A.TXT")));
+        if cfg!(any(target_os = "macos", windows)) {
+            names.push(PathBuf::from(file.to_uppercase()));
         }
+        names
+    }
+
+    /// Two entries for one file fail, whatever each calls it and does to
+    /// it, and each says which entry it repeats. The file is left as it was,
+    /// and the call's third file is written.
+    #[test]
+    fn a_file_named_twice_fails_its_own_entries_alone() {
+        let (_tmp, root) = checkout();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&file, root.join("link.txt")).unwrap();
-            pairs.push((absolute("a.txt"), absolute("link.txt")));
-            pairs.push(("a.txt".to_owned(), "link.txt".to_owned()));
+            use std::os::unix::fs::symlink;
+            symlink("sub/a.txt", root.join("link.txt")).unwrap();
+            symlink("sub", root.join("folder")).unwrap();
         }
-        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
-        for (first, second) in pairs {
-            let edit = |path: &str| {
-                serde_json::json!({
-                    "path": path,
-                    "edits": [{"start": anchor, "content": "two"}],
-                })
-            };
-            let args = serde_json::json!({
-                "root": root.to_str().unwrap(),
-                "files": [edit(&first), edit(&second)],
-            });
-            let out = tool_write(
+        let links = ["link.txt", "folder/a.txt"].map(PathBuf::from);
+        let links = if cfg!(unix) { &links[..] } else { &[] };
+        let files = [
+            (
+                "sub/a.txt",
+                [&spellings(&root, "sub/a.txt"), links].concat(),
+            ),
+            ("new.txt", spellings(&root, "new.txt")),
+        ];
+        let third = root.join("c.txt");
+        for (file, names) in &files {
+            let held = std::fs::read_to_string(root.join(file)).ok();
+            let pairs = names.iter().flat_map(|a| names.iter().map(move |b| (a, b)));
+            for (first, second) in pairs {
+                let modes = each_mode(Path::new(""), second);
+                for (a, b) in each_mode(Path::new(""), first)
+                    .iter()
+                    .flat_map(|a| modes.iter().map(move |b| (a, b)))
+                {
+                    std::fs::write(&third, "one\n").unwrap();
+                    let [edit, ..] = each_mode(&root, "c.txt");
+                    let case = format!("{a} and {b}");
+                    let out = write_under(&root, &[a.clone(), edit, b.clone()])
+                        .unwrap_or_else(|out| panic!("{case}: {out}"));
+                    let sections: Vec<&str> = out.split("\n\n---\n\n").collect();
+                    assert!(
+                        sections.len() == 3 && sections.iter().all(|s| s.starts_with("## ")),
+                        "{case}: {out}"
+                    );
+                    for (index, name) in [(2, second), (0, first)] {
+                        let why = format!(
+                            "error: names the same file as files[{index}] ({})",
+                            shown::path(name)
+                        );
+                        let told = sections.iter().filter(|s| s.contains(&why)).count();
+                        assert_eq!(told, 1, "{case}: {out}");
+                    }
+                    let holds = std::fs::read_to_string(root.join(file)).ok();
+                    assert_eq!(holds, held, "{case}: {out}");
+                    assert_eq!(std::fs::read_to_string(&third).unwrap(), "two\n", "{case}");
+                }
+            }
+        }
+    }
+
+    /// `link/x.txt` leads nowhere until the first entry makes `made`, and
+    /// then to the file that entry wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_the_call_leads_to_a_file_it_wrote_does_not_write_it_again() {
+        let (_tmp, root) = checkout();
+        std::os::unix::fs::symlink("made", root.join("link")).unwrap();
+        let entry = |name| each_mode(Path::new(""), name)[2].clone();
+        let out = write_under(&root, &[entry("made/x.txt"), entry("link/x.txt")]).unwrap();
+        assert!(
+            out.contains("names the same file as files[0] (made/x.txt)"),
+            "{out}"
+        );
+        let held = std::fs::read_to_string(root.join("made/x.txt")).unwrap();
+        assert_eq!(held, "two\n");
+    }
+
+    #[test]
+    fn a_call_of_one_file_named_twice_is_an_error() {
+        let (_tmp, root) = checkout();
+        let [edit, _, append] = each_mode(&root, "c.txt");
+        let out = write_under(&root, &[edit, append]).unwrap_err();
+        assert_eq!(out.matches("names the same file as").count(), 2, "{out}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("c.txt")).unwrap(),
+            "one\n"
+        );
+    }
+
+    /// The link stays a link, and the answer names the file it changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_hash_edit_through_a_link_edits_the_file_it_points_to() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, root) = checkout();
+        let file = root.join("sub/a.txt");
+        symlink("sub/a.txt", root.join("link.txt")).unwrap();
+        symlink(root.join("link.txt"), root.join("chain.txt")).unwrap();
+        for link in ["link.txt", "chain.txt"] {
+            std::fs::write(&file, "one\n").unwrap();
+            let [edit, ..] = each_mode(Path::new(""), link);
+            let out = write_under(&root, &[edit]).unwrap();
+            assert!(root.join(link).is_symlink(), "{link}: {out}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n", "{link}");
+            let heading = format!("## {}\n", shown::path(&file));
+            assert!(out.starts_with(&heading), "{link}: {out}");
+        }
+    }
+
+    /// A link inside the boundary, to a file inside it: only a hash edit goes
+    /// through.
+    #[cfg(unix)]
+    #[test]
+    fn an_overwrite_and_an_append_refuse_a_link() {
+        let (_tmp, root) = checkout();
+        std::os::unix::fs::symlink("c.txt", root.join("link.txt")).unwrap();
+        let [_, overwrite, append] = each_mode(Path::new(""), "link.txt");
+        for entry in [overwrite, append] {
+            let out = write_under(&root, std::slice::from_ref(&entry)).unwrap_err();
+            assert!(out.ends_with(" through symlink"), "{entry}: {out}");
+            let held = std::fs::read_to_string(root.join("c.txt")).unwrap();
+            assert_eq!(held, "one\n", "{entry}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hash_edit_of_a_link_to_nothing_finds_no_file() {
+        let (_tmp, root) = checkout();
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink("nowhere.txt", &link).unwrap();
+        let [edit, ..] = each_mode(&root, "link.txt");
+        let out = write_under(&root, &[edit]).unwrap_err();
+        assert!(
+            out.contains(&format!("\nnot found: {}", shown::path(&link))),
+            "{out}"
+        );
+        assert!(link.is_symlink() && !root.join("nowhere.txt").exists());
+    }
+
+    /// `gone/..` leads nowhere on disk, so the write goes to where the whole
+    /// path lands, and `gone` is not made.
+    #[test]
+    fn a_missing_folder_and_dots_are_judged_by_where_they_land() {
+        let (_tmp, root) = checkout();
+        let [_, overwrite, append] = each_mode(Path::new(""), "gone/../x.txt");
+        write_under(&root, &[overwrite]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("x.txt")).unwrap(),
+            "two\n"
+        );
+        write_under(&root, &[append]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("x.txt")).unwrap(),
+            "two\ntwo\n"
+        );
+        let [edit, ..] = each_mode(Path::new(""), "gone/deep/../../c.txt");
+        write_under(&root, &[edit]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("c.txt")).unwrap(),
+            "two\n"
+        );
+        assert!(!root.join("gone").exists());
+
+        let outside = root.with_file_name("outside").join("a.txt");
+        let name = "gone/../../outside/a.txt";
+        let why = "refusing write outside scope";
+        assert_every_mode_is_refused(&root, &root, name, &outside, why);
+    }
+
+    /// `..` after a link is the folder above the link's target, and a link
+    /// after `gone/..` is still followed.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_before_dots_are_cancelled() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, root) = checkout();
+        std::fs::create_dir(root.join("sub/deep")).unwrap();
+        symlink("sub/deep", root.join("link")).unwrap();
+        symlink("../outside", root.join("out")).unwrap();
+        let [_, overwrite, _] = each_mode(Path::new(""), "link/../x.txt");
+        write_under(&root, &[overwrite]).unwrap();
+        assert!(root.join("sub/x.txt").exists() && !root.join("x.txt").exists());
+
+        let outside = root.with_file_name("outside").join("a.txt");
+        let why = "refusing write outside scope";
+        for name in ["gone/../out/a.txt", "out/../outside/a.txt"] {
+            assert_every_mode_is_refused(&root, &root, name, &outside, why);
+        }
+        let [_, overwrite, _] = each_mode(Path::new(""), "out/../x.txt");
+        let out = write_under(&root, &[overwrite]).unwrap_err();
+        assert!(out.contains(why), "{out}");
+    }
+
+    /// `sub/link` leads nowhere until an entry makes `made`, and then
+    /// `sub/link/../..` is the folder above the checkout. A later entry is
+    /// judged as the path leads by then, and an edit judged before then,
+    /// which is applied after, still goes where it was judged to land.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_by_the_call_leads_no_write_out_of_the_boundary() {
+        for mode in 0..3 {
+            for made_first in [true, false] {
+                let (_tmp, root) = checkout();
+                std::os::unix::fs::symlink("../made", root.join("sub/link")).unwrap();
+                let above = root.with_file_name("above.txt");
+                std::fs::write(&above, "one\n").unwrap();
+                let [_, make, _] = each_mode(Path::new(""), "made/y.txt");
+                let mut files = each_mode(Path::new(""), "sub/link/../../above.txt")
+                    .into_iter()
+                    .skip(mode)
+                    .take(1)
+                    .chain([make])
+                    .collect::<Vec<_>>();
+                if made_first {
+                    files.reverse();
+                }
+                let out = write_under(&root, &files).unwrap();
+                assert_eq!(
+                    out.contains("refusing write outside scope"),
+                    made_first,
+                    "{files:?}: {out}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&above).unwrap(),
+                    "one\n",
+                    "{files:?}"
+                );
+            }
+        }
+    }
+
+    /// The system takes only a folder where a path ends in `/` or `/.`, so
+    /// no file is made or changed there.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_ends_as_a_folder_writes_no_file() {
+        let (_tmp, root) = checkout();
+        for end in ["/", "/."] {
+            for name in ["c.txt", "new.txt"] {
+                for entry in each_mode(Path::new(""), format!("{name}{end}")) {
+                    let out = write_under(&root, std::slice::from_ref(&entry)).unwrap_err();
+                    assert!(!root.join("new.txt").exists(), "{entry}: {out}");
+                    let held = std::fs::read_to_string(root.join("c.txt")).unwrap();
+                    assert_eq!(held, "one\n", "{entry}: {out}");
+                }
+            }
+        }
+    }
+
+    /// A line break in a name never starts a line of the answer.
+    #[test]
+    fn a_name_with_a_line_break_is_quoted_in_every_message() {
+        let (_tmp, root) = checkout();
+        let entry = each_mode(Path::new(""), "a\n## b.txt")[2].clone();
+        let write = |root: Option<&Path>| {
+            let mut args = serde_json::json!({ "files": [entry, entry] });
+            if let Some(root) = root {
+                args["root"] = root.to_str().unwrap().into();
+            }
+            tool_write(
                 &args,
                 &fresh_bloom(),
                 WalkConfig::default(),
                 None,
                 &no_limit(),
             )
-            .unwrap_err();
+            .unwrap_err()
+        };
+        for (root, why) in [
+            (Some(root.as_path()), "names the same file as"),
+            (Some(Path::new("no\n## root")), "must be an absolute path"),
+            (None, crate::scope::NO_ROOT),
+        ] {
+            let out = write(root);
+            assert!(out.contains(why), "{out}");
             assert!(
-                out.starts_with("duplicate file path in batch: "),
-                "{first} and {second}: {out}"
+                !out.contains("\n## b.txt") && !out.contains("\n## root"),
+                "{out}"
             );
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
         }
     }
 
@@ -712,7 +945,7 @@ mod tests {
     }
 
     /// One entry per mode for the file `name` in `dir`, which holds `one`.
-    fn each_mode(dir: &Path, name: &str) -> [Value; 3] {
+    fn each_mode(dir: &Path, name: impl AsRef<Path>) -> [Value; 3] {
         let path = dir.join(name);
         let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
         [
@@ -740,8 +973,8 @@ mod tests {
         }
     }
 
-    /// A folder inside the boundary that is a symlink out of it lets no
-    /// write through, in any mode.
+    /// A symlink inside the boundary that leads out of it, to a folder or to
+    /// the file, lets no write through, in any mode.
     #[cfg(unix)]
     #[test]
     fn a_symlink_out_of_the_boundary_is_refused_in_every_mode() {
@@ -750,10 +983,13 @@ mod tests {
         let file = outside.path().join("a.txt");
         std::fs::write(&file, "one\n").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+        std::os::unix::fs::symlink(&file, dir.path().join("link.txt")).unwrap();
         // Canonical, so the path as given starts with the boundary.
         let root = canonical::path(dir.path()).unwrap();
         let why = "refusing write outside scope";
-        assert_every_mode_is_refused(&root, &root, "out/a.txt", &file, why);
+        for name in ["out/a.txt", "link.txt"] {
+            assert_every_mode_is_refused(&root, &root, name, &file, why);
+        }
     }
 
     #[test]

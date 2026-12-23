@@ -1,11 +1,13 @@
-//! Where a write may land, and whether it landed in another worktree.
+//! Where a write lands, whether it may, and whether that is in another
+//! worktree.
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 
 use tilth_core::canonical;
 
-use super::{Call, WriteError};
+use super::{Call, Entry, Refused, WriteError};
 use crate::scope::{anchor_path, require_root};
 
 /// The directory, or the one file, every write of a call must land inside.
@@ -28,17 +30,21 @@ impl Boundary {
         }
     }
 
-    /// The boundary's directory when `path` lands inside it, else why the
-    /// write is refused. A path that does not exist yet is judged by the
-    /// nearest folder above it that does, so the answer can change when
-    /// another file of the call is written.
-    pub(super) fn admit(&self, path: &Path) -> Result<&Path, WriteError> {
+    /// Where `path`, which is absolute, lands, else why nothing is written
+    /// there. A link that leads nowhere yet can lead on once another file of
+    /// the call is written, so each path is judged when its turn comes.
+    pub(super) fn admit(&self, path: &Path) -> Result<Place<'_>, WriteError> {
         let dir = self
             .dir
             .as_deref()
             .map_err(|why| WriteError::NoBoundary(why.clone()))?;
-        if path_within_scope(path, dir) {
-            Ok(dir)
+        let (name, file) = resolve(path);
+        if file.starts_with(dir) {
+            Ok(Place {
+                name,
+                file,
+                boundary: dir,
+            })
         } else {
             Err(WriteError::Outside {
                 dir: dir.to_path_buf(),
@@ -48,36 +54,127 @@ impl Boundary {
     }
 }
 
-/// Returns true if `path` resolves under `scope` (canonical path containment).
-/// For paths that don't yet exist, canonicalize the nearest existing ancestor
-/// and append the remaining components.
-fn path_within_scope(path: &Path, scope: &Path) -> bool {
-    let Ok(scope_canon) = canonical::path(scope) else {
-        return false;
-    };
-    let mut cursor: PathBuf = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        scope_canon.join(path)
-    };
-    let mut tail: Vec<OsString> = Vec::new();
-    let resolved = loop {
-        if let Ok(p) = canonical::path(&cursor) {
-            break p;
-        }
-        match (cursor.file_name(), cursor.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                cursor = parent.to_path_buf();
-            }
-            _ => return false,
-        }
-    };
-    let mut full = resolved;
-    for component in tail.into_iter().rev() {
-        full.push(component);
+/// Where an entry's write lands. Only [`Boundary::admit`] makes one, so a
+/// write that takes a place is inside the call's boundary.
+pub(super) struct Place<'a> {
+    name: PathBuf,
+    file: PathBuf,
+    boundary: &'a Path,
+}
+
+impl Place<'_> {
+    /// The path with its folder resolved and its last name as given: what an
+    /// overwrite or an append opens, which refuses a link there.
+    pub(super) fn name(&self) -> &Path {
+        &self.name
     }
-    full.starts_with(&scope_canon)
+
+    /// The file itself, every link followed: what a hash edit reads and
+    /// writes. A link to nothing is its own file.
+    pub(super) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The call's boundary, which holds the file.
+    pub(super) const fn boundary(&self) -> &Path {
+        self.boundary
+    }
+
+    pub(super) fn key(&self) -> FileKey {
+        FileKey::new(self.file.clone())
+    }
+}
+
+/// Where the absolute path `path` lands: with a link at its last name kept,
+/// and with every link followed.
+///
+/// `..` after a link is the folder above the link's target, so each name is
+/// resolved before the next one is read. A name that leads nowhere stands as
+/// it is, and a `..` after it takes it back.
+fn resolve(path: &Path) -> (PathBuf, PathBuf) {
+    // Windows cancels `..` against the name before it, a link or not.
+    let given = if cfg!(windows) {
+        Cow::Owned(lexical_normalize(path))
+    } else {
+        Cow::Borrowed(path)
+    };
+    let mut name = PathBuf::new();
+    let mut file = PathBuf::new();
+    for part in given.components() {
+        match part {
+            Component::Normal(part) => {
+                name = file.join(part);
+                file = canonical::path(&name).unwrap_or_else(|_| name.clone());
+                continue;
+            }
+            Component::ParentDir => {
+                file.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => file.push(part),
+        }
+        name.clone_from(&file);
+    }
+    // `components` drops a final `/` or `/.`, with which the system takes a
+    // folder alone.
+    let last = path.components().next_back().map(Component::as_os_str);
+    let bytes = OsStr::as_encoded_bytes;
+    if last.is_some_and(|last| !bytes(path.as_os_str()).ends_with(bytes(last))) {
+        name.push("");
+        file.push("");
+    }
+    (name, file)
+}
+
+/// One file, whatever path leads to it: two paths have one key when they
+/// lead to one file.
+///
+/// On macOS and Windows a key ignores ASCII case, as their disks do unless
+/// set up otherwise. On one that tells case apart, two files whose names
+/// differ in case alone are then taken for one: that costs a second call,
+/// and the other mistake would write one file twice.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(super) struct FileKey(PathBuf);
+
+impl FileKey {
+    fn new(mut file: PathBuf) -> Self {
+        if cfg!(any(target_os = "macos", windows)) {
+            file.as_mut_os_string().make_ascii_lowercase();
+        }
+        Self(file)
+    }
+}
+
+/// The file each entry of a call names, by its key and the name it was given
+/// as. `None` is an entry refused before it had a path.
+pub(super) struct Named(Vec<Option<(FileKey, String)>>);
+
+impl Named {
+    /// Read before the call writes anything, so that every entry of a file
+    /// named twice is refused, the first too.
+    pub(super) fn by(entries: &[Result<Entry, Refused>]) -> Self {
+        let named = |entry: &Entry| (FileKey::new(resolve(&entry.path).1), entry.given.clone());
+        Self(
+            entries
+                .iter()
+                .map(|entry| entry.as_ref().ok().map(named))
+                .collect(),
+        )
+    }
+
+    /// `place`, where the entry `index` lands, unless another entry names
+    /// its file: each was made for the file as it is now, so one of them
+    /// would work on what the other left.
+    pub(super) fn once<'a>(&self, index: usize, place: Place<'a>) -> Result<Place<'a>, WriteError> {
+        let key = place.key();
+        let other = self.0.iter().enumerate().find_map(|(i, named)| {
+            let (other, given) = named.as_ref()?;
+            (i != index && *other == key).then(|| (i, given.clone()))
+        });
+        match other {
+            Some((index, given)) => Err(WriteError::Repeats { index, given }),
+            None => Ok(place),
+        }
+    }
 }
 
 /// The directory every write of a call must land inside, given the call's
@@ -97,6 +194,43 @@ fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, 
         Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
         None => require_root(base).map(Path::to_path_buf),
     }
+}
+
+/// `path` by its names alone, as Windows reads it: `.` is dropped, and `..`
+/// takes back the name before it. At a root there is none to take back, so
+/// `..` is dropped there; at the start of a relative path it stays, as
+/// `../foo.rs` is not `foo.rs`.
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    let mut is_absolute = false;
+    // Count of `Normal` segments currently on the stack. Lets us decide
+    // in O(1) whether `..` can pop something real (vs. needing to be
+    // preserved as an unresolved `..` in a relative path).
+    let mut normal_count: usize = 0;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                is_absolute = true;
+                out.push(component.as_os_str());
+            }
+            Component::Normal(_) => {
+                out.push(component.as_os_str());
+                normal_count += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_count > 0 {
+                    out.pop();
+                    normal_count -= 1;
+                } else if !is_absolute {
+                    // Preserve unresolved `..` in relative paths.
+                    out.push("..");
+                }
+                // Absolute path with `..` at root → no-op.
+            }
+        }
+    }
+    out
 }
 
 /// Walk up from `path` to the nearest directory containing a `.git` entry
@@ -284,6 +418,118 @@ mod tests {
         assert!(
             crossed_worktree(&target, wt.path()).is_none(),
             "no cross-worktree warning expected for an in-tree hash-mode write"
+        );
+    }
+
+    /// For each of a call's entries, given as `names` in one folder where
+    /// nothing is there yet, the one it is refused for repeating.
+    fn repeats(names: &[&OsStr]) -> Vec<Option<usize>> {
+        let dir = tempfile::tempdir().unwrap();
+        let boundary = Boundary::of(Some(dir.path()), None);
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.path().join(name)).collect();
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                Ok(Entry {
+                    path: path.clone(),
+                    given: String::new(),
+                    op: Err(String::new()),
+                })
+            })
+            .collect();
+        let named = Named::by(&entries);
+        let other =
+            |(i, path): (usize, &PathBuf)| match named.once(i, boundary.admit(path).unwrap()) {
+                Ok(_) => None,
+                Err(WriteError::Repeats { index, .. }) => Some(index),
+                Err(error) => panic!("{error:?}"),
+            };
+        paths.iter().enumerate().map(other).collect()
+    }
+
+    #[test]
+    fn every_entry_of_a_repeated_file_is_refused_the_first_too() {
+        let names = ["a.rs", "b.rs", "./a.rs", "gone/../a.rs"].map(OsStr::new);
+        assert_eq!(repeats(&names), [Some(2), None, Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn names_that_lead_to_two_missing_files_are_no_repeat() {
+        for pair in [["a.rs", "b.rs"], ["gone/../a.rs", "gone/a.rs"]] {
+            assert_eq!(repeats(&pair.map(OsStr::new)), [None, None], "{pair:?}");
+        }
+    }
+
+    /// The disk is not asked, as no file is there yet to show its case.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_missing_file_in_another_case_is_a_repeat() {
+        let names = ["new.rs", "NEW.RS"].map(OsStr::new);
+        assert_eq!(repeats(&names), [Some(1), Some(0)]);
+    }
+
+    /// Two names that differ only in bytes that are not UTF-8 are two files.
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_utf8_are_told_apart_by_their_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let names = [b"a\xfe.rs", b"a\xff.rs"].map(|name| OsStr::from_bytes(name));
+        assert_eq!(repeats(&names), [None, None]);
+    }
+
+    #[test]
+    fn lexical_normalize_strips_curdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("./foo.rs")),
+            PathBuf::from("foo.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("a/./b/./c.rs")),
+            PathBuf::from("a/b/c.rs")
+        );
+    }
+
+    #[test]
+    fn lexical_normalize_pops_on_parentdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("a/../b.rs")),
+            PathBuf::from("b.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("a/b/../../c.rs")),
+            PathBuf::from("c.rs")
+        );
+    }
+
+    #[test]
+    fn lexical_normalize_preserves_absolute() {
+        assert_eq!(
+            lexical_normalize(Path::new("/abs/./foo.rs")),
+            PathBuf::from("/abs/foo.rs")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new("/foo/../bar.rs")),
+            PathBuf::from("/bar.rs")
+        );
+        // `..` at absolute root is a no-op (Linux: /.. == /).
+        assert_eq!(lexical_normalize(Path::new("/..")), PathBuf::from("/"));
+    }
+
+    /// `../foo.rs` and `foo.rs` refer to DIFFERENT files (one in parent
+    /// dir, one in cwd). The dedup must NOT collide them. Tests the
+    /// fix to v1 of `lexical_normalize` which mistakenly popped at empty
+    /// stack and collapsed `../foo.rs` → `foo.rs`.
+    #[test]
+    fn lexical_normalize_preserves_unresolved_parentdir() {
+        assert_eq!(
+            lexical_normalize(Path::new("../foo.rs")),
+            PathBuf::from("../foo.rs")
+        );
+        // Multi-level: foo/bar/../../../baz.rs → ../baz.rs
+        // (foo → +foo, bar → +bar, .. → pop bar, .. → pop foo, .. → push .., baz.rs → +baz.rs)
+        assert_eq!(
+            lexical_normalize(Path::new("foo/bar/../../../baz.rs")),
+            PathBuf::from("../baz.rs")
         );
     }
 }

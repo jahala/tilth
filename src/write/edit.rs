@@ -1,33 +1,31 @@
 //! Hash edits: lines of a file replaced at anchors that must still match.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::io;
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use dashmap::DashMap;
 use rayon::prelude::*;
 
-use super::place::crossed;
+use super::place::{crossed, FileKey, Place};
 use super::{
-    landed, parse_check, Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span,
+    parse_check, Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span,
     WriteError,
 };
 use crate::blast::{blast_query, blast_within, BlastQuery};
 use crate::format;
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
-use tilth_core::canonical;
 use tilth_core::error::TilthError;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::WalkConfig;
 use tilth_core::shown;
 
-/// One write guard per file, keyed by [`normalize_path_key`].
+/// One write guard per file.
 ///
-/// [`repeated`] only sees one batch, so it cannot stop a second, concurrent
+/// A call names a file once, but nothing stops a second, concurrent
 /// `apply_batch` call from landing on a file mid-edit.
 /// Both would verify against the same snapshot and both would rename,
 /// dropping one edit while telling both callers "Applied". Holding this
@@ -42,10 +40,10 @@ use tilth_core::shown;
 /// Entries are never removed: a file edited once costs a key and an `Arc` for
 /// the process lifetime, and evicting one would race a caller that already
 /// cloned it.
-static IN_FLIGHT: LazyLock<DashMap<PathBuf, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
+static IN_FLIGHT: LazyLock<DashMap<FileKey, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
 
-fn file_guard(path: &Path) -> Arc<Mutex<()>> {
-    Arc::clone(&IN_FLIGHT.entry(normalize_path_key(path)).or_default())
+fn file_guard(place: &Place) -> Arc<Mutex<()>> {
+    Arc::clone(&IN_FLIGHT.entry(place.key()).or_default())
 }
 
 /// Why a hash edit refuses a file that is not UTF-8.
@@ -72,16 +70,15 @@ impl Edit {
     }
 }
 
-/// One file's hash edits, its path let through by the call's boundary.
+/// One file's hash edits.
 pub(super) struct FileEdits<'a> {
+    /// What a failure calls the file.
     pub(super) path: PathBuf,
     /// The path as the call gave it.
     pub(super) given: String,
     /// The edits, or why they cannot be read.
     pub(super) edits: Result<Vec<Edit>, String>,
-    /// The call's boundary, where the callers of a file outside any package
-    /// are searched.
-    pub(super) scope: &'a Path,
+    pub(super) place: Place<'a>,
 }
 
 /// What edits did to a file.
@@ -96,13 +93,14 @@ struct Edited {
     change: Option<Change>,
 }
 
-/// Apply `edits` to the file at `path`: all of them, or none when any
+/// Apply `edits` to the file at `place`: all of them, or none when any
 /// anchor does not match the file as it is now. Every line not replaced
-/// keeps its bytes, ending included ([`splice`]).
-fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
+/// keeps its bytes, ending included ([`splice`]). An error calls the file
+/// `path`.
+fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, WriteError> {
     // Held until this file's replacement is renamed into place, so a
     // concurrent call verifies against the content this one leaves behind.
-    let guard = file_guard(path);
+    let guard = file_guard(place);
     let _in_flight = guard
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -113,7 +111,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
         clippy::disallowed_methods,
         reason = "by design: a hash edit writes the file back and must keep every byte"
     )]
-    let content = tilth_core::source::read_to_string(path).map_err(|e| {
+    let content = tilth_core::source::read_to_string(place.file()).map_err(|e| {
         WriteError::Edit(match e.kind() {
             io::ErrorKind::InvalidData => TilthError::IoError {
                 path: path.to_path_buf(),
@@ -147,7 +145,7 @@ fn apply_edits(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
         // process) costs the caller a retryable error instead of costing the
         // other writer its edit.
         let written = crate::util::atomic_write_bytes_if_unchanged(
-            path,
+            place.file(),
             output.as_bytes(),
             content.as_bytes(),
         );
@@ -364,96 +362,8 @@ fn spans(edits: &[Edit]) -> Vec<Span> {
     spans
 }
 
-/// Build a stable dedup key for a path. Canonicalise first (resolves symlinks
-/// and `.`/`..` when the file exists), fall back to a lexical normalization
-/// (strips `CurDir` components, walks `ParentDir` against the in-memory
-/// stack — catches not-yet-created aliases like `new.rs` vs `./new.rs`)
-/// then to the raw path. On macOS (commonly case-insensitive APFS) the key
-/// is ASCII-lowercased so `Foo.rs` and `FOO.RS` collide; false-positive
-/// collisions on case-sensitive APFS configs are preferred over
-/// false-negatives that race two writers against the same inode.
-///
-/// **No working-directory reads.** `std::path::absolute(p)` was previously
-/// used here, but it reads the process's working directory, which a test
-/// used to change while others ran, so the same path could get two keys
-/// (a flaky `dedup_catches_nonexistent_alias_spellings`). Pure-lexical
-/// normalization keeps the key a function of the path alone.
-fn normalize_path_key(path: &Path) -> PathBuf {
-    let mut key = canonical::path(path).unwrap_or_else(|_| lexical_normalize(path));
-    if cfg!(target_os = "macos") {
-        key.as_mut_os_string().make_ascii_lowercase();
-    }
-    key
-}
-
-/// Lexical-only path normalization: skip `CurDir`, walk `ParentDir`
-/// against the component stack, leave the rest in order. Does not touch
-/// the filesystem or the working directory, so it's deterministic under
-/// parallel tests.
-///
-/// `ParentDir` handling depends on what's already on the stack:
-///   * If the last component is a real (`Normal`) name, pop it —
-///     `a/../b.rs` collapses to `b.rs`.
-///   * If the stack is empty or only contains `..` markers AND the path
-///     is relative, push `..` — `../foo.rs` stays `../foo.rs` (else it
-///     would collapse to `foo.rs`, which is a different file on disk).
-///   * If absolute and at root, `..` is a no-op (Linux semantics:
-///     `/.. == /`).
-///
-/// The result is that two paths produce the same key iff they refer to
-/// the same logical target through the lexical lens — `foo.rs` and
-/// `./foo.rs` collide; `a/../b.rs` and `b.rs` collide; **`../foo.rs`
-/// and `foo.rs` do NOT collide** (different parent dirs).
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    let mut is_absolute = false;
-    // Count of `Normal` segments currently on the stack. Lets us decide
-    // in O(1) whether `..` can pop something real (vs. needing to be
-    // preserved as an unresolved `..` in a relative path).
-    let mut normal_count: usize = 0;
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => {
-                is_absolute = true;
-                out.push(component.as_os_str());
-            }
-            Component::Normal(_) => {
-                out.push(component.as_os_str());
-                normal_count += 1;
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normal_count > 0 {
-                    out.pop();
-                    normal_count -= 1;
-                } else if !is_absolute {
-                    // Preserve unresolved `..` in relative paths.
-                    out.push("..");
-                }
-                // Absolute path with `..` at root → no-op.
-            }
-        }
-    }
-    out
-}
-
-/// The place in `paths` of the first that names a file an earlier one
-/// names. [`IN_FLIGHT`] would serialize two edits of one file rather than
-/// lose one, but two entries for one file in a call are a malformed request:
-/// the second set of hashes was computed against content the first is about
-/// to replace, so it can only fail.
-pub(crate) fn repeated<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<usize> {
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    paths
-        .into_iter()
-        .position(|path| !seen.insert(normalize_path_key(path)))
-}
-
 /// Apply the hash edits of a call, each file on its own: one that fails
 /// does not stop the others. The outcomes are in the order of `files`.
-///
-/// `Err` is a path two of the files resolve to, and then none is edited: the
-/// names they were given as may differ.
 ///
 /// Every edit is applied before any caller is searched, and only that search
 /// is bounded by `limit`: an edit that has landed is always reported, and a
@@ -464,15 +374,7 @@ pub(super) fn apply_batch(
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
     limit: &TimeLimit,
-) -> Result<Vec<Outcome>, PathBuf> {
-    let readable: Vec<&Path> = files
-        .iter()
-        .filter(|file| file.edits.is_ok())
-        .map(|file| file.path.as_path())
-        .collect();
-    if let Some(i) = repeated(readable.iter().copied()) {
-        return Err(readable[i].to_path_buf());
-    }
+) -> Vec<Outcome> {
     let (mut outcomes, queries): (Vec<Outcome>, Vec<Option<BlastQuery>>) =
         files.par_iter().map(|file| apply_one(file, call)).unzip();
     for (outcome, found) in outcomes
@@ -483,7 +385,7 @@ pub(super) fn apply_batch(
             *blast = found.map(Box::new);
         }
     }
-    Ok(outcomes)
+    outcomes
 }
 
 /// Apply one file's edits. The outcome holds no callers yet: the query says
@@ -493,7 +395,7 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
         path,
         given,
         edits,
-        scope,
+        place,
     } = file;
     let edits = match edits {
         Ok(edits) => edits,
@@ -509,15 +411,15 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
         hunks,
         context,
         change,
-    } = match apply_edits(path, edits) {
+    } = match apply_edits(path, place, edits) {
         Ok(edited) => edited,
         Err(error) => return (Outcome::failed(path, error), None),
     };
-    let landed = landed(path);
-    let crossed = crossed(given, path, call);
+    let landed = place.file();
+    let crossed = crossed(given, landed, call);
     let Some(Change { before, after }) = change else {
         let unchanged = Outcome::Unchanged {
-            path: landed,
+            path: landed.to_path_buf(),
             asked: Asked::Edits {
                 final_break: edits.iter().any(|edit| edit.content.ends_with('\n')),
             },
@@ -527,16 +429,17 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
         return (unchanged, None);
     };
     // Callers are searched in the file's package.
-    let scope = tilth_core::lang::package_root(&landed).unwrap_or(scope);
-    let query = blast_query(path, &before, &after, scope);
+    let scope = tilth_core::lang::package_root(landed).unwrap_or_else(|| place.boundary());
+    // Its language is told by the name the call used, as a read tells it.
+    let query = blast_query(place.name(), &before, &after, scope);
     let written = Outcome::Written {
-        path: landed,
+        path: landed.to_path_buf(),
         said: Said::Edited(spans(edits)),
         echo: Echo {
             lines: context,
             diff: call.diff.then_some(Diff::Edits(hunks)),
         },
-        parse: parse_check::check(path, &before, &after),
+        parse: parse_check::check(place.name(), &before, &after),
         blast: None,
         crossed,
     };
@@ -553,6 +456,13 @@ mod tests {
     use crate::write::place::Boundary;
     use crate::write::print::print;
     use crate::write::Report;
+    use tilth_core::canonical;
+
+    /// [`apply_edits`] to the file at `path`, bounded by its folder.
+    fn edit_file(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
+        let boundary = Boundary::of(path.parent(), None);
+        apply_edits(path, &boundary.admit(path).unwrap(), edits)
+    }
 
     fn hash_at(content: &str, line: usize) -> u16 {
         let lines: Vec<&str> = content.lines().collect();
@@ -589,7 +499,7 @@ mod tests {
             content: "BBB".into(),
         }];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec!["BBB"])]]);
         let [context] = &edited.context[..] else {
             panic!("one edit has one context: {edited:?}");
@@ -614,7 +524,7 @@ mod tests {
             content: "XYZ".into(),
         }];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
             hunks(&edited),
             [[(2, vec!["bbb", "ccc"]), (2, vec!["XYZ"])]]
@@ -637,7 +547,7 @@ mod tests {
             content: "X1\nX2\nX3".into(),
         }];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
             hunks(&edited),
             [[(2, vec!["bbb"]), (2, vec!["X1", "X2", "X3"])]]
@@ -660,7 +570,7 @@ mod tests {
             content: String::new(),
         }];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec![])]]);
 
         // Verify file content
@@ -694,7 +604,7 @@ mod tests {
             },
         ];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
             hunks(&edited),
             [
@@ -714,7 +624,7 @@ mod tests {
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
 
-        let edited = apply_edits(&path, &[]).unwrap();
+        let edited = edit_file(&path, &[]).unwrap();
         assert!(edited.hunks.is_empty(), "{edited:?}");
         assert!(edited.context.is_empty(), "{edited:?}");
         assert!(edited.change.is_none(), "{edited:?}");
@@ -736,7 +646,7 @@ mod tests {
             content: "中文测试".into(),
         }];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
             hunks(&edited),
             [[(2, vec!["日本語テスト"]), (2, vec!["中文测试"])]]
@@ -772,7 +682,7 @@ mod tests {
             },
         ];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         // The second edit's line is removed as line 5 and added as line 4.
         assert_eq!(
             hunks(&edited),
@@ -815,7 +725,7 @@ mod tests {
             },
         ];
 
-        let edited = apply_edits(&path, &edits).unwrap();
+        let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
             hunks(&edited)[1],
             [(3, vec!["ccc"]), (5, vec!["CCC"])],
@@ -837,33 +747,42 @@ mod tests {
     }
 
     /// Apply each file's edits in one call bounded by `scope`.
-    fn batch(files: Vec<(&PathBuf, Vec<Edit>)>, scope: &Path) -> Result<Vec<Outcome>, PathBuf> {
-        let files: Vec<FileEdits> = files
+    fn batch(files: Vec<(&PathBuf, Vec<Edit>)>, scope: &Path) -> Vec<Outcome> {
+        let files = files
             .into_iter()
-            .map(|(path, edits)| FileEdits {
-                path: path.clone(),
-                given: String::new(),
-                edits: Ok(edits),
-                scope,
-            })
+            .map(|(path, edits)| (path.clone(), String::new(), Ok(edits)))
             .collect();
-        apply(&files, scope)
+        apply(files, scope)
     }
 
-    fn apply(files: &[FileEdits], scope: &Path) -> Result<Vec<Outcome>, PathBuf> {
+    /// Apply the edits of files, each a path, its name as given and what
+    /// was read of its edits, in one call bounded by `scope`.
+    fn apply(
+        files: Vec<(PathBuf, String, Result<Vec<Edit>, String>)>,
+        scope: &Path,
+    ) -> Vec<Outcome> {
         let call = Call {
             boundary: Boundary::of(Some(scope), None),
             server_root: None,
             diff: false,
         };
+        let files: Vec<FileEdits> = files
+            .into_iter()
+            .map(|(path, given, edits)| FileEdits {
+                place: call.boundary.admit(&path).unwrap(),
+                path,
+                given,
+                edits,
+            })
+            .collect();
         let bloom = Arc::new(BloomFilterCache::new());
-        apply_batch(files, &call, &bloom, WalkConfig::default(), &no_limit())
+        apply_batch(&files, &call, &bloom, WalkConfig::default(), &no_limit())
     }
 
     /// What a call of these hash edits alone answers, whole.
     fn answer(outcomes: Vec<Outcome>) -> String {
         let report = Report {
-            edits: Ok(outcomes),
+            edits: outcomes,
             direct: Vec::new(),
         };
         print(&report, u64::MAX)
@@ -902,7 +821,7 @@ mod tests {
             ),
         ];
 
-        let out = answer(batch(tasks, dir.path()).expect("batch should succeed"));
+        let out = answer(batch(tasks, dir.path()));
         // The success header echoes the resolved absolute (canonicalized) path.
         let a_abs = canonical::path(&a).unwrap();
         let b_abs = canonical::path(&b).unwrap();
@@ -945,7 +864,7 @@ mod tests {
             ),
         ];
 
-        let outcomes = batch(tasks, dir.path()).unwrap();
+        let outcomes = batch(tasks, dir.path());
         assert!(
             matches!(
                 outcomes[..],
@@ -994,21 +913,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let good = dir.path().join("g.txt");
         std::fs::write(&good, "k\n").unwrap();
-        let file = |path: &Path, given: &str, edits| FileEdits {
-            path: path.to_path_buf(),
-            given: given.to_owned(),
-            edits,
-            scope: dir.path(),
-        };
-        let files = [
-            file(
-                &dir.path().join("b.txt"),
-                "b.txt",
-                Err("missing 'edits' array".to_owned()),
+        let unread = Err("missing 'edits' array".to_owned());
+        let files = vec![
+            (dir.path().join("b.txt"), "b.txt".to_owned(), unread),
+            (
+                good.clone(),
+                "g.txt".to_owned(),
+                Ok(vec![edit_line("k\n", 1, "K")]),
             ),
-            file(&good, "g.txt", Ok(vec![edit_line("k\n", 1, "K")])),
         ];
-        let out = answer(apply(&files, dir.path()).unwrap());
+        let out = answer(apply(files, dir.path()));
         assert!(
             out.starts_with("## b.txt\nerror: missing 'edits' array\n\n---\n\n## "),
             "{out}"
@@ -1016,164 +930,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&good).unwrap(), "K\n");
     }
 
-    // ------------------------------------------------- dedup
-
-    #[test]
-    fn dedup_catches_nonexistent_alias_spellings() {
-        let paths = [
-            "definitely_nonexistent_dedup_target.rs",
-            "./definitely_nonexistent_dedup_target.rs",
-        ];
-        assert_eq!(repeated(paths.map(Path::new)), Some(1));
-    }
-
-    #[test]
-    fn dedup_allows_distinct_nonexistent_paths() {
-        let paths = ["nonexistent_dedup_a.rs", "nonexistent_dedup_b.rs"];
-        assert_eq!(repeated(paths.map(Path::new)), None);
-    }
-
-    /// Pin the race fix: `normalize_path_key` MUST NOT depend on the
-    /// working directory, so two spellings of a not-yet-created path get
-    /// one key lexically.
-    ///
-    /// Regression: pre-fix this used `std::path::absolute()`, which reads
-    /// the working directory; the test was flaky on Linux CI while a
-    /// parallel test changed it.
-    #[test]
-    fn normalize_path_key_is_cwd_independent() {
-        let key_a = normalize_path_key(Path::new("foo.rs"));
-        let key_b = normalize_path_key(Path::new("./foo.rs"));
-        assert_eq!(
-            key_a, key_b,
-            "foo.rs and ./foo.rs must normalize identically"
-        );
-
-        // `a/../b.rs` should resolve lexically to `b.rs` — same key as `b.rs`.
-        let key_c = normalize_path_key(Path::new("a/../b.rs"));
-        let key_d = normalize_path_key(Path::new("b.rs"));
-        assert_eq!(
-            key_c, key_d,
-            "a/../b.rs and b.rs must normalize identically"
-        );
-    }
-
-    /// Two names that differ only in bytes that are not UTF-8 are two files,
-    /// so they get two keys.
-    #[cfg(unix)]
-    #[test]
-    fn normalize_path_key_keeps_bytes_that_are_not_utf8() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let key = |name: &[u8]| normalize_path_key(Path::new(std::ffi::OsStr::from_bytes(name)));
-        assert_ne!(key(b"a\xfe.rs"), key(b"a\xff.rs"));
-    }
-
-    /// Lexical normalization unit tests — these are the predicates the
-    /// `normalize_path_key_is_cwd_independent` test pins as a guarantee.
-    #[test]
-    fn lexical_normalize_strips_curdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("./foo.rs")),
-            PathBuf::from("foo.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("a/./b/./c.rs")),
-            PathBuf::from("a/b/c.rs")
-        );
-    }
-
-    #[test]
-    fn lexical_normalize_pops_on_parentdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("a/../b.rs")),
-            PathBuf::from("b.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("a/b/../../c.rs")),
-            PathBuf::from("c.rs")
-        );
-    }
-
-    #[test]
-    fn lexical_normalize_preserves_absolute() {
-        assert_eq!(
-            lexical_normalize(Path::new("/abs/./foo.rs")),
-            PathBuf::from("/abs/foo.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("/foo/../bar.rs")),
-            PathBuf::from("/bar.rs")
-        );
-        // `..` at absolute root is a no-op (Linux: /.. == /).
-        assert_eq!(lexical_normalize(Path::new("/..")), PathBuf::from("/"));
-    }
-
-    /// `../foo.rs` and `foo.rs` refer to DIFFERENT files (one in parent
-    /// dir, one in cwd). The dedup must NOT collide them. Tests the
-    /// fix to v1 of `lexical_normalize` which mistakenly popped at empty
-    /// stack and collapsed `../foo.rs` → `foo.rs`.
-    #[test]
-    fn lexical_normalize_preserves_unresolved_parentdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("../foo.rs")),
-            PathBuf::from("../foo.rs")
-        );
-        // Multi-level: foo/bar/../../../baz.rs → ../baz.rs
-        // (foo → +foo, bar → +bar, .. → pop bar, .. → pop foo, .. → push .., baz.rs → +baz.rs)
-        assert_eq!(
-            lexical_normalize(Path::new("foo/bar/../../../baz.rs")),
-            PathBuf::from("../baz.rs")
-        );
-        // ../foo.rs and foo.rs must NOT produce equal keys.
-        assert_ne!(
-            normalize_path_key(Path::new("../foo.rs")),
-            normalize_path_key(Path::new("foo.rs"))
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn dedup_catches_case_aliases_on_macos() {
-        // Case-insensitive APFS resolves Foo.rs and FOO.RS to the same inode.
-        // normalize_path_key ASCII-lowercases on macOS so the keys collide
-        // before two workers can race writes.
-        let paths = ["nonexistent_case_target.rs", "NONEXISTENT_CASE_TARGET.RS"];
-        assert_eq!(repeated(paths.map(Path::new)), Some(1));
-    }
-
-    #[test]
-    fn apply_batch_rejects_duplicate_paths() {
-        // The dedup gate lives inside apply_batch — exercise the integration
-        // path so the invariant is locked even if a future caller bypasses
-        // the MCP wire layer.
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("dup.txt");
-        std::fs::write(&a, "x\n").unwrap();
-        let h = hash_at("x\n", 1);
-
-        let make_edit = || Edit {
-            start_line: 1,
-            start_hash: h,
-            end_line: 1,
-            end_hash: h,
-            content: "X".into(),
-        };
-
-        let tasks = vec![(&a, vec![make_edit()]), (&a, vec![make_edit()])];
-
-        let repeated = batch(tasks, dir.path()).expect_err("duplicate paths must reject the batch");
-        assert_eq!(repeated, a);
-        // File must be untouched — no worker ran.
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), "x\n");
-    }
-
     // ------------------------------------------------- cross-call concurrency
 
     /// Two `apply_batch` calls targeting the SAME file from different threads,
     /// released together by a barrier, editing non-overlapping lines.
     ///
-    /// `repeated` only dedups WITHIN one batch, so it cannot see
-    /// a second call. Without per-file serialization both calls verify against
+    /// A call names a file once, but it cannot see a second call. Without per-file serialization both calls verify against
     /// the same pre-edit snapshot, both splice their own copy of the whole
     /// file, and the second rename silently drops the first's edit — while
     /// both callers were told "Applied".
@@ -1184,9 +946,7 @@ mod tests {
     #[test]
     fn concurrent_batches_on_one_file_never_lose_an_edit() {
         const ITERATIONS: usize = 40;
-        let applied = |result: &Result<Vec<Outcome>, PathBuf>| {
-            matches!(result.as_deref(), Ok([Outcome::Written { .. }]))
-        };
+        let applied = |outcomes: &Vec<Outcome>| matches!(outcomes[..], [Outcome::Written { .. }]);
 
         for i in 0..ITERATIONS {
             let dir = tempfile::tempdir().unwrap();
@@ -1273,7 +1033,7 @@ mod tests {
                         }
                     }
                 });
-                let result = apply_edits(&path, &[edit_line("old\n", 1, "new")]);
+                let result = edit_file(&path, &[edit_line("old\n", 1, "new")]);
                 done.store(true, Ordering::Release);
                 result
             });
@@ -1312,7 +1072,7 @@ mod tests {
             }],
         )];
 
-        let out = answer(batch(tasks, dir.path()).expect("edit applies"));
+        let out = answer(batch(tasks, dir.path()));
         assert!(
             out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "introduced error should surface a parse block: {out}"
@@ -1344,7 +1104,7 @@ mod tests {
                 content: "fn target_zq(n: u8) {}".into(),
             }],
         )];
-        let out = answer(batch(tasks, dir.path()).expect("the edit applies"));
+        let out = answer(batch(tasks, dir.path()));
         assert!(
             out.contains("user.rs") && out.contains("user_zq"),
             "the caller in the call's scope must be listed: {out}"
@@ -1371,7 +1131,7 @@ mod tests {
             }],
         )];
 
-        let out = answer(batch(tasks, dir.path()).expect("edit applies"));
+        let out = answer(batch(tasks, dir.path()));
         assert!(
             !out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "clean edit must not surface a parse block: {out}"
@@ -1408,7 +1168,7 @@ mod tests {
             end_hash: hash,
             content: "int c;".into(),
         }];
-        let Err(WriteError::Edit(err)) = apply_edits(&path, &edits) else {
+        let Err(WriteError::Edit(err)) = edit_file(&path, &edits) else {
             panic!("the file must be refused");
         };
         assert_eq!(
@@ -1472,7 +1232,7 @@ mod tests {
             let path = dir.path().join("lib.rs");
             std::fs::write(&path, lib).unwrap();
             std::fs::write(dir.path().join("user.rs"), user).unwrap();
-            let out = answer(batch(vec![(&path, edits)], dir.path()).expect("the edit applies"));
+            let out = answer(batch(vec![(&path, edits)], dir.path()));
             let blast: Vec<&str> = out
                 .split("── blast radius ──\n")
                 .nth(1)
@@ -1510,7 +1270,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("f.rs");
             std::fs::write(&path, text).unwrap();
-            apply_edits(&path, &[edit_line(text, 3, content)]).unwrap();
+            edit_file(&path, &[edit_line(text, 3, content)]).unwrap();
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 after,
@@ -1541,7 +1301,7 @@ mod tests {
             }
         };
         let before = inode(&path);
-        let outcomes = batch(vec![(&path, vec![edit_line(text, 3, "}\n")])], dir.path()).unwrap();
+        let outcomes = batch(vec![(&path, vec![edit_line(text, 3, "}\n")])], dir.path());
         assert!(
             matches!(
                 outcomes[..],
@@ -1567,8 +1327,7 @@ mod tests {
         let outcomes = batch(
             vec![(&path, vec![edit_line(text, 2, "    one();")])],
             dir.path(),
-        )
-        .unwrap();
+        );
         assert!(
             matches!(
                 outcomes[..],
@@ -1591,8 +1350,10 @@ mod tests {
         let path = dir.path().join("f.rs");
         let text = "fn a() {\n    one();\n}\n";
         std::fs::write(&path, text).unwrap();
-        let out =
-            answer(batch(vec![(&path, vec![edit_line(text, 3, "}\n\n")])], dir.path()).unwrap());
+        let out = answer(batch(
+            vec![(&path, vec![edit_line(text, 3, "}\n\n")])],
+            dir.path(),
+        ));
         let empty = format!("\n4:{:03x}|\n", format::line_hash(b""));
         assert!(out.contains(&empty), "{out}");
     }
@@ -1600,7 +1361,7 @@ mod tests {
     /// The lines of `path` whose anchors in `edit` it is refused for, each
     /// with the lines around it.
     fn stale_lines(path: &Path, edit: &Edit) -> Vec<(usize, Lines)> {
-        let result = apply_edits(path, std::slice::from_ref(edit));
+        let result = edit_file(path, std::slice::from_ref(edit));
         let Err(WriteError::Mismatch(mismatches)) = result else {
             panic!("a stale anchor must mismatch: {result:?}");
         };
@@ -1637,7 +1398,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.txt");
         std::fs::write(&path, text).unwrap();
-        apply_edits(&path, edits).unwrap();
+        edit_file(&path, edits).unwrap();
         std::fs::read_to_string(&path).unwrap()
     }
 
@@ -1763,7 +1524,7 @@ mod tests {
         let path = dir.path().join("f.py");
         let text = "\u{feff}a\nb\n";
         std::fs::write(&path, text).unwrap();
-        let edited = apply_edits(&path, &[edit_line(text, 1, "A")]).unwrap();
+        let edited = edit_file(&path, &[edit_line(text, 1, "A")]).unwrap();
         assert_eq!(numbers(&edited.context[0]), (1, vec!["\u{feff}A", "b"]));
     }
 
