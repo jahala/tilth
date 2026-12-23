@@ -195,6 +195,8 @@ src/
 │   │                    the file overview
 │   ├── print.rs         Writes an answer, callers included; reads no
 │   │                    file (a test in it holds that)
+│   ├── locations.rs     Where every match is, for an answer that does not
+│   │                    show them all: the form its list takes
 │   ├── fit.rs           Cuts an answer to a budget: every part's steps
 │   │                    in one order, taken until one does not fit
 │   ├── symbol.rs        Tree-sitter definition detection per language;
@@ -549,21 +551,36 @@ reads each expanded caller's source and walks the 2nd hop into
 `Callers`, and `print::callers` writes it. Between the two, `fit` cuts
 the answer to the budget, and nothing cuts it after.
 
+A part that shows fewer matches than it found holds `Locations`: where
+every match is, the shown ones too, a row per file. `locations.rs`
+chooses its form before any budget, the first that fits 1,000 tokens:
+every location (`src/a.rs:12,40-42`), each file with its count, most
+first, or the first of those rows and a line that counts the rest. The
+parts of one answer share the 1,000 tokens (`fit::fair_share`), and the
+heading says which form it is. It prints after the matches, under a
+heading of its own, so it never reads as part of a facet. A definition is
+listed at the line of its name, which its heading's range holds.
+
 An answer that fits its budget whole is returned whole. Otherwise each
-part orders its steps once: the first entry, then its body and the other
-entries in print order, then the file overview or second hop and the
-other bodies. An entry that prints longer than all the other entries
-together waits behind them, and so does a first body longer than all
-the entries after the first. A caller search lists every call site
-before any caller's source. The fit then takes steps across the parts
-(the names of a several-name search, the targets of a caller search):
-each time, of every part's next step, the one that leaves its part
+part orders its steps once: the first entry, then its body, the other
+entries in print order and the location list row by row, then the file
+overview or second hop and the other bodies. An entry that prints longer
+than all the other entries together waits behind them, and so does a
+first body longer than all the entries after the first; one longer than
+the location list waits behind that too. The list comes after the
+entries because no match may give way to it, and before the overview and
+the other bodies because it says more in fewer tokens. A caller search
+lists every call site, then the location list, before any caller's
+source.
+
+The fit then takes steps across the parts (the names of a several-name
+search, the targets of a caller search): each time, of every part's next step, the one that leaves its part
 shortest, until the first that does not fit. Each length is measured by
 printing the part with the step. A pointer to a body shown above waits
 until that body is taken, and its part's other steps go on. The order of
-takes does not depend on the budget, so a larger budget keeps every hit
-and body a smaller one kept. It also keeps every hit and body that
-fitting each part alone to an equal share of the budget would keep, but
+takes does not depend on the budget, so a larger budget keeps every
+hit, row and body a smaller one kept. It also keeps every one that
+cutting each part alone to an equal share of the budget would keep, but
 a pointer whose body is not kept. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
@@ -690,8 +707,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
    and drops a usage that sits on a definition's line. The walk always
    runs to the end, so the totals are exact and the same query gives
    the same result on every run. Each file is counted in full, by
-   facet, and only the first matches in display order are kept: each
-   file's are merged into a running top N as it arrives. The display
+   facet, and gives the line of each match; only the first matches in
+   display order are kept whole: each file's are merged into a running
+   top N as it arrives. The display
    order (`display_order`: rank, then code definitions, doc-heading
    definitions, usages) ends on path and line, so it is total, and a
    match in the overall top N is in its own file's top N; the bound
@@ -835,9 +853,8 @@ display behaviors worth knowing:
 
 - `FacetTotals` on `SearchResult` lets the renderer print
   `displayed/total` headers (`Definitions (10/24)`).
-- Per-facet hidden-count tails appear under each facet
-  (`... and 14 more definitions. Narrow with scope.`); the global
-  "more matches" tail is suppressed when faceting is active.
+- No line under a facet counts what it leaves out: the location list
+  under them all says where every match is.
 
 `src/strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,
@@ -875,10 +892,10 @@ machinery:
   retired. It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
-  keeps only what it shows, merged into a running top N under a total
-  order, so totals are exact, output is the same on every run, and
-  memory stays flat on a large tree (each `CallerMatch` holds its
-  file's text). A capped list says how many it left out. Code files
+  keeps what it shows, merged into a running top N under a total
+  order, and of the other sites the line alone, so totals are exact, output is the same on every run, and
+  memory stays small on a large tree (each `CallerMatch` holds its
+  file's text). A capped answer lists where every site is. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
   text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees

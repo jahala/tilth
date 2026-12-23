@@ -75,7 +75,15 @@ An expanded definition ends with a `-- calls --` footer. It lists the functions 
 
 A qualified name such as `Engine::handleHTTPRequest` or `Context.reset` finds the definition that type holds, in search and in grok. A qualifier that names a module or package (`gin.New`, `crate::search::symbol::search`) finds the function at the top level of that module, and `Self::new`, `self.run` or `this.handle` find the name in whichever type holds it. Its usages are the lines that spell the qualified name, and the header says so: a call through a receiver, such as `e.run()`, is found by `--callers`.
 
-When a search finds more than it shows, the header says so, for example `10 of 43 matches`. The total counts every match in scope, and the same search gives the same answer every time. Add `--full` to raise the limit from 10 to 100.
+When a search finds more than it shows, the header says so, for example `10 of 43 matches`, and the answer lists where all 43 are, a row per file:
+
+```
+## Every location
+src/router.rs:12,40-42
+tests/router.rs:7
+```
+
+The list takes at most 1,000 tokens. When every location costs more than that, it counts the matches in each file instead, most first, and says how many files it leaves out; the heading says which it is. Two matches on one line are one location. The total counts every match in scope, and the same search gives the same answer every time. Add `--full` to raise the limit from 10 to 100.
 
 ### Expanded search
 

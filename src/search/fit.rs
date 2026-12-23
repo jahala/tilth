@@ -492,7 +492,7 @@ mod tests {
     /// A location list of `n` rows, of lines or of counts.
     fn list(n: usize) -> Option<Locations> {
         let path = |i: usize| PathBuf::from(format!("/r/pkg/file_{i:02}.rs"));
-        let rows = if n % 2 == 0 {
+        let rows = if n.is_multiple_of(2) {
             let lines = |i: usize| vec![3; 1 + i % 2];
             let file = |i| FileMatches {
                 path: path(i),

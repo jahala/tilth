@@ -106,10 +106,6 @@ fn by_count(places: &[FileMatches], fits: impl Fn(&Locations) -> bool) -> Option
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "by design: tests write the files they search directly"
-)]
 mod tests {
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
@@ -146,16 +142,15 @@ mod tests {
     }
 
     /// The rows for `tree`, whose every file matches on the same lines.
-    fn every_row() -> String {
-        (0..5).map(|f| format!("\nf{f}.rs:3-5,7,9")).collect()
-    }
+    const EVERY_ROW: &str =
+        "\nf0.rs:3-5,7,9\nf1.rs:3-5,7,9\nf2.rs:3-5,7,9\nf3.rs:3-5,7,9\nf4.rs:3-5,7,9";
 
     #[test]
     fn a_symbol_search_that_shows_ten_of_25_matches_lists_every_location() {
         let find = Find::Symbol(Names::parse("target_fn").unwrap());
         let out = searched(find, DEFAULT_BUDGET);
         assert!(out.contains("10 of 25 matches"), "{out}");
-        let list = format!("\n\n## Every location{}\n", every_row());
+        let list = format!("\n\n## Every location{EVERY_ROW}\n");
         assert!(out.contains(&list), "{out}");
     }
 
@@ -163,7 +158,7 @@ mod tests {
     fn a_text_search_that_shows_ten_of_25_matches_lists_every_location() {
         let out = searched(Find::Text("target_fn("), DEFAULT_BUDGET);
         assert!(out.contains("10 of 25 matches"), "{out}");
-        let list = format!("\n\n## Every location{}\n", every_row());
+        let list = format!("\n\n## Every location{EVERY_ROW}\n");
         assert!(out.contains(&list), "{out}");
     }
 
@@ -171,7 +166,7 @@ mod tests {
     fn a_regex_search_that_shows_ten_of_25_matches_lists_every_location() {
         let out = searched(Find::Regex("target_f.\\(".into()), DEFAULT_BUDGET);
         assert!(out.contains("10 of 25 matches"), "{out}");
-        let list = format!("\n\n## Every location{}\n", every_row());
+        let list = format!("\n\n## Every location{EVERY_ROW}\n");
         assert!(out.contains(&list), "{out}");
     }
 
@@ -181,10 +176,8 @@ mod tests {
         let find = Find::Callers(Names::parse("target_fn").unwrap());
         let out = searched(find, DEFAULT_BUDGET);
         assert!(out.contains("10 of 30 call sites"), "{out}");
-        let list = format!(
-            "\n\n## Every location (a line with several call sites once){}\n",
-            every_row()
-        );
+        let list =
+            format!("\n\n## Every location (a line with several call sites once){EVERY_ROW}\n");
         assert!(out.contains(&list), "{out}");
     }
 
@@ -193,7 +186,7 @@ mod tests {
         let find = Find::Symbol(Names::parse("target_fn,user_1").unwrap());
         let out = searched(find, DEFAULT_BUDGET);
         let (first, second) = out.split_once("\n\n---\n").unwrap();
-        let list = format!("\n\n## Every location{}", every_row());
+        let list = format!("\n\n## Every location{EVERY_ROW}");
         assert!(first.contains(&list), "{out}");
         assert!(!second.contains("location"), "{out}");
     }
