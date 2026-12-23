@@ -7,15 +7,113 @@
 //!   scope that does not exist falls back to `root` with a [`Fallback`] note,
 //!   and is refused only when there is no `root` to fall back to.
 //!
-//! Both name the directory the caller probably meant (`missing_scope_hint`).
+//! Both name the directory the caller probably meant (a [`Hint`]).
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use thiserror::Error;
 use tilth_core::canonical;
 use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
+
+/// Why a call's scope, or a path placed the same way, cannot be used.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum ScopeError {
+    /// Nothing is at `--scope`.
+    #[error("scope \"{}\" is not a valid directory. {hint}", shown::path(scope))]
+    Missing { scope: PathBuf, hint: Hint },
+    /// Nothing is at an MCP call's `scope`, and the call has no absolute
+    /// `root` to search instead.
+    #[error(
+        "scope \"{scope}\" is not a valid directory and no absolute root was provided to fall back to. \
+         Pass an absolute scope or set \"root\" to an absolute checkout directory. {hint}"
+    )]
+    MissingWithoutRoot { scope: String, hint: Hint },
+    /// The scope is a file where only a directory has a use, which `role`
+    /// says.
+    #[error(
+        "scope \"{}\" is a file: {role}. Set scope to its directory (\"{}\") instead.",
+        shown::path(scope),
+        shown::path(directory_of(scope))
+    )]
+    IsFile { scope: PathBuf, role: &'static str },
+    /// A glob was given with a scope that is one file, in `dir`.
+    #[error(
+        "scope \"{}\" is one file, and glob filters the files under a directory scope: \
+         drop glob, or set scope to the file's directory (\"{}\").",
+        shown::path(file),
+        shown::path(dir)
+    )]
+    GlobInFile { file: PathBuf, dir: PathBuf },
+    /// The argument `name` is relative, and the call has no `root` to place
+    /// it.
+    #[error(
+        "relative {name} \"{}\" cannot be resolved: pass an absolute {name}, or set \"root\" \
+         to an absolute checkout directory (the server cannot see your shell's cwd).",
+        shown::path(path)
+    )]
+    NoRootFor { name: &'static str, path: PathBuf },
+    /// The argument `name` is relative, and so is the `root` to place it.
+    #[error(
+        "relative {name} \"{}\" cannot be resolved: \"root\" is itself relative (\"{}\"). \
+         Set \"root\" to an absolute checkout directory (the server cannot see your shell's cwd).",
+        shown::path(path),
+        shown::path(root)
+    )]
+    RelativeRoot {
+        name: &'static str,
+        path: PathBuf,
+        root: PathBuf,
+    },
+    /// The call needs the server's root, and the server has none.
+    #[error(
+        "the server has no project root: the directory it was launched in \
+         cannot be read, and no --scope or client root was given. Pass an absolute path or scope, \
+         or set \"root\" to an absolute checkout directory."
+    )]
+    NoServerRoot,
+}
+
+/// What the caller of a scope that does not exist probably meant. It prints
+/// as a sentence, or as nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// Existing directories whose name is close to the scope's.
+    Similar(Vec<PathBuf>),
+    /// No name is close; the nearest directory above the scope that exists.
+    Nearest(PathBuf),
+    /// The scope ends in no name, or no directory above it exists.
+    Unknown,
+}
+
+impl fmt::Display for Hint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Similar(dirs) => {
+                let named: Vec<String> = dirs
+                    .iter()
+                    .map(|dir| format!("\"{}\"", shown::path(dir)))
+                    .collect();
+                write!(f, "Did you mean {}?", named.join(" or "))
+            }
+            Self::Nearest(dir) => write!(
+                f,
+                "The nearest existing directory is \"{}\".",
+                shown::path(dir)
+            ),
+            Self::Unknown => Ok(()),
+        }
+    }
+}
+
+/// The directory that holds the file at `path`: `.` for a bare name.
+fn directory_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
 
 /// What a resolved `scope` names: a directory, or one file. One rule for
 /// the MCP tools and the CLI.
@@ -65,14 +163,14 @@ impl Scope {
         &'a self,
         glob: Option<&'a str>,
         config: WalkConfig<'a>,
-    ) -> Result<Walk<'a>, String> {
+    ) -> Result<Walk<'a>, ScopeError> {
         match self {
-            Self::File(file) if glob.is_some_and(|g| !g.is_empty()) => Err(format!(
-                "scope \"{}\" is one file, and glob filters the files under a directory scope: \
-                 drop glob, or set scope to the file's directory (\"{}\").",
-                shown::path(file),
-                shown::path(self.dir())
-            )),
+            Self::File(file) if glob.is_some_and(|g| !g.is_empty()) => {
+                Err(ScopeError::GlobInFile {
+                    file: file.clone(),
+                    dir: self.dir().to_path_buf(),
+                })
+            }
             _ => Ok(Walk {
                 glob,
                 ..self.walk_all(config)
@@ -98,19 +196,13 @@ impl Scope {
     /// it, so the suggested directory stays in the caller's frame (a
     /// relative scope keeps resolving under the same `root`). `role` says
     /// what the directory is for in that caller.
-    pub fn into_dir(self, raw: &Path, role: &str) -> Result<PathBuf, String> {
+    pub fn into_dir(self, raw: &Path, role: &'static str) -> Result<PathBuf, ScopeError> {
         match self {
             Self::Dir(dir) => Ok(dir),
-            Self::File(_) => {
-                let dir = match raw.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => shown::path(p).to_string(),
-                    _ => ".".to_string(),
-                };
-                Err(format!(
-                    "scope \"{}\" is a file: {role}. Set scope to its directory (\"{dir}\") instead.",
-                    shown::path(raw)
-                ))
-            }
+            Self::File(_) => Err(ScopeError::IsFile {
+                scope: raw.to_path_buf(),
+                role,
+            }),
         }
     }
 }
@@ -120,14 +212,11 @@ impl Scope {
 /// directories named. It used to walk nothing and answer "0 matches" with
 /// exit 0, which read as a real result. The hint's scan walks with `walk`,
 /// the settings the search would use.
-pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, String> {
+pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
     let path = canonical::path(raw).unwrap_or_else(|_| raw.to_path_buf());
-    Scope::at(&path).ok_or_else(|| {
-        format!(
-            "scope \"{}\" is not a valid directory. {}",
-            shown::path(raw),
-            missing_scope_hint(raw, &path, Path::new("."), walk)
-        )
+    Scope::at(&path).ok_or_else(|| ScopeError::Missing {
+        scope: raw.to_path_buf(),
+        hint: missing_scope_hint(raw, &path, Path::new("."), walk),
     })
 }
 
@@ -153,7 +242,7 @@ pub(crate) fn mcp(
     root: Option<&Path>,
     server_root: Option<&Path>,
     walk: WalkConfig,
-) -> Result<(Scope, Option<Fallback>), String> {
+) -> Result<(Scope, Option<Fallback>), ScopeError> {
     let absolute_root = root.filter(|r| r.is_absolute());
     let Some(raw_str) = scope else {
         let scope = absolute_root.map_or_else(|| require_root(server_root), Ok)?;
@@ -181,10 +270,10 @@ pub(crate) fn mcp(
         .unwrap_or_else(|| Path::new("/"));
     let hint = missing_scope_hint(raw, &resolved, project, walk);
     let Some(root) = absolute_root else {
-        return Err(format!(
-            "scope \"{raw_str}\" is not a valid directory and no absolute root was provided to fall back to. \
-             Pass an absolute scope or set \"root\" to an absolute checkout directory. {hint}"
-        ));
+        return Err(ScopeError::MissingWithoutRoot {
+            scope: raw_str.to_string(),
+            hint,
+        });
     };
     Ok((
         Scope::Dir(root.to_path_buf()),
@@ -201,8 +290,7 @@ pub(crate) fn mcp(
 pub struct Fallback {
     /// The scope as the caller wrote it.
     scope: String,
-    /// The directories the caller probably meant (`missing_scope_hint`).
-    hint: String,
+    hint: Hint,
 }
 
 impl fmt::Display for Fallback {
@@ -225,38 +313,33 @@ impl fmt::Display for Fallback {
 ///   reintroduces the cwd hazard it was meant to remove).
 /// - **Relative** path + **no** `root` → `Err`.
 ///
-/// `label` names the offending input in the error (e.g. `path` / `scope`).
-pub(crate) fn anchor_path(raw: &Path, root: Option<&Path>, label: &str) -> Result<PathBuf, String> {
+/// `name` names the offending argument in the error (e.g. `path` / `scope`).
+pub(crate) fn anchor_path(
+    raw: &Path,
+    root: Option<&Path>,
+    name: &'static str,
+) -> Result<PathBuf, ScopeError> {
     if raw.is_absolute() {
         return Ok(raw.to_path_buf());
     }
     match root {
         Some(r) if r.is_absolute() => Ok(r.join(raw)),
-        Some(r) => Err(format!(
-            "relative {label} \"{}\" cannot be resolved: \"root\" is itself relative (\"{}\"). \
-             Set \"root\" to an absolute checkout directory (the server cannot see your shell's cwd).",
-            shown::path(raw),
-            shown::path(r),
-        )),
-        None => Err(format!(
-            "relative {label} \"{}\" cannot be resolved: pass an absolute {label}, or set \"root\" \
-             to an absolute checkout directory (the server cannot see your shell's cwd).",
-            shown::path(raw),
-        )),
+        Some(root) => Err(ScopeError::RelativeRoot {
+            name,
+            path: raw.to_path_buf(),
+            root: root.to_path_buf(),
+        }),
+        None => Err(ScopeError::NoRootFor {
+            name,
+            path: raw.to_path_buf(),
+        }),
     }
 }
 
-/// What a call gets when it needs the server's root and the server has none.
-/// The one wording for every tool, so a missing root reads the same wherever
-/// it stops a call.
-pub(crate) const NO_ROOT: &str =
-    "the server has no project root: the directory it was launched in \
-    cannot be read, and no --scope or client root was given. Pass an absolute path or scope, \
-    or set \"root\" to an absolute checkout directory.";
-
-/// `server_root`, or [`NO_ROOT`] when there is none.
-pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, String> {
-    server_root.ok_or_else(|| NO_ROOT.to_string())
+/// `server_root`, or the one refusal of a call that needs it when there is
+/// none.
+pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, ScopeError> {
+    server_root.ok_or(ScopeError::NoServerRoot)
 }
 
 /// Is `dir` inside a checkout: at or below a directory that holds `.git`
@@ -293,7 +376,7 @@ fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
 /// working directory, or the MCP call's root) or inside a checkout, and
 /// neither is the filesystem root or the home directory; anywhere else, the
 /// hint names the parent alone.
-fn missing_scope_hint(raw: &Path, resolved: &Path, project: &Path, walk: WalkConfig) -> String {
+fn missing_scope_hint(raw: &Path, resolved: &Path, project: &Path, walk: WalkConfig) -> Hint {
     scope_hint(raw, resolved, project, home::home_dir().as_deref(), walk)
 }
 
@@ -304,7 +387,7 @@ fn scope_hint(
     project: &Path,
     home: Option<&Path>,
     walk: WalkConfig,
-) -> String {
+) -> Hint {
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: an edit distance needs text; the path prints through `shown::path`"
@@ -313,7 +396,7 @@ fn scope_hint(
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
     else {
-        return String::new();
+        return Hint::Unknown;
     };
     // A relative path's last parent is "", which names the current directory.
     let dir_or_cwd = |p: &Path| -> PathBuf {
@@ -327,7 +410,7 @@ fn scope_hint(
     let mut raw_base = raw;
     while !dir_or_cwd(base).is_dir() {
         let (Some(parent), Some(raw_parent)) = (base.parent(), raw_base.parent()) else {
-            return String::new();
+            return Hint::Unknown;
         };
         base = parent;
         raw_base = raw_parent;
@@ -351,16 +434,9 @@ fn scope_hint(
         Vec::new()
     };
     if close.is_empty() {
-        return format!(
-            "The nearest existing directory is \"{}\".",
-            shown::path(&dir_or_cwd(raw_base))
-        );
+        return Hint::Nearest(dir_or_cwd(raw_base));
     }
-    let named: Vec<String> = close
-        .iter()
-        .map(|rel| format!("\"{}\"", shown::path(&raw_base.join(rel))))
-        .collect();
-    format!("Did you mean {}?", named.join(" or "))
+    Hint::Similar(close.iter().map(|rel| raw_base.join(rel)).collect())
 }
 
 /// Directories under `base` (relative to it) whose name is within a small
@@ -472,16 +548,10 @@ mod tests {
         assert!(scope.walk(Some(""), config).is_ok());
 
         let err = scope.walk(Some("*.py"), config).unwrap_err();
-        assert_eq!(
-            err,
-            "scope \"/p/src/x.py\" is one file, and glob filters the files under a directory \
-             scope: drop glob, or set scope to the file's directory (\"/p/src\")."
-        );
+        let dir = dir.to_path_buf();
+        assert_eq!(err, ScopeError::GlobInFile { file, dir });
     }
 
-    /// A caller that takes only a directory refuses a file and names its
-    /// directory in the caller's frame. A bare file name suggests "." so
-    /// the refusal never names an empty scope.
     #[test]
     fn scope_into_dir_refuses_a_file() {
         let dir = PathBuf::from("/p/src");
@@ -489,20 +559,98 @@ mod tests {
             Scope::Dir(dir.clone()).into_dir(Path::new("src"), "why"),
             Ok(dir)
         );
+        assert_eq!(
+            Scope::File(PathBuf::from("/p/src/x.py")).into_dir(Path::new("src/x.py"), "why"),
+            Err(ScopeError::IsFile {
+                scope: PathBuf::from("src/x.py"),
+                role: "why",
+            })
+        );
+    }
+
+    /// Every refusal, made by the function that refuses. A file's directory
+    /// stays in the frame the caller wrote the file in, `.` for a bare name.
+    #[test]
+    fn each_refusal_has_its_words() {
+        let dir = dir_tree();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let walk = WalkConfig::default();
+        let shown = |below: &str| shown::path(&dir.path().join(below)).to_string();
+        let typo = dir.path().join("src/serach");
+        let far = dir.path().join("docs/zzqqxx");
         let file = Scope::File(PathBuf::from("/p/src/x.py"));
-        assert_eq!(
-            file.clone().into_dir(Path::new("x.py"), "why"),
-            Err(
-                "scope \"x.py\" is a file: why. Set scope to its directory (\".\") instead.".into()
-            )
-        );
-        assert_eq!(
-            file.into_dir(Path::new("src/x.py"), "why"),
-            Err(
+        let no_anchor = |root| anchor_path(Path::new("x.rs"), root, "path").unwrap_err();
+        let rows = [
+            (
+                cli(&typo, walk).unwrap_err(),
+                format!(
+                    "scope \"{}\" is not a valid directory. Did you mean \"{}\"?",
+                    shown("src/serach"),
+                    shown("src/search")
+                ),
+            ),
+            (
+                mcp(far.to_str(), None, None, walk).unwrap_err(),
+                format!(
+                    "scope \"{}\" is not a valid directory and no absolute root was provided to \
+                     fall back to. Pass an absolute scope or set \"root\" to an absolute checkout \
+                     directory. The nearest existing directory is \"{}\".",
+                    far.to_str().unwrap(),
+                    shown("docs")
+                ),
+            ),
+            (
+                file.clone().into_dir(Path::new("x.py"), "why").unwrap_err(),
+                "scope \"x.py\" is a file: why. Set scope to its directory (\".\") instead.".into(),
+            ),
+            (
+                file.clone().into_dir(Path::new("src/x.py"), "why").unwrap_err(),
                 "scope \"src/x.py\" is a file: why. Set scope to its directory (\"src\") instead."
-                    .into()
-            )
+                    .into(),
+            ),
+            (
+                file.walk(Some("*.py"), walk).unwrap_err(),
+                "scope \"/p/src/x.py\" is one file, and glob filters the files under a directory \
+                 scope: drop glob, or set scope to the file's directory (\"/p/src\")."
+                    .into(),
+            ),
+            (
+                no_anchor(None),
+                "relative path \"x.rs\" cannot be resolved: pass an absolute path, or set \"root\" to \
+                 an absolute checkout directory (the server cannot see your shell's cwd)."
+                    .into(),
+            ),
+            (
+                no_anchor(Some(Path::new("sub"))),
+                "relative path \"x.rs\" cannot be resolved: \"root\" is itself relative (\"sub\"). Set \
+                 \"root\" to an absolute checkout directory (the server cannot see your shell's cwd)."
+                    .into(),
+            ),
+            (
+                require_root(None).unwrap_err(),
+                "the server has no project root: the directory it was launched in cannot be read, \
+                 and no --scope or client root was given. Pass an absolute path or scope, or set \
+                 \"root\" to an absolute checkout directory."
+                    .into(),
+            ),
+        ];
+        for (error, words) in rows {
+            assert_eq!(error.to_string(), words);
+        }
+    }
+
+    #[test]
+    fn a_hint_with_nothing_to_name_prints_nothing() {
+        let hint = missing_scope_hint(
+            Path::new(".."),
+            Path::new(".."),
+            Path::new("."),
+            WalkConfig::default(),
         );
+        assert_eq!((&hint, hint.to_string()), (&Hint::Unknown, String::new()));
+        let dirs = ["a", "b"].map(PathBuf::from).to_vec();
+        let said = "Did you mean \"a\" or \"b\"?";
+        assert_eq!(Hint::Similar(dirs).to_string(), said);
     }
 
     /// A checkout with `src/search`, `src/read` and `docs`.
@@ -525,7 +673,7 @@ mod tests {
             dir.path(),
             WalkConfig::default(),
         );
-        assert_eq!(hint, "Did you mean \"src/search\"?");
+        assert_eq!(hint, Hint::Similar(vec!["src/search".into()]));
     }
 
     /// A directory given without its parent is found deeper in the tree.
@@ -538,7 +686,7 @@ mod tests {
             dir.path(),
             WalkConfig::default(),
         );
-        assert_eq!(hint, "Did you mean \"src/read\"?");
+        assert_eq!(hint, Hint::Similar(vec!["src/read".into()]));
     }
 
     /// With nothing close, the hint names the nearest directory that exists.
@@ -547,14 +695,7 @@ mod tests {
         let dir = dir_tree();
         let raw = dir.path().join("src/zzqqxx/deeper");
         let hint = missing_scope_hint(&raw, &raw, dir.path(), WalkConfig::default());
-        let src = dir.path().join("src");
-        assert_eq!(
-            hint,
-            format!(
-                "The nearest existing directory is \"{}\".",
-                shown::path(&src)
-            )
-        );
+        assert_eq!(hint, Hint::Nearest(dir.path().join("src")));
     }
 
     /// The close-name scan stays inside the project. A scope whose nearest
@@ -570,13 +711,7 @@ mod tests {
         let project = dir.path().join("src");
         let raw = dir.path().join("dosc");
         let hint = missing_scope_hint(&raw, &raw, &project, WalkConfig::default());
-        assert_eq!(
-            hint,
-            format!(
-                "The nearest existing directory is \"{}\".",
-                shown::path(dir.path())
-            )
-        );
+        assert_eq!(hint, Hint::Nearest(dir.path().to_path_buf()));
     }
 
     /// A frame of `/` or the home directory, the usual working directory of
@@ -586,10 +721,7 @@ mod tests {
     fn missing_scope_hint_does_not_scan_from_a_frame_of_root_or_home() {
         let dir = dir_tree();
         let raw = dir.path().join("dosc");
-        let nearest = format!(
-            "The nearest existing directory is \"{}\".",
-            shown::path(dir.path())
-        );
+        let nearest = Hint::Nearest(dir.path().to_path_buf());
         let walk = WalkConfig::default();
         assert_eq!(
             missing_scope_hint(&raw, &raw, Path::new("/"), walk),
@@ -616,8 +748,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().expect("tempdir");
         let raw = dir.path().join("dosc");
         let hint = missing_scope_hint(&raw, &raw, elsewhere.path(), WalkConfig::default());
-        let docs = dir.path().join("docs");
-        assert_eq!(hint, format!("Did you mean \"{}\"?", shown::path(&docs)));
+        assert_eq!(hint, Hint::Similar(vec![dir.path().join("docs")]));
     }
 
     /// `.tilthignore` and `SKIP_DIRS` hide a directory from every search, so
@@ -685,10 +816,13 @@ mod tests {
         std::fs::create_dir(dir.path().join("binding")).unwrap();
         // A checkout: the hint scans for close names only inside one.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
-        let err = cli(&dir.path().join("bindng"), WalkConfig::default()).unwrap_err();
-        assert!(
-            err.contains("is not a valid directory") && err.contains("binding\"?"),
-            "unexpected refusal: {err}"
+        let scope = dir.path().join("bindng");
+        assert_eq!(
+            cli(&scope, WalkConfig::default()),
+            Err(ScopeError::Missing {
+                scope,
+                hint: Hint::Similar(vec![dir.path().join("binding")]),
+            })
         );
     }
 
@@ -727,7 +861,7 @@ mod tests {
     fn mcp_no_arg_without_any_root_is_refused() {
         let scope = None;
         let err = mcp(scope, None, None, WalkConfig::default()).unwrap_err();
-        assert_eq!(err, NO_ROOT);
+        assert_eq!(err, ScopeError::NoServerRoot);
     }
 
     #[test]
@@ -773,7 +907,14 @@ mod tests {
         // A relative scope with no root is unresolvable (same hazard as omitted).
         let scope = Some("src");
         let err = mcp(scope, None, None, WalkConfig::default()).unwrap_err();
-        assert!(err.contains("relative scope"), "got: {err}");
+        let path = PathBuf::from("src");
+        assert_eq!(
+            err,
+            ScopeError::NoRootFor {
+                name: "scope",
+                path
+            }
+        );
     }
 
     #[test]
@@ -787,9 +928,13 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap_err();
-        assert!(
-            err.contains("root") && err.contains("relative"),
-            "relative root must be refused: {err}"
+        assert_eq!(
+            err,
+            ScopeError::RelativeRoot {
+                name: "scope",
+                path: "src".into(),
+                root: "relative/root".into(),
+            }
         );
     }
 
@@ -852,7 +997,7 @@ mod tests {
             fallback,
             Fallback {
                 scope: "src/serach".into(),
-                hint: "Did you mean \"src/search\"?".into(),
+                hint: Hint::Similar(vec!["src/search".into()]),
             }
         );
         assert_eq!(
@@ -869,12 +1014,14 @@ mod tests {
         // A checkout: the hint scans for close names only inside one.
         std::fs::create_dir(tmp.path().join(".git")).unwrap();
         let typo = tmp.path().join("src/serach");
-        let scope = Some(typo.to_str().unwrap());
-        let err = mcp(scope, None, None, WalkConfig::default()).unwrap_err();
-        let want = tmp.path().join("src/search");
-        assert!(
-            err.contains(&format!("Did you mean \"{}\"?", shown::path(&want))),
-            "{err}"
+        let scope = typo.to_str().unwrap();
+        let err = mcp(Some(scope), None, None, WalkConfig::default()).unwrap_err();
+        assert_eq!(
+            err,
+            ScopeError::MissingWithoutRoot {
+                scope: scope.to_owned(),
+                hint: Hint::Similar(vec![tmp.path().join("src/search")]),
+            }
         );
     }
 
@@ -888,7 +1035,7 @@ mod tests {
         let scope = Some(missing);
         let err = mcp(scope, None, None, WalkConfig::default()).unwrap_err();
         assert!(
-            err.contains(missing) && err.contains("not a valid directory"),
+            matches!(&err, ScopeError::MissingWithoutRoot { scope, .. } if scope == missing),
             "error must name the missing scope: {err}"
         );
     }

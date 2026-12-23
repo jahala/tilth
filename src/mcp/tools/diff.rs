@@ -8,7 +8,7 @@ use tilth_core::shown;
 use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
-use crate::scope::{anchor_path, require_root};
+use crate::scope::{anchor_path, require_root, ScopeError};
 
 /// What a `tilth_diff` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -91,21 +91,29 @@ pub(in crate::mcp) fn tool_diff(
         now,
     )?;
     if let Ask::Changes { from, .. } = &mut ask {
-        match from {
-            Source::Files(fa, fb) => {
-                *fa = anchor_path(fa, root, "a")?;
-                *fb = anchor_path(fb, root, "b")?;
-            }
-            Source::Patch(p) => *p = anchor_path(p, root, "patch")?,
-            _ => {}
-        }
+        anchor(from, root).map_err(|e| e.to_string())?;
     }
-    let base = root.map_or_else(|| require_root(server_root), Ok)?;
+    let base = root
+        .map_or_else(|| require_root(server_root), Ok)
+        .map_err(|e| e.to_string())?;
     diff::diff(&diff::Request {
         base: base.to_path_buf(),
         budget: Some(request.budget),
         ask,
     })
+}
+
+/// Place the files `from` names under the call's `root`.
+fn anchor(from: &mut Source, root: Option<&Path>) -> Result<(), ScopeError> {
+    match from {
+        Source::Files(a, b) => {
+            *a = anchor_path(a, root, "a")?;
+            *b = anchor_path(b, root, "b")?;
+        }
+        Source::Patch(patch) => *patch = anchor_path(patch, root, "patch")?,
+        Source::Uncommitted | Source::Staged | Source::Rev(_) => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -192,7 +200,7 @@ mod tests {
         let args = serde_json::json!({ "source": "uncommitted" });
         let err =
             tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
-        assert_eq!(err, crate::scope::NO_ROOT);
+        assert_eq!(err, crate::scope::ScopeError::NoServerRoot.to_string());
     }
 
     #[test]

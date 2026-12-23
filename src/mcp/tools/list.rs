@@ -47,7 +47,8 @@ pub(in crate::mcp) fn tool_list(
     use globset::Glob;
     let request = Request::parse(&Args::new(args)?)?;
     let walk = walk_for_call(request.gitignore, walk);
-    let (scope, fallback) = scope::mcp(request.scope, request.root, server_root, walk)?;
+    let (scope, fallback) =
+        scope::mcp(request.scope, request.root, server_root, walk).map_err(|e| e.to_string())?;
     if request.patterns.len() > 20 {
         return Err(format!(
             "patterns limited to 20 per call (got {})",
@@ -83,7 +84,7 @@ pub(in crate::mcp) fn tool_list(
             depth: request.depth,
             budget,
         },
-        walk: scope.walk(None, walk)?,
+        walk: scope.walk_all(walk),
     })
     .map_err(|e| e.to_string())?;
     result.push_str(&listed);

@@ -129,7 +129,9 @@ fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, St
     if p.is_absolute() {
         return Ok(p);
     }
-    Ok(require_root(base)?.join(p))
+    require_root(base)
+        .map(|base| base.join(p))
+        .map_err(|e| e.to_string())
 }
 
 /// What the entry `file` does to its file.
@@ -1266,7 +1268,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            out.contains("## tilth-no-root-probe.txt") && out.contains(crate::scope::NO_ROOT),
+            out.contains("## tilth-no-root-probe.txt")
+                && out.contains(&crate::scope::ScopeError::NoServerRoot.to_string()),
             "{out}"
         );
         assert!(!Path::new("tilth-no-root-probe.txt").exists());
