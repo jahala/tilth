@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::{outline_entries, outline_language};
+use crate::lang::spec::{spec, LangSpec};
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry};
@@ -48,7 +49,11 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
 
     let content_bytes = parsed.text().as_bytes();
 
-    let callee_filter = crate::lang::spec::spec(lang).callee_filter;
+    let LangSpec {
+        callee_filter,
+        is_callee_keyword,
+        ..
+    } = *spec(lang);
 
     let Some(query) = compiled_query(&ts_lang, query_str) else {
         return Vec::new();
@@ -87,8 +92,11 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
                 continue;
             }
 
-            // Some patterns match more than a call (see `callee_filter`).
-            if callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes)) {
+            // Some patterns match more than a call (see `callee_filter`), and
+            // some keywords parse as one.
+            if is_callee_keyword(text)
+                || callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes))
+            {
                 continue;
             }
 
@@ -96,43 +104,7 @@ pub fn extract_callee_names(parsed: &Parsed, def_range: Option<(u32, u32)>) -> V
         }
     }
 
-    let mut names: Vec<String> = names.into_iter().collect();
-
-    // Elixir: the callee query `(call target: (identifier) @callee)` also captures
-    // definition keywords (def, defmodule, etc.) and import keywords (use, import,
-    // alias, require) since those are all `call` nodes. Filter them out.
-    if lang == Lang::Elixir {
-        names.retain(|n| !is_elixir_keyword(n));
-    }
-
-    names
-}
-
-/// Keywords that should not appear as callee names in Elixir.
-/// These are definition and import forms that are syntactically `call` nodes.
-/// Superset of `ELIXIR_DEFINITION_TARGETS` (elixir.rs) plus import keywords
-/// (`use`, `import`, `alias`, `require`) and `defoverridable`.
-fn is_elixir_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "def"
-            | "defp"
-            | "defmodule"
-            | "defmacro"
-            | "defmacrop"
-            | "defguard"
-            | "defguardp"
-            | "defdelegate"
-            | "defstruct"
-            | "defexception"
-            | "defprotocol"
-            | "defimpl"
-            | "defoverridable"
-            | "use"
-            | "import"
-            | "alias"
-            | "require"
-    )
+    names.into_iter().collect()
 }
 
 /// Callee names on their way to definitions. A name resolves to the first

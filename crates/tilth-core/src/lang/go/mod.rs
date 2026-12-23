@@ -7,7 +7,8 @@ use streaming_iterator::StreamingIterator;
 
 use crate::lang::outline::outline_language;
 use crate::lang::spec::{
-    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS,
 };
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
@@ -130,7 +131,14 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TESTS,
+    words: OutlineWords {
+        function: "fn",
+        interface: "interface",
+        variable: "var",
+        module: "mod",
+    },
     definitions: DEFAULT_DEFS,
 };
 

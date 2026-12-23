@@ -3,7 +3,8 @@
 use crate::lang::import_rules::{declared_name, ImportRules, Statements};
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = concat!(
@@ -26,7 +27,14 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords {
+        function: "fun",
+        interface: "interface",
+        variable: "let",
+        module: "object",
+    },
     definitions: DEFAULT_DEFS,
 };
 

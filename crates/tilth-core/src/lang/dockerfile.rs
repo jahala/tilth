@@ -2,7 +2,7 @@
 
 use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -20,6 +20,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: None,
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };

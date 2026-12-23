@@ -4,7 +4,7 @@ use crate::lang::import_rules::{
     compact, last_name, Binding, Import, ImportRules, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
     DEFAULT_DEF_KINDS,
 };
 
@@ -61,7 +61,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: None,
     callee_filter: Some(callee_is_call),
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 

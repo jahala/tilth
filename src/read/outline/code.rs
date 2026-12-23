@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::format;
 use tilth_core::lang::outline::extract_import_source;
+use tilth_core::lang::spec::spec;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 use tilth_core::{Import, Outline, Parsed};
 
@@ -200,45 +201,20 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         format!("[{}-{}]", entry.start_line, entry.end_line)
     };
 
+    let words = &spec(lang).words;
     let kind_label = match entry.kind {
-        OutlineKind::Function => {
-            if lang == Lang::Scala {
-                "def"
-            } else if lang == Lang::Kotlin {
-                "fun"
-            } else {
-                "fn"
-            }
-        }
+        OutlineKind::Function => words.function,
         OutlineKind::Class => "class",
         OutlineKind::Struct => "struct",
-        OutlineKind::Interface => {
-            if lang == Lang::Scala {
-                "trait"
-            } else {
-                "interface"
-            }
-        }
+        OutlineKind::Interface => words.interface,
         OutlineKind::TypeAlias => "type",
         OutlineKind::Enum => "enum",
         OutlineKind::Constant => "const",
         OutlineKind::ImmutableVariable => "val",
-        OutlineKind::Variable => {
-            if lang == Lang::Scala || lang == Lang::Go {
-                "var"
-            } else {
-                "let"
-            }
-        }
+        OutlineKind::Variable => words.variable,
         OutlineKind::Export => "export",
         OutlineKind::Property => "prop",
-        OutlineKind::Module => {
-            if lang == Lang::Scala || lang == Lang::Kotlin {
-                "object"
-            } else {
-                "mod"
-            }
-        }
+        OutlineKind::Module => words.module,
         OutlineKind::Import => "import",
     };
 

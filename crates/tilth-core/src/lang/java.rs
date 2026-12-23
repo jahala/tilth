@@ -6,8 +6,8 @@ use crate::lang::import_rules::{
     compact, declared_name, last_name, text, Binding, Import, ImportRules, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
@@ -42,7 +42,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 

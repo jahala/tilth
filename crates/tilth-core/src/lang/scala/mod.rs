@@ -6,8 +6,8 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::spec::{
-    LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -395,6 +395,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: Some(callee_is_call),
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords {
+        function: "def",
+        interface: "trait",
+        variable: "var",
+        module: "object",
+    },
     definitions: DEFAULT_DEFS,
 };

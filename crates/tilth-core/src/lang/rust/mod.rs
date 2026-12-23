@@ -4,8 +4,8 @@
 mod imports;
 
 use crate::lang::spec::{
-    InSourceTests, LangSpec, NameRule, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 use crate::test_structure::called_tests;
 
@@ -122,6 +122,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Rust),
     callee_filter: Some(callee_is_call),
+    is_callee_keyword: |_| false,
     tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };

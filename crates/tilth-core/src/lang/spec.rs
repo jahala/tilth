@@ -64,8 +64,13 @@ pub struct LangSpec {
     /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
     /// capture apply it when present.
     pub callee_filter: Option<CalleeFilterFn>,
+    /// Whether a name is a keyword whose use parses as a call, which a list
+    /// of callees leaves out. A search for its callers still finds it.
+    pub(crate) is_callee_keyword: fn(&str) -> bool,
     /// Where its tests are, and how a test file lists them.
     pub tests: TestRules,
+    /// The words an outline prints before a name.
+    pub words: OutlineWords,
     /// Definition-name extraction + weight (Elixir overrides the defaults).
     pub definitions: DefinitionOps,
 }
@@ -212,6 +217,29 @@ pub struct InSourceTests {
     pub marker: &'static str,
     /// Whether a node of a file with these bytes is in test code.
     pub(crate) holds: fn(&tree_sitter::Node, &[u8]) -> bool,
+}
+
+/// The words an outline prints before the names of the definitions that
+/// languages call differently.
+pub struct OutlineWords {
+    /// A function or method.
+    pub function: &'static str,
+    /// An interface or trait.
+    pub interface: &'static str,
+    /// A variable that can be assigned again.
+    pub variable: &'static str,
+    /// A module, or an object that groups definitions as one does.
+    pub module: &'static str,
+}
+
+impl OutlineWords {
+    /// tilth's own words, for a language that keeps none of its own.
+    pub const COMMON: Self = Self {
+        function: "fn",
+        interface: "interface",
+        variable: "let",
+        module: "mod",
+    };
 }
 
 /// Definition-name extraction + semantic weight for a language. The default

@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use crate::lang::import_rules::{ImportRules, Reference, Resolver, Statements, Target};
-use crate::lang::spec::{LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS};
+use crate::lang::spec::{
+    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+};
 use crate::manifests::Manifests;
 
 const CALLEE_QUERY: &str = concat!(
@@ -44,7 +46,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 

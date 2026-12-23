@@ -1,7 +1,9 @@
 //! TypeScript language spec. Shares callee/sibling queries with JS/TSX.
 
 use crate::lang::javascript::{CALLEE_QUERY, SIBLINGS};
-use crate::lang::spec::{LangSpec, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use crate::lang::spec::{
+    LangSpec, OutlineWords, StdlibRule, StripFamily, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+};
 
 /// TypeScript and TSX declarations: a class field (`maxItems = 10`,
 /// `abstract size: number`, `declare tag: string`) and a property of an
@@ -24,6 +26,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: crate::lang::javascript::NAMES,
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: crate::lang::javascript::TESTS,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };

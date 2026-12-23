@@ -4,7 +4,8 @@ use std::path::Path;
 
 use crate::lang::import_rules::{ImportRules, Reference, Resolver, Statements, Target};
 use crate::lang::spec::{
-    LangSpec, NameRule, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
@@ -37,7 +38,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     strip_family: Some(StripFamily::Bash),
     callee_filter: None,
+    is_callee_keyword: |_| false,
     tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DEFAULT_DEFS,
 };
 

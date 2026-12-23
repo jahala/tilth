@@ -5,7 +5,8 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS,
+    DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{assigned_name, extract_definition_name};
 use crate::test_structure::called_tests;
@@ -200,7 +201,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     strip_family: None,
     callee_filter: Some(callee_is_call),
+    is_callee_keyword: |_| false,
     tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: definition_name,
         weight: DEFAULT_DEFS.weight,

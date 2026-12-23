@@ -9,7 +9,7 @@
 use crate::lang::import_rules::{
     compact, join_path, last_name, text, Binding, Import, ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, StdlibRule, TestRules};
+use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::{
     elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
 };
@@ -96,6 +96,16 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+/// The directives that name a module, which are `call` nodes too.
+const DIRECTIVES: &[&str] = &["alias", "import", "use", "require"];
+
+/// Whether a `call` of `name` defines something or names a module.
+fn is_keyword(name: &str) -> bool {
+    ELIXIR_DEFINITION_TARGETS.contains(&name)
+        || DIRECTIVES.contains(&name)
+        || name == "defoverridable"
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -114,7 +124,9 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     strip_family: None,
     callee_filter: Some(callee_is_call),
+    is_callee_keyword: is_keyword,
     tests: TESTS,
+    words: OutlineWords::COMMON,
     definitions: DefinitionOps {
         extract_name: extract_elixir_definition_name,
         weight: elixir_definition_weight,
@@ -147,8 +159,7 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         return;
     };
     let directive = text(target, src);
-    if target.kind() != "identifier" || !matches!(directive, "alias" | "import" | "use" | "require")
-    {
+    if target.kind() != "identifier" || !DIRECTIVES.contains(&directive) {
         return;
     }
     let mut cursor = node.walk();
