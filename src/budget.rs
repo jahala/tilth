@@ -4,14 +4,12 @@ use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
 /// Sits just under the host's ~25K-token tool-response limit, which cuts or
-/// refuses a larger response. `tilth_search` fits its answer to it, and
-/// `tilth_read` and `tilth_list` cut with `apply`;
-/// `tilth_diff` fits its answer in `diff::fit`; `tilth_grok` fits its
-/// `Sections`; `tilth_deps` degrades its sections in steps; `tilth_write`
-/// leaves out the echo of what it wrote, never the write or the statement
-/// of it. On the CLI, a search or a diff with no `--budget` is fitted to
-/// this cap as one answer, as over MCP; the other commands have no default
-/// cap.
+/// refuses a larger response. `tilth_search`, `tilth_deps` and `tilth_diff`
+/// fit their answers to it; `tilth_read` and `tilth_list` cut with `apply`;
+/// `tilth_grok` fits its `Sections`; `tilth_write` leaves out the echo of
+/// what it wrote, never the write or the statement of it. On the CLI, a
+/// search, a diff or `--deps` with no `--budget` is fitted to this cap as
+/// one answer, as over MCP; the other commands have no default cap.
 pub const DEFAULT_BUDGET: u64 = 24_000;
 
 /// A response as a budget fits it: a head kept whole, then sections, each a

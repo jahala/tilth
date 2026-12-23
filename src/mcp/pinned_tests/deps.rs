@@ -1,5 +1,5 @@
-//! Pinned answers of `tilth_deps` at the budgets that land on each level of
-//! its degrader, and of the CLI's deps, on a small Python checkout.
+//! Pinned answers of `tilth_deps`, whole and at budgets that cut each kind of
+//! thing a budget takes, and of the CLI's deps, on a small Python checkout.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -14,19 +14,14 @@ use crate::scope;
 const CART: &str = "shop/cart.py";
 
 /// Every pinned deps call: what it reaches, and the call's arguments. The
-/// cart at each level of the degrader, from all but the tests down to the
-/// header alone; two show a fault #585 names, so the pull request that fixes
-/// it changes them.
+/// cart at falling budgets, from all but a few rows down to the floor.
 fn pins() -> Vec<(&'static str, Value)> {
     let cart = |budget: u64| json!({"path": CART, "budget": budget});
     vec![
-        // Fault: the test rows go all at once, though one would fit.
         ("level0_budget390", cart(390)),
         ("level1_budget280", cart(280)),
         ("level2_budget200", cart(200)),
         ("level3_budget180", cart(180)),
-        // Fault: the note on the names the call search left out is gone,
-        // so the header's count of dependents reads as complete.
         ("level4_budget150", cart(150)),
         ("level5_budget60", cart(60)),
         ("skipped", json!({"path": "shop/stock.py"})),
@@ -143,9 +138,8 @@ fn request(root: &Path, path: &str, full: bool) -> deps::Request {
     }
 }
 
-/// An answer prints the same text, whole and at each level of the
-/// degrader, after the checkout it was read from is deleted: the printer
-/// reads nothing.
+/// An answer prints the same text, whole and cut, after the checkout it was
+/// read from is deleted: the printer reads nothing.
 #[test]
 fn a_deps_answer_prints_the_same_after_its_checkout_is_gone() {
     let dir = tempfile::tempdir().unwrap();
@@ -160,15 +154,7 @@ fn a_deps_answer_prints_the_same_after_its_checkout_is_gone() {
         })
         .collect();
     let print_all = || -> Vec<String> {
-        let budgets = [
-            None,
-            Some(60),
-            Some(150),
-            Some(180),
-            Some(200),
-            Some(280),
-            Some(390),
-        ];
+        let budgets = [u64::MAX, 60, 150, 180, 200, 280, 390];
         let prints = answers
             .iter()
             .flat_map(|answer| budgets.map(|budget| print(answer, fallback.as_ref(), budget)));

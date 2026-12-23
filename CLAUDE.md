@@ -59,7 +59,7 @@ src/
   classify.rs          CLI query classification into Classified: a file to read, a glob, or a search (symbol, list of names, text, regex, or a guess).
   deps/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
-    print.rs           print(): writes an Answer to its budget (the degrader's levels, apply_budget_truncation) and reads nothing; a test in it fails if it names a read.
+    print.rs           print(): writes an Answer to its budget, as the longest prefix of its steps (Step, Page::steps) that fits with the lines that count the rest, and reads nothing; a test in it fails if it names a read.
   list/
     mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, printed, then cut by budget::apply.
     print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query); reads nothing, and a test in it fails if it names a read.
