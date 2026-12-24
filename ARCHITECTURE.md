@@ -109,7 +109,8 @@ crates/tilth-core/src/
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
 │   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
-│   │                    the names in a file mean of the target
+│   │                    the names in a file mean of the target; taken.rs:
+│   │                    the names the target takes from what it imports
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -376,7 +377,8 @@ CLI uses that directory as its root (the overview, the `--deps`
 fallback, the diff's checkout), and the relative paths it hands the OS
 resolve against the same directory. The MCP server derives its root from
 it, keeps the root in `Services`, and passes it to every tool. A missing
-root fails a call with one error, `ScopeError::NoServerRoot`.
+root fails a call with one error, `ScopeError::NoServerRoot`, and one too
+wide to look through unasked with another, `ScopeError::WideServerRoot`.
 
 ### CLI (`src/main.rs`)
 
@@ -440,12 +442,26 @@ explicit `--scope` argument > MCP `roots/list` response > nearest
 with no `root` argument resolves its relative paths against it, and one
 with no `scope` searches it. The process's working directory never
 changes. This was added specifically to handle MCP hosts (Codex was the
-documented case) that launch tilth with `cwd=/`. A `--scope` that is
-not a directory stops the launch with a usage error naming the close
-directories (`missing_scope_hint`). When the launch directory cannot be
-read and no other root arrives, the server warns on stderr once it knows
-none is coming, and each call that needs the root fails with
-the words of `ScopeError::NoServerRoot` in its result.
+documented case) that launch tilth with `cwd=/`.
+
+The root of the file system and the user's home folder hold every
+project, so neither is one (`scope::Wide`, the one rule; #530). A server
+that ends up in one of them, by its launch directory or by the only root
+its client offers, keeps it as a `ServerRoot` marked wide, and
+`scope::default_dir`, which every tool asks for its default folder,
+refuses it at once: a walk of `/` would only end at the call's time
+limit. A call that names a folder in `root` or `scope`, wide or not, is
+answered, and so is one whose absolute paths are all it needs (a read, a
+write, a diff of two files). `--scope` names the folder too, so there any
+folder is the default. A manifest in a wide folder makes no package: with
+a `package.json` at home, a server started in `~/work` has `~/work` as its
+root.
+
+A `--scope` that is not a directory stops the launch with a usage error
+naming the close directories (`missing_scope_hint`). When the launch
+directory cannot be read and no other root arrives, the server warns on
+stderr once it knows none is coming, and each call that needs the root
+fails with the words of `ScopeError::NoServerRoot` in its result.
 
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
@@ -489,7 +505,7 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   server knows at `initialize`: `--scope` when given, else the project
   the server was launched in, when the launch directory is inside a
   checkout (`scope::in_a_checkout`: a `.git` or a package manifest at or
-  above it, other than `/` and the home directory). Launched outside any
+  above it, in a folder that is not `scope::Wide`). Launched outside any
   project, there is no overview, even when the client names a root later.
   No tool result carries it (#437).
 - `tools/list` — returns the tool schemas. Each also declares the longest
@@ -1079,9 +1095,19 @@ machinery:
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
-  package's directory, not its files (`Reference::resolve_units`,
+  package's directory, not its files (`Reference::takes`,
   `resolve_units`): `uses_local` holds one `LocalDep` per
-  package, with the names callee resolution finds in any of its files.
+  package, with the names the target takes from any of its files.
+  `deps/taken.rs` finds those names from what the import binds in the
+  file (`Taken`), and never by looking for a file that defines a name of
+  the same spelling: a `Binding::Member` is a name itself, a
+  `Binding::Source` gives the name written after the module, and a
+  `Binding::Glob` gives those top-level names of the file that the target
+  uses and does not define. From there a path goes on (`Till::open`) for
+  as long as the file defines its next name. A resolver whose import can
+  mean a file or a name in one, as Rust's and Python's can, says which
+  (`Target::ByName`). A member of a value is left out, as nothing in the
+  file says what the value's type is.
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`
@@ -2007,8 +2033,9 @@ the request goes out when the specification allows it (#452). A client
 that skips the notification and calls a tool at once is still asked, and
 the call waits for the answer as below. A second `initialize` is not that
 first message: the request waits for the message after the newest
-answer. The first root in the response that names a directory becomes
-the server's root, whenever it arrives. Each tool call runs on its own
+answer. The first root in the response that the server can read becomes
+the server's root, whenever it arrives; a root that is a project goes
+before one too wide to be one. Each tool call runs on its own
 copy of `Services`, so a call in flight keeps the root it started with
 and the next call sees the new one; nothing is shared that could change
 under it. This is what makes tilth work correctly with hosts that launch
@@ -2018,9 +2045,13 @@ counts, and an answer to an older one is dropped. The overview stays what
 `initialize` said; a client root elsewhere is told apart by the directory
 each result names.
 
-When the answer names a root the server cannot enter, the server keeps
-its old root, and stderr and every tool result say so, until a newer
-answer names another root. The warning is state, not an event: one
+When none of the roots in the answer can be read, the server keeps its
+old root. Each root it cannot read is named with the reason, and with the
+root the server has, on stderr and on every tool result until a newer
+answer: a remote address, a path that is not there, a folder it may not
+enter. An answer with no roots is no fault and says nothing, and neither is
+a second project: a server has one root, and each result names the folder
+it answers for. The warning is state, not an event: one
 process can answer many agents (#434), so a message said once reaches
 only the agent that sends the next call. For the same reason the
 overview is never said on a tool result (#437): `instructions` are the

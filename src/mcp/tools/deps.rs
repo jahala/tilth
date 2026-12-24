@@ -6,7 +6,8 @@ use serde_json::Value;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
-use crate::{deps, scope};
+use crate::deps;
+use crate::scope::{self, ServerRoot};
 
 /// What a `tilth_deps` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -36,7 +37,7 @@ pub(in crate::mcp) fn tool_deps(
     args: &Value,
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let path = super::resolve_read_path(request.path, request.root)?;
@@ -98,8 +99,13 @@ mod tests {
         let abs = tmp.path().join("foo.rs");
         std::fs::write(&abs, "fn foo() {}\n").unwrap();
         let args = serde_json::json!({ "path": abs.to_str().unwrap() });
-        let out = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path()))
-            .expect("absolute path + omitted scope must default to the server root, not refuse");
+        let out = tool_deps(
+            &args,
+            &bloom(),
+            WalkConfig::default(),
+            Some(&ServerRoot::named(tmp.path())),
+        )
+        .expect("absolute path + omitted scope must default to the server root, not refuse");
         assert!(
             !out.contains("cannot be resolved"),
             "unexpected refusal: {out}"
@@ -143,7 +149,7 @@ mod tests {
             &args(false),
             &bloom(),
             WalkConfig::default(),
-            Some(tmp.path()),
+            Some(&ServerRoot::named(tmp.path())),
         )
         .unwrap();
         assert_eq!(rows(&capped), 5, "{capped}");
@@ -152,7 +158,7 @@ mod tests {
             &args(true),
             &bloom(),
             WalkConfig::default(),
-            Some(tmp.path()),
+            Some(&ServerRoot::named(tmp.path())),
         )
         .unwrap();
         assert_eq!(rows(&full), 7, "{full}");
@@ -173,7 +179,13 @@ mod tests {
         }
         std::fs::write(tmp.path().join("user.rs"), user).unwrap();
         let args = serde_json::json!({ "path": target.to_str().unwrap() });
-        let capped = tool_deps(&args, &bloom(), WalkConfig::default(), Some(tmp.path())).unwrap();
+        let capped = tool_deps(
+            &args,
+            &bloom(),
+            WalkConfig::default(),
+            Some(&ServerRoot::named(tmp.path())),
+        )
+        .unwrap();
         // The answer as the CLI asks for it.
         let cli = |budget| {
             let request = deps::Request {

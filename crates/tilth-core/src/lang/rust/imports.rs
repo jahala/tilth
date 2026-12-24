@@ -39,14 +39,24 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
 };
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it
-/// sits in.
+/// sits in, or a path in the code that starts at `node`: `crate::a::b`, which
+/// names a module as an import does and binds nothing.
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
-    if node.kind() == "mod_item" {
-        out.extend(mod_declaration(node, src).map(Reference::Mod));
-        return;
-    }
+    let imports = match node.kind() {
+        "mod_item" => {
+            out.extend(mod_declaration(node, src).map(Reference::Mod));
+            return;
+        }
+        "crate" | "self" | "super" => {
+            let path = &src[node.start_byte()..];
+            let end = path.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':')));
+            let path = path[..end.unwrap_or(path.len())].trim_end_matches(':');
+            vec![Import::new(node, node, path.to_string(), Vec::new())]
+        }
+        _ => used_paths(node, src),
+    };
     let within = inline_modules(node, src);
-    let imports = used_paths(node, src).into_iter();
+    let imports = imports.into_iter();
     out.extend(imports.map(|import| Reference::Import {
         import,
         within: within.clone(),
@@ -174,29 +184,56 @@ fn inline_modules(node: Node, src: &str) -> Vec<String> {
     names
 }
 
-/// The file a `use` path or a `mod` declaration in `file` names.
+/// The file a `use` path or a `mod` declaration in `file` names, and whether
+/// what it binds is the file's module or an item there.
 fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<Target> {
-    match reference {
+    Some(Target::ByName(match reference {
         Reference::Import { import, within, .. } => {
-            use_file(file, &import.source, within, manifests)
+            let (found, item) = use_file(file, &import.source, within, manifests)?;
+            let module = import.source.strip_suffix(item).unwrap_or_default();
+            let written_out = Binding::source(module.trim_end_matches("::"));
+            let bindings = bound_in_file(import, item).into_iter().chain([written_out]);
+            bindings.map(|binding| (found.clone(), binding)).collect()
         }
-        Reference::Mod(decl) => mod_file(file, decl),
+        Reference::Mod(decl) => vec![(mod_file(file, decl)?, Binding::source(&decl.name))],
+    }))
+}
+
+/// What `import` takes from the file it names, where `item` is the rest of its
+/// path after the file's module: `Kind` and `A` for `Kind::A`.
+fn bound_in_file(import: &Import, item: &str) -> Vec<Binding> {
+    // An import `as _`, and a path that stands in the code, bind no name.
+    const UNBOUND: &str = "_";
+    let bound = match import.bindings.first() {
+        Some(Binding::Source { name }) => Some(name.as_str()),
+        _ => None,
+    };
+    match item.rsplit_once("::") {
+        None if item.is_empty() => bound.map(Binding::source).into_iter().collect(),
+        None if item == "*" => vec![Binding::Glob],
+        None => vec![Binding::member(bound.unwrap_or(UNBOUND), item)],
+        Some((holder, last)) => {
+            let first = holder.split("::").next().unwrap_or(holder);
+            let last = bound.map(|name| Binding::member(name, last));
+            let first = Binding::member(UNBOUND, first);
+            std::iter::once(first).chain(last).collect()
+        }
     }
-    .map(Target::from)
 }
 
 /// The file a Rust `use` path in `file` names, by Rust's module tree, for
-/// a statement inside the inline modules `within`. `self` is the module the
-/// statement sits in, whose child modules live in its `module_scope`, and
-/// each `super` is one directory up. `crate::` paths start at the nearest
-/// `src/`. Any other path names another crate: one of the project's own
-/// libraries (see `library_file`), or another project's.
-fn use_file(
+/// a statement inside the inline modules `within`, and the rest of the path
+/// after the file's module. `self` is the module the statement sits in, whose
+/// child modules live in its `module_scope`, and each `super` is one
+/// directory up. `crate::` paths start at the nearest `src/`. Any other path
+/// names another crate: one of the project's own libraries (see
+/// `library_file`), or another project's.
+fn use_file<'s>(
     file: &Path,
-    source: &str,
+    source: &'s str,
     within: &[String],
     manifests: &Manifests,
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, &'s str)> {
     if let Some(rest) = source.strip_prefix("crate::") {
         return try_path(find_src_ancestor(file.parent()?)?, rest);
     }
@@ -217,14 +254,18 @@ fn use_file(
 /// has a library. Its modules hang off the library's root file as a crate
 /// root's do; a name that is no module, such as an item the root defines or
 /// re-exports, is the root file's.
-fn library_file(file: &Path, source: &str, manifests: &Manifests) -> Option<PathBuf> {
+fn library_file<'s>(
+    file: &Path,
+    source: &'s str,
+    manifests: &Manifests,
+) -> Option<(PathBuf, &'s str)> {
     let (name, rest) = source.split_once("::").unwrap_or((source, ""));
     let root = manifests.rust_library(file.parent()?, name)?;
     let module = root
         .parent()
         .filter(|_| !rest.is_empty())
         .and_then(|dir| try_path(dir, rest));
-    Some(module.unwrap_or(root))
+    Some(module.unwrap_or((root, rest)))
 }
 
 /// The file a `mod` declaration in `file` names: `name.rs` or
@@ -299,14 +340,16 @@ fn is_crate_root(file: &Path) -> bool {
 /// `cache::OutlineCache` → try cache/OutlineCache.rs (no) → cache.rs (yes).
 /// `read::imports` → try read/imports.rs (yes) → stop.
 /// A module's name is spelled exactly: on a file system that ignores case,
-/// `OutlineCache.rs` would otherwise find `outlinecache.rs`.
-fn try_path(base: &Path, rest: &str) -> Option<PathBuf> {
-    let segments: Vec<&str> = rest.split("::").collect();
-    for len in (1..=segments.len()).rev() {
-        let rel: PathBuf = segments[..len].iter().collect();
+/// `OutlineCache.rs` would otherwise find `outlinecache.rs`. Gives the path
+/// left over with the file.
+fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
+    let ends = std::iter::once(path.len()).chain(path.rmatch_indices("::").map(|(end, _)| end));
+    for end in ends {
+        let (module, left) = path.split_at(end);
+        let rel: PathBuf = module.split("::").collect();
         if let Some(found) = try_module(&base.join(&rel)) {
             if spelled_exactly(base, &found) {
-                return Some(found);
+                return Some((found, left.trim_start_matches("::")));
             }
         }
     }

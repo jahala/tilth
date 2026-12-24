@@ -1,0 +1,727 @@
+//! The names a file takes from the files it uses: those its imports bind,
+//! and those it reaches through what they bind.
+
+use std::cell::{LazyCell, OnceCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use tree_sitter::Node;
+
+use super::names::{parts, Exports, Written};
+use super::read_code;
+use crate::imports::{written_out, Taken};
+use crate::lang::definitions::{Reader, Thing};
+use crate::lang::import_rules::{is_under, Binding, Members, Reference};
+use crate::lang::table::spec;
+use crate::lang::treesitter::FUNCTION_KINDS;
+use crate::parsed::Parsed;
+use crate::search::scope::definition_owner;
+
+/// The file whose names are looked up in the files it uses.
+pub(super) struct User<'t> {
+    path: &'t Path,
+    parsed: &'t Parsed,
+    /// What it writes outside its imports, by the first name of each path.
+    words: HashMap<&'t str, Vec<Word<'t>>>,
+    own: OnceCell<Defined>,
+}
+
+/// One place where a path of names starts.
+struct Word<'t> {
+    node: Node<'t>,
+    /// The names it goes on with: `render` of `view.render`.
+    after: Vec<&'t str>,
+}
+
+/// The names some files define.
+#[derive(Default)]
+struct Defined {
+    /// Those that stand by themselves, each with the modules that hold it, by
+    /// their last names.
+    top: HashMap<String, HashSet<String>>,
+    /// Those of a type.
+    members: HashSet<String>,
+    modules: HashSet<String>,
+}
+
+impl<'t> User<'t> {
+    pub(super) fn new(path: &'t Path, parsed: &'t Parsed, references: &[Reference]) -> Self {
+        Self {
+            path,
+            parsed,
+            words: words(parsed, references),
+            own: OnceCell::new(),
+        }
+    }
+
+    /// The paths in its code that lead to a file without an import: those
+    /// that start with a word of the language's own, such as Rust's `crate`.
+    pub(super) fn paths(&self) -> impl Iterator<Item = Reference> + use<'_, 't> {
+        let words = self.words.iter().flat_map(|(head, words)| {
+            let is_keyword = |word: &&Word| word.node.kind() == *head && !word.after.is_empty();
+            words.iter().filter(is_keyword)
+        });
+        words.flat_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
+    }
+
+    /// The names it takes from `taken.files`.
+    pub(super) fn takes(&self, taken: &Taken) -> BTreeSet<String> {
+        let files = LazyCell::new(|| {
+            let files = taken.files.iter();
+            files
+                .filter_map(|file| Some((file.as_path(), read_code(file)?)))
+                .collect::<Vec<_>>()
+        });
+        let defined = LazyCell::new(|| Defined::of(files.iter().map(|(_, parsed)| parsed)));
+        let mut names = BTreeSet::new();
+        for binding in &taken.bindings {
+            match binding {
+                Binding::Member { name, member } => {
+                    // Only the file that imports it has a name for a default.
+                    let is_default = member == "default";
+                    names.insert(if is_default { name } else { member }.clone());
+                    for after in self.after(name).filter(|after| !after.is_empty()) {
+                        names.extend(defined.along(after.iter().copied()));
+                    }
+                }
+                Binding::Source { name } => names.extend(self.reaches(name, &defined)),
+                Binding::Glob => match spec(self.parsed.lang()).imports.names_type {
+                    Some(names_type) => names.extend(self.loads(&files, &defined, names_type)),
+                    None => names.extend(self.takes_all(&defined)),
+                },
+            }
+        }
+        names
+    }
+
+    /// What follows `head` at each place where it starts a path.
+    fn after(&self, head: &str) -> impl Iterator<Item = &[&'t str]> {
+        let words = self.words.get(head).into_iter().flatten();
+        words.map(|word| word.after.as_slice())
+    }
+
+    fn own(&self) -> &Defined {
+        self.own.get_or_init(|| Defined::of([self.parsed]))
+    }
+
+    /// The names it writes after `module`, which stands for the files.
+    fn reaches(&self, module: &str, defined: &Defined) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let module = parts(module);
+        let Some((head, inner)) = module.split_first() else {
+            return names;
+        };
+        for after in self.after(head) {
+            let is_inner = after.iter().zip(inner).all(|(name, inner)| name == inner);
+            if after.len() < inner.len() || !is_inner {
+                continue;
+            }
+            if let Some((first, rest)) = after[inner.len()..].split_first() {
+                names.insert((*first).to_string());
+                names.extend(defined.along(rest.iter().copied()));
+            } else {
+                // The module is used by itself, as what
+                // `module.exports = View` makes of it.
+                let own = inner.last().unwrap_or(head);
+                names.extend(defined.top.contains_key(own).then(|| own.clone()));
+            }
+        }
+        names
+    }
+
+    /// The names it uses of files whose names all stand in it as its own do.
+    fn takes_all(&self, defined: &Defined) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for (&head, words) in &self.words {
+            let is_own = self.own().names(head);
+            for word in words {
+                let path: Vec<&str> = std::iter::once(head)
+                    .chain(word.after.iter().copied())
+                    .collect();
+                let is_module = |name: &&&str| defined.modules.contains(**name);
+                let (modules, path) = path.split_at(path.iter().take_while(is_module).count());
+                let holders = path.first().and_then(|name| defined.top.get(*name));
+                let is_taken = holders.is_some_and(|holders| {
+                    modules
+                        .last()
+                        .map_or(!is_own, |module| holders.contains(*module))
+                });
+                if is_taken {
+                    names.extend(defined.along(path.iter().copied()));
+                }
+            }
+        }
+        names
+    }
+
+    /// The names it uses of `files`, which it loads by their paths, in a
+    /// language that tells the name of a type from that of a function.
+    fn loads(
+        &self,
+        files: &[(&Path, Parsed)],
+        defined: &Defined,
+        names_type: fn(Node, &str) -> bool,
+    ) -> BTreeSet<String> {
+        let text = self.parsed.text();
+        let is_callee = spec(self.parsed.lang()).callee_filter;
+        let is_callee = |node| is_callee.is_none_or(|is| is(&node, text.as_bytes()));
+        let types = files
+            .iter()
+            .flat_map(|(file, parsed)| self.types_of(file, parsed));
+        let mut names: BTreeSet<String> = types.collect();
+        let types: HashSet<String> = names.iter().filter_map(|name| parts(name).pop()).collect();
+        for (&head, words) in &self.words {
+            let is_function = defined.has(head) && !self.own().has(head);
+            for word in words {
+                let path: Vec<&str> = std::iter::once(head)
+                    .chain(word.after.iter().copied())
+                    .collect();
+                let is_call = is_function && !names_type(word.node, text) && is_callee(word.node);
+                let start = if is_call {
+                    0
+                } else {
+                    let type_at = path.iter().rposition(|name| types.contains(*name));
+                    type_at.map_or(path.len(), |at| at + 1)
+                };
+                names.extend(defined.along(path[start..].iter().copied()));
+            }
+        }
+        names
+    }
+
+    /// The types of `file` it names, by its language's rule for what a name
+    /// means.
+    fn types_of(&self, file: &Path, parsed: &Parsed) -> Vec<String> {
+        let reading = Exports::of(file, parsed)
+            .and_then(|exports| exports.read(self.path, self.parsed, &[], &[Binding::Glob]));
+        let uses = reading.into_iter().flat_map(|reading| reading.uses);
+        uses.map(|(call, _)| call.name).collect()
+    }
+
+    /// The names it uses of each other file of its package, where a package
+    /// is a directory: it needs no import of them. A name its `references`
+    /// bind stands for what they name.
+    pub(super) fn takes_from_package(
+        &self,
+        references: &[Reference],
+    ) -> Vec<(PathBuf, BTreeSet<String>)> {
+        let imports = &spec(self.parsed.lang()).imports;
+        let (Some(package), Some(names_type)) = (&imports.package, imports.names_type) else {
+            return Vec::new();
+        };
+        let Members::Directory { built } = package.members else {
+            return Vec::new();
+        };
+        // `go-json` can bind `json`: which name it does is in no file here.
+        let bound: HashSet<String> = references
+            .iter()
+            .filter_map(Reference::import)
+            .flat_map(|import| &import.bindings)
+            .filter_map(|binding| match binding {
+                Binding::Source { name } => Some(parts(name)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let is_used = |name: &String| {
+            let words = self.words.get(name.as_str()).into_iter().flatten();
+            let mut words = words.filter(|_| !bound.contains(name));
+            words.any(|word| names_type(word.node, self.parsed.text()))
+        };
+        let own = (package.around)(self.parsed.root(), self.parsed.text());
+        let files = self
+            .path
+            .parent()
+            .and_then(|dir| std::fs::read_dir(dir).ok());
+        let files = files.into_iter().flatten().filter_map(Result::ok);
+        let files = files.filter(|file| built(&file.file_name()) && file.path() != self.path);
+        let beside = files.filter_map(|file| {
+            let parsed = read_code(&file.path())?;
+            let is_beside = (package.around)(parsed.root(), parsed.text()) == own;
+            let names = is_beside.then(|| Defined::of([&parsed]).top)?;
+            Some((file.path(), names.into_keys().filter(is_used).collect()))
+        });
+        beside.collect()
+    }
+}
+
+impl Defined {
+    /// The names `files` define, but for what their functions hold.
+    fn of<'p>(files: impl IntoIterator<Item = &'p Parsed>) -> Self {
+        let mut defined = Self::default();
+        for parsed in files {
+            let (lang, lines) = (parsed.lang(), parsed.lines());
+            let defines = &spec(lang).defines;
+            // Each node to look in, the module around it, and whether it is
+            // in a type.
+            let mut nodes: Vec<(Node, Option<Rc<str>>, bool)> = vec![(parsed.root(), None, false)];
+            while let Some((node, module, in_type)) = nodes.pop() {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    let (mut module, mut in_type) = (module.clone(), in_type);
+                    match defines.read(child, &lines, Reader::Search) {
+                        Some(definition) if definition.thing() == Thing::Module => {
+                            defined.modules.extend(parts(&definition.name));
+                            module = Some(definition.name.into());
+                        }
+                        definition => {
+                            if let Some(definition) = definition {
+                                let owner = definition_owner(child, &lines, lang);
+                                let is_member = in_type
+                                    || definition.thing() == Thing::Field
+                                    || owner.as_deref() != module.as_deref();
+                                if is_member {
+                                    defined.members.insert(definition.name);
+                                } else {
+                                    let module = module.as_deref();
+                                    let holders = defined.top.entry(definition.name).or_default();
+                                    holders.extend(module.and_then(|name| parts(name).pop()));
+                                }
+                            }
+                            // One without a name, as C's can be, has fields.
+                            in_type |= defines.is_type(child, &lines);
+                        }
+                    }
+                    if !FUNCTION_KINDS.contains(&child.kind()) {
+                        nodes.push((child, module, in_type));
+                    }
+                }
+            }
+        }
+        defined
+    }
+
+    /// Whether `name` stands by itself for something of the files.
+    fn names(&self, name: &str) -> bool {
+        self.top.contains_key(name) || self.modules.contains(name)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.top.contains_key(name) || self.members.contains(name)
+    }
+
+    /// The names `path` goes through, up to the first that is another
+    /// file's.
+    fn along<'p>(&self, path: impl Iterator<Item = &'p str>) -> Vec<String> {
+        let known = path.take_while(|name| self.has(name));
+        known.map(ToString::to_string).collect()
+    }
+}
+
+/// Where each path of names starts that `parsed` writes outside its imports,
+/// but for the variables its functions declare.
+fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, Vec<Word<'t>>> {
+    let mut imports: Vec<(u32, u32)> = references.iter().map(Reference::lines).collect();
+    imports.sort_unstable();
+    let text = parsed.text();
+    let mut found = Vec::new();
+    let mut variables = HashSet::new();
+    let mut nodes = vec![(parsed.root(), None)];
+    while let Some((node, function)) = nodes.pop() {
+        let is_function = FUNCTION_KINDS.contains(&node.kind());
+        let function = function.or_else(|| is_function.then(|| node.id()));
+        let mut cursor = node.walk();
+        let children = node.named_children(&mut cursor);
+        nodes.extend(children.map(|child| (child, function)));
+        let line = node.start_position().row as u32 + 1;
+        let import = imports.partition_point(|&(first, _)| first <= line);
+        let in_import = import > 0 && imports[import - 1].1 >= line;
+        if in_import || !is_name(node) {
+            continue;
+        }
+        let name = &text[node.byte_range()];
+        if node
+            .parent()
+            .is_some_and(|parent| is_under(parent, "declarator", node))
+        {
+            variables.insert((name, function));
+        } else if let Some(after) = path_from(node, text) {
+            found.push((name, function, Word { node, after }));
+        }
+    }
+    let mut words: HashMap<&str, Vec<Word>> = HashMap::new();
+    for (name, function, word) in found {
+        let is_variable = function.is_some() && variables.contains(&(name, function));
+        // A variable has no `::` after it, and the module of its name has.
+        if !is_variable || text[word.node.end_byte()..].starts_with("::") {
+            words.entry(name).or_default().push(word);
+        }
+    }
+    words
+}
+
+/// The names the path that starts at `node` goes on with. `None` where `node`
+/// is further along a path, or a member of an expression.
+fn path_from<'t>(node: Node, text: &'t str) -> Option<Vec<&'t str>> {
+    let written = Written::read(text, &node.byte_range(), Some("::"))?;
+    let is_member = written.from_root && {
+        let before = text[..node.start_byte()].trim_end().trim_end_matches("::");
+        before.ends_with(['>', ')', ']'])
+    };
+    if is_member || !written.before.is_empty() {
+        return None;
+    }
+    Some(if is_value(node, text) {
+        Vec::new()
+    } else {
+        written.after
+    })
+}
+
+/// Whether `node` is a word that can name something defined elsewhere: no
+/// field, label or name of an argument.
+fn is_name(node: Node) -> bool {
+    let is_name = match node.kind() {
+        "field_identifier"
+        | "private_property_identifier"
+        | "property_identifier"
+        | "shorthand_property_identifier_pattern"
+        | "statement_identifier" => false,
+        "constant" | "crate" | "name" | "self" | "super" | "variable_name" => true,
+        // Any other word of a shell command is what it is given.
+        "word" => node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "command_name"),
+        kind => kind.ends_with("identifier") && node.child_count() == 0,
+    };
+    let names_a_part = |parent: Node| {
+        let has_parts = matches!(
+            parent.kind(),
+            "argument"
+                | "keyword_argument"
+                | "member_access_expression"
+                | "member_call_expression"
+                | "nullsafe_member_access_expression"
+                | "nullsafe_member_call_expression"
+        );
+        has_parts && is_under(parent, "name", node)
+    };
+    is_name && !node.parent().is_some_and(names_a_part)
+}
+
+/// Whether `node` is a value in a language that parts the names of a module
+/// or a type by `::`. What its members are, only its type says.
+fn is_value(node: Node, text: &str) -> bool {
+    let holder = node.parent().map(|parent| parent.kind());
+    matches!(holder, Some("field_expression" | "token_tree"))
+        && text[node.end_byte()..].trim_start().starts_with('.')
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::search::deps::tests::{units_used_by, write};
+
+    /// The names `target` takes from each unit it uses, in a tree of `files`:
+    /// `shop.py: Till till`.
+    fn takes(target: &str, files: &[(&str, &str)]) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            write(tmp.path(), rel, content);
+        }
+        let units = units_used_by(tmp.path(), target).into_iter();
+        let rows = units.map(|(unit, names)| format!("{unit}: {}", names.join(" ")));
+        rows.map(|row| row.trim_end().to_owned()).collect()
+    }
+
+    /// `other.rs` defines names the target writes for something else: the
+    /// macro `format!`, a method of a value and `Vec::new`.
+    #[test]
+    fn rust_names_are_those_a_path_leads_to() {
+        let files = [
+            (
+                "src/main.rs",
+                "mod other;\nmod shop;\nmod tax;\nuse shop::Till;\nuse tax::rate as vat;\n\nfn main() {\n    let other = Till::open(vat());\n    let all: Vec<String> = Vec::new();\n    println!(\"{}\", format!(\"{}\", other.ring()));\n    shop::close(other);\n    crate::tax::file(all);\n}\n",
+            ),
+            (
+                "src/other.rs",
+                "pub fn format() {}\npub fn ring() {}\npub fn new() {}\npub fn close() {}\n",
+            ),
+            (
+                "src/shop.rs",
+                "pub struct Till;\nimpl Till {\n    pub fn open(n: u32) -> Till { Till }\n    pub fn ring(&self) -> u32 { 1 }\n}\npub fn close(till: Till) {}\n",
+            ),
+            ("src/tax.rs", "pub fn rate() -> u32 { 2 }\npub fn file(all: Vec<String>) {}\n"),
+        ];
+        assert_eq!(
+            takes("src/main.rs", &files),
+            [
+                "src/other.rs:",
+                "src/shop.rs: Till close open",
+                "src/tax.rs: file rate"
+            ]
+        );
+    }
+
+    /// One module by all the paths that lead to it: a grouped import, an item
+    /// of an item, a wildcard, and the parent's modules by `super`.
+    #[test]
+    fn a_rust_module_is_reached_by_every_path_to_it() {
+        let files = [
+            ("src/lib.rs", "mod kind;\nmod shop;\nmod user;\n"),
+            (
+                "src/user.rs",
+                "use crate::kind::{self, Kind::Cash, *};\nuse super::shop::Till;\n\nfn go(till: Till) -> Kind {\n    super::shop::open();\n    kind::count();\n    walk(Cash)\n}\n",
+            ),
+            (
+                "src/kind.rs",
+                "pub enum Kind { Cash }\npub fn count() {}\npub fn walk(k: Kind) -> Kind { k }\npub fn unused() {}\n",
+            ),
+            ("src/shop.rs", "pub struct Till;\npub fn open() {}\n"),
+        ];
+        assert_eq!(
+            takes("src/user.rs", &files),
+            [
+                "src/kind.rs: Cash Kind count walk",
+                "src/shop.rs: Till open"
+            ]
+        );
+    }
+
+    #[test]
+    fn python_names_are_those_the_import_binds_or_leads_to() {
+        let files = [
+            (
+                "main.py",
+                "import view\nimport lib.net\nfrom shop import Till as Drawer\nfrom lib import tax\nfrom stock import *\n\ndef main(view_name):\n    drawer = Drawer.open(size=1)\n    drawer.render()\n    view.render(count(), name=view_name)\n    lib.net.send(tax.RATE)\n    size = weigh\n",
+            ),
+            ("view.py", "def render(what, name): pass\ndef open(): pass\ndef size(): pass\n"),
+            (
+                "shop.py",
+                "class Till:\n    @staticmethod\n    def open(size): pass\n    def render(self): pass\ndef count(): pass\n",
+            ),
+            ("stock.py", "def count(): pass\ndef weigh(): pass\ndef name(): pass\ndef unused(): pass\n"),
+            ("lib/__init__.py", "def send(): pass\n"),
+            ("lib/net.py", "def send(what): pass\n"),
+            ("lib/tax.py", "RATE = 2\n"),
+        ];
+        assert_eq!(
+            takes("main.py", &files),
+            [
+                "lib/net.py: send",
+                "lib/tax.py: RATE",
+                "shop.py: Till open",
+                "stock.py: count weigh",
+                "view.py: render",
+            ]
+        );
+    }
+
+    /// A TypeScript name can be a type, a value, or a component's tag.
+    #[test]
+    fn typescript_names_are_those_the_import_binds_or_leads_to() {
+        let shop = (
+            "shop.ts",
+            "export class Till {\n  static open() {}\n  ring() {}\n}\nexport default function sell() {}\nexport interface Coin {}\n",
+        );
+        let view = (
+            "view.ts",
+            "export function render() {}\nexport function ring() {}\nexport function Row() {}\nexport function map() {}\n",
+        );
+        let files = [
+            (
+                "main.ts",
+                "import sale, { Till as Drawer, type Coin } from \"./shop\";\nimport * as view from \"./view\";\n\nconst coins: Coin[] = [];\nconst drawer = Drawer.open();\ndrawer.ring(coins.map(sale));\nview.render(drawer);\n",
+            ),
+            (
+                "main.tsx",
+                "import { Till } from \"./shop\";\nimport { Row } from \"./view\";\n\nexport const App = () => <Row till={Till.open()} map={1} />;\n",
+            ),
+            shop,
+            view,
+        ];
+        assert_eq!(
+            takes("main.ts", &files),
+            ["shop.ts: Coin Till open sale", "view.ts: render"]
+        );
+        assert_eq!(
+            takes("main.tsx", &files),
+            ["shop.ts: Till open", "view.ts: Row"]
+        );
+    }
+
+    /// A `require` gives a module whole or by some of its names,
+    /// and a class as the module itself.
+    #[test]
+    fn javascript_names_are_those_the_import_binds_or_leads_to() {
+        let files = [
+            (
+                "main.js",
+                "const view = require(\"./view\");\nconst { till: drawer } = require(\"./shop\");\nconst Page = require(\"./page\");\nimport { close } from \"./door.mjs\";\n\nview.render(drawer(), [1].map(String));\nnew Page().open();\nclose();\n",
+            ),
+            (
+                "view.js",
+                "exports.render = function render() {};\nexports.open = function open() {};\n",
+            ),
+            (
+                "shop.js",
+                "function till() {}\nfunction map() {}\nfunction close() {}\nmodule.exports = { till, map, close };\n",
+            ),
+            ("page.js", "class Page {\n  open() {}\n}\nmodule.exports = Page;\n"),
+            ("door.mjs", "export function close() {}\n"),
+        ];
+        assert_eq!(
+            takes("main.js", &files),
+            [
+                "door.mjs: close",
+                "page.js: Page",
+                "shop.js: till",
+                "view.js: render"
+            ]
+        );
+    }
+
+    /// The names of a package stay beside it, and a file beside the target
+    /// lists what the target names of it: no method of a value, no variable
+    /// of its name and no package an import binds to it.
+    #[test]
+    fn go_names_are_those_of_the_package_and_of_the_files_beside() {
+        let files = [
+            ("go.mod", "module example.com/shop\n\ngo 1.22\n"),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t\"os\"\n\n\t\"example.com/shop/store\"\n\t\"github.com/fast/go-json\"\n)\n\nfunc main() {\n\tfile, _ := os.Open(\"a\")\n\tvar till store.Till = store.New(parse(file))\n\ttill.Ring()\n\tjson.Marshal(Flags{})\n}\n",
+            ),
+            (
+                "flags.go",
+                "package main\n\ntype Flags struct{}\n\nfunc parse(n any) int { return 1 }\nfunc till() {}\nfunc file() {}\nfunc New() {}\n",
+            ),
+            ("other.go", "package main\n\nvar json = 1\n\nfunc Open() {}\nfunc Ring() {}\n"),
+            ("main_other.go", "package other\n\nfunc parse() {}\n"),
+            ("store/till.go", "package store\n\ntype Till struct{}\n\nfunc (t Till) Ring() {}\n"),
+            ("store/new.go", "package store\n\nfunc New(n int) Till { return Till{} }\n"),
+        ];
+        assert_eq!(
+            takes("main.go", &files),
+            ["flags.go: Flags parse", "store/: New Till"]
+        );
+    }
+
+    /// An include gives every name, and a variable of the target hides the
+    /// one it has the name of.
+    #[test]
+    fn c_names_are_those_the_included_file_defines() {
+        let files = [
+            (
+                "main.c",
+                "#include \"shop.h\"\n#include \"tax.h\"\n\nstatic int own(void) { return 1; }\n\nint main(void) {\n    till_t *till = 0;\n    int rate = MAX + own();\n    till->count = add(rate, 1);\n    return rate;\n}\n",
+            ),
+            (
+                "shop.h",
+                "#define MAX 3\ntypedef struct { int count; } till_t;\nstatic inline int add(int a, int b) { return a + b; }\nstatic inline int count(void) { return 0; }\n",
+            ),
+            (
+                "tax.h",
+                "static inline int rate(void) { return 2; }\nstatic inline int own(void) { return 0; }\nstatic inline int main_loop(void) { return 0; }\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.c", &files),
+            ["shop.h: MAX add till_t", "tax.h:"]
+        );
+    }
+
+    /// A name a namespace holds is reached through it: `string` of `tax.hpp`,
+    /// which adds to `std`, is not `std::string`, and `rate` is not what
+    /// `Limits<int>` holds. A method is its value's, also where its type has no name.
+    #[test]
+    fn cpp_names_are_those_the_included_file_defines() {
+        let files = [
+            (
+                "main.cpp",
+                "#include \"shop.hpp\"\n#include \"tax.hpp\"\n\nnamespace detail { void own(); }\n\nint main() {\n    shop::Till till;\n    till.ring(std::string(\"a\"));\n    return shop::detail::size() + Limits<int>::rate + shop::Till::open() + total();\n}\n",
+            ),
+            (
+                "shop.hpp",
+                "namespace shop {\nclass Till {\npublic:\n    static int open() { return 1; }\n    void ring(int n) {}\n};\nnamespace detail {\ninline int size() { return 1; }\n}\n}\ntypedef struct { int total() { return 1; } } Sum;\n",
+            ),
+            (
+                "tax.hpp",
+                "inline int rate() { return 2; }\ninline void ring() {}\ninline void string() {}\nnamespace std { struct tax_hash {}; }\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.cpp", &files),
+            ["shop.hpp: Till open size", "tax.hpp:"]
+        );
+    }
+
+    #[test]
+    fn bash_names_are_the_functions_run_and_the_variables_read() {
+        let files = [
+            (
+                "main.sh",
+                ". ./lib.sh\n. ./log.sh\n\nstart() { echo \"$1\"; }\n\nstart \"$(build all)\"\necho warn \"$RATE\"\n",
+            ),
+            ("lib.sh", "build() { :; }\nstart() { :; }\nunused() { :; }\n"),
+            ("log.sh", "warn() { :; }\nRATE=2\n"),
+        ];
+        assert_eq!(takes("main.sh", &files), ["lib.sh: build", "log.sh: RATE"]);
+    }
+
+    /// `each`, which the target defines, and `ring`, a method of a value, are
+    /// no names of `helper.rb`.
+    #[test]
+    fn ruby_names_are_the_types_and_the_bare_calls() {
+        let files = [
+            (
+                "main.rb",
+                "require_relative \"shop\"\nrequire_relative \"helper\"\n\nclass Main < Shop::Till\n  def each; end\n\n  def run\n    each { |x| x.ring }\n    announce Shop::Till.open(1)\n    Shop.close\n  end\nend\n",
+            ),
+            (
+                "shop.rb",
+                "module Shop\n  def self.close; end\n\n  class Till\n    def self.open(n); end\n    def ring; end\n  end\nend\n",
+            ),
+            (
+                "helper.rb",
+                "def announce(what); end\ndef each; end\ndef ring; end\ndef open(n); end\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.rb", &files),
+            ["helper.rb: announce", "shop.rb: Shop Till close open"]
+        );
+    }
+
+    #[test]
+    fn php_names_are_the_types_and_the_functions_called() {
+        let files = [
+            (
+                "main.php",
+                "<?php\nrequire __DIR__ . '/shop.php';\nrequire __DIR__ . '/helper.php';\n\n$till = Till::open(1);\n$till->ring();\nannounce(ring: new Coin());\n",
+            ),
+            (
+                "shop.php",
+                "<?php\nclass Till {\n    static function open($n) {}\n    function ring() {}\n}\nclass Coin {}\n",
+            ),
+            (
+                "helper.php",
+                "<?php\nfunction announce($what) {}\nfunction ring() {}\nfunction open($n) {}\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.php", &files),
+            ["helper.php: announce", "shop.php: Coin Till open"]
+        );
+    }
+
+    /// Java, Kotlin, Scala and the others whose imports lead to no file list
+    /// no local file, and so no name of one.
+    #[test]
+    fn a_language_whose_imports_lead_to_no_file_lists_none() {
+        let files = [
+            (
+                "a/Main.java",
+                "package a;\nclass Main { Till t = new Till(); }\n",
+            ),
+            ("a/Till.java", "package a;\nclass Till {}\n"),
+            ("a/Main.kt", "package a\nfun main() { Till() }\n"),
+            ("a/Till.kt", "package a\nclass Till\n"),
+            ("a/Main.scala", "package a\nobject Main { new Till }\n"),
+            ("a/Till.scala", "package a\nclass Till\n"),
+        ];
+        for target in ["a/Main.java", "a/Main.kt", "a/Main.scala"] {
+            assert!(takes(target, &files).is_empty(), "{target}");
+        }
+    }
+}

@@ -161,8 +161,14 @@ pub(crate) struct Resolver {
 
 /// What a reference names on disk.
 pub(crate) enum Target {
-    /// Files, in the order the statement names them.
+    /// Files, in the order the statement names them, each for all that the
+    /// import binds.
     Files(Vec<PathBuf>),
+    /// Each name the import binds, with the file it is taken from: the
+    /// file's module, or a name in it, which the import's words leave open.
+    /// `Binding::Source` holds the names the module is reached through, with
+    /// their separators.
+    ByName(Vec<(PathBuf, Binding)>),
     /// A directory whose files the language builds as one, and those files,
     /// of which there is at least one.
     Package { dir: PathBuf, files: Vec<PathBuf> },
