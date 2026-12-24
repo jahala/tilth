@@ -27,7 +27,7 @@ pub enum Error {
     /// No file a search read under `scope` defines `query`, but the `skipped`
     /// ones hold its name.
     #[error(
-        "not found in the files searched: {query}{}{}",
+        "not found in the files searched: {query}\n> {}{}",
         skipped_lines(query, skipped, scope),
         suggestion.as_ref().map_or_else(String::new, |s| format!("\ndid you mean: {s}"))
     )]
@@ -97,11 +97,11 @@ pub enum SectionFault {
     PastEnd { lines: usize },
 }
 
-/// A line for each kind of file in `skipped`, which hold `query`'s name.
+/// A quoted line for each kind of file in `skipped`, which hold `query`'s
+/// name.
 fn skipped_lines(query: &str, skipped: &Skipped, scope: &Path) -> String {
     let held = names_phrase([split_qualified(query).1]);
-    let notes = skipped_notes(skipped, &held, scope);
-    notes.iter().map(|note| format!("\n> {note}")).collect()
+    skipped_notes(skipped, &held, scope).join("\n> ")
 }
 
 fn did_you_mean(suggestion: Option<&str>) -> String {
