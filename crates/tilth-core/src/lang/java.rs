@@ -26,7 +26,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
     Row::new("record_declaration", Thing::Class),
-    Row::new("annotation_type_declaration", Thing::Class),
+    Row::new("annotation_type_declaration", Thing::Interface),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
     Row::new("constant_declaration", Thing::Constant),

@@ -22,6 +22,7 @@ struct Purse {                              Purse 100                   struct P
 
 // record_declaration
 record Line(int Amount);                    Line 100                    class Line                      Class Line
+record struct Coin(int Worth);              Coin 100                    struct Coin                     Struct Coin
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit

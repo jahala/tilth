@@ -21,6 +21,7 @@ struct Purse {
 
 // record_declaration
 record Line(int Amount);
+record struct Coin(int Worth);
 
 // interface_declaration
 interface Audit {

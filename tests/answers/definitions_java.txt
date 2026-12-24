@@ -23,8 +23,8 @@ record Line(int amount) {                   Line 100                    class Li
 }                                           -                           class Line                      -
 
 // annotation_type_declaration
-@interface Audited {                        Audited 100                 class Audited                   Class Audited
-}                                           -                           class Audited                   -
+@interface Audited {                        Audited 100                 interface Audited               Interface Audited
+}                                           -                           interface Audited               -
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit

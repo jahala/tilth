@@ -33,6 +33,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
+    Row::new("record_declaration", Thing::Struct).named(record_struct),
     Row::new("record_declaration", Thing::Class),
     Row::new("struct_declaration", Thing::Struct),
     Row::new("interface_declaration", Thing::Interface),
@@ -44,6 +45,15 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("variable_declaration", Thing::Field).named(field),
     Row::new("variable_declaration", Thing::Variable),
 ]);
+
+/// The name of a `record struct`. A `record` alone is a class.
+fn record_struct(node: Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let is_struct = node.children(&mut cursor).any(|c| c.kind() == "struct");
+    is_struct
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
+}
 
 /// The first name a `const` declares.
 fn constant(node: Node, lines: &[&str]) -> Option<String> {
