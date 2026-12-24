@@ -43,10 +43,8 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
-    Row::new("init_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
-    Row::new("deinit_declaration", Thing::Function)
-        .named(|_, _| Some("deinit".to_owned()))
-        .differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("init_declaration", Thing::Function),
+    Row::new("deinit_declaration", Thing::Function).named(|_, _| Some("deinit".to_owned())),
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
     Row::new("typealias_declaration", Thing::Type).differs(Difference::ONLY_IN_OUTLINE),

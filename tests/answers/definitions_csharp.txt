@@ -11,9 +11,9 @@ class Bank {                                Bank 100                    class Ba
 void Open() {                               Open 100                    function Bank.Open              Function Open
 Work();                                     -                           function Bank.Open              -
 }                                           -                           function Bank.Open              -
-Bank() {                                    -                           class Bank                      Function Bank
-Work();                                     -                           class Bank                      -
-}                                           -                           class Bank                      -
+Bank() {                                    Bank 60                     function Bank.Bank              Function Bank
+Work();                                     -                           function Bank.Bank              -
+}                                           -                           function Bank.Bank              -
 }                                           -                           class Bank                      -
 
 // struct_declaration
@@ -58,9 +58,9 @@ int localVar = 1;                           -                           function
 
 // constructor_declaration
 class Vault {                               Vault 100                   class Vault                     Class Vault
-Vault() {                                   -                           class Vault                     Function Vault
-Work();                                     -                           class Vault                     -
-}                                           -                           class Vault                     -
+Vault() {                                   Vault 60                    function Vault.Vault            Function Vault
+Work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -
 }                                           -                           class Vault                     -
 
 // using_directive

@@ -15,6 +15,9 @@ pub enum Thing {
     /// A function declared without a body: a trait's or an interface's
     /// method, an overload.
     Signature,
+    /// A function that makes a value of its type, where it has its type's
+    /// name: in Java, C# and C++.
+    Constructor,
     Class,
     Struct,
     Enum,
@@ -46,7 +49,7 @@ impl Thing {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Function | Self::Signature => "function",
+            Self::Function | Self::Signature | Self::Constructor => "function",
             Self::Class => "class",
             Self::Struct => "struct",
             Self::Enum => "enum",
@@ -82,7 +85,9 @@ impl Thing {
             Self::Impl | Self::Object => 90,
             Self::Constant | Self::Static | Self::Macro => 80,
             Self::Module | Self::Value | Self::Property | Self::Field => 70,
-            Self::Global => 60,
+            // Well below the type it shares a name with, which can be in
+            // another file, and above its own declaration.
+            Self::Global | Self::Constructor => 60,
             // Below the body that implements it.
             Self::Signature | Self::Export => 50,
             Self::Variable => 40,
@@ -93,7 +98,7 @@ impl Thing {
     /// leaves out.
     const fn outlined(self) -> Option<OutlineKind> {
         Some(match self {
-            Self::Function | Self::Signature => OutlineKind::Function,
+            Self::Function | Self::Signature | Self::Constructor => OutlineKind::Function,
             Self::Class => OutlineKind::Class,
             Self::Struct => OutlineKind::Struct,
             Self::Enum => OutlineKind::Enum,
@@ -121,6 +126,7 @@ impl Thing {
             | Self::Property => true,
             Self::Function
             | Self::Signature
+            | Self::Constructor
             | Self::Class
             | Self::Struct
             | Self::Enum
@@ -517,7 +523,14 @@ mod tests {
                     (Lang::Swift, "protocol_property_declaration"),
                 ],
             ),
-            (60, &[(Lang::Bash, "variable_assignment")]),
+            (
+                60,
+                &[
+                    (Lang::Bash, "variable_assignment"),
+                    (Lang::Java, "constructor_declaration"),
+                    (Lang::CSharp, "constructor_declaration"),
+                ],
+            ),
             (
                 50,
                 &[

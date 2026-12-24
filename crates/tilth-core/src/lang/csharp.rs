@@ -29,7 +29,7 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
-    Row::new("constructor_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
     Row::new("record_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
     Row::new("struct_declaration", Thing::Struct),

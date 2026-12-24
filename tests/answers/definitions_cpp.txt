@@ -89,3 +89,16 @@ struct Nested { int inner; };               Nested 100                  struct N
 template <class T>                          -                           -                               -
 class Crate {                               Crate 100                   class Crate                     Class Crate
 };                                          -                           class Crate                     -
+
+// function_definition
+struct Vault {                              Vault 100                   struct Vault                    Struct Vault
+Vault() {                                   Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -
+~Vault() {}                                 -                           function Vault.~Vault           Function ~Vault
+};                                          -                           struct Vault                    -
+
+// function_definition
+Vault::Vault(int size) {                    Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -

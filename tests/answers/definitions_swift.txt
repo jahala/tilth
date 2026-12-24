@@ -9,9 +9,9 @@ class Ledger {                              Ledger 100                  class Le
 func open() {                               open 100                    function Ledger.open            Function open
 work()                                      -                           function Ledger.open            -
 }                                           -                           function Ledger.open            -
-init() {                                    -                           class Ledger                    Function init
-work()                                      -                           class Ledger                    -
-}                                           -                           class Ledger                    -
+init() {                                    init 100                    function Ledger.init            Function init
+work()                                      -                           function Ledger.init            -
+}                                           -                           function Ledger.init            -
 }                                           -                           class Ledger                    -
 
 // class_declaration
@@ -61,16 +61,16 @@ func nested() {                             -                           function
 
 // init_declaration
 class Vault {                               Vault 100                   class Vault                     Class Vault
-init() {                                    -                           class Vault                     Function init
-work()                                      -                           class Vault                     -
-}                                           -                           class Vault                     -
+init() {                                    init 100                    function Vault.init             Function init
+work()                                      -                           function Vault.init             -
+}                                           -                           function Vault.init             -
 }                                           -                           class Vault                     -
 
 // deinit_declaration
 class Till {                                Till 100                    class Till                      Class Till
-deinit {                                    -                           class Till                      Function deinit
-work()                                      -                           class Till                      -
-}                                           -                           class Till                      -
+deinit {                                    deinit 100                  function Till.deinit            Function deinit
+work()                                      -                           function Till.deinit            -
+}                                           -                           function Till.deinit            -
 }                                           -                           class Till                      -
 
 // typealias_declaration

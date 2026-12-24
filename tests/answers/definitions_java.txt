@@ -8,9 +8,9 @@ class Bank {                                Bank 100                    class Ba
 void open() {                               open 100                    function Bank.open              Function open
 work();                                     -                           function Bank.open              -
 }                                           -                           function Bank.open              -
-Bank() {                                    -                           class Bank                      Function Bank
-work();                                     -                           class Bank                      -
-}                                           -                           class Bank                      -
+Bank() {                                    Bank 60                     function Bank.Bank              Function Bank
+work();                                     -                           function Bank.Bank              -
+}                                           -                           function Bank.Bank              -
 }                                           -                           class Bank                      -
 
 // field_declaration
@@ -51,9 +51,9 @@ class Nested {}                             -                           class Ou
 
 // constructor_declaration
 class Vault {                               Vault 100                   class Vault                     Class Vault
-Vault() {                                   -                           class Vault                     Function Vault
-work();                                     -                           class Vault                     -
-}                                           -                           class Vault                     -
+Vault() {                                   Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -
 }                                           -                           class Vault                     -
 
 // import_declaration
