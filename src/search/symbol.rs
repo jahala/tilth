@@ -1517,11 +1517,12 @@ Body to end.
             .all(|m| m.path == docs && m.is_definition()));
     }
 
-    /// What the project's code declares comes before a body in a test, which
-    /// ranks higher by weight, whatever the query's name. A definition only a
-    /// test holds still comes before a use of it in the code.
+    /// What the project's code declares comes before a body in an example or
+    /// a test, which ranks higher by weight, whatever the query's name. A
+    /// definition only a test holds still comes before a use of it in the
+    /// code.
     #[test]
-    fn a_definition_in_a_test_file_comes_between_the_code_s_and_the_usages() {
+    fn a_definition_in_an_example_or_a_test_comes_between_the_code_s_and_the_usages() {
         let dir = tempfile::tempdir().expect("tempdir");
         for (file, text) in [
             (
@@ -1531,6 +1532,10 @@ Body to end.
             (
                 "src/User.java",
                 "class User {\n  void go(Namer n) { n.inspect(); n.rename(); n.helper(); }\n}\n",
+            ),
+            (
+                "examples/Shouter.java",
+                "class Shouter {\n  public String inspect() { return null; }\n  public String rename() { return null; }\n}\n",
             ),
             (
                 "test/NamerCheck.java",
@@ -1545,9 +1550,12 @@ Body to end.
         for (query, expected) in [
             (
                 "inspect",
-                &["Namer.java", "NamerCheck.java", "User.java"][..],
+                &["Namer.java", "Shouter.java", "NamerCheck.java", "User.java"][..],
             ),
-            ("rename", &["Namer.java", "NamerCheck.java", "User.java"]),
+            (
+                "rename",
+                &["Namer.java", "Shouter.java", "NamerCheck.java", "User.java"],
+            ),
             ("helper", &["NamerCheck.java", "User.java"]),
         ] {
             let walk = Walk::new(dir.path(), WalkConfig::default());

@@ -757,10 +757,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
    the same result on every run. Each file is counted in full, by
    facet, and gives the line of each match; only the first matches in
    display order are kept whole: each file's are merged into a running
-   top N as it arrives. The display
-   order (`display_order`: rank, then code definitions, those in test
-   files, doc-heading definitions, usages) ends on path and line, so it
-   is total, and a match in the overall top N is in its own file's top
+   top N as it arrives. The order (`rank::sort`) ends on path and line,
+   so it is total, and a match in the overall top N is in its own file's top
    N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
    `skipped`, by why: too large, or minified (`Skip`). A file too large
@@ -826,9 +824,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
    so a substring is not a hit. Two definitions of one file at the same
    line, range and name are one hit, counted once: a C `typedef struct
    Foo { … } Foo;` is two grammar nodes of one definition. `enrich` labels each usage with its
-   enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
-   sort key in `symbol.rs` puts code defs of any weight above
-   doc-heading defs, so the display cap never drops one for a heading.
+   enclosing definition via `scope::enclosing_definition_at`. The `Stratum`
+   in `rank.rs` puts code defs of any weight above doc-heading defs, so
+   the display cap never drops one for a heading.
 
 Both markdown paths (`read/outline/markdown.rs` for outlines and
 `find_defs_markdown_buf` for search defs) share the same parser and
@@ -868,33 +866,42 @@ because the renderer suppresses facet headers on zero totals).
 ### Ranking (`rank.rs`)
 
 `sort(matches, query, scope, context, now)` gives each match one
-integer score. A hit starts at ten times its `Hit::weight` (a usage
-weighs 0, a heading 30, an impl 80); an exact match adds 500, a file
-under 200 lines 50; a test file loses 120 unless the query looks like a
-test query, and a vendored path loses 200. A rule that reads a path reads
-the part below the scope (`below`), as `is_test_file` does: the folders
-above it say where the project is checked out. The named boosts and
-penalties add the rest:
+integer score, and lists them by `Stratum`, then score. A hit starts at
+ten times its `Hit::weight` (a usage weighs 0, a heading 30, an impl
+80); an exact match adds 500, a file under 200 lines 50. A rule that
+reads a path reads the part below the scope (`below`), as `is_test_file`
+does: the folders above it say where the project is checked out. The
+named boosts and penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
 - `definition_name_boost` — exact-vs-fuzzy match between the
   definition's name (an impl's label) and query.
-- `query_intent_boost` — heuristics like "looks like a test query."
+- `query_intent_boost` — a type's line for a capitalised query, a
+  function's for a lowercase one.
 - `exported_api_boost` — public/exported defs outrank internals.
 - `multi_word_boost` — for relaxed multi-word queries, reward matches
   containing more of the words.
-- Penalties: `fixture_penalty` (test fixtures), `non_code_penalty`
-  (markdown for code-shaped queries), `incidental_text_penalty` (the
-  word appearing in a comment but not as a symbol).
+- `Place::penalty` — what a hit loses by what its file is, below.
+- `incidental_text_penalty` — the word appearing in a comment but not as
+  a symbol.
 - `scope_proximity` and `context_proximity` — closer-to-the-edited-file
   matches outrank distant ones (the MCP `context` argument feeds this).
 - `recency` — recently-modified files outrank stale ones.
 
-The score alone does not decide a symbol search. A definition in a test file
-comes after every one in the code, whatever they score
-(`stratum_for_display` in `symbol.rs`): what the code only declares weighs 50
-and a test's body 100, and that is worth more than the 120 a test file loses.
+A `Place` is what a path says its file is: whether it is in the tests
+(`is_test_file`), and what it `Holds`. That is the first of these that fits:
+vendored code (`venv`; the walk skips the other folders of foreign code),
+documentation (`docs/`, prose), an example (`examples/`, `samples/`,
+fixtures, mocks), generated code, or the project's own code. A file in the
+tests loses 120, unless the query asks for tests by one of its words
+(`asks_for_tests`), and what it holds costs it up to 250.
+
+The score alone does not decide a symbol search. A definition in the
+project's own code comes before every one in an example or a test, whatever
+they score: what the code only declares weighs 50 and a body 100, and that is
+worth more than the 90 an example loses or the 120 of a test. `Stratum` says
+so: definitions by their `Place`, then headings, then usages.
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `src/strip.rs`)
 
@@ -1400,8 +1407,9 @@ So a new language is its own file and the lines that point at it:
   (or `None` to skip outlines), what its nodes define (`Definitions`),
   the callee query with its filter and the keywords that parse as calls,
   how a member names its own object (`SiblingRules`), its `StripFamily`,
-  where its tests are (`TestRules`: the names of test files, tests
-  inside application files, the cases of a test file), how its
+  where its tests are (`TestRules`: the names of test files and of
+  folders that hold tests in this language alone, tests inside
+  application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
   group definitions, the name, the doc comment, the signature, and the
   nodes that hold a definition's code where the grammar gives them no
