@@ -6,6 +6,7 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::import_rules::is_under;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
@@ -55,7 +56,7 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
         return false;
     };
     match parent.kind() {
-        "infix_expression" if is_field(parent, "operator", id) => return true,
+        "infix_expression" if is_under(parent, "operator", id) => return true,
         // Paths name packages and modules. A stable path's every step is a
         // `val`, an object or a package, so none of them calls a method. The
         // `s` of `s"…"` names a method of `StringContext`, never one in scope.
@@ -69,7 +70,7 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
         | "stable_type_identifier" => return false,
         _ => {}
     }
-    let receiver = if parent.kind() == "field_expression" && is_field(parent, "field", id) {
+    let receiver = if parent.kind() == "field_expression" && is_under(parent, "field", id) {
         parent.child_by_field_name("value")
     } else {
         None
@@ -77,16 +78,16 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     let mut expr = if receiver.is_some() { parent } else { id };
     if let Some(generic) = expr
         .parent()
-        .filter(|p| p.kind() == "generic_function" && is_field(*p, "function", expr))
+        .filter(|p| p.kind() == "generic_function" && is_under(*p, "function", expr))
     {
         expr = generic;
     }
     if let Some(p) = expr.parent() {
         match p.kind() {
-            "call_expression" if is_field(p, "function", expr) => return true,
+            "call_expression" if is_under(p, "function", expr) => return true,
             // `x = 1` assigns a `var`, `o.x = 1` calls a setter, and
             // `f(x = 1)` names a parameter: none calls `x`.
-            "assignment_expression" if is_field(p, "left", expr) => return false,
+            "assignment_expression" if is_under(p, "left", expr) => return false,
             _ => {}
         }
     }
@@ -166,11 +167,6 @@ fn may_name_a_member(kind: &str) -> bool {
 /// digits, `_` and `$`, and every byte of a non-ASCII character.
 fn name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii()
-}
-
-/// Whether `child` is the child `parent` holds under `field`.
-fn is_field(parent: Node, field: &str, child: Node) -> bool {
-    parent.child_by_field_name(field) == Some(child)
 }
 
 /// Scopes whose declarations are members, which a selection can reach.

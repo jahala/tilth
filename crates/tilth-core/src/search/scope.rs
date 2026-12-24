@@ -159,7 +159,7 @@ fn is_word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_word_char)
 }
 
-fn is_word_char(c: char) -> bool {
+pub(super) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 

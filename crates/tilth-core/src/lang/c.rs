@@ -103,6 +103,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name: module_by_stem,
     package: None,
+    names_type: None,
+    program_wide: None,
     reexports: None,
     private_names: None,
 };

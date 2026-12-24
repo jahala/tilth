@@ -371,9 +371,25 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     package: None,
+    names_type: Some(names_module),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// Whether `node` is the name of a module, where no `defmodule` or
+/// `defprotocol` gives it to one. A `defimpl` adds to modules defined
+/// elsewhere.
+fn names_module(node: tree_sitter::Node, src: &str) -> bool {
+    let defines = |arguments: tree_sitter::Node| {
+        let word = arguments
+            .parent()
+            .and_then(|call| call.child_by_field_name("target"));
+        arguments.named_child(0) == Some(node)
+            && word.is_some_and(|word| matches!(text(word, src), "defmodule" | "defprotocol"))
+    };
+    node.kind() == "alias" && !node.parent().is_some_and(defines)
+}
 
 /// `alias`, `import`, `use` and `require` name the module in their first
 /// argument; `alias A.{B, C}` names `A.B` and `A.C`. Any other call names

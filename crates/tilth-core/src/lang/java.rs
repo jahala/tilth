@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    compact, declared_name, last_name, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Members, Package, Reference, Statements,
+    compact, is_under, last_name, module_by_stem, one_package, source_by_shape, text, Binding,
+    Import, ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
@@ -78,12 +78,34 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     package: Some(Package {
-        declared: |root, src| declared_name(root, "package_declaration", src),
+        around: |node, src| one_package(node, "package_declaration", src),
         members: Members::Jvm,
+        root: None,
+        continues: |_, _| false,
     }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// A type has a kind of its own where only a type can stand. Before a member,
+/// after `@` and in a path an identifier may name one.
+fn names_type(node: Node, _: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match (node.kind(), parent.kind()) {
+        ("type_identifier", around) => around != "type_parameter",
+        (
+            "identifier",
+            "annotation" | "field_access" | "marker_annotation" | "method_reference"
+            | "scoped_identifier",
+        ) => true,
+        ("identifier", "method_invocation") => is_under(parent, "object", node),
+        _ => false,
+    }
+}
 
 /// Java and Kotlin: one dotted path per statement, a wildcard kept as `.*`.
 /// `static` and an `as` alias are not part of the module. The import binds

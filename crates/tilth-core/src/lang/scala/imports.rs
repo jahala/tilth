@@ -4,8 +4,8 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Members, Package, Reference, Statements,
+    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
+    Binding, Import, ImportRules, Members, Package, Reference, Statements,
 };
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
@@ -21,9 +21,13 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     package: Some(Package {
-        declared: chained_package,
+        around: chained_packages,
         members: Members::Jvm,
+        root: None,
+        continues: |_, _| false,
     }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
@@ -111,33 +115,60 @@ fn selector(statement: Node, stem: &str, member: Node, src: &str) -> Import {
     Import::new(statement, member, join_path(stem, &name, "."), bindings)
 }
 
-/// The package a file's clauses declare, which chain: `package a` then
-/// `package b` is `a.b`. `None` for a file that holds more than one package
-/// block.
-fn chained_package(root: Node, src: &str) -> Option<String> {
-    let mut cursor = root.walk();
-    let clauses = root
-        .named_children(&mut cursor)
-        .filter(|n| n.kind() == "package_clause");
-    let mut package = String::new();
-    let mut closed = false;
-    for clause in clauses {
-        // A clause with a body holds its package; a clause after it
-        // opens another one.
-        if closed {
-            return None;
+/// The packages of the clauses around `node`, which chain: after `package a`
+/// and `package b`, code is in `a.b` and uses the names of `a` too, where
+/// `package a.b` alone gives it those of `a.b`. A clause with a body is around
+/// that alone, and any other around all that follows it.
+fn chained_packages(node: Node, src: &str) -> Vec<String> {
+    let mut around = vec![String::new()];
+    let mut path: Vec<Node> = ancestors(node).collect();
+    path.reverse();
+    let inside = path.iter().skip(1).copied().chain([node]);
+    for (outer, inner) in path.iter().zip(inside) {
+        let mut cursor = outer.walk();
+        let clauses = outer.named_children(&mut cursor).filter(|clause| {
+            clause.kind() == "package_clause"
+                && if clause.child_by_field_name("body").is_some() {
+                    *clause == inner
+                } else {
+                    clause.start_byte() < inner.start_byte()
+                }
+        });
+        for clause in clauses {
+            if let Some(name) = clause.child_by_field_name("name") {
+                around.insert(0, join_path(&around[0], &compact(name, src), "."));
+            }
         }
-        let name = clause.child_by_field_name("name")?;
-        package = join_path(&package, &compact(name, src), ".");
-        closed = clause.child_by_field_name("body").is_some();
     }
-    (!package.is_empty()).then_some(package)
+    if around.len() > 1 {
+        // Code in a package does not see the names outside of any.
+        around.pop();
+    }
+    around
+}
+
+/// A type has a kind of its own where only a type can stand. An `object` is a
+/// value too, so every other name that declares nothing may be a type's.
+fn names_type(node: Node, _: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match (node.kind(), parent.kind()) {
+        ("type_identifier", around) => {
+            around != "type_definition" || !is_under(parent, "name", node)
+        }
+        ("identifier", "identifiers" | "package_identifier" | "self_type") => false,
+        ("identifier", "val_definition" | "var_definition") => !is_under(parent, "pattern", node),
+        // `f(name = 1)`
+        ("identifier", "assignment_expression") => !is_under(parent, "left", node),
+        ("identifier", _) => !is_under(parent, "name", node),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::imports::declared_package;
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, whole};
     use crate::types::Lang;
@@ -164,22 +195,20 @@ mod tests {
         );
     }
 
-    /// A package block holds its package, and a file of two blocks is in no
-    /// one package.
+    /// A package block is around what it holds, inside those around it.
     #[test]
-    fn a_scala_file_declares_at_most_one_package() {
-        let package = |content: &str| declared_package(&parse(content, Lang::Scala));
-        assert_eq!(
-            package("package a.b {\n  object X\n}\n").as_deref(),
-            Some("a.b")
-        );
-        assert_eq!(
-            package("package a\npackage b\nobject X\n").as_deref(),
-            Some("a.b")
-        );
-        assert_eq!(
-            package("package a { object X }\npackage b { object Y }\n"),
-            None
-        );
+    fn a_scala_definition_is_in_the_packages_around_it() {
+        for (content, packages) in [
+            ("package a.b {\n  object X\n}\n", &["a.b"][..]),
+            ("package a\npackage b\nobject X\n", &["a.b", "a"]),
+            ("package a { object Y }\npackage b { object X }\n", &["b"]),
+            ("package a { object X }\npackage b { object Y }\n", &["a"]),
+            ("object X\n", &[""]),
+        ] {
+            let parsed = parse(content, Lang::Scala);
+            let at = content.find('X').unwrap();
+            let node = parsed.root().descendant_for_byte_range(at, at).unwrap();
+            assert_eq!(chained_packages(node, content), packages, "{content:?}");
+        }
     }
 }

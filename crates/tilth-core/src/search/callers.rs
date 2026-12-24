@@ -202,20 +202,55 @@ where
     T: Send,
     F: Fn(Vec<(String, CallerMatch)>, Vec<(String, String)>) -> T + Sync,
 {
+    let tally = Tally::new(targets, limits);
+    let live = || tally.live(targets);
+    let (per_file, skipped_large) = walk_naming(live, walk, bloom, |path, parsed, live| {
+        let sites = call_sites(path, live, parsed);
+        let owners = owners_in_file(parsed, owner_names);
+        for (target, _) in &sites {
+            tally.add(target);
+        }
+        (!sites.is_empty() || !owners.is_empty()).then(|| per_file(sites, owners))
+    })?;
+    let retired = targets
+        .iter()
+        .filter(|t| tally.is_retired(t))
+        .cloned()
+        .collect();
+    Ok(CallerWalk {
+        per_file,
+        skipped_large,
+        retired,
+    })
+}
+
+/// What `per_file` gives of each code file `walk` visits whose text holds one
+/// of the words `live` gives at that time, in path order, and the files that
+/// hold one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once. The
+/// walk ends when no word is live.
+pub(super) fn walk_naming<'w, T, F>(
+    live: impl Fn() -> Cow<'w, HashSet<String>> + Sync,
+    walk: Walk<'_>,
+    bloom: &crate::index::bloom::BloomFilterCache,
+    per_file: F,
+) -> Result<(Vec<T>, Vec<PathBuf>), TilthError>
+where
+    T: Send,
+    F: Fn(&Path, &Parsed, &HashSet<String>) -> Option<T> + Sync,
+{
     let found: Mutex<Vec<(PathBuf, T)>> = Mutex::new(Vec::new());
     let skipped_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let tally = Tally::new(targets, limits);
 
     let walker = super::walk::walker(walk)?;
 
     walker.run(|| {
         let found = &found;
         let skipped_large = &skipped_large;
-        let tally = &tally;
+        let live = &live;
         let per_file = &per_file;
 
         Box::new(move |entry| {
-            let live = tally.live(targets);
+            let live = live();
             if live.is_empty() {
                 return ignore::WalkState::Quit;
             }
@@ -268,16 +303,7 @@ where
                 return ignore::WalkState::Continue;
             };
 
-            let (mut file_callers, owners) =
-                find_callers_treesitter_batch(path, &live, owner_names, &parsed);
-
-            if !file_callers.is_empty() || !owners.is_empty() {
-                // Stable, so two calls on one line keep the query's order.
-                file_callers.sort_by_key(|(_, m)| m.line);
-                for (target, _) in &file_callers {
-                    tally.add(target);
-                }
-                let kept = per_file(file_callers, owners);
+            if let Some(kept) = per_file(path, &parsed, &live) {
                 found
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -296,28 +322,24 @@ where
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     skipped_large.sort();
-    let retired = targets
-        .iter()
-        .filter(|t| tally.is_retired(t))
-        .cloned()
-        .collect();
-    Ok(CallerWalk {
-        per_file: found.into_iter().map(|(_, kept)| kept).collect(),
-        skipped_large,
-        retired,
-    })
+    let per_file = found.into_iter().map(|(_, kept)| kept).collect();
+    Ok((per_file, skipped_large))
 }
 
 /// The (name, owner) pair of each owned function or type of one of `names`
 /// that has a body in a parsed file.
-fn owners_in_tree(
-    root: tree_sitter::Node,
-    lines: &[&str],
-    names: &HashSet<String>,
-    lang: crate::types::Lang,
-) -> Vec<(String, String)> {
+fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(String, String)> {
     let mut owners = Vec::new();
-    let mut cursor = root.walk();
+    let text = parsed.text().as_bytes();
+    if !names
+        .iter()
+        .any(|n| memchr::memmem::find(text, n.as_bytes()).is_some())
+    {
+        return owners;
+    }
+    let (lang, lines) = (parsed.lang(), parsed.text().lines().collect::<Vec<_>>());
+    let lines = lines.as_slice();
+    let mut cursor = parsed.root().walk();
     loop {
         let node = cursor.node();
         if let Some(definition) = super::scope::definition(node, lines, lang) {
@@ -361,34 +383,20 @@ pub fn oversized_code_holding(path: &Path, words: &[&str]) -> bool {
     outline_language(lang).is_some() && crate::source::file_mentions(path, words)
 }
 
-/// Tree-sitter call site detection for a set of target symbols, from one
-/// parse that also yields the owners of `owner_names` (see
-/// [`find_callers_and_owners`]). Returns tuples of (`matched_target_name`,
-/// `CallerMatch`), and (name, owner) pairs.
-type FileSites = (Vec<(String, CallerMatch)>, Vec<(String, String)>);
-
-fn find_callers_treesitter_batch(
+/// The call sites of each of `targets` in `parsed`, the file at `path`, each
+/// with the name it calls, in line order.
+pub(super) fn call_sites(
     path: &Path,
     targets: &HashSet<String>,
-    owner_names: &HashSet<String>,
     parsed: &Parsed,
-) -> FileSites {
+) -> Vec<(String, CallerMatch)> {
     let (content, lang) = (parsed.text(), parsed.lang());
     let content_bytes = content.as_bytes();
     let lines: Vec<&str> = content.lines().collect();
 
-    let owners = if owner_names
-        .iter()
-        .any(|n| memchr::memmem::find(content_bytes, n.as_bytes()).is_some())
-    {
-        owners_in_tree(parsed.root(), &lines, owner_names, lang)
-    } else {
-        Vec::new()
-    };
-
     // Get the query string for this language
     let Some(query_str) = super::callee_query::callee_query_str(lang) else {
-        return (Vec::new(), owners);
+        return Vec::new();
     };
 
     // One Arc per file — all call sites share the same allocation.
@@ -401,10 +409,10 @@ fn find_callers_treesitter_batch(
     let Some(query) =
         outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))
     else {
-        return (Vec::new(), owners);
+        return Vec::new();
     };
     let Some(callee_idx) = query.capture_index_for_name("callee") else {
-        return (Vec::new(), owners);
+        return Vec::new();
     };
 
     let mut cursor = tree_sitter::QueryCursor::new();
@@ -474,7 +482,9 @@ fn find_callers_treesitter_batch(
         }
     }
 
-    (callers, owners)
+    // Stable, so two calls on one line keep the query's order.
+    callers.sort_by_key(|(_, m)| m.line);
+    callers
 }
 
 /// Walk up the AST from a node to the definition it sits in. Returns the
