@@ -1,0 +1,49 @@
+// class_declaration
+class Ledger {
+}
+
+// method_declaration
+class Bank {
+void open() {
+work();
+}
+Bank() {
+work();
+}
+}
+
+// field_declaration
+class Purse {
+int coins, notes;
+}
+
+// record_declaration
+record Line(int amount) {
+}
+
+// annotation_type_declaration
+@interface Audited {
+}
+
+// interface_declaration
+interface Audit {
+void check();
+}
+
+// constant_declaration
+interface Limits {
+int LIMIT = 1;
+}
+
+// enum_declaration
+enum Side {
+LEFT
+}
+
+// class_declaration
+class Outer {
+void locals() {
+int localVar = 1;
+class Nested {}
+}
+}

@@ -5,10 +5,10 @@ mod imports;
 
 use streaming_iterator::StreamingIterator;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::outline::outline_language;
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS,
 };
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
@@ -87,31 +87,25 @@ const GO_STDLIB_ROOTS: &[&str] = &[
     "unique",
 ];
 
-/// Go definition node kinds. A `type`, `const` or `var` declaration has no
-/// name of its own: each name sits on a spec inside it, and a grouped block
-/// (`const ( ... )`) holds one spec per member. The specs are therefore the
-/// definitions, as is each method an interface declares. Function-local
-/// declarations sit deeper than the definition walker descends, so only
-/// package-level ones count.
-const GO_DEFINITION_KINDS: &[&str] = &[
-    "function_declaration",
-    "method_declaration",
-    "method_elem",
-    "type_spec",
-    "type_alias",
-    "const_spec",
-    "var_spec",
-];
-
-/// Go declarations: a named field of a struct (`A, B string` declares two).
-/// An embedded field names a type defined elsewhere, so it declares nothing.
-const GO_DECLARATION_KINDS: &[&str] = &["field_declaration"];
-
 const TESTS: TestRules = TestRules {
     file_name: |stem, _| stem.ends_with("_test").then_some("*_test.go"),
     in_source: None,
     entries: called_tests,
 };
+
+/// A `type`, `const` or `var` declaration has no name of its own: each name
+/// sits on a spec inside it, and a grouped block (`const ( ... )`) holds one
+/// spec per member.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("method_declaration", Thing::Function),
+    Row::new("method_elem", Thing::Signature).differs(&[Difference::NotInScope]),
+    Row::new("type_spec", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("type_alias", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("const_spec", Thing::Constant).differs(&[Difference::NotInScope]),
+    Row::new("var_spec", Thing::Variable).differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Field),
+]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Go",
@@ -126,8 +120,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::GoRoots(GO_STDLIB_ROOTS),
     manifests: &["go.mod"],
-    definition_kinds: GO_DEFINITION_KINDS,
-    declaration_kinds: GO_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),
@@ -138,7 +131,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         variable: "var",
         ..OutlineWords::COMMON
     },
-    definitions: DEFAULT_DEFS,
 };
 
 /// The receiver name of the first method in the file: the `r` of

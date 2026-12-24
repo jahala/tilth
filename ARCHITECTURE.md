@@ -114,11 +114,14 @@ crates/tilth-core/src/
 │   ├── spec.rs          Per-language spec table, one `<lang>.rs` per
 │   │                    language, or `<lang>/` where its import rules
 │   │                    have a file of their own
+│   ├── definitions.rs   Definitions, the table in which a language says what
+│   │                    its nodes define; Thing, what a definition is, with
+│   │                    its label and weight; Reader, who asks
 │   ├── import_rules.rs  ImportRules, how a language's files name other
 │   │                    modules, share a package and pass names on; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Binary / generated / minified detection
-│   ├── treesitter.rs    DEFINITION_KINDS, extract_definition_name,
+│   ├── treesitter.rs    extract_definition_name, the kinds that nest,
 │   │                    compiled_query (the compiled-`Query` cache)
 │   └── outline.rs       outline_language(Lang) → tree_sitter::Language;
 │                        node_to_entry walker (the bulk of this file);
@@ -724,32 +727,32 @@ The biggest production-only file in the subsystem. Three layers stacked:
    `skipped_large`. Returns a `SearchResult`.
 2. **Per-language definition extraction**:
    - `find_defs_treesitter` walks the tree-sitter tree and picks
-     definitions whose name field equals the query. The node kinds come
-     from `spec(lang).definition_kinds`: `DEFINITION_KINDS` in
-     `lang/treesitter.rs` for most languages, a list of their own for
-     Go, C, C++ and Elixir. `spec(lang).declaration_kinds` adds what a
-     language declares without code of its own: a field of a class or
-     struct, a property or constant a type declares, a C++ member
-     function declared in its class, and a Python or Ruby name bound by
-     assignment at module or class level. Such an assignment defines its
-     name only when its target is a plain name (a Ruby constant), and
-     only at its first binding in its scope (`treesitter::rebinds`).
-     Fields and properties weigh 70, below the functions and types that
-     may share their name. The walk stops three nesting levels down, so
-     declarations nested deeper are locals. Only real nesting counts:
-     `WRAPPER_KINDS` (`export`, decorators, `declare`), namespaces and
-     modules, pass-through nodes (`#ifdef`, `extern "C"`, templates),
-     a statement at the top of a file that defines nothing (`if`, `try`,
-     `with`), and the body of a `TYPE_KINDS` node are free (Python's root
-     `module` is no type). A variable declared in a function body
-     (`is_local_binding`) is never a definition; in Bash only `local`,
-     `declare` and `typeset` make one local, and a flag with `g` in it
-     (`-g`, `-gA`) makes it global. A wrapper is not a
-     definition of its own; the declaration it wraps is. A definition's
-     line is the line of its name, and its range opens with the
-     decorators or attributes beside it (`treesitter::decorators_start`),
-     so its name line is not also a usage and an expanded result shows
-     its decorators. Each name of `const a = 1, b = 2` is a definition.
+     definitions whose name equals the query. What a node defines, and
+     under what name, comes from the language's table,
+     `spec(lang).defines` (see "What a node defines" below). It holds
+     what a language declares without code of its own too: a field of a
+     class or struct, a property or constant a type declares, a C++
+     member function declared in its class, and a Python or Ruby name
+     bound by assignment at module or class level. Such an assignment
+     defines its name only when its target is a plain name (a Ruby
+     constant), and only at its first binding in its scope
+     (`treesitter::rebinds`). Fields and properties weigh 70, below the
+     functions and types that may share their name. The walk stops
+     three nesting levels down, so declarations nested deeper are
+     locals. Only real nesting counts: `WRAPPER_KINDS` (`export`,
+     decorators, `declare`), namespaces and modules, pass-through nodes
+     (`#ifdef`, `extern "C"`, templates), a statement at the top of a
+     file that defines nothing (`if`, `try`, `with`), and the body of a
+     `TYPE_KINDS` node are free (Python's root `module` is no type). A
+     variable declared in a function body (`Definition::is_local`) is
+     never a definition; in Bash only `local`, `declare` and `typeset`
+     make one local, and a flag with `g` in it (`-g`, `-gA`) makes it
+     global. A wrapper is not a definition of its own; the declaration
+     it wraps is. A definition's line is the line of its name, and its
+     range opens with the decorators or attributes beside it
+     (`treesitter::decorators_start`), so its name line is not also a
+     usage and an expanded result shows its decorators. Each name of
+     `const a = 1, b = 2` is a definition.
    - A qualified query (`B::run`, `B.run`, `crate::m::B::run`) is split
      by `scope::split_qualified` into an owner and a bare name. Its
      definitions are those of the bare name that
@@ -909,7 +912,7 @@ machinery:
   `[caller: foo]` instead of just a line number. A site's `Caller` is
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
   definition that is not a variable declared in a function
-  (`binds_in_function`), or `Caller::TopLevel`. A `SymbolPath` holds the
+  (`Definition::is_local`), or `Caller::TopLevel`. A `SymbolPath` holds the
   definition's owner and its name apart and prints them as `Service.run`
   or `Context.reset`; a `Caller` at the top level prints as
   `<top-level>`. Nothing parses that text back: the second hop, grok's
@@ -1303,7 +1306,8 @@ which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
 outside the languages' own files and that one dispatch. The test lists
 the items that still name a language, with the rule each holds: besides
-`Lang::ALL`, those that say what defines a name, which #544 moves next.
+`Lang::ALL`, those of the outline and of the diff, whose definitions #544
+moves next.
 
 So a new language is its own file and the lines that point at it:
 
@@ -1313,13 +1317,19 @@ So a new language is its own file and the lines that point at it:
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), the tree-sitter grammar (or `None` to skip outlines),
-  definition and declaration kinds, the callee query with its filter and
+  what its nodes define (`Definitions`), the callee query with its filter and
   the keywords that parse as calls, how a member names its own object
   (`SiblingRules`), its `StripFamily`, where its tests are (`TestRules`:
   the names of test files, tests inside application files, the cases of a
   test file), the words its outline prints (`OutlineWords`), and its
   `ImportRules`. An answer most languages share has a name, as
   `TestRules::BY_DIRECTORY` and `OutlineWords::COMMON` do.
+- List what its nodes define as the rows of its `Definitions`, one per
+  node kind of the grammar, each with the `Thing` it defines ("What a
+  node defines" below). Add a source to `tests/definitions/` with a
+  heading for each row, and list it in
+  `src/mcp/pinned_tests/definitions.rs`; the pinned answer shows what
+  search and scope say of each line.
 - State the import rules in the same file, or in `lang/<lang>/imports.rs`
   where they would bury the table entry. `statements` is the query that
   finds an import statement and the function that reads one into
@@ -1351,13 +1361,36 @@ Dockerfile and Make.
 - `is_minified_by_name`, `is_minified_by_content` — naming convention
   - density check.
 
-`lang::treesitter::DEFINITION_KINDS` is the canonical list of
-tree-sitter node kinds tilth treats as definitions across all
-languages. It's a flat `&[&str]` slice — additions are line-noise
-edits. A spec's `declaration_kinds` (fields, assigned constants) are
-definitions to symbol search alone: an enclosing-scope label or a
-caller's owner never names one. Beside it, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
-`PASS_THROUGH_KINDS` and `FUNCTION_KINDS` say how definitions nest.
+### What a node defines
+
+Each language lists what its nodes define once, in its `Definitions`
+(`lang::definitions`). A `Row` is a node kind and the `Thing` a node of
+that kind defines: a function, a class, a field. The name printed in a
+label and the ranking weight follow from the thing, in one `match` each.
+A row whose name is not where `extract_definition_name` looks has a name
+reader of its own (`Row::named`), which also says when a node of its kind
+defines nothing. Several rows may share a kind: a node is of the first
+whose reader gives it a name. Elixir's definitions are all `call` nodes,
+so its table looks a call up by the word it starts with
+(`Definitions::keyed`).
+
+Two readers ask `Definitions::read` what a node defines, and `Reader`
+says which things each takes. Symbol search skips an `export`, since the
+definition it wraps is found by itself. The scope of a line, which labels
+usages and callers, skips a field, since code in its initializer is in
+the type. An answer that does not follow from the thing is a `Difference`
+in the row it holds for: `NotInScope` on a C struct, `Weight(50)` on a
+TypeScript `type`. The outline takes its names from the table too, so an
+entry has the name search finds it by, but which nodes are entries is
+still a list of its own, in `outline::entry_kind` (#544).
+
+A test checks each row's kind against the grammar, since a misspelled one
+would match nothing, and another that each row is pinned in
+`tests/answers/`.
+
+Beside the table, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
+`PASS_THROUGH_KINDS` and `FUNCTION_KINDS` in `lang::treesitter` say how
+definitions nest.
 
 `.h` is the one extension two languages share. C's spec claims it and
 says when a header is C++ (`by_content`). `detect_file_type` reads it as

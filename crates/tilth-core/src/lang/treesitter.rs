@@ -4,78 +4,6 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-/// Definition node kinds across tree-sitter grammars.
-pub(crate) const DEFINITION_KINDS: &[&str] = &[
-    // Functions
-    "function_declaration",
-    "function_definition",
-    "function_item",
-    "method_definition",
-    "method_declaration",
-    "generator_function_declaration",
-    // Members declared without a body: every kind in `BODILESS_MEMBER_KINDS`
-    // but Go's `method_elem`, which Go's own list holds. Each is the
-    // declaration of its member, as a bodiless Java or C# `method_declaration` is.
-    "function_signature_item",
-    "method_signature",
-    "abstract_method_signature",
-    "function_signature",
-    "protocol_function_declaration",
-    // Classes, structs & Kotlin objects
-    "class_declaration",
-    "class_definition",
-    "abstract_class_declaration",
-    "struct_item",
-    "union_item",
-    "struct_declaration",
-    "record_declaration",
-    "annotation_type_declaration",
-    "object_declaration",
-    "object_definition",
-    // Interfaces & types (TS)
-    "interface_declaration",
-    "trait_declaration",
-    "trait_definition",
-    "protocol_declaration",
-    "type_alias_declaration",
-    "type_item",
-    // Enums
-    "enum_item",
-    "enum_declaration",
-    // Variables, constants & properties (Kotlin, C#, Swift, Scala)
-    "lexical_declaration",
-    "variable_declaration",
-    "variable_assignment", // Bash top-level assignments (bash-only today; a future grammar reusing this node kind would inherit definition_weight 60)
-    "const_item",
-    "const_declaration",
-    "static_item",
-    "property_declaration",
-    "val_definition",
-    "var_definition",
-    // Rust-specific
-    "trait_item",
-    "impl_item",
-    "mod_item",
-    "macro_definition",
-    // Namespaces and modules (C++, PHP, C#, TS, Ruby)
-    "namespace_definition",
-    "namespace_declaration",
-    "file_scoped_namespace_declaration",
-    "internal_module",
-    "module",
-    // Ruby. `class` is also a JS/TS class expression, which defines its name
-    // the same way.
-    "class",
-    "method",
-    "singleton_method",
-    // Python
-    "decorated_definition",
-    // Go
-    "type_declaration",
-    // Exports
-    "export_statement",
-];
-
 /// Nodes that wrap a declaration to add a modifier: `export`, Python
 /// decorators, a TS `declare`, Bash's `export`, `local` and `declare`. The
 /// declaration inside is the definition. The wrapper is not a second one,
@@ -211,47 +139,8 @@ pub const FUNCTION_KINDS: &[&str] = &[
     "anonymous_initializer",
 ];
 
-/// Definition and declaration kinds that bind a variable, constant,
-/// property or field. Declared inside a function body they are locals: a
-/// Python assignment, or a property of a type written in a TypeScript
-/// function's signature.
-const BINDING_KINDS: &[&str] = &[
-    "lexical_declaration",
-    "variable_declaration",
-    "variable_assignment",
-    "const_item",
-    "static_item",
-    "property_declaration",
-    "val_definition",
-    "var_definition",
-    "var_spec",
-    "const_spec",
-    "assignment",
-    "property_signature",
-];
-
-/// Whether definition `node` binds a variable local to a function: a binding
-/// declared in a function (see [`binds_in_function`]) that the language
-/// scopes to it. A Bash assignment is local only when `local`, `declare` or
-/// `typeset` declares it (`declare -g` makes it global): a plain `VAR=1` in
-/// a function sets a global.
-#[must_use]
-pub fn is_local_binding(node: tree_sitter::Node, lines: &[&str]) -> bool {
-    if node.kind() == "variable_assignment" && !is_bash_local_declaration(node.parent(), lines) {
-        return false;
-    }
-    binds_in_function(node)
-}
-
-/// Whether definition `node` is a binding kind whose nearest enclosing
-/// function or type is a function. Code in its initializer runs when the
-/// function runs, so a caller label names the function, whether or not the
-/// binding outlives it.
-#[must_use]
-pub fn binds_in_function(node: tree_sitter::Node) -> bool {
-    if !BINDING_KINDS.contains(&node.kind()) {
-        return false;
-    }
+/// Whether the nearest function or type around `node` is a function.
+pub(crate) fn in_function(node: tree_sitter::Node) -> bool {
     let mut parent = node.parent();
     while let Some(p) = parent {
         if FUNCTION_KINDS.contains(&p.kind()) {
@@ -263,26 +152,6 @@ pub fn binds_in_function(node: tree_sitter::Node) -> bool {
         parent = p.parent();
     }
     false
-}
-
-/// Whether `node` is a Bash `local`, `declare` or `typeset` command, without
-/// the `-g` that makes `declare` global. Flags combine in one word: `-gA`.
-fn is_bash_local_declaration(node: Option<tree_sitter::Node>, lines: &[&str]) -> bool {
-    let Some(node) = node.filter(|n| n.kind() == "declaration_command") else {
-        return false;
-    };
-    let mut cursor = node.walk();
-    let mut children = node.children(&mut cursor);
-    let local = children
-        .next()
-        .is_some_and(|k| matches!(k.kind(), "local" | "declare" | "typeset"));
-    let global = |c: tree_sitter::Node| {
-        c.kind() == "word"
-            && node_text_simple(c, lines, NodeTextMode::Full)
-                .strip_prefix('-')
-                .is_some_and(|flags| flags.contains('g'))
-    };
-    local && !children.any(global)
 }
 
 /// C and C++ type specifiers. With a body they define a type; without one
@@ -327,10 +196,7 @@ pub const NAMESPACE_KINDS: &[&str] = &[
     "module",
 ];
 
-/// Whether `node` is one of `kinds`, or the body of one: its `body` field or
-/// its `declaration_list` (`namespace geo { ... }`, `extern "C" { ... }`,
-/// `module Shop ... end`). A body that is itself a definition is not a
-/// container: `extern "C" int f(void) { ... }` holds the function `f`.
+/// Whether `node` is one of `kinds`, or the body of one (see [`is_body_of`]).
 /// `parent` is `node`'s parent; a caller walking down the tree passes the
 /// one it holds, since `Node::parent` walks from the root.
 #[must_use]
@@ -340,12 +206,18 @@ pub fn is_or_body_of(
     kinds: &[&str],
 ) -> bool {
     kinds.contains(&node.kind())
-        || parent.is_some_and(|p| {
-            kinds.contains(&p.kind())
-                && (node.kind() == "declaration_list"
-                    || (p.child_by_field_name("body") == Some(node)
-                        && !DEFINITION_KINDS.contains(&node.kind())))
-        })
+        || parent.is_some_and(|p| kinds.contains(&p.kind()) && is_body_of(node, p))
+}
+
+/// Whether `node` is the body of its `parent`: its `body` field, its
+/// `declaration_list` or its `do_block` (`namespace geo { ... }`,
+/// `extern "C" { ... }`, `module Shop ... end`). A body that is itself a
+/// function is none: `extern "C" int f(void) { ... }` holds `f`.
+#[must_use]
+pub fn is_body_of(node: tree_sitter::Node, parent: tree_sitter::Node) -> bool {
+    matches!(node.kind(), "declaration_list" | "do_block")
+        || (parent.child_by_field_name("body") == Some(node)
+            && !FUNCTION_KINDS.contains(&node.kind()))
 }
 
 /// Follow a declarator chain down to the node that holds the declared name.
@@ -404,10 +276,6 @@ fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
     }
     node_text_simple(node, lines, NodeTextMode::Full)
 }
-
-/// The weight of a member declared without a body: below the body that
-/// implements it.
-pub(crate) const BODILESS_MEMBER_WEIGHT: u16 = 50;
 
 /// The node kinds of a member declared without a body, in every grammar:
 /// a Rust trait method, a TS interface method, abstract method, overload or
@@ -566,16 +434,6 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
         }
     }
 
-    // For export_statement, check the declaration child
-    if node.kind() == "export_statement" {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if DEFINITION_KINDS.contains(&child.kind()) {
-                return extract_definition_name(child, lines);
-            }
-        }
-    }
-
     // JS/TS `lexical_declaration` and C# `variable_declaration` store the
     // identifier inside a `variable_declarator` child (field "declarations" /
     // unnamed children), not as a direct named field on the declaration node.
@@ -634,6 +492,20 @@ pub enum NodeTextMode {
     Truncated,
 }
 
+/// The text of `node` on the line it starts on, from pre-split source lines:
+/// all of a single-line node.
+pub(crate) fn first_line<'a>(node: tree_sitter::Node, lines: &[&'a str]) -> &'a str {
+    let (start, end) = (node.start_position(), node.end_position());
+    let Some(line) = lines.get(start.row) else {
+        return "";
+    };
+    if start.row == end.row {
+        &line[start.column..end.column.min(line.len())]
+    } else {
+        &line[start.column..]
+    }
+}
+
 /// Returns a node's text from pre-split source lines.
 ///
 /// For a single-line node, returns its exact slice. For a multi-line node,
@@ -642,26 +514,17 @@ pub enum NodeTextMode {
 /// full or truncated.
 #[must_use]
 pub fn node_text_simple(node: tree_sitter::Node, lines: &[&str], mode: NodeTextMode) -> String {
-    let row = node.start_position().row;
-    let col_start = node.start_position().column;
-    let end_row = node.end_position().row;
-    if row < lines.len() && row == end_row {
-        let col_end = node.end_position().column.min(lines[row].len());
-        lines[row][col_start..col_end].to_string()
-    } else if row < lines.len() {
-        let text = &lines[row][col_start..];
-        match mode {
-            NodeTextMode::Full => text.to_string(),
-            NodeTextMode::Truncated => {
-                if text.len() > 80 {
-                    format!("{}...", crate::types::truncate_str(text, 77))
-                } else {
-                    text.to_string()
-                }
-            }
+    let text = first_line(node, lines);
+    let cut = match mode {
+        NodeTextMode::Full => false,
+        NodeTextMode::Truncated => {
+            text.len() > 80 && node.start_position().row != node.end_position().row
         }
+    };
+    if cut {
+        format!("{}...", crate::types::truncate_str(text, 77))
     } else {
-        String::new()
+        text.to_owned()
     }
 }
 
@@ -740,77 +603,6 @@ pub(crate) fn elixir_extract_func_head_name(
     }
 }
 
-/// Semantic weight for definition kinds. Primary declarations rank highest.
-pub(crate) fn definition_weight(kind: &str) -> u16 {
-    match kind {
-        "function_declaration"
-        | "function_definition"
-        | "function_item"
-        | "generator_function_declaration"
-        | "method_definition"
-        | "method_declaration"
-        | "method"
-        | "singleton_method"
-        | "class_declaration"
-        | "class_definition"
-        | "abstract_class_declaration"
-        | "class"
-        | "struct_item"
-        | "union_item"
-        | "struct_declaration"
-        | "record_declaration"
-        | "annotation_type_declaration"
-        | "interface_declaration"
-        | "trait_declaration"
-        | "trait_definition"
-        | "protocol_declaration"
-        | "trait_item"
-        | "enum_item"
-        | "enum_declaration"
-        | "type_item"
-        | "type_declaration"
-        | "type_spec"
-        | "type_alias"
-        | "class_specifier"
-        | "struct_specifier"
-        | "union_specifier"
-        | "enum_specifier"
-        | "type_definition"
-        | "alias_declaration" => 100,
-        "impl_item" | "object_declaration" | "object_definition" => 90,
-        "const_item"
-        | "const_declaration"
-        | "constant_declaration"
-        | "const_spec"
-        | "static_item"
-        | "macro_definition"
-        | "preproc_def"
-        | "preproc_function_def" => 80,
-        // Fields rank with properties, below the functions and types that
-        // may share their name.
-        "mod_item"
-        | "namespace_definition"
-        | "namespace_declaration"
-        | "file_scoped_namespace_declaration"
-        | "internal_module"
-        | "module"
-        | "property_declaration"
-        | "protocol_property_declaration"
-        | "property_signature"
-        | "field_declaration"
-        | "field_definition"
-        | "public_field_definition"
-        | "val_definition"
-        | "var_definition" => 70,
-        "variable_assignment" => 60,
-        // A Python or Ruby assignment binds a name as a JS `const` does.
-        "lexical_declaration" | "variable_declaration" | "var_spec" | "assignment" => 40,
-        // Bodiless member declarations (trait, interface and abstract
-        // methods) rank below the bodies that implement them.
-        _ => BODILESS_MEMBER_WEIGHT,
-    }
-}
-
 /// A stable key for a grammar: `(node_kind_count, field_count)`, which
 /// differs for every grammar tilth ships. `Language::name()` would not do,
 /// because grammars older than ABI 15 (tree-sitter-kotlin-ng) return `None`.
@@ -853,22 +645,6 @@ pub fn compiled_query(
 mod tests {
     use super::*;
 
-    /// The outline lists a bodiless member because symbol search counts it
-    /// as a definition: each kind is one in some language.
-    #[test]
-    fn every_bodiless_member_kind_is_a_definition_kind() {
-        for kind in BODILESS_MEMBER_KINDS {
-            assert!(
-                crate::types::Lang::ALL
-                    .iter()
-                    .any(|&lang| crate::lang::spec::spec(lang)
-                        .definition_kinds
-                        .contains(kind)),
-                "{kind} is no definition kind in any language"
-            );
-        }
-    }
-
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
         let first_line =
@@ -893,71 +669,6 @@ mod tests {
     use crate::lang::outline::outline_language;
     use crate::parsed::{parse, Parsed};
     use crate::types::Lang;
-
-    #[test]
-    fn definition_weight_covers_every_tier() {
-        // 100 — primary declarations, one per source language shape
-        // (Rust function_item/enum_item, TS class_declaration/interface_declaration,
-        // TS abstract classes, Ruby methods and classes).
-        assert_eq!(definition_weight("function_item"), 100);
-        assert_eq!(definition_weight("class_declaration"), 100);
-        assert_eq!(definition_weight("interface_declaration"), 100);
-        assert_eq!(definition_weight("enum_item"), 100);
-        assert_eq!(definition_weight("abstract_class_declaration"), 100);
-        assert_eq!(definition_weight("method"), 100);
-        assert_eq!(definition_weight("singleton_method"), 100);
-        assert_eq!(definition_weight("generator_function_declaration"), 100);
-        assert_eq!(definition_weight("class"), 100);
-        // C/C++ types rank with the other languages' types.
-        for kind in [
-            "class_specifier",
-            "struct_specifier",
-            "union_specifier",
-            "enum_specifier",
-            "type_definition",
-            "alias_declaration",
-        ] {
-            assert_eq!(definition_weight(kind), 100, "{kind}");
-        }
-        // Go specs rank with their counterparts: types, constants, variables.
-        assert_eq!(definition_weight("type_spec"), 100);
-        assert_eq!(definition_weight("type_alias"), 100);
-        assert_eq!(definition_weight("const_spec"), 80);
-        assert_eq!(definition_weight("var_spec"), 40);
-        // 90 — impls / object-like declarations (Rust impl_item, Kotlin object_declaration).
-        assert_eq!(definition_weight("impl_item"), 90);
-        assert_eq!(definition_weight("object_declaration"), 90);
-        // 80 — const/static.
-        assert_eq!(definition_weight("const_item"), 80);
-        assert_eq!(definition_weight("static_item"), 80);
-        // 70 — module/namespace/property.
-        assert_eq!(definition_weight("mod_item"), 70);
-        assert_eq!(definition_weight("property_declaration"), 70);
-        // 60 — Bash top-level assignment (special-cased above the 40 tier).
-        assert_eq!(definition_weight("variable_assignment"), 60);
-        // 40 — plain variable declarations (JS/TS lexical_declaration, C#/Kotlin variable_declaration).
-        assert_eq!(definition_weight("lexical_declaration"), 40);
-        assert_eq!(definition_weight("variable_declaration"), 40);
-        // 80 — macros rank with constants.
-        assert_eq!(definition_weight("macro_definition"), 80);
-        assert_eq!(definition_weight("preproc_def"), 80);
-        assert_eq!(definition_weight("constant_declaration"), 80);
-        // 70 — fields and the properties a type declares rank with
-        // properties, below functions and types.
-        for kind in [
-            "field_declaration",
-            "field_definition",
-            "public_field_definition",
-            "property_signature",
-            "protocol_property_declaration",
-        ] {
-            assert_eq!(definition_weight(kind), 70, "{kind}");
-        }
-        // 40 — a Python or Ruby assignment ranks with a JS `const`.
-        assert_eq!(definition_weight("assignment"), 40);
-        // 50 — unrecognized kind falls to the default tier, not 0.
-        assert_eq!(definition_weight("comment"), 50);
-    }
 
     /// Depth-first search for the first descendant node of the given kind.
     fn find_by_kind<'a>(root: tree_sitter::Node<'a>, kind: &str) -> tree_sitter::Node<'a> {
@@ -993,22 +704,6 @@ mod tests {
         assert_eq!(
             extract_definition_name(node, &lines),
             Some("Widget".to_string())
-        );
-    }
-
-    #[test]
-    fn extract_definition_name_unwraps_export_statement() {
-        // export_statement has no "name"/"identifier"/"declarator" field of its
-        // own — extract_definition_name must recurse into the wrapped
-        // function_declaration to find the name (the node.kind() == "export_statement"
-        // branch).
-        let src = "export function handler() {}\n";
-        let tree = parse(src, Lang::TypeScript);
-        let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root(), "export_statement");
-        assert_eq!(
-            extract_definition_name(node, &lines),
-            Some("handler".to_string())
         );
     }
 

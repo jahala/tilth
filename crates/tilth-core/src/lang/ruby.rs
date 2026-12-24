@@ -3,12 +3,10 @@
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::ImportRules;
-use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
-};
-use crate::lang::treesitter::{assigned_name, extract_definition_name};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::treesitter::assigned_name;
 use crate::test_structure::called_tests;
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -154,23 +152,6 @@ fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     }
 }
 
-/// Ruby declarations: a constant bound by assignment at the top of a file or
-/// in a class or module body (`LIMIT = 10`), at its first binding in that
-/// scope.
-const RUBY_DECLARATION_KINDS: &[&str] = &["assignment"];
-
-/// The name a Ruby definition binds. An assignment binds one only to a
-/// plain constant: a lowercase name is a local of the scope it is in, even
-/// at the top of a file or in a class body, and `@@count = 0` and
-/// `Foo::BAR = 1` set a variable or constant of a class held elsewhere.
-fn definition_name(node: Node, lines: &[&str]) -> Option<String> {
-    if node.kind() == "assignment" {
-        assigned_name(node, lines, "constant")
-    } else {
-        extract_definition_name(node, lines)
-    }
-}
-
 const TESTS: TestRules = TestRules {
     file_name: |stem, _| {
         if stem.ends_with("_spec") {
@@ -183,6 +164,30 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+/// A constant is bound by assignment, at its first binding in a file, a
+/// class or a module.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method", Thing::Function),
+    Row::new("singleton_method", Thing::Function),
+    Row::new("class", Thing::Class),
+    Row::new("module", Thing::Module),
+    Row::new("assignment", Thing::Constant)
+        .named(assigned)
+        .differs(&[
+            Difference::NotInScope,
+            Difference::Weight(40),
+            Difference::FreeAtTop,
+        ]),
+]);
+
+/// The plain constant an assignment binds: a lowercase name is a local of the
+/// scope it is in, even at the top of a file or in a class body, and
+/// `@@count = 0` and `Foo::BAR = 1` set a variable or constant of a class held
+/// elsewhere.
+fn assigned(node: Node, lines: &[&str]) -> Option<String> {
+    assigned_name(node, lines, "constant")
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
     extensions: &["rb"],
@@ -193,8 +198,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: RUBY_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: ImportRules::NONE,
     names: NameRule {
         letters: &[],
@@ -205,8 +209,4 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DefinitionOps {
-        extract_name: definition_name,
-        weight: DEFAULT_DEFS.weight,
-    },
 };

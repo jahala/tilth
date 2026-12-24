@@ -1,7 +1,8 @@
 //! The exact text of a fixed set of answers, pinned in `tests/answers/`,
 //! one file per answer (see #555): searches and reads on the spec tree
-//! here, diffs on a git repository in `diff`, writes in `write`, and the
-//! rest of each tool's answers in its own module. A change of
+//! here, diffs on a git repository in `diff`, writes in `write`, what
+//! defines a name in `definitions`, and the rest of each tool's answers in
+//! its own module. A change of
 //! output fails here with the answer's name and the lines that changed. A
 //! change meant to change output pins the new text with
 //! `TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned`, and its pull
@@ -18,6 +19,7 @@ use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
+mod definitions;
 mod deps;
 mod diff;
 mod grok;
@@ -292,6 +294,7 @@ fn pinned_answer_files_each_have_a_pin() {
     let named: HashSet<String> = pins()
         .iter()
         .map(Pin::name)
+        .chain(definitions::names())
         .chain(deps::names())
         .chain(diff::names())
         .chain(grok::names())

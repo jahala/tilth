@@ -1,0 +1,91 @@
+                                            search                      scope
+# defmodule
+defmodule Shop.Ledger do                    Ledger 100                  module Shop.Ledger
+end                                         -                           module Shop.Ledger
+
+# def
+defmodule Bank do                           Bank 100                    module Bank
+def open(a) when a > 1 do                   open 100                    function Bank.open
+work()                                      -                           function Bank.open
+end                                         -                           function Bank.open
+end                                         -                           module Bank
+
+# defp
+defmodule Bank1 do                          Bank1 100                   module Bank1
+defp close, do: 1                           close 100                   function Bank1.close
+end                                         -                           module Bank1
+
+# defmacro
+defmodule Bank2 do                          Bank2 100                   module Bank2
+defmacro post(a) do                         post 100                    function Bank2.post
+quote do                                    -                           function Bank2.post
+def injected, do: 1                         -                           function post.injected
+end                                         -                           function Bank2.post
+end                                         -                           function Bank2.post
+end                                         -                           module Bank2
+
+# defmacrop
+defmodule Bank3 do                          Bank3 100                   module Bank3
+defmacrop sign(a), do: a                    sign 100                    function Bank3.sign
+end                                         -                           module Bank3
+
+# defguard
+defmodule Bank4 do                          Bank4 100                   module Bank4
+defguard is_left(a) when a > 1              is_left 100                 function Bank4.is_left
+end                                         -                           module Bank4
+
+# defguardp
+defmodule Bank5 do                          Bank5 100                   module Bank5
+defguardp is_right(a) when a > 1            is_right 100                function Bank5.is_right
+end                                         -                           module Bank5
+
+# defdelegate
+defmodule Bank6 do                          Bank6 100                   module Bank6
+defdelegate count(a), to: Shop              count 100                   function Bank6.count
+end                                         -                           module Bank6
+
+# defstruct
+defmodule Purse do                          Purse 100                   module Purse
+defstruct [:coins]                          defstruct 80                struct Purse.defstruct
+end                                         -                           module Purse
+
+# defexception
+defmodule Broke do                          Broke 100                   module Broke
+defexception [:message]                     defexception 80             struct Broke.defexception
+end                                         -                           module Broke
+
+# defprotocol
+defprotocol Audit do                        Audit 100                   protocol Audit
+def check(a)                                check 100                   function Audit.check
+end                                         -                           protocol Audit
+
+# defimpl
+defimpl Audit, for: Purse do                Audit 90                    impl Audit
+def check(a), do: a                         check 100                   function Audit.check
+end                                         -                           impl Audit
+
+# defprotocol
+defmodule Outer do                          Outer 100                   module Outer
+defprotocol Inner do                        Inner 100                   protocol Outer.Inner
+[[def deep_in_protocol, do: 1]]             deep_in_protocol 100        protocol Outer.Inner
+end                                         -                           protocol Outer.Inner
+end                                         -                           module Outer
+
+# defimpl
+defmodule Outer1 do                         Outer1 100                  module Outer1
+defimpl Audit do                            Audit 90                    impl Outer1.Audit
+[[def deep_in_impl, do: 1]]                 deep_in_impl 100            impl Outer1.Audit
+end                                         -                           impl Outer1.Audit
+end                                         -                           module Outer1
+
+# def
+def top do                                  top 100                     function top
+[def deep_in_def, do: 1]                    deep_in_def 100             function top
+end                                         -                           function top
+
+# def
+defmodule Outer2 do                         Outer2 100                  module Outer2
+def holds do                                holds 100                   function Outer2.holds
+[[def too_deep, do: 1]]                     -                           function Outer2.holds
+end                                         -                           function Outer2.holds
+end                                         -                           module Outer2

@@ -335,10 +335,10 @@ fn owners_in_tree(
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        if let Some(name) = super::scope::definition_name(node, lines, lang) {
-            if names.contains(&name) && !is_bodiless_declaration(node) {
+        if let Some(definition) = super::scope::definition(node, lines, lang) {
+            if names.contains(&definition.name) && !is_bodiless_declaration(node) {
                 if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
-                    owners.push((name, owner));
+                    owners.push((definition.name, owner));
                 }
             }
         }
@@ -495,7 +495,13 @@ fn find_enclosing_function(
     lang: crate::types::Lang,
 ) -> (Caller, Option<(u32, u32)>) {
     match super::scope::walk_to_enclosing_definition(node, lines, lang) {
-        Some((_, path, range)) => (Caller::Definition(path), Some(range)),
+        Some((definition, _, path)) => {
+            let range = (
+                definition.start_position().row as u32 + 1,
+                definition.end_position().row as u32 + 1,
+            );
+            (Caller::Definition(path), Some(range))
+        }
         None => (Caller::TopLevel, None),
     }
 }

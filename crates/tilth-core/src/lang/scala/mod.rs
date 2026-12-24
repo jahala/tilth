@@ -5,9 +5,9 @@ mod imports;
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -374,6 +374,16 @@ const SIBLING_QUERY: &str = concat!(
     "(call_expression function: (field_expression (identifier) @obj (identifier) @ref))\n",
 );
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("function_declaration", Thing::Signature).differs(&[Difference::Weight(100)]),
+    Row::new("class_definition", Thing::Class),
+    Row::new("trait_definition", Thing::Trait),
+    Row::new("object_definition", Thing::Object),
+    Row::new("val_definition", Thing::Value),
+    Row::new("var_definition", Thing::Variable).differs(&[Difference::Weight(70)]),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Scala",
     extensions: &["scala", "sc"],
@@ -387,8 +397,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &["build.sbt"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule {
         letters: &['$'],
@@ -404,5 +413,4 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         variable: "var",
         module: "object",
     },
-    definitions: DEFAULT_DEFS,
 };

@@ -3,9 +3,10 @@
 
 mod imports;
 
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::spec::{
     InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    StripFamily, TestRules,
 };
 use crate::test_structure::called_tests;
 
@@ -91,10 +92,6 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
     false
 }
 
-/// Rust declarations: a named field of a struct, union or enum variant. The
-/// same node kind is Java's field, and the same rule holds for both.
-const RUST_DECLARATION_KINDS: &[&str] = &["field_declaration"];
-
 const TESTS: TestRules = TestRules {
     file_name: |_, _| None,
     in_source: Some(InSourceTests {
@@ -103,6 +100,22 @@ const TESTS: TestRules = TestRules {
     }),
     entries: called_tests,
 };
+
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_item", Thing::Function),
+    Row::new("function_signature_item", Thing::Signature),
+    Row::new("struct_item", Thing::Struct),
+    Row::new("union_item", Thing::Struct),
+    Row::new("enum_item", Thing::Enum),
+    Row::new("trait_item", Thing::Trait),
+    Row::new("type_item", Thing::Type),
+    Row::new("impl_item", Thing::Impl),
+    Row::new("mod_item", Thing::Module),
+    Row::new("const_item", Thing::Constant),
+    Row::new("static_item", Thing::Static),
+    Row::new("macro_definition", Thing::Macro),
+    Row::new("field_declaration", Thing::Field),
+]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Rust",
@@ -117,8 +130,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::Prefixes(&["std::", "core::", "alloc::"]),
     manifests: &["Cargo.toml"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: RUST_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Rust),
@@ -126,5 +138,4 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };

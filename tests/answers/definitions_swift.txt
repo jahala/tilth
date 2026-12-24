@@ -1,0 +1,60 @@
+                                            search                      scope
+// function_declaration
+func post() {                               post 100                    function post
+work()                                      -                           function post
+}                                           -                           function post
+
+// class_declaration
+class Ledger {                              Ledger 100                  -
+func open() {                               open 100                    function Ledger.open
+work()                                      -                           function Ledger.open
+}                                           -                           function Ledger.open
+init() {                                    -                           class Ledger
+work()                                      -                           class Ledger
+}                                           -                           class Ledger
+}                                           -                           class Ledger
+
+// class_declaration
+struct Purse {                              Purse 100                   -
+}                                           -                           class Purse
+
+// class_declaration
+enum Side {                                 Side 100                    -
+case left                                   -                           class Side
+}                                           -                           class Side
+
+// class_declaration
+extension Purse {                           Purse 100                   -
+}                                           -                           class Purse
+
+// protocol_declaration
+protocol Report {                           Report 100                  -
+}                                           -                           protocol Report
+
+// protocol_function_declaration
+protocol Audit {                            Audit 100                   -
+func check(                                 check 50                    function Audit.check
+)                                           -                           function Audit.check
+}                                           -                           protocol Audit
+
+// protocol_property_declaration
+protocol Page {                             Page 100                    -
+var width: Int { get }                      width 70                    protocol Page
+}                                           -                           protocol Page
+
+// property_declaration
+let limit =                                 limit 70                    -
+1                                           -                           property limit
+
+// property_declaration
+class Bank {                                Bank 100                    -
+var coins = 1                               coins 70                    property Bank.coins
+}                                           -                           class Bank
+
+// property_declaration
+func locals() {                             locals 100                  -
+let localLet =                              -                           function locals
+1                                           -                           function locals
+func nested() {                             -                           function locals
+}                                           -                           function nested
+}                                           -                           function locals
