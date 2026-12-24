@@ -41,11 +41,6 @@ $ tilth get_typed_signature --scope fastapi --expand=1
 # Search: "get_typed_signature" in fastapi — 2 matches (1 definition, 1 usage)
 
 ### dependencies/utils.py:218-232 [definition]
-  [203-215]    fn _get_signature
-             def _get_signature(call: Callable[..., Any]) -> inspect.Signature
--> [218-232]    fn get_typed_signature
-             def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
-  [235-241]    fn get_typed_annotation
 
 ```dependencies/utils.py:218-232
  218 | def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature:
@@ -60,16 +55,12 @@ $ tilth get_typed_signature --scope fastapi --expand=1
   get_typed_annotation  dependencies/utils.py:235-241  def get_typed_annotation(annotation: Any, globalns: dict[str, Any]) -> Any
 
 ### dependencies/utils.py:277 [usage in function get_dependant]
-  [244-253]    fn get_typed_return_annotation
-             def get_typed_return_annotation(call: Callable[..., Any]) -> Any
--> [256-328]    fn get_dependant
-             def get_dependant(
-  [331-352]    fn add_non_field_param_to_dependency
+-> [277]       endpoint_signature = get_typed_signature(call)
 
-(~439 tokens)
+(~305 tokens)
 ````
 
-tilth uses the syntax tree to tell a definition from a mention, and it lists definitions first. Each match is shown with the symbols around it, so you can see where you are without reading the file.
+tilth uses the syntax tree to tell a definition from a mention, and it lists definitions first. Each match shows its line and names the function, class or section it is in, so you can see where you are without reading the file.
 
 An expanded definition ends with a `-- calls --` footer. It lists the functions the definition calls, each with its file, line range and signature. An agent can follow a call chain from there without searching again.
 

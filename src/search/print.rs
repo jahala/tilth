@@ -11,14 +11,14 @@ use tilth_core::program::shown;
 use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
-    Body, CallSites, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut,
-    Locations, Outline, Overview, Part, Preview, Rows, Site, Uncalled,
+    Body, CallSites, CallerBody, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact,
+    Layout, LeftOut, Locations, Overview, Part, Rows, Section, Site, Uncalled,
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::symbol::word_pattern;
 use super::{format_token_count, other_owners_note, unsearched_note, window};
 use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
-use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip};
+use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
 
 /// What a search calls its hits, and a caller search its own, singular and
 /// plural.
@@ -49,7 +49,7 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
         facts.total_found,
         facts.definitions,
         facts.usages,
-        facts.usages_by_qualified_text,
+        facts.usages_are == UsagesAre::QualifiedName,
     ));
     let unsearched = unsearched_note(facts);
     let found = facts.total_found > 0;
@@ -198,33 +198,58 @@ fn file_overview(out: &mut String, overview: &Overview, root: &Path) {
     );
 }
 
-/// `entries`, each with its preview and the source under it.
+/// `entries`, each with the lines of its hits and the source under it.
 fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
     for entry in entries {
         match entry {
-            Entry::One {
+            Entry::Definition {
                 hit,
-                scope,
-                preview,
+                owner,
+                section,
                 body,
             } => {
                 let path = rel(&hit.path, &facts.scope);
-                heading(out, hit, scope.as_deref(), &path);
-                if !matches!((preview, body), (Preview::Line, Some(Body::Source { .. }))) {
-                    preview_lines(out, preview, hit, &facts.hits);
+                let lines = match hit.range() {
+                    Some((start, end)) => format!("{start}-{end}"),
+                    None => hit.line.to_string(),
+                };
+                let noun = match hit.kind {
+                    HitKind::Impl { .. } => "impl",
+                    _ => "definition",
+                };
+                heading(out, &path, &lines, noun, owner.as_deref());
+                let code = match body {
+                    Some(Body::Source { fence, .. }) => Some(fence),
+                    Some(Body::Above) | None => None,
+                };
+                matched_lines(out, &[hit], code, &facts.hits);
+                if let Some(section) = section {
+                    section_lines(out, section, &facts.hits);
                 }
                 if let Some(body) = body {
                     body_lines(out, body, hit, &path, facts);
                 }
             }
-            Entry::Group {
+            Entry::Usages {
                 hits,
                 scope,
-                outline,
+                around,
             } => {
-                group(out, hits, scope.as_deref(), &facts.scope);
-                if let Some(outline) = outline {
-                    outline_lines(out, outline);
+                let path = rel(&hits[0].path, &facts.scope);
+                let lines: Vec<u32> = hits.iter().map(|hit| hit.line).collect();
+                let (one, many) = match facts.usages_are {
+                    UsagesAre::Name | UsagesAre::QualifiedName => ("usage", "usages"),
+                    UsagesAre::Text => MATCHES,
+                };
+                let what = match hits.len() {
+                    1 => one.to_owned(),
+                    n => format!("{n} {many}"),
+                };
+                heading(out, &path, &line_list(&lines), &what, scope.as_deref());
+                matched_lines(out, hits, around.as_ref(), &facts.hits);
+                if let Some(code) = around {
+                    out.push('\n');
+                    fence(out, code, &path, &facts.hits, None);
                 }
             }
             Entry::Test(hit) => {
@@ -240,90 +265,49 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
     }
 }
 
-/// The `###` line of one hit: its place and what it is.
-fn heading(out: &mut String, hit: &Hit, scope: Option<&str>, path: &str) {
-    let _ = match (&hit.kind, hit.range()) {
-        (HitKind::Usage, _) => write!(out, "\n\n### {path}:{} [usage", hit.line),
-        (HitKind::Impl { .. }, Some((start, end))) => {
-            write!(out, "\n\n### {path}:{start}-{end} [impl]")
-        }
-        (_, Some((start, end))) => write!(out, "\n\n### {path}:{start}-{end} [definition]"),
-        (_, None) => write!(out, "\n\n### {path}:{} [definition]", hit.line),
-    };
-    if matches!(hit.kind, HitKind::Usage) {
-        in_scope(out, scope);
-        out.push(']');
-    }
-}
-
-/// The `###` line of usages collapsed into one entry.
-fn group(out: &mut String, hits: &[&Hit], scope: Option<&str>, root: &Path) {
-    let first = hits[0];
-    let lines: Vec<u32> = hits.iter().map(|h| h.line).collect();
-    let _ = write!(
-        out,
-        "\n\n### {}:{} [{} usages",
-        rel(&first.path, root),
-        line_list(&lines),
-        hits.len()
-    );
-    in_scope(out, scope);
-    out.push(']');
-}
-
-/// ` in function foo`, when a usage has a scope around it.
-fn in_scope(out: &mut String, scope: Option<&str>) {
+/// The `###` line of an entry: its file and `lines`, `what` its hits are,
+/// and the scope they are in.
+fn heading(out: &mut String, path: &str, lines: &str, what: &str, scope: Option<&str>) {
+    let _ = write!(out, "\n\n### {path}:{lines} [{what}");
     if let Some(scope) = scope {
         let _ = write!(out, " in {scope}");
     }
+    out.push(']');
 }
 
-/// The lines under a hit's heading.
-fn preview_lines(out: &mut String, preview: &Preview, hit: &Hit, hits: &RegexMatcher) {
-    match preview {
-        Preview::Line => {
-            let _ = write!(
-                out,
-                "\n-> [{}]   {}",
-                hit.line,
-                window::line(&hit.text, Some(hits)).of_line_that_goes_on(hit.cut)
-            );
-        }
-        Preview::Outline(outline) => outline_lines(out, outline),
-        Preview::Section { lines, more } => {
-            out.push('\n');
-            for line in lines {
-                let _ = writeln!(out, "{}", window::line(line, Some(hits)));
-            }
-            if *more > 0 {
-                let _ = write!(
-                    out,
-                    "… ({more} more {} — pass --expand to see the full section)",
-                    format::noun(*more, "line", "lines")
-                );
-            }
+/// The line of each of `hits`, numbered, but one the entry's `code` shows.
+fn matched_lines(out: &mut String, hits: &[&Hit], code: Option<&Fence>, matcher: &RegexMatcher) {
+    for hit in hits {
+        if code.is_none_or(|code| !code.shows(hit.line)) {
+            let line = window::line(&hit.text, Some(matcher)).of_line_that_goes_on(hit.cut);
+            let _ = write!(out, "\n-> [{}]   {line}", hit.line);
         }
     }
 }
 
-/// Outline lines, the one that holds the hit marked with `->`.
-fn outline_lines(out: &mut String, outline: &Outline) {
-    for (i, line) in outline.lines.iter().enumerate() {
-        let mark = if i == outline.at { "->" } else { " " };
-        let _ = write!(out, "\n{mark} {line}");
+/// The lines of the section a heading opens.
+fn section_lines(out: &mut String, section: &Section, hits: &RegexMatcher) {
+    let Section { lines, more } = section;
+    out.push('\n');
+    for line in lines {
+        let _ = writeln!(out, "{}", window::line(line, Some(hits)));
+    }
+    if *more > 0 {
+        let _ = write!(
+            out,
+            "… ({more} more {} — pass --expand to see the full section)",
+            format::noun(*more, "line", "lines")
+        );
     }
 }
 
-/// The source under `hit`, or the pointer to where it is shown above.
+/// The source under the definition `hit`, or the pointer to where it is
+/// shown above.
 fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchResult) {
     match body {
         Body::Above => {
-            if let Some((start, end)) = hit.range() {
-                let _ = write!(
-                    out,
-                    "\n\n[shown above] {path}:{start}-{end} {}",
-                    window::line(&hit.text, Some(&facts.hits))
-                );
+            if let Some(range) = hit.range() {
+                let _ = write!(out, "\n\n{}", shown_above(path, range));
             }
         }
         Body::Source {
@@ -332,25 +316,25 @@ fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &Sear
             siblings: members,
         } => {
             out.push('\n');
-            fence(out, code, path, &facts.hits);
+            fence(out, code, path, &facts.hits, None);
             calls(out, called, &facts.scope);
             siblings(out, members, path);
         }
     }
 }
 
-/// `fence` as a code block labelled `path:start-end`, each line numbered.
-fn fence(out: &mut String, fence: &Fence, path: &str, hits: &RegexMatcher) {
-    let (start, end) = fence.range;
-    let _ = write!(out, "\n```{path}:{start}-{end}");
-    fence_lines(out, &fence.lines, hits, None);
-    out.push_str("\n```");
+/// The pointer to the source of `range` in the file at `path`.
+fn shown_above(path: &str, (start, end): (u32, u32)) -> String {
+    format!("[shown above] {path}:{start}-{end}")
 }
 
-/// Fence lines, each numbered. With `call`, the line it names is marked
-/// `>` and the others are indented to match.
-fn fence_lines(out: &mut String, lines: &[FenceLine], hits: &RegexMatcher, call: Option<u32>) {
-    for line in lines {
+/// `code` as a code block labelled `path:start-end`, each line numbered.
+/// With `call`, the line it names is marked `>` and the others are indented
+/// to match.
+fn fence(out: &mut String, code: &Fence, path: &str, hits: &RegexMatcher, call: Option<u32>) {
+    let (start, end) = code.range;
+    let _ = write!(out, "\n```{path}:{start}-{end}");
+    for line in &code.lines {
         let mark = match (call, line) {
             (None, _) => "",
             (Some(call), FenceLine::Code(n, _)) if *n == call => "> ",
@@ -363,6 +347,7 @@ fn fence_lines(out: &mut String, lines: &[FenceLine], hits: &RegexMatcher, call:
             FenceLine::Gap(skipped) => write!(out, "\n{mark}       ... ({skipped} lines omitted)"),
         };
     }
+    out.push_str("\n```");
 }
 
 /// The `-- calls --` footer: each callee, and under it the ones it calls.
@@ -527,21 +512,27 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
     }
 }
 
-/// One call site: where it is, in which function, its line, and the
-/// function's source when it expands, the call's line marked.
+/// One call site: where it is, in which function, its line, and when it
+/// expands the function's source, the call's line marked, or the pointer to
+/// where that is shown above.
 fn call_site(out: &mut String, site: &Site, marker: &RegexMatcher, root: &Path) {
+    let path = rel(&site.path, root);
     let _ = write!(
         out,
-        "\n## {}:{} [caller: {}]\n-> {}\n",
-        rel(&site.path, root),
+        "\n## {path}:{} [caller: {}]\n-> {}\n",
         site.line,
         site.caller,
         window::line(&site.text, Some(marker))
     );
-    if let Some(lines) = &site.fence {
-        out.push_str("\n```");
-        fence_lines(out, lines, marker, Some(site.line));
-        out.push_str("\n```\n");
+    match &site.body {
+        Some(CallerBody::Source(code)) => {
+            fence(out, code, &path, marker, Some(site.line));
+            out.push('\n');
+        }
+        Some(CallerBody::Above(range)) => {
+            let _ = writeln!(out, "\n{}", shown_above(&path, *range));
+        }
+        None => {}
     }
 }
 
@@ -818,27 +809,14 @@ pub(crate) mod tests {
     /// out and how to see them; one that fits ends with its last line.
     #[test]
     fn a_long_section_ends_with_the_lines_it_left_out() {
-        let kind = HitKind::Heading {
-            name: "Big".to_string(),
-            section: (1, 3),
-        };
-        let hit = Hit::new(
-            Path::new("/r/a.md"),
-            1,
-            "## Big",
-            true,
-            3,
-            SystemTime::now(),
-            kind,
-        );
         let hits = RegexMatcher::new("Big").unwrap();
         let print = |more| {
-            let section = Preview::Section {
+            let section = Section {
                 lines: vec!["first".to_string(), "second".to_string()],
                 more,
             };
             let mut out = String::new();
-            preview_lines(&mut out, &section, &hit, &hits);
+            section_lines(&mut out, &section, &hits);
             out
         };
         assert_eq!(
@@ -854,25 +832,9 @@ pub(crate) mod tests {
 
     #[test]
     fn grouped_usages_print_under_an_h3_heading() {
-        let usage = |line| {
-            Hit::new(
-                Path::new("/r/a.ts"),
-                line,
-                "  doThing();",
-                false,
-                5,
-                SystemTime::now(),
-                HitKind::Usage,
-            )
-        };
-        let hits = [usage(2), usage(3), usage(4), usage(9)];
         let mut out = String::new();
-        group(
-            &mut out,
-            &hits.iter().collect::<Vec<_>>(),
-            Some("function host"),
-            Path::new("/r"),
-        );
+        let lines = line_list(&[2, 3, 4, 9]);
+        heading(&mut out, "a.ts", &lines, "4 usages", Some("function host"));
         assert_eq!(out, "\n\n### a.ts:2-4,9 [4 usages in function host]");
     }
 
@@ -931,10 +893,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A hit's line is its preview, left out over a fence that holds it
-    /// and printed when the fit leaves the fence out.
+    /// A hit's line is left out over a fence that holds it, and printed when
+    /// the fit leaves the fence out.
     #[test]
-    fn a_line_preview_prints_only_without_its_fence() {
+    fn a_hits_line_prints_only_without_a_fence_that_holds_it() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.rs");
         std::fs::write(&p, "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n").unwrap();
@@ -968,7 +930,7 @@ pub(crate) mod tests {
         let fenced = print(&entries);
         assert!(fenced.contains("   1 | fn alpha() {}"), "{fenced}");
         assert!(!fenced.contains("-> [1]"), "{fenced}");
-        let Entry::One { body, .. } = &mut entries[0] else {
+        let Entry::Definition { body, .. } = &mut entries[0] else {
             panic!("a definition is one entry");
         };
         *body = None;

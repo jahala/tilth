@@ -82,8 +82,8 @@ impl Fixture {
 struct File {
     name: &'static str,
     /// The two names a search for the file asks for: its stem, which shows
-    /// its overview, and a name it uses, which shows its outline around
-    /// the use. `None` for a file over the size search skips.
+    /// its overview, and a name it uses, which shows the scope around the
+    /// use. `None` for a file over the size search skips.
     searches: Option<[&'static str; 2]>,
     /// Whether deps reads the file.
     deps: bool,
