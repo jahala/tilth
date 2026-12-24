@@ -953,9 +953,9 @@ machinery:
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
   definition, a function, a type or a variable, but no variable declared
   in a function (`Definition::is_local`), or `Caller::TopLevel`. A
-  `SymbolPath` holds the definition's owner and its name apart and prints them as `Service.run`
-  or `Context.reset`; a `Caller` at the top level prints as
-  `<top-level>`. Nothing parses that text back: the second hop, grok's
+  `SymbolPath` holds the definition's owner and its name apart and prints
+  them as `Service.run` or `Context.reset`; a `Caller` at the top level
+  prints as `<top-level>`. Nothing parses that text back: the second hop, grok's
   recursion check and `scope::named_owner` read the parts. A call in
   `const result = target()` inside `outer` sits in `outer`. A caller
   passed back as a target is looked up by its bare name. Each site records the last name it is written through
@@ -978,7 +978,8 @@ machinery:
   calls (`CallerMatch::caller_is_callable`): the call in
   `app = make_app()` runs once, there. A variable whose function holds the
   call is followed, as in `const send = () => target()`. A call names a
-  method without its type, so a method name that more than one type defines cannot be traced by name;
+  method without its type, so a method name that more than one type defines
+  cannot be traced by name;
   `find_callers_and_owners` finds the sites and those types in one walk
   and one parse. Its sites are counted on one line
   (`__init__: 21 call sites, not attributed (52 types define it)`) and

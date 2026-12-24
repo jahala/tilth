@@ -420,7 +420,7 @@ mod tests {
             searched: PathBuf::from("/r"),
             total_found: shapes.len() + 7,
             definitions: shapes.len(),
-            code_definitions: shapes.len(),
+            candidates: shapes.len(),
             usages: 7,
             usages_by_qualified_text: false,
             facet_totals: [shapes.len() + 7, 0, 0, 0, 0],

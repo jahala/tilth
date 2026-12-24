@@ -174,8 +174,7 @@ fn resolve_by_name(
             }
         });
     };
-    // A doc heading that names the symbol is no rival definition.
-    let other_def_count = result.code_definitions.saturating_sub(1);
+    let other_def_count = result.candidates.saturating_sub(1);
     let range = top.range().ok_or_else(|| Error::NoGrammar {
         path: top.path.clone(),
     })?;
@@ -1000,6 +999,37 @@ mod tests {
             write_fixture(tmp.path(), constructor_in, constructor);
             let target = grok_target(tmp.path(), "Bank").unwrap();
             assert_eq!(target.kind, OutlineKind::Class, "{class_in}");
+        }
+    }
+
+    /// A type and its constructors share a name and are one answer. Another
+    /// type of the name is a rival, and so are constructors to each other.
+    #[test]
+    fn a_constructor_does_not_make_its_type_ambiguous() {
+        for (file, class, constructors) in [
+            (
+                "a.java",
+                "class Bank {\n  Bank() {}\n  Bank(int size) {}\n}\n",
+                "Bank.Bank",
+            ),
+            (
+                "a.cs",
+                "class Bank {\n  Bank() {}\n  Bank(int size) {}\n}\n",
+                "Bank.Bank",
+            ),
+            (
+                "a.cpp",
+                "class Bank {\n  Bank() {}\n  Bank(int size) {}\n};\n",
+                "Bank::Bank",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_fixture(tmp.path(), file, class);
+            let others = |target| grok_target(tmp.path(), target).unwrap().other_def_count;
+            assert_eq!(others("Bank"), 0, "{file}");
+            assert_eq!(others(constructors), 1, "{file}");
+            write_fixture(tmp.path(), &format!("other/{file}"), class);
+            assert_eq!(others("Bank"), 1, "{file}");
         }
     }
 

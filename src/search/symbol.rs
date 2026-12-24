@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
-use tilth_core::lang::definitions::{Definition, Definitions, Reader};
+use tilth_core::lang::definitions::{Definition, Definitions, Reader, Thing};
 use tilth_core::lang::table::spec;
 use tilth_core::lang::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
@@ -139,6 +139,13 @@ fn search_capped(
         .filter(|f| f.in_code)
         .map(|f| f.definitions)
         .sum();
+    // A type and its constructors are one answer. Without the type, the
+    // constructors are what the name can mean.
+    let constructors: usize = walked.per_file.iter().map(|f| f.constructors).sum();
+    let candidates = match code_definitions.saturating_sub(constructors) {
+        0 => constructors,
+        others => others,
+    };
     let mut merged = walked.kept;
     let mut skipped = walked.skipped;
     skipped.too_large.sort();
@@ -170,7 +177,7 @@ fn search_capped(
         places: places.into(),
         total_found: total,
         definitions,
-        code_definitions,
+        candidates,
         usages: total - definitions,
         usages_by_qualified_text: owner.is_some(),
         facet_totals,
@@ -189,6 +196,8 @@ struct FileCount {
     definitions: usize,
     /// The file is code, so its definitions are not doc headings.
     in_code: bool,
+    /// How many of `definitions` are a type's constructor.
+    constructors: usize,
     facets: super::facets::FileFacets,
 }
 
@@ -214,6 +223,8 @@ enum Scan {
 struct FileDefs {
     matches: Vec<Hit>,
     others: Vec<OtherOwner>,
+    /// How many of `matches` are a type's constructor.
+    constructors: usize,
 }
 
 /// Walk once and collect the definitions and usages of `query`.
@@ -252,11 +263,15 @@ fn walk_scope(
             }
 
             let path = entry.path();
-            let (mut file_matches, others) = match matches_in_file(path, wanted, usage) {
+            let FileDefs {
+                matches: mut file_matches,
+                others,
+                constructors,
+            } = match matches_in_file(path, wanted, usage) {
                 Scan::Matches(found) if found.matches.is_empty() && found.others.is_empty() => {
                     return ignore::WalkState::Continue
                 }
-                Scan::Matches(found) => (found.matches, found.others),
+                Scan::Matches(found) => found,
                 Scan::Skipped(why) => {
                     let skipped = &mut found
                         .lock()
@@ -290,6 +305,7 @@ fn walk_scope(
                     tilth_core::lang::detect_file_type(path),
                     tilth_core::types::FileType::Code(_)
                 ),
+                constructors,
                 facets: super::facets::count_file(path, walk.scope, &file_matches),
             };
             file_matches.truncate(keep);
@@ -382,6 +398,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     let FileDefs {
         mut matches,
         others,
+        constructors,
     } = definitions_in(path, wanted, content, file_lines, mtime);
     let def_count = matches.len();
 
@@ -409,7 +426,11 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         }),
     );
 
-    Scan::Matches(FileDefs { matches, others })
+    Scan::Matches(FileDefs {
+        matches,
+        others,
+        constructors,
+    })
 }
 
 /// The definitions of `query` in one file's content.
@@ -458,7 +479,7 @@ fn definitions_in(
     };
     FileDefs {
         matches,
-        others: Vec::new(),
+        ..FileDefs::default()
     }
 }
 
@@ -583,6 +604,7 @@ fn walk_for_definitions(
                     weight: definition.weight(),
                 },
             ));
+            found.constructors += usize::from(definition.thing() == Thing::Constructor);
         }
     }
 
@@ -1513,7 +1535,7 @@ Body to end.
             false,
         )
         .expect("search");
-        assert_eq!(result.code_definitions, 1);
+        assert_eq!(result.candidates, 1);
         assert_eq!(result.definitions, 13);
         assert_eq!(result.matches.len(), MAX_MATCHES);
         assert!(result.matches[0].path.ends_with("definitions.js"));
