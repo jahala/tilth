@@ -412,7 +412,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
-    tests: TestRules::BY_DIRECTORY,
+    tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords {
         function: "def",
         interface: "trait",

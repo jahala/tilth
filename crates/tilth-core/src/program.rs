@@ -62,7 +62,7 @@ pub mod source {
     };
 }
 pub mod spec {
-    pub use crate::lang::spec::{OutlineWords, StripFamily};
+    pub use crate::lang::spec::{words, OutlineWords, StripFamily};
 }
 pub mod table {
     pub use crate::lang::table::spec;
