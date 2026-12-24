@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    compact, module_by_stem, source_by_shape, text, Binding, Import, ImportRules, Reference,
-    Statements,
+    ancestors, compact, is_under, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
@@ -108,10 +108,94 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
-    package: None,
+    package: Some(Package {
+        around: namespaces,
+        members: Members::Namespace,
+        root: Some("global::"),
+        continues: is_partial,
+    }),
+    names_type: Some(names_type),
+    program_wide: Some("global"),
     reexports: None,
     private_names: None,
 };
+
+/// The namespaces around `node`, each of which gives it its names:
+/// `namespace A.B` those of `A.B`, of `A` and of no namespace. One without a
+/// body is around the whole file.
+fn namespaces(node: Node, src: &str) -> Vec<String> {
+    let mut names: Vec<String> = ancestors(node)
+        .filter_map(|around| match around.kind() {
+            "namespace_declaration" => around.child_by_field_name("name"),
+            "compilation_unit" => {
+                let mut cursor = around.walk();
+                let mut children = around.named_children(&mut cursor);
+                children
+                    .find(|child| child.kind() == "file_scoped_namespace_declaration")?
+                    .child_by_field_name("name")
+            }
+            _ => None,
+        })
+        .map(|name| compact(name, src))
+        .collect();
+    names.reverse();
+    let whole = names.join(".");
+    let mut around: Vec<String> = whole
+        .match_indices('.')
+        .map(|(end, _)| whole[..end].into())
+        .collect();
+    around.push(whole);
+    around.reverse();
+    if !around[0].is_empty() {
+        around.push(String::new());
+    }
+    around
+}
+
+fn is_partial(definition: Node, src: &str) -> bool {
+    let mut cursor = definition.walk();
+    let mut children = definition.named_children(&mut cursor);
+    children.any(|child| child.kind() == "modifier" && text(child, src) == "partial")
+}
+
+/// The grammar has one kind of name, so its place says what it names. Before
+/// a member, one name may be a type's and a property's at once.
+fn names_type(node: Node, src: &str) -> bool {
+    let Some(parent) = node.parent().filter(|_| node.kind() == "identifier") else {
+        return false;
+    };
+    let is_function = |callee: Node| {
+        let call = callee.parent();
+        call.is_some_and(|call| {
+            call.kind() == "invocation_expression" && is_under(call, "function", callee)
+        })
+    };
+    match parent.kind() {
+        "alias_qualified_name"
+        | "attribute"
+        | "base_list"
+        | "constant_pattern"
+        | "explicit_interface_specifier"
+        | "member_access_expression"
+        | "qualified_name"
+        | "type_argument_list" => true,
+        "as_expression" => is_under(parent, "right", node),
+        // `F<T>()` calls `F`.
+        "generic_name" => !is_function(parent),
+        "argument" => names_operand_of_nameof(parent, src),
+        _ => ["type", "returns"]
+            .iter()
+            .any(|field| is_under(parent, field, node)),
+    }
+}
+
+/// Whether `argument` is that of a `nameof(...)`, which takes a type's name
+/// where a call takes a value.
+fn names_operand_of_nameof(argument: Node, src: &str) -> bool {
+    let call = argument.parent().and_then(|arguments| arguments.parent());
+    let function = call.and_then(|call| call.child_by_field_name("function"));
+    function.is_some_and(|function| text(function, src) == "nameof")
+}
 
 /// Whether `line` opens a using directive. A `using` statement disposes of a
 /// value: it opens with a parenthesis or declares a variable after its type.

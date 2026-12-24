@@ -151,9 +151,9 @@ impl<'a> Page<'a> {
             let _ = write!(
                 head,
                 ", {} of them by name only\n\
-                 > By name: the call is of a name the target defines, but no import of the \
-                 target binds it or the name it is called through, so it may reach another \
-                 definition of the name.",
+                 > By name: the file uses a name the target defines, but no import of the target \
+                 binds it or the name it is reached through, so it may be another definition of \
+                 the name.",
                 by_name.len()
             );
         }
@@ -318,9 +318,14 @@ fn unsearched_note(result: &DepsResult) -> String {
     if let Some(more) = and_more(left_out.len(), NAMED) {
         let _ = write!(named, " {more}");
     }
+    let order = if result.searches_types_first() {
+        "first its types, then the ones other files import by name"
+    } else {
+        "first the ones other files import by name"
+    };
     format!(
-        "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: first the ones other \
-         files import by name, then the longest. Not searched: {named}.",
+        "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, then the longest. \
+         Not searched: {named}.",
         result.exported_count
     )
 }
@@ -552,6 +557,17 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("barrel file detected"), "{out}");
+        let left_out = DepsResult {
+            target: PathBuf::from("/r/Lib.java"),
+            exported_count: 26,
+            unsearched: vec!["x_y".to_string()],
+            ..twenty_dependents()
+        };
+        let out = print(&answered(left_out, false), None, u64::MAX);
+        assert!(
+            out.contains("> Callers searched for 25 of 26 names: first its types, then the ones other files import by name, then the longest. Not searched: x_y."),
+            "{out}"
+        );
     }
 
     /// #526: a file whose import of the target accounts for none of its

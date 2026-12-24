@@ -615,14 +615,33 @@ fn judge(
 /// The first mention of `word` in `text` that starts at or after `from`,
 /// as [`mentions`] reads one. A byte before `from` still counts as context.
 fn find_mention(text: &[u8], from: usize, word: &[u8]) -> Option<Range<usize>> {
+    mentions_from(text, from, word).next()
+}
+
+/// Every mention of `word` in `text`, as [`mentions`] reads one, in order.
+pub(crate) fn mentions_of<'a>(
+    text: &'a str,
+    word: &'a str,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    mentions_from(text.as_bytes(), 0, word.as_bytes())
+}
+
+fn mentions_from<'a>(
+    text: &'a [u8],
+    from: usize,
+    word: &'a [u8],
+) -> impl Iterator<Item = Range<usize>> + 'a {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
-    let (&first, &last) = (word.first()?, word.last()?);
-    memchr::memmem::find_iter(text.get(from..)?, word)
-        .map(|at| from + at..from + at + word.len())
-        .find(|hit| {
+    let opens = word.first().copied().is_some_and(is_ident);
+    let closes = word.last().copied().is_some_and(is_ident);
+    let searched = text.get(from..).filter(|_| !word.is_empty()).into_iter();
+    searched
+        .flat_map(move |text| memchr::memmem::find_iter(text, word))
+        .map(move |at| from + at..from + at + word.len())
+        .filter(move |hit| {
             let joined_before =
-                is_ident(first) && hit.start.checked_sub(1).is_some_and(|i| is_ident(text[i]));
-            let joined_after = is_ident(last) && text.get(hit.end).copied().is_some_and(is_ident);
+                opens && hit.start.checked_sub(1).is_some_and(|i| is_ident(text[i]));
+            let joined_after = closes && text.get(hit.end).copied().is_some_and(is_ident);
             !joined_before && !joined_after
         })
 }

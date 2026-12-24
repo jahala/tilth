@@ -36,6 +36,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }
     },
     package: None,
+    names_type: None,
+    program_wide: None,
     reexports: Some(ReExports {
         is_barrel: is_init,
         takes,

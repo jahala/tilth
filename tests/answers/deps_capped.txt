@@ -1,5 +1,5 @@
 # Deps: core/context.rs — 0 local, 0 external, 280 dependents, 280 of them by name only
-> By name: the call is of a name the target defines, but no import of the target binds it or the name it is called through, so it may reach another definition of the name.
+> By name: the file uses a name the target defines, but no import of the target binds it or the name it is reached through, so it may be another definition of the name.
 
 ## Used by
 pkg_00/use_000.rs:4            use_0_0              → new (by name)
@@ -15,4 +15,4 @@ pkg_00/use_004.rs:13           use_4_2              → new
 
 ... and 275 more by name only
 
-[~239 tokens]
+[~238 tokens]

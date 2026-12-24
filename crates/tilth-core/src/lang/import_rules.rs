@@ -30,9 +30,17 @@ pub(crate) struct ImportRules {
     /// The name an import gives a file's module, which nearly every import
     /// of the file spells.
     pub(crate) module_name: fn(&Path, &Manifests) -> Option<String>,
-    /// The packages its files declare. `None` for a language whose files
-    /// declare none.
+    /// The packages its names are in. `None` for a language where a name
+    /// says all of it (Elixir), or where only a path leads to a name.
     pub(crate) package: Option<Package>,
+    /// Whether the identifier at a node, given its file's text, stands where
+    /// the name of a type can: in a signature, after `extends`, before a
+    /// static member. `None` for a language that reaches another file's types
+    /// only by an import of that file.
+    pub(crate) names_type: Option<fn(Node, &str) -> bool>,
+    /// The word before an import that holds for every file of its program:
+    /// C#'s `global using`.
+    pub(crate) program_wide: Option<&'static str>,
     /// How a file passes on names it takes from another. `None` for a
     /// language that has no statement for it, or where tilth reads none.
     pub(crate) reexports: Option<ReExports>,
@@ -52,17 +60,27 @@ impl ImportRules {
         resolver: None,
         module_name: module_by_stem,
         package: None,
+        names_type: None,
+        program_wide: None,
         reexports: None,
         private_names: None,
     };
 }
 
-/// The packages the files of a language declare.
+/// The packages the names of a language are in.
 pub(crate) struct Package {
-    /// The one a file declares, given its root and its text.
-    pub(crate) declared: fn(Node, &str) -> Option<String>,
-    /// Where the files that share it are.
+    /// Those whose names the code at a node, given its file's text, can use
+    /// as they stand: the one it is in, then those around that where the
+    /// language looks there too. The one without a name is empty.
+    pub(crate) around: fn(Node, &str) -> Vec<String>,
+    /// Where the files that share one are.
     pub(crate) members: Members,
+    /// What a name written out from the outermost package starts with.
+    /// `None` where any name of several parts can be one.
+    pub(crate) root: Option<&'static str>,
+    /// Whether the definition at a node, given its file's text, may be one
+    /// part of a type that other files hold the rest of.
+    pub(crate) continues: fn(Node, &str) -> bool,
 }
 
 /// Where the files of one package are.
@@ -76,6 +94,11 @@ pub(crate) enum Members {
     },
     /// Anywhere, in any language of the Java virtual machine.
     Jvm,
+    /// Anywhere, in files of the language: a namespace, whose definition in
+    /// the language's table is a `Thing::Module`.
+    Namespace,
+    /// Every file of the program, and nothing in a file says of which.
+    Program,
 }
 
 /// How a language's files pass on names they take from others.
@@ -435,9 +458,25 @@ fn last_line_of(node: Node) -> u32 {
     }
 }
 
-/// The name of the first `declaration` under `root`: its one child that is
-/// not an annotation.
-pub(crate) fn declared_name(root: Node, declaration: &str, src: &str) -> Option<String> {
+/// The nodes around `node`, the nearest first.
+pub(crate) fn ancestors(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    std::iter::successors(node.parent(), Node::parent)
+}
+
+/// Whether `node` is the child `parent` holds under `field`.
+pub(crate) fn is_under(parent: Node, field: &str, node: Node) -> bool {
+    parent.child_by_field_name(field) == Some(node)
+}
+
+/// The package of a file that declares one at most, by the first
+/// `declaration` at its top: its one child that is not an annotation.
+pub(crate) fn one_package(node: Node, declaration: &str, src: &str) -> Vec<String> {
+    let name = declared_name(node, declaration, src);
+    vec![name.unwrap_or_default()]
+}
+
+fn declared_name(node: Node, declaration: &str, src: &str) -> Option<String> {
+    let root = ancestors(node).last().unwrap_or(node);
     let mut cursor = root.walk();
     let clause = root
         .named_children(&mut cursor)

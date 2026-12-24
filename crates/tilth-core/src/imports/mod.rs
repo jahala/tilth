@@ -128,12 +128,6 @@ pub fn is_external(source: &str, lang: Lang) -> bool {
     (spec(lang).imports.is_external)(source)
 }
 
-/// The package `parsed` declares, where its language's files declare one.
-pub(crate) fn declared_package(parsed: &Parsed) -> Option<String> {
-    let package = spec(parsed.lang()).imports.package.as_ref()?;
-    (package.declared)(parsed.root(), parsed.text())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,23 +373,41 @@ mod tests {
         }
     }
 
+    /// The package of the last thing in a file.
     #[test]
     fn a_file_is_in_the_package_it_declares() {
+        let php = "<?php\nnamespace A;\nclass X {}\nnamespace B\\C;\nclass Y {}\n";
         for (content, lang, package) in [
-            ("package a\n", Lang::Go, Some("a")),
-            ("package a.b;\nclass X {}\n", Lang::Java, Some("a.b")),
-            ("@Beta package a.b;\n", Lang::Java, Some("a.b")),
-            ("class X {}\n", Lang::Java, None),
-            ("package a.b\nfun x() = 1\n", Lang::Kotlin, Some("a.b")),
-            ("fun x() = 1\n", Lang::Kotlin, None),
-            ("package a.b\nobject X\n", Lang::Scala, Some("a.b")),
-            ("pub mod a {}\n", Lang::Rust, None),
+            ("package a\n", Lang::Go, &["a"][..]),
+            ("package a.b;\nclass X {}\n", Lang::Java, &["a.b"]),
+            ("@Beta package a.b;\n", Lang::Java, &["a.b"]),
+            ("class X {}\n", Lang::Java, &[""]),
+            ("package a.b\nfun x() = 1\n", Lang::Kotlin, &["a.b"]),
+            ("fun x() = 1\n", Lang::Kotlin, &[""]),
+            ("package a.b\nobject X\n", Lang::Scala, &["a.b"]),
+            (
+                "package a\npackage b\nobject X\n",
+                Lang::Scala,
+                &["a.b", "a"],
+            ),
+            (
+                "namespace A.B;\nclass X {}\n",
+                Lang::CSharp,
+                &["A.B", "A", ""],
+            ),
+            (php, Lang::Php, &["B\\C"]),
+            ("pub mod a {}\n", Lang::Rust, &[]),
         ] {
-            assert_eq!(
-                declared_package(&parse(content, lang)).as_deref(),
-                package,
-                "{lang:?} {content:?}"
-            );
+            let parsed = parse(content, lang);
+            let last = parsed
+                .root()
+                .named_children(&mut parsed.root().walk())
+                .last();
+            let of = spec(lang).imports.package.as_ref();
+            let around = of
+                .map(|of| (of.around)(last.unwrap(), content))
+                .unwrap_or_default();
+            assert_eq!(around, package, "{lang:?} {content:?}");
         }
     }
 

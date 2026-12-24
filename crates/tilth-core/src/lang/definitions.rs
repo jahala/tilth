@@ -129,6 +129,16 @@ impl Thing {
         })
     }
 
+    /// Whether its name is one that other files use as a type's: a type's
+    /// own, or a module's.
+    pub(crate) const fn is_type(self) -> bool {
+        match self {
+            Self::Impl | Self::Extension => false,
+            Self::Type => true,
+            _ => self.holds_members(),
+        }
+    }
+
     /// Whether it holds other definitions as its members: a type or a module.
     pub(crate) const fn holds_members(self) -> bool {
         match self {
