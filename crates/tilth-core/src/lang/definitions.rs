@@ -188,11 +188,12 @@ impl Reader {
 /// An answer that does not follow from the thing a row defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difference {
-    /// Symbol search does not find it.
+    /// Symbol search does not find it: the name is another row's to define.
     NotInSearch,
-    /// The scope of a line never names it.
+    /// The scope of a line never names it: the name is another row's to
+    /// define.
     NotInScope,
-    /// The outline does not list it.
+    /// The outline does not list it: the name is in another row's entry.
     NotInOutline,
     /// In a type it is a field of the type, which the outline lists of none.
     /// With the fields of its classes, a Python file of data models went from
@@ -208,7 +209,9 @@ pub enum Difference {
     /// It nests what it holds as a module does (see
     /// [`Definitions::is_module`]).
     NestsAsModule,
-    /// At the top of a file it nests nothing, as a statement there.
+    /// At the top of a file it nests nothing, as a statement there. Its node
+    /// need not define a name: it is a Ruby assignment, a C++ declaration or
+    /// an Elixir call.
     FreeAtTop,
     /// It is the owner of the definitions in it, as a type is.
     Owns,
@@ -218,8 +221,7 @@ pub enum Difference {
 
 impl Difference {
     /// Of a row only the outline takes.
-    pub(crate) const ONLY_IN_OUTLINE: &'static [Self] =
-        &[Self::NotInSearch, Self::NotInScope, Self::FreeAtTop];
+    pub(crate) const ONLY_IN_OUTLINE: &'static [Self] = &[Self::NotInSearch, Self::NotInScope];
 }
 
 /// Reads the name a node defines, given the lines of its file. `None` when

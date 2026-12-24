@@ -28,6 +28,8 @@ const TESTS: TestRules = TestRules {
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
     Row::new("variable_assignment", Thing::Global).named(assigned),
+    // The assignment in it defines the name. `export RATE` alone names a
+    // variable set elsewhere.
     Row::new("declaration_command", Thing::Global)
         .named(declared)
         .differs(Difference::ONLY_IN_OUTLINE),
