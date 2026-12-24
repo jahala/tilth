@@ -11,7 +11,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::treesitter::{declared_without_body, extract_definition_name, first_line};
+use crate::lang::treesitter::{has_child, is_bodiless};
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
 /// `generic_name`): free, through a member access, or through a
@@ -29,11 +29,11 @@ const SIBLING_QUERY: &str = concat!(
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
-    Row::new("method_declaration", Thing::Signature).named(declared_without_body),
+    Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
-    Row::new("record_declaration", Thing::Struct).named(record_struct),
+    Row::new("record_declaration", Thing::Struct).when(|node| has_child(node, "struct")),
     Row::new("record_declaration", Thing::Class),
     Row::new("struct_declaration", Thing::Struct),
     Row::new("interface_declaration", Thing::Interface),
@@ -41,41 +41,31 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
-    Row::new("variable_declaration", Thing::Constant).named(constant),
-    Row::new("variable_declaration", Thing::Field).named(field),
+    Row::new("variable_declaration", Thing::Constant).when(is_constant),
+    Row::new("variable_declaration", Thing::Field).when(is_field),
     Row::new("variable_declaration", Thing::Variable),
 ]);
 
-/// The name of a `record struct`. A `record` alone is a class.
-fn record_struct(node: Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    let is_struct = node.children(&mut cursor).any(|c| c.kind() == "struct");
-    is_struct
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
+/// Whether variable `node` is a `const`.
+fn is_constant(node: Node) -> bool {
+    node.parent().is_some_and(|declaration| {
+        let mut cursor = declaration.walk();
+        let found = declaration
+            .children(&mut cursor)
+            .any(|c| c.kind() == "modifier" && has_child(c, "const"));
+        found
+    })
 }
 
-/// The first name a `const` declares.
-fn constant(node: Node, lines: &[&str]) -> Option<String> {
-    let declaration = node.parent()?;
-    let mut cursor = declaration.walk();
-    let is_const = declaration
-        .children(&mut cursor)
-        .any(|c| c.kind() == "modifier" && first_line(c, lines) == "const");
-    is_const
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
-}
-
-/// The first name a field or an event declares. The variables of a function
-/// and of a file's own statements are of the same kind.
-fn field(node: Node, lines: &[&str]) -> Option<String> {
-    matches!(
-        node.parent()?.kind(),
-        "field_declaration" | "event_field_declaration"
-    )
-    .then(|| extract_definition_name(node, lines))
-    .flatten()
+/// Whether variable `node` is a field or an event. A variable of a function
+/// and one of a file's own statements are of the same kind.
+fn is_field(node: Node) -> bool {
+    node.parent().is_some_and(|declaration| {
+        matches!(
+            declaration.kind(),
+            "field_declaration" | "event_field_declaration"
+        )
+    })
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

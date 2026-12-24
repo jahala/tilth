@@ -416,17 +416,17 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
     None
 }
 
-/// The name of a function `node` declares without a body, where its kind is
-/// that of a function with one. Kotlin's grammar gives the body no field.
-pub(crate) fn declared_without_body(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+/// Whether function `node` is declared without a body. Kotlin's grammar gives
+/// the body no field.
+pub(crate) fn is_bodiless(node: tree_sitter::Node) -> bool {
+    node.child_by_field_name("body").is_none() && !has_child(node, "function_body")
+}
+
+/// Whether `node` holds a node or a token of `kind`.
+pub(crate) fn has_child(node: tree_sitter::Node, kind: &str) -> bool {
     let mut cursor = node.walk();
-    let has_body = node.child_by_field_name("body").is_some()
-        || node
-            .children(&mut cursor)
-            .any(|c| c.kind() == "function_body");
-    (!has_body)
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
+    let found = node.children(&mut cursor).any(|c| c.kind() == kind);
+    found
 }
 
 /// Controls how [`node_text_simple`] renders a node that spans multiple lines.

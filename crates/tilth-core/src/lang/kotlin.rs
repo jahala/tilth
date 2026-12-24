@@ -10,7 +10,7 @@ use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{declared_without_body, extract_definition_name, first_line};
+use crate::lang::treesitter::{has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -18,10 +18,10 @@ const CALLEE_QUERY: &str = concat!(
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
-    Row::new("function_declaration", Thing::Signature).named(declared_without_body),
+    Row::new("function_declaration", Thing::Signature).when(is_bodiless),
     Row::new("function_declaration", Thing::Function),
-    Row::new("class_declaration", Thing::Interface).named(interface),
-    Row::new("class_declaration", Thing::Enum).named(enum_class),
+    Row::new("class_declaration", Thing::Interface).when(|node| has_child(node, "interface")),
+    Row::new("class_declaration", Thing::Enum).when(is_enum),
     Row::new("class_declaration", Thing::Class),
     Row::new("object_declaration", Thing::Object),
     Row::new("property_declaration", Thing::Property),
@@ -30,25 +30,16 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("variable_declaration", Thing::Variable).differs(Difference::ONLY_IN_OUTLINE),
 ]);
 
-/// The name of an interface, whose kind is a class's too.
-fn interface(node: Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    let is_interface = node.children(&mut cursor).any(|c| c.kind() == "interface");
-    is_interface
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
-}
-
-/// The name of an `enum class`: a class with a modifier.
-fn enum_class(node: Node, lines: &[&str]) -> Option<String> {
-    let modifiers = node.child(0).filter(|c| c.kind() == "modifiers")?;
-    let mut cursor = modifiers.walk();
-    let is_enum = modifiers
-        .children(&mut cursor)
-        .any(|c| c.kind() == "class_modifier" && first_line(c, lines) == "enum");
-    is_enum
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
+/// Whether class `node` is an `enum class`: a class with a modifier.
+fn is_enum(node: Node) -> bool {
+    let modifiers = node.child(0).filter(|c| c.kind() == "modifiers");
+    modifiers.is_some_and(|modifiers| {
+        let mut cursor = modifiers.walk();
+        let found = modifiers
+            .children(&mut cursor)
+            .any(|modifier| has_child(modifier, "enum"));
+        found
+    })
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

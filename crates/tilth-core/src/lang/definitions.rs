@@ -229,12 +229,14 @@ impl Difference {
 pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 
 /// What the nodes of one kind define. Several rows may share a kind: a node
-/// is of the first whose reader gives it a name.
+/// is of the first that is for it.
 pub struct Row {
     /// The node kind, or in Elixir the word a call or an attribute starts
     /// with.
     pub kind: &'static str,
     pub(crate) thing: Thing,
+    /// Which nodes of its kind it is for. `None` for all of them.
+    when: Option<fn(Node) -> bool>,
     /// `None` where the name is in a field most grammars keep one in. Such a
     /// node is a definition without a name too: `enum { LEFT }`.
     name: Option<NameReader>,
@@ -246,8 +248,17 @@ impl Row {
         Self {
             kind,
             thing,
+            when: None,
             name: None,
             differs: &[],
+        }
+    }
+
+    /// The row for those nodes of its kind that `holds` says.
+    pub(crate) const fn when(self, holds: fn(Node) -> bool) -> Self {
+        Self {
+            when: Some(holds),
+            ..self
         }
     }
 
@@ -364,13 +375,10 @@ impl Definitions {
         (self.key)(node, lines)
     }
 
-    fn rows_of<'a>(
-        &self,
-        node: Node<'a>,
-        lines: &[&'a str],
-    ) -> impl Iterator<Item = &'static Row> + 'a {
+    fn row_of(&self, node: Node, lines: &[&str]) -> Option<&'static Row> {
         let key = self.key_of(node, lines);
-        self.rows.iter().filter(move |row| row.kind == key)
+        let mut rows = self.rows.iter().filter(|row| row.kind == key);
+        rows.find(|row| row.when.is_none_or(|holds| holds(node)))
     }
 
     /// What `node` defines, and under what name. A definition local to a
@@ -394,12 +402,10 @@ impl Definitions {
         reader: Reader,
         unnamed: impl Fn() -> Option<String>,
     ) -> Option<Definition<'t>> {
-        let (row, name) = self.rows_of(node, lines).find_map(|row| {
-            let name = row.name_of(node, lines);
-            let name = name.or_else(|| row.name.is_none().then(&unnamed).flatten())?;
-            Some((row, name))
-        })?;
-        reader.takes(row).then_some(Definition {
+        let row = self.row_of(node, lines).filter(|row| reader.takes(row))?;
+        let name = row.name_of(node, lines);
+        let name = name.or_else(|| row.name.is_none().then(unnamed).flatten())?;
+        Some(Definition {
             name,
             node,
             row,
@@ -410,25 +416,25 @@ impl Definitions {
     /// The name of `node`, when it owns the definitions in it although its
     /// kind is no type's (see [`Difference::Owns`]).
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
-        self.rows_of(node, lines)
+        self.row_of(node, lines)
             .filter(|row| row.has(Difference::Owns))
-            .find_map(|row| row.name_of(node, lines))
+            .and_then(|row| row.name_of(node, lines))
     }
 
     /// Whether `node` is a module, a definition with a name that does not
     /// nest its members the way a type does.
     #[must_use]
     pub fn is_module(&self, node: Node, lines: &[&str]) -> bool {
-        self.rows_of(node, lines)
-            .any(|row| row.thing == Thing::Module || row.has(Difference::NestsAsModule))
+        self.row_of(node, lines)
+            .is_some_and(|row| row.thing == Thing::Module || row.has(Difference::NestsAsModule))
     }
 
     /// Whether `node` nests what it holds at the top of a file, where a
     /// statement that defines nothing does not.
     #[must_use]
     pub fn nests_at_top(&self, node: Node, lines: &[&str]) -> bool {
-        self.rows_of(node, lines)
-            .any(|row| !row.has(Difference::FreeAtTop))
+        self.row_of(node, lines)
+            .is_some_and(|row| !row.has(Difference::FreeAtTop))
     }
 }
 

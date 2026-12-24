@@ -13,9 +13,7 @@ use crate::lang::spec::{
     TestRules,
 };
 use crate::lang::test_calls::called_tests;
-use crate::lang::treesitter::{
-    compiled_query, declared_without_body, extract_definition_name, first_line,
-};
+use crate::lang::treesitter::{compiled_query, first_line, has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -101,16 +99,16 @@ const TESTS: TestRules = TestRules {
 /// spec per member.
 const DEFINES: Definitions = Definitions::by_kind(&[
     // A body in assembly is not in the file.
-    Row::new("function_declaration", Thing::Signature).named(declared_without_body),
+    Row::new("function_declaration", Thing::Signature).when(is_bodiless),
     Row::new("function_declaration", Thing::Function),
-    Row::new("method_declaration", Thing::Signature).named(declared_without_body),
+    Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("method_elem", Thing::Signature),
     Row::new("type_spec", Thing::Struct)
-        .named(|node, lines| name_of_type(node, "struct_type", lines))
+        .when(|node| defines_type(node, "struct_type"))
         .differs(&[Difference::Owns]),
     Row::new("type_spec", Thing::Interface)
-        .named(|node, lines| name_of_type(node, "interface_type", lines))
+        .when(|node| defines_type(node, "interface_type"))
         .differs(&[Difference::Owns]),
     Row::new("type_spec", Thing::Type),
     Row::new("type_alias", Thing::Type),
@@ -119,14 +117,10 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("field_declaration", Thing::Field),
 ]);
 
-/// The name of a `type` spec that defines a `holds`.
-fn name_of_type(spec: Node, holds: &str, lines: &[&str]) -> Option<String> {
-    let of_kind = spec
-        .child_by_field_name("type")
-        .is_some_and(|defined| defined.kind() == holds);
-    of_kind
-        .then(|| extract_definition_name(spec, lines))
-        .flatten()
+/// Whether a `type` spec defines a type of `kind`.
+fn defines_type(spec: Node, kind: &str) -> bool {
+    spec.child_by_field_name("type")
+        .is_some_and(|defined| defined.kind() == kind)
 }
 
 const ENTRIES: EntryRules = EntryRules {
@@ -173,9 +167,7 @@ fn spec_names(name: String, node: Node, lines: &[&str]) -> Option<String> {
 /// of one spec has its comment above the keyword.
 fn spec_doc(node: Node, lines: &[&str]) -> Option<String> {
     let alone = node.parent().filter(|declaration| {
-        let mut cursor = declaration.walk();
-        let grouped = declaration.children(&mut cursor).any(|c| c.kind() == "(");
-        ENTRIES.groups.contains(&declaration.kind()) && !grouped
+        ENTRIES.groups.contains(&declaration.kind()) && !has_child(*declaration, "(")
     });
     doc_comment(alone.unwrap_or(node), lines)
 }

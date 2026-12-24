@@ -10,7 +10,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::{declared_without_body, extract_definition_name};
+use crate::lang::treesitter::is_bodiless;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -46,17 +46,13 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
-    Row::new("init_declaration", Thing::Signature).named(declared_without_body),
+    Row::new("init_declaration", Thing::Signature).when(is_bodiless),
     Row::new("init_declaration", Thing::Function),
     Row::new("deinit_declaration", Thing::Function).named(|_, _| Some("deinit".to_owned())),
-    Row::new("class_declaration", Thing::Struct)
-        .named(|node, lines| declared_as("struct", node, lines)),
-    Row::new("class_declaration", Thing::Enum)
-        .named(|node, lines| declared_as("enum", node, lines)),
-    Row::new("class_declaration", Thing::Actor)
-        .named(|node, lines| declared_as("actor", node, lines)),
-    Row::new("class_declaration", Thing::Extension)
-        .named(|node, lines| declared_as("extension", node, lines)),
+    Row::new("class_declaration", Thing::Struct).when(|node| is_declared_as(node, "struct")),
+    Row::new("class_declaration", Thing::Enum).when(|node| is_declared_as(node, "enum")),
+    Row::new("class_declaration", Thing::Actor).when(|node| is_declared_as(node, "actor")),
+    Row::new("class_declaration", Thing::Extension).when(|node| is_declared_as(node, "extension")),
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
     Row::new("typealias_declaration", Thing::Type),
@@ -64,12 +60,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("protocol_property_declaration", Thing::Property),
 ]);
 
-/// The name `node` declares with `keyword`. The grammar gives a class, a
+/// Whether `node` is declared with `keyword`. The grammar gives a class, a
 /// struct, an enum, an actor and an extension one node kind.
-fn declared_as(keyword: &str, node: Node, lines: &[&str]) -> Option<String> {
-    (node.child_by_field_name("declaration_kind")?.kind() == keyword)
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
+fn is_declared_as(node: Node, keyword: &str) -> bool {
+    node.child_by_field_name("declaration_kind")
+        .is_some_and(|kind| kind.kind() == keyword)
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

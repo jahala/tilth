@@ -2,9 +2,7 @@
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
-use crate::lang::treesitter::{
-    declared_name, declares_function, extract_definition_name, PASS_THROUGH_KINDS,
-};
+use crate::lang::treesitter::{declared_name, declares_function, PASS_THROUGH_KINDS};
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -38,8 +36,9 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
     false
 }
 
-/// Whether `node` sits in a class body, through any `template <...>` or
-/// preprocessor conditional around it.
+/// Whether `node` sits in a class body, as a constructor, a destructor and a
+/// member template do, through any `template <...>` or preprocessor
+/// conditional around it.
 fn is_member(node: tree_sitter::Node) -> bool {
     let mut parent = node.parent();
     while let Some(p) = parent.filter(|p| PASS_THROUGH_KINDS.contains(&p.kind())) {
@@ -49,7 +48,7 @@ fn is_member(node: tree_sitter::Node) -> bool {
 }
 
 const DEFINES: Definitions = Definitions::by_kind(&[
-    Row::new("function_definition", Thing::Constructor).named(constructor),
+    Row::new("function_definition", Thing::Constructor).when(is_constructor),
     Row::new("function_definition", Thing::Function),
     Row::new("class_specifier", Thing::Class),
     Row::new("struct_specifier", Thing::Struct),
@@ -60,45 +59,28 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_definition", Thing::Module),
     Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
-    Row::new("field_declaration", Thing::Signature).named(member_function),
+    Row::new("field_declaration", Thing::Signature).when(declares_function),
     Row::new("field_declaration", Thing::Field),
+    // Elsewhere a `declaration` is a prototype of a function defined apart, a
+    // variable, or a `friend` that names a function of another scope.
     Row::new("declaration", Thing::Signature)
-        .named(member)
+        .when(is_member)
         .differs(&[Difference::FreeAtTop]),
 ]);
 
-/// The name of a constructor. A destructor and a conversion have no return
-/// type either, and a name of another kind; a macro such as `TEST(a, b) {}`
-/// reads as one outside any class.
-fn constructor(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    if node.child_by_field_name("type").is_some() {
-        return None;
-    }
+/// Whether function `node` is a constructor. A destructor and a conversion
+/// have no return type either, and a name of another kind; a macro such as
+/// `TEST(a, b) {}` reads as one outside any class.
+fn is_constructor(node: tree_sitter::Node) -> bool {
     let name = node
         .child_by_field_name("declarator")
-        .filter(|declarator| declarator.kind() == "function_declarator")?
-        .child_by_field_name("declarator")?;
-    let of_a_class = name.kind() == "qualified_identifier" || is_member(node);
-    (of_a_class && declared_name(name).kind() == "identifier")
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
-}
-
-/// The name of a member function declared in its class (`int run();`), whose
-/// kind is a data member's too.
-fn member_function(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    declares_function(node)
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
-}
-
-/// The name of a constructor, a destructor or a member template declared in
-/// its class. Elsewhere a `declaration` is a prototype of a function defined
-/// apart, a variable, or a `friend` that names a function of another scope.
-fn member(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    is_member(node)
-        .then(|| extract_definition_name(node, lines))
-        .flatten()
+        .filter(|declarator| declarator.kind() == "function_declarator")
+        .and_then(|declarator| declarator.child_by_field_name("declarator"));
+    node.child_by_field_name("type").is_none()
+        && name.is_some_and(|name| {
+            (name.kind() == "qualified_identifier" || is_member(node))
+                && declared_name(name).kind() == "identifier"
+        })
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

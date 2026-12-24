@@ -12,7 +12,7 @@ use crate::lang::import_rules::{
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::test_calls::called_tests;
-use crate::lang::treesitter::{first_line, node_text_simple, NodeTextMode};
+use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -129,7 +129,8 @@ const fn function(word: &'static str) -> Row {
 /// with several clauses its defaults.
 const fn head(word: &'static str) -> Row {
     Row::new(word, Thing::Signature)
-        .named(head_without_body)
+        .when(is_head_alone)
+        .named(head_name)
         .differs(&[Difference::FreeAtTop])
 }
 
@@ -223,13 +224,9 @@ fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     first_argument(node).and_then(|head| name_of_head(head, lines))
 }
 
-/// The name of a head with no body, neither `do ... end` nor `, do: ...`.
-fn head_without_body(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    let has_block = node.children(&mut cursor).any(|c| c.kind() == "do_block");
-    (!has_block && arguments(node)?.named_child_count() == 1)
-        .then(|| head_name(node, lines))
-        .flatten()
+/// Whether function `node` has no body, neither `do ... end` nor `, do: ...`.
+fn is_head_alone(node: tree_sitter::Node) -> bool {
+    !has_child(node, "do_block") && arguments(node).is_some_and(|a| a.named_child_count() == 1)
 }
 
 /// The word of a call that has arguments.
