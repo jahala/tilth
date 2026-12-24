@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::lang::outline::{outline_language, walk_top_level};
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 
-use super::{ChangeType, DiffSymbol, MatchConfidence, Span, SymbolChange, SymbolIdentity};
+use super::{ChangeType, DiffSymbol, Edit, MatchConfidence, Span, SymbolChange, SymbolIdentity};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -93,29 +93,43 @@ enum Sides<'a> {
     New(&'a DiffSymbol),
 }
 
+/// A change, and its symbol when only one side has it: a match in another
+/// file is still to be looked for.
+pub(super) type Matched<'a> = (SymbolChange, Option<&'a DiffSymbol>);
+
 /// A change between an old and a new symbol, either of which may be absent.
 fn change_of(
     sides: Sides<'_>,
     change: ChangeType,
     match_confidence: MatchConfidence,
-) -> SymbolChange {
+) -> Matched<'_> {
     let (old, new, named) = match sides {
         Sides::Both(old, new) => (Some(old), Some(new), new),
         Sides::Old(old) => (Some(old), None, old),
         Sides::New(new) => (None, Some(new), new),
     };
-    let span = |s: &DiffSymbol| -> Span { (s.entry.start_line, s.entry.end_line) };
-    SymbolChange {
+    let alone = (old.is_none() || new.is_none()).then_some(named);
+    let change = SymbolChange {
         name: named.identity.name.clone(),
         parent: named.parent.clone(),
         kind: named.identity.kind,
         change,
         match_confidence,
-        old_span: old.map(span),
-        new_span: new.map(span),
-        old_sig: old.and_then(|s| s.entry.signature.clone()),
-        new_sig: new.and_then(|s| s.entry.signature.clone()),
+        old_span: old.map(|s| s.span),
+        new_span: new.map(|s| s.span),
+        old_sig: old.and_then(|s| s.signature.clone()),
+        new_sig: new.and_then(|s| s.signature.clone()),
         lines: Vec::new(),
+    };
+    (change, alone)
+}
+
+/// The change to a symbol that was `old` under another name or in another
+/// type.
+fn renamed(old: &DiffSymbol) -> ChangeType {
+    ChangeType::Renamed {
+        old_name: old.identity.name.clone(),
+        old_parent: old.parent.clone(),
     }
 }
 
@@ -123,11 +137,19 @@ fn change_of(
 ///
 /// Returns a `SymbolChange` for **every** matched pair (including unchanged)
 /// plus any unmatched old (Deleted) and unmatched new (Added), in file order.
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #544")]
 pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<SymbolChange> {
+    let matched = match_with_texts(old, new).into_iter();
+    matched.map(|(change, _)| change).collect()
+}
+
+/// [`match_symbols`], with the symbol of each change that only one side has.
+pub(super) fn match_with_texts<'a>(
+    old: &'a [DiffSymbol],
+    new: &'a [DiffSymbol],
+) -> Vec<Matched<'a>> {
     let mut old_matched = vec![false; old.len()];
     let mut new_matched = vec![false; new.len()];
-    let mut changes: Vec<SymbolChange> = Vec::new();
+    let mut changes: Vec<Matched> = Vec::new();
 
     // ------------------------------------------------------------------
     // Phase 1: Identity match
@@ -140,17 +162,15 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
             // Pair overloads by exact content-hash first, then the remainder
             // by position. Naive positional zip mis-pairs a reordered or
             // mid-list-inserted overload with its positional neighbour and
-            // reports a spurious SignatureChanged/BodyChanged.
+            // reports a spurious edit.
             for (oi, ni) in pair_overloads(old, new, old_indices, new_indices) {
                 let (o, n) = (&old[oi], &new[ni]);
                 old_matched[oi] = true;
                 new_matched[ni] = true;
                 let change = if o.content_hash == n.content_hash {
                     ChangeType::Unchanged
-                } else if o.signature_key != n.signature_key {
-                    ChangeType::SignatureChanged
                 } else {
-                    ChangeType::BodyChanged
+                    ChangeType::Edited(edit_between(o, n))
                 };
                 changes.push(change_of(Sides::Both(o, n), change, MatchConfidence::Exact));
             }
@@ -161,133 +181,51 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
     // ------------------------------------------------------------------
     // Phase 2: Structural hash match (unmatched only)
     // ------------------------------------------------------------------
-    let mut struct_old: HashMap<(OutlineKind, u64), Vec<usize>> = HashMap::new();
-    for (i, sym) in old.iter().enumerate() {
-        if !old_matched[i] {
-            struct_old
-                .entry((sym.identity.kind, sym.structural_hash))
-                .or_default()
-                .push(i);
+    let same = same_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
+    for (old_idxs, new_idxs) in same {
+        for &oi in &old_idxs {
+            old_matched[oi] = true;
         }
-    }
-    let mut struct_new: HashMap<(OutlineKind, u64), Vec<usize>> = HashMap::new();
-    for (i, sym) in new.iter().enumerate() {
-        if !new_matched[i] {
-            struct_new
-                .entry((sym.identity.kind, sym.structural_hash))
-                .or_default()
-                .push(i);
+        for &ni in &new_idxs {
+            new_matched[ni] = true;
         }
-    }
-
-    for (key, old_idxs) in &struct_old {
-        if let Some(new_idxs) = struct_new.get(key) {
-            if old_idxs.len() == 1 && new_idxs.len() == 1 {
-                let (oi, ni) = (old_idxs[0], new_idxs[0]);
-                old_matched[oi] = true;
-                new_matched[ni] = true;
-                let renamed = ChangeType::Renamed {
-                    old_name: old[oi].identity.name.clone(),
-                };
-                changes.push(change_of(
-                    Sides::Both(&old[oi], &new[ni]),
-                    renamed,
-                    MatchConfidence::Structural,
-                ));
-            } else {
-                // Ambiguous — every candidate on both sides stays unpaired.
-                let count = (old_idxs.len() + new_idxs.len()) as u32;
-                for &ni in new_idxs {
-                    if !new_matched[ni] {
-                        new_matched[ni] = true;
-                        changes.push(change_of(
-                            Sides::New(&new[ni]),
-                            ChangeType::Added,
-                            MatchConfidence::Ambiguous(count),
-                        ));
-                    }
-                }
-                for &oi in old_idxs {
-                    if !old_matched[oi] {
-                        old_matched[oi] = true;
-                        changes.push(change_of(
-                            Sides::Old(&old[oi]),
-                            ChangeType::Deleted,
-                            MatchConfidence::Ambiguous(count),
-                        ));
-                    }
-                }
-            }
+        if let ([oi], [ni]) = (&old_idxs[..], &new_idxs[..]) {
+            let (o, n) = (&old[*oi], &new[*ni]);
+            changes.push(change_of(
+                Sides::Both(o, n),
+                renamed(o),
+                MatchConfidence::Structural,
+            ));
+            continue;
         }
+        // Ambiguous — every candidate on both sides stays unpaired.
+        let confidence = MatchConfidence::Ambiguous((old_idxs.len() + new_idxs.len()) as u32);
+        let gone = old_idxs.iter().map(|&oi| Sides::Old(&old[oi]));
+        let come = new_idxs.iter().map(|&ni| Sides::New(&new[ni]));
+        changes.extend(gone.map(|side| change_of(side, ChangeType::Deleted, confidence.clone())));
+        changes.extend(come.map(|side| change_of(side, ChangeType::Added, confidence.clone())));
     }
 
     // ------------------------------------------------------------------
     // Phase 3: Fuzzy similarity (still-unmatched)
     // ------------------------------------------------------------------
-    let unmatched_old: Vec<usize> = old_matched
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| !**m)
-        .map(|(i, _)| i)
-        .collect();
-    let unmatched_new: Vec<usize> = new_matched
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| !**m)
-        .map(|(i, _)| i)
-        .collect();
+    let similar = similar_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
 
-    // Build candidates
-    let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
-    for &oi in &unmatched_old {
-        for &ni in &unmatched_new {
-            if old[oi].identity.kind != new[ni].identity.kind {
-                continue;
-            }
-            let len_a = old[oi].source_text.len();
-            let len_b = new[ni].source_text.len();
-            let (min_len, max_len) = if len_a < len_b {
-                (len_a, len_b)
-            } else {
-                (len_b, len_a)
-            };
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "by design: a size ratio; line lengths fit the f32 mantissa"
-            )]
-            if max_len == 0 || (min_len as f32 / max_len as f32) < 0.8 {
-                continue;
-            }
-            let score = strsim::sorensen_dice(&old[oi].source_text, &new[ni].source_text) as f32;
-            if score >= 0.8 {
-                candidates.push((oi, ni, score));
-            }
-        }
-    }
-
-    // Greedy: sort descending by score, match best pairs
-    candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    let mut fuzzy_old_used = HashSet::new();
-    let mut fuzzy_new_used = HashSet::new();
-
-    for (oi, ni, score) in candidates {
-        if fuzzy_old_used.contains(&oi) || fuzzy_new_used.contains(&ni) {
+    // Greedy: the best pair first.
+    for ((oi, o), (ni, n), score) in similar {
+        if old_matched[oi] || new_matched[ni] {
             continue;
         }
-        fuzzy_old_used.insert(oi);
-        fuzzy_new_used.insert(ni);
         old_matched[oi] = true;
         new_matched[ni] = true;
 
-        let change = if old[oi].identity.name == new[ni].identity.name {
-            ChangeType::BodyChanged
+        let change = if o.identity.name == n.identity.name {
+            ChangeType::Edited(Edit::Body)
         } else {
-            ChangeType::Renamed {
-                old_name: old[oi].identity.name.clone(),
-            }
+            renamed(o)
         };
         changes.push(change_of(
-            Sides::Both(&old[oi], &new[ni]),
+            Sides::Both(o, n),
             change,
             MatchConfidence::Fuzzy(score),
         ));
@@ -317,15 +255,89 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
 
     // The phases walk hash maps, whose order changes from run to run. Sort
     // so the output is the same every time, in file order.
-    changes.sort_by(|a, b| {
+    changes.sort_by(|(a, _), (b, _)| {
         (a.span(), a.qualified_name(), a.old_span).cmp(&(b.span(), b.qualified_name(), b.old_span))
     });
     changes
 }
 
 // ---------------------------------------------------------------------------
+// Which texts match
+// ---------------------------------------------------------------------------
+
+/// How alike two texts are, from 0 to 1, when one symbol may have become the
+/// other.
+const SIMILAR: f32 = 0.8;
+
+/// A symbol to match, under the key its caller knows it by.
+pub(super) type Keyed<'a, K> = (K, &'a DiffSymbol);
+
+/// The old and the new symbols of one kind whose text has the same
+/// structure, by their keys: one of each is a pair, and more fit each other
+/// equally well.
+pub(super) fn same_text<K: Copy>(old: &[Keyed<K>], new: &[Keyed<K>]) -> Vec<(Vec<K>, Vec<K>)> {
+    let mut groups: HashMap<(OutlineKind, u64), (Vec<K>, Vec<K>)> = HashMap::new();
+    let structure = |symbol: &DiffSymbol| (symbol.identity.kind, symbol.structural_hash);
+    for &(key, symbol) in old {
+        groups.entry(structure(symbol)).or_default().0.push(key);
+    }
+    for &(key, symbol) in new {
+        groups.entry(structure(symbol)).or_default().1.push(key);
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.retain(|(old, new)| !old.is_empty() && !new.is_empty());
+    groups
+}
+
+/// Each old and new symbol of one kind whose texts are [`SIMILAR`], and how
+/// alike they are, the most alike first.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "by design: a size ratio; line lengths fit the f32 mantissa"
+)]
+pub(super) fn similar_text<'a, K: Copy>(
+    old: &[Keyed<'a, K>],
+    new: &[Keyed<'a, K>],
+) -> Vec<(Keyed<'a, K>, Keyed<'a, K>, f32)> {
+    let mut similar = Vec::new();
+    for &old in old {
+        for &new in new {
+            if old.1.identity.kind != new.1.identity.kind {
+                continue;
+            }
+            let (a, b) = (&old.1.source_text, &new.1.source_text);
+            let (shorter, longer) = (a.len().min(b.len()), a.len().max(b.len()));
+            if longer == 0 || (shorter as f32 / longer as f32) < SIMILAR {
+                continue;
+            }
+            let score = strsim::sorensen_dice(a, b) as f32;
+            if score >= SIMILAR {
+                similar.push((old, new, score));
+            }
+        }
+    }
+    similar.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    similar
+}
+
+/// What changed between two texts that differ.
+pub(super) fn edit_between(old: &DiffSymbol, new: &DiffSymbol) -> Edit {
+    if old.signature_key == new.signature_key {
+        Edit::Body
+    } else {
+        Edit::Signature
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// The symbols not yet matched, by their index.
+fn unmatched<'a>(symbols: &'a [DiffSymbol], matched: &[bool]) -> Vec<Keyed<'a, usize>> {
+    let symbols = symbols.iter().enumerate();
+    symbols.filter(|&(i, _)| !matched[i]).collect()
+}
 
 /// The entries enclosing a symbol, outermost first.
 #[derive(Default)]
@@ -397,8 +409,9 @@ fn build_symbols_recursive(
         };
 
         out.push(DiffSymbol {
-            entry: clone_entry_shallow(entry),
             identity,
+            span: (entry.start_line, entry.end_line),
+            signature: entry.signature.clone(),
             parent: parent.display.clone(),
             content_hash,
             structural_hash,
@@ -483,15 +496,15 @@ impl<'t> DeclarationNodes<'t> {
         }
     }
 
-    /// The outermost node of `by_end` for an outline entry's span. The span
+    /// The outermost node of `by_end` for the span of an outline entry. It
     /// runs from an `export` keyword or an attribute to the end of the
     /// declaration, so the node ends on the last line and starts within it.
-    fn for_entry(
+    fn for_span(
         by_end: &HashMap<usize, Vec<tree_sitter::Node<'t>>>,
-        entry: &OutlineEntry,
+        (start_line, end_line): Span,
     ) -> Option<tree_sitter::Node<'t>> {
-        let first = (entry.start_line as usize).saturating_sub(1);
-        let last = (entry.end_line as usize).saturating_sub(1);
+        let first = (start_line as usize).saturating_sub(1);
+        let last = (end_line as usize).saturating_sub(1);
         by_end
             .get(&last)?
             .iter()
@@ -506,7 +519,8 @@ impl<'t> DeclarationNodes<'t> {
 fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, source: &[u8]) {
     for entry in entries {
         if entry.kind == OutlineKind::Module && entry.name.starts_with("impl ") {
-            let named = DeclarationNodes::for_entry(&nodes.impls, entry).and_then(|node| {
+            let span = (entry.start_line, entry.end_line);
+            let named = DeclarationNodes::for_span(&nodes.impls, span).and_then(|node| {
                 let text = |field| node.child_by_field_name(field)?.utf8_text(source).ok();
                 Some(format!("impl {} for {}", text("trait")?, text("type")?))
             });
@@ -523,12 +537,12 @@ fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, sour
 /// not found keeps its outline signature.
 fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &[u8]) {
     for symbol in symbols {
-        if symbol.entry.kind != OutlineKind::Function || symbol.entry.signature.is_none() {
+        if symbol.identity.kind != OutlineKind::Function || symbol.signature.is_none() {
             continue;
         }
-        let node = DeclarationNodes::for_entry(&nodes.functions, &symbol.entry);
+        let node = DeclarationNodes::for_span(&nodes.functions, symbol.span);
         if let Some(header) = node.and_then(|n| Header::of(n, source)) {
-            symbol.entry.signature = Some(header.display);
+            symbol.signature = Some(header.display);
             symbol.signature_key = header.key;
         }
     }
@@ -649,20 +663,6 @@ fn header_tokens(node: tree_sitter::Node, end: usize, out: &mut Vec<Range<usize>
             continue;
         }
         header_tokens(child, end, out);
-    }
-}
-
-fn clone_entry_shallow(entry: &OutlineEntry) -> OutlineEntry {
-    OutlineEntry {
-        kind: entry.kind,
-        name: entry.name.clone(),
-        start_line: entry.start_line,
-        end_line: entry.end_line,
-        signature: entry.signature.clone(),
-        children: Vec::new(),
-        doc: entry.doc.clone(),
-        bodiless: entry.bodiless,
-        local_name: entry.local_name.clone(),
     }
 }
 
@@ -948,7 +948,7 @@ mod tests {
             };
             let changes = changes_for(lang, base, &body);
             assert!(
-                matches!(find(&changes, name), Some(ChangeType::BodyChanged)),
+                matches!(find(&changes, name), Some(ChangeType::Edited(Edit::Body))),
                 "{file}: body edit must be a body change: {changes:#?}"
             );
             if sig_edit.is_empty() {
@@ -970,7 +970,10 @@ mod tests {
             let sig = format!("{}{sig_edit}{}", &base[..at], &base[at + from.len()..]);
             let changes = changes_for(lang, base, &sig);
             assert!(
-                matches!(find(&changes, name), Some(ChangeType::SignatureChanged)),
+                matches!(
+                    find(&changes, name),
+                    Some(ChangeType::Edited(Edit::Signature))
+                ),
                 "{file}: signature edit must be a signature change: {changes:#?}"
             );
         }
@@ -993,7 +996,7 @@ mod tests {
         assert!(
             matches!(
                 &edited[..],
-                [(class, ChangeType::BodyChanged), (constant, ChangeType::BodyChanged)]
+                [(class, ChangeType::Edited(Edit::Body)), (constant, ChangeType::Edited(Edit::Body))]
                     if class == "Status" && constant == "Status::HELD"
             ),
             "{edited:?}"
@@ -1002,8 +1005,8 @@ mod tests {
         assert!(
             matches!(
                 &removed[..],
-                [(constant, ChangeType::Deleted), (class, ChangeType::BodyChanged)]
-                | [(class, ChangeType::BodyChanged), (constant, ChangeType::Deleted)]
+                [(constant, ChangeType::Deleted), (class, ChangeType::Edited(Edit::Body))]
+                | [(class, ChangeType::Edited(Edit::Body)), (constant, ChangeType::Deleted)]
                     if class == "Status" && constant == "Status::OPEN"
             ),
             "{removed:?}"
@@ -1062,13 +1065,13 @@ mod tests {
             let changes = changes_for(lang, base, rewrapped);
             let f = changes.iter().find(|c| c.name == "f").unwrap();
             assert!(
-                matches!(f.change, ChangeType::BodyChanged),
+                matches!(f.change, ChangeType::Edited(Edit::Body)),
                 "{lang:?}: re-wrapping is no signature change: {f:#?}"
             );
             let changes = changes_for(lang, rewrapped, retyped);
             let f = changes.iter().find(|c| c.name == "f").unwrap();
             assert!(
-                matches!(f.change, ChangeType::SignatureChanged),
+                matches!(f.change, ChangeType::Edited(Edit::Signature)),
                 "{lang:?}: {f:#?}"
             );
             let (old, new) = (f.old_sig.as_deref().unwrap(), f.new_sig.as_deref().unwrap());
@@ -1100,12 +1103,12 @@ mod tests {
         ));
         assert!(matches!(
             named("<Foo as From<B>>::from").change,
-            ChangeType::BodyChanged
+            ChangeType::Edited(Edit::Body)
         ));
         assert!(matches!(named("Foo::new").change, ChangeType::Unchanged));
         assert!(matches!(
             named("impl From<B> for Foo").change,
-            ChangeType::BodyChanged
+            ChangeType::Edited(Edit::Body)
         ));
     }
 
@@ -1145,20 +1148,23 @@ mod tests {
         assert!(
             changes
                 .iter()
-                .all(|c| !matches!(c.change, ChangeType::SignatureChanged)),
+                .all(|c| !matches!(c.change, ChangeType::Edited(Edit::Signature))),
             "{changes:#?}"
         );
         assert!(
             changes
                 .iter()
-                .any(|c| matches!(c.change, ChangeType::BodyChanged)),
+                .any(|c| matches!(c.change, ChangeType::Edited(Edit::Body))),
             "{changes:#?}"
         );
 
         let ruby = "def save\nend\n";
         let changes = changes_for(Lang::Ruby, ruby, "def save\n  1\nend\n");
         let save = changes.iter().find(|c| c.name == "save").unwrap();
-        assert!(matches!(save.change, ChangeType::BodyChanged), "{save:#?}");
+        assert!(
+            matches!(save.change, ChangeType::Edited(Edit::Body)),
+            "{save:#?}"
+        );
         assert_eq!(save.new_sig.as_deref(), Some("def save"), "{save:#?}");
     }
 
@@ -1171,22 +1177,13 @@ mod tests {
         let content_hash = hash_string(source);
         let structural_hash = compute_structural_hash(source, name, Lang::Rust);
         DiffSymbol {
-            entry: OutlineEntry {
-                kind,
-                name: name.to_string(),
-                start_line: 1,
-                end_line: 1,
-                signature: sig.map(std::string::ToString::to_string),
-                children: Vec::new(),
-                doc: None,
-                bodiless: false,
-                local_name: None,
-            },
             identity: SymbolIdentity {
                 kind,
                 parent_path: String::new(),
                 name: name.to_string(),
             },
+            span: (1, 1),
+            signature: sig.map(str::to_owned),
             parent: String::new(),
             content_hash,
             structural_hash,
@@ -1212,7 +1209,7 @@ mod tests {
         )];
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
-        assert!(matches!(changes[0].change, ChangeType::BodyChanged));
+        assert!(matches!(changes[0].change, ChangeType::Edited(Edit::Body)));
         assert!(matches!(
             changes[0].match_confidence,
             MatchConfidence::Exact
@@ -1236,7 +1233,10 @@ mod tests {
         )];
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
-        assert!(matches!(changes[0].change, ChangeType::SignatureChanged));
+        assert!(matches!(
+            changes[0].change,
+            ChangeType::Edited(Edit::Signature)
+        ));
         assert_eq!(changes[0].old_sig.as_deref(), Some("fn foo(x: i32)"));
         assert_eq!(
             changes[0].new_sig.as_deref(),
@@ -1300,7 +1300,7 @@ mod tests {
         // Both should be matched (by position order) — both changed
         let body_changes = changes
             .iter()
-            .filter(|c| matches!(c.change, ChangeType::BodyChanged))
+            .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Body)))
             .count();
         assert_eq!(body_changes, 2);
     }
@@ -1345,7 +1345,7 @@ mod tests {
             .count();
         let body_changed = changes
             .iter()
-            .filter(|c| matches!(c.change, ChangeType::BodyChanged))
+            .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Body)))
             .count();
         assert_eq!(
             unchanged, 1,
@@ -1375,7 +1375,7 @@ mod tests {
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
         assert!(
-            matches!(&changes[0].change, ChangeType::Renamed { old_name } if old_name == "foo")
+            matches!(&changes[0].change, ChangeType::Renamed { old_name, .. } if old_name == "foo")
         );
         assert!(matches!(
             changes[0].match_confidence,
@@ -1483,7 +1483,7 @@ mod tests {
         assert_eq!(fuzzy.len(), 1);
         assert!(matches!(
             &fuzzy[0].change,
-            ChangeType::Renamed { old_name } if old_name == "handle_request"
+            ChangeType::Renamed { old_name, .. } if old_name == "handle_request"
         ));
     }
 

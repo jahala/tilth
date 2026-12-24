@@ -21,5 +21,7 @@
 
 ## outside symbols
       7| 
+  ... 2 unchanged lines and 2 changed lines in symbols of their own (L8-10)
      11| 
+  ... 1 unchanged line and 3 changed lines in symbols of their own (L12-14)
   +  15| 
