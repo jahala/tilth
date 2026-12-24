@@ -52,7 +52,7 @@ crates/tilth-core/src/
 src/
   main.rs              CLI entry (clap). Builds the one Config, runs one function per command or mode, prints its Output, and turns a Failure (the typed error of the part that failed) into words on stderr and the exit code.
   lib.rs               Public API: run() classifies a CLI query, then reads the file, lists the glob or calls search::answer.
-  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. ScopeError says why one is refused, with the did-you-mean Hint. Also anchor_path and in_a_checkout.
+  scope.rs             Scope (a directory or one file) and the two doors' rules that resolve it: cli() refuses a missing --scope, mcp() falls back to root with a Fallback note. ScopeError says why one is refused, with the did-you-mean Hint. ServerRoot is the MCP server's root, and default_dir the folder a tool uses when a call names none: never the file system's root or the home folder (Wide), unless --scope names it. Also anchor_path and in_a_checkout.
   exit.rs              Exit: the exit codes, one meaning each for every command. Each error type gives its own in a `match` with no catch-all arm.
   error.rs             Error: why a read, a search, --deps or grok has no answer. Takes in TilthError; from_io() is the one mapping of a system error.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.

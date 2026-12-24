@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::args::Args;
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
 use crate::budget::DEFAULT_BUDGET;
-use crate::scope::require_root;
+use crate::scope::{default_dir, ScopeError, ServerRoot};
 use crate::timeout::TimeLimit;
 use crate::write::edit::Edit;
 use crate::write::place::Boundary;
@@ -39,7 +39,7 @@ impl<'a> Request<'a> {
     }
 
     /// The writes the call asks for, or why it is refused whole.
-    fn read(&self, server_root: Option<&Path>) -> Result<write::Request, String> {
+    fn read(&self, server_root: Option<&ServerRoot>) -> Result<write::Request, String> {
         let count = self.files.len();
         if count > 20 {
             return Err(format!("batch write limited to 20 files (got {count})"));
@@ -51,17 +51,16 @@ impl<'a> Request<'a> {
                 shown::path(given)
             ));
         }
-        let base = root.or(server_root);
+        let server_dir = server_root.map(ServerRoot::dir);
+        let base = root.map_or_else(|| default_dir(server_root), Ok);
         Ok(write::Request {
             entries: (0..)
                 .zip(self.files)
-                .map(|(i, file)| read_entry(i, file, base))
+                .map(|(i, file)| read_entry(i, file, &base))
                 .collect(),
             call: Call {
-                boundary: Boundary::of(self.scope, base),
-                server_root: server_root
-                    .filter(|_| root.is_none())
-                    .map(Path::to_path_buf),
+                boundary: Boundary::of(self.scope, root.or(server_dir)),
+                server_root: server_dir.filter(|_| root.is_none()).map(Path::to_path_buf),
                 diff: self.diff,
             },
         })
@@ -72,7 +71,7 @@ pub(in crate::mcp) fn tool_write(
     args: &Value,
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
     limit: &TimeLimit,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?.read(server_root)?;
@@ -90,7 +89,11 @@ pub(in crate::mcp) fn tool_write(
 /// with nothing to anchor it, a path outside the call's boundary or a file
 /// another entry names (both checked when its turn to be written comes), its
 /// mode, its content or edits.
-fn read_entry(index: usize, file: &Value, base: Option<&Path>) -> Result<Entry, Refused> {
+fn read_entry(
+    index: usize,
+    file: &Value,
+    base: &Result<&Path, ScopeError>,
+) -> Result<Entry, Refused> {
     let given = file.get("path").and_then(Value::as_str);
     let unnamed = || format!("files[{index}]");
     FILE_TAKES.refuse_unknown(file).map_err(|reason| Refused {
@@ -113,15 +116,17 @@ fn read_entry(index: usize, file: &Value, base: Option<&Path>) -> Result<Entry, 
 }
 
 /// Resolve a write path: a relative `path_str` is anchored under `base` (the
-/// call's `root`, else the server's root); absolute paths are used as-is.
-fn resolve_write_path(path_str: &str, base: Option<&Path>) -> Result<PathBuf, String> {
+/// call's `root`, else the server's [`default_dir`]); absolute paths are used
+/// as-is.
+fn resolve_write_path(path_str: &str, base: &Result<&Path, ScopeError>) -> Result<PathBuf, String> {
     let p = PathBuf::from(path_str);
     if p.is_absolute() {
         return Ok(p);
     }
-    require_root(base)
-        .map(|base| base.join(p))
-        .map_err(|e| e.to_string())
+    match base {
+        Ok(base) => Ok(base.join(p)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// What the entry `file` does to its file.
@@ -238,7 +243,7 @@ mod tests {
     #[test]
     fn an_empty_edits_array_is_refused_under_the_path_given() {
         let val = serde_json::json!({ "path": "noop.txt", "edits": [] });
-        let entry = read_entry(0, &val, Some(Path::new("/r"))).ok().unwrap();
+        let entry = read_entry(0, &val, &Ok(Path::new("/r"))).ok().unwrap();
         assert_eq!(entry.given, "noop.txt");
         let Ok(Op::Hash(Err(msg))) = entry.op else {
             panic!("an empty edits array must not be read as edits");
@@ -1019,7 +1024,7 @@ mod tests {
             &args,
             &fresh_bloom(),
             WalkConfig::default(),
-            Some(server_root.path()),
+            Some(&ServerRoot::named(server_root.path())),
             &no_limit(),
         )
         .unwrap_err();
@@ -1095,7 +1100,7 @@ mod tests {
             &args,
             &fresh_bloom(),
             WalkConfig::default(),
-            Some(server_root),
+            Some(&ServerRoot::named(server_root)),
             &no_limit(),
         )
         .unwrap();
@@ -1138,7 +1143,7 @@ mod tests {
             &args,
             &fresh_bloom(),
             WalkConfig::default(),
-            Some(dir.path()),
+            Some(&ServerRoot::named(dir.path())),
             &no_limit(),
         )
         .unwrap_err();
@@ -1443,7 +1448,7 @@ mod tests {
             &args,
             &fresh_bloom(),
             WalkConfig::default(),
-            Some(dir_a.path()),
+            Some(&ServerRoot::named(dir_a.path())),
             &no_limit(),
         )
         .expect("root-only write (no scope) must succeed into root, not refuse");
@@ -1480,7 +1485,7 @@ mod tests {
             &args,
             &fresh_bloom(),
             WalkConfig::default(),
-            Some(server_root.path()),
+            Some(&ServerRoot::named(server_root.path())),
             &no_limit(),
         )
         .unwrap();

@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::diff::{self, format, Ask, Source};
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
+use crate::scope::ServerRoot;
 
 /// Every pinned diff: what it reaches, and the call's arguments.
 fn pins() -> Vec<(&'static str, Value)> {
@@ -267,7 +268,12 @@ fn diff_answers_match_their_files() {
     let now = now();
     assert_pinned(pins().into_iter().map(|(what, mut args)| {
         args["root"] = json!(root);
-        let text = pinned_text(tool_diff(&args, Config::default().walk, Some(&root), now));
+        let text = pinned_text(tool_diff(
+            &args,
+            Config::default().walk,
+            Some(&ServerRoot::named(&root)),
+            now,
+        ));
         let masked = text.replace(&shown_root, "REPO");
         let masked = if text.contains(&shown_root) {
             mask_size(&masked)
