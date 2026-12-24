@@ -24,7 +24,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read,
     },
-    is_line: |line| line.starts_with("import ") || line.starts_with("import{"),
+    is_line,
     is_external,
     source_in: source_by_shape,
     resolver: Some(Resolver {
@@ -45,6 +45,20 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     private_names: None,
 };
+
+/// Whether `line` opens an `import` or holds a re-export. `import(…)` and
+/// `import.meta` are expressions, and an `export { a }` that names no module
+/// imports none.
+fn is_line(line: &str) -> bool {
+    if let Some(rest) = line.strip_prefix("import") {
+        return rest.starts_with([' ', '{', '*', '"', '\'']);
+    }
+    line.strip_prefix("export").is_some_and(|rest| {
+        let rest = rest.trim_start();
+        let names = rest.strip_prefix("type ").unwrap_or(rest);
+        names.starts_with(['{', '*']) && names.contains("from")
+    })
+}
 
 fn is_external(source: &str) -> bool {
     !(source.starts_with('.') || source.starts_with("@/") || source.starts_with("~/"))
@@ -774,6 +788,25 @@ mod tests {
             &[("./t", vec![member("T", "T")]), ("./x", vec![whole("x")])],
         );
     }
+
+    /// Node adds only `.js` to a specifier, and TypeScript never supports
+    /// omitting `.mts` or `.cts`.
+    #[test]
+    fn only_a_written_extension_names_an_mts_or_cts_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("m.mts", ""),
+                ("c.cts", ""),
+                ("bare.ts", "import \"./m\";\nimport \"./c\";\n"),
+                ("full.ts", "import \"./m.mjs\";\nimport \"./c.cjs\";\n"),
+            ],
+        );
+        assert_eq!(related(tmp.path(), "bare.ts"), [""; 0]);
+        assert_eq!(related(tmp.path(), "full.ts"), ["m.mts", "c.cts"]);
+    }
+
     /// A bare specifier names an installed package, never the file of that
     /// name beside the importer.
     #[test]

@@ -310,15 +310,15 @@ pub(crate) enum CommonJsExport {
 }
 
 /// The module a statement names, by the form of the statement: a Rust or PHP
-/// `use`, an `import` with or without a `from`, a Python `from`, and a C
+/// `use`, an `import` with or without a `from`, an `export … from`, a Python `from`, and a C
 /// `#include`, whose quotes or angle brackets `is_external` reads. The last
 /// word of any other.
 pub(crate) fn source_by_shape(statement: &str) -> &str {
-    if let Some(path) = statement.strip_prefix("use ") {
+    if let Some(path) = after_use(statement) {
         let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
         return stem.trim().trim_end_matches("::");
     }
-    if statement.starts_with("import") {
+    if statement.starts_with("import") || statement.starts_with("export") {
         statement
             .split_once("from ")
             .map(|(_, source)| source)
@@ -333,6 +333,16 @@ pub(crate) fn source_by_shape(statement: &str) -> &str {
     } else {
         statement.split_whitespace().last().unwrap_or(statement)
     }
+}
+
+/// What follows the `use` that `line` opens, under any visibility of Rust's:
+/// `pub`, `pub(crate)`, `pub(in a::b)`.
+pub(crate) fn after_use(line: &str) -> Option<&str> {
+    let item = line.strip_prefix("pub").map_or(line, |rest| {
+        let scope = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
+        scope.map_or(rest, |(_, item)| item).trim_start()
+    });
+    item.strip_prefix("use ")
 }
 
 /// What follows the directive when `line` opens a C `#include` or `#import`,

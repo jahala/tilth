@@ -198,42 +198,117 @@ mod tests {
             &[("./lib.sh", vec![Binding::Glob])],
         );
     }
+
+    /// `extract_imports` finds a statement in the tree and `is_import_line`
+    /// by its text: two rules for one fact.
     #[test]
-    fn each_language_knows_its_import_lines() {
-        for (lang, lines) in [
-            (Lang::Rust, &["use a::b;"][..]),
+    fn a_statement_the_tree_holds_is_an_import_line() {
+        for (lang, statements) in [
             (
-                Lang::TypeScript,
-                &["import a from \"a\";", "import{a} from \"a\";"],
+                Lang::Rust,
+                &[
+                    "use a::b;",
+                    "pub use a::b;",
+                    "pub(crate) use a::b;",
+                    "pub(in crate::a) use a::b;",
+                ][..],
+            ),
+            (Lang::TypeScript, JS_STATEMENTS),
+            (Lang::TypeScript, TS_STATEMENTS),
+            (Lang::Tsx, JS_STATEMENTS),
+            (Lang::Tsx, TS_STATEMENTS),
+            (Lang::JavaScript, JS_STATEMENTS),
+            (
+                Lang::Python,
+                &["import a", "from a import b", "from . import b"],
+            ),
+            (Lang::Go, &["import \"a\"", "import x \"a\""]),
+            (Lang::Java, &["import a.b;", "import static a.b.c;"]),
+            (Lang::Scala, &["import a.b", "import a.{b, c}"]),
+            (Lang::Kotlin, &["import a.b", "import a.b as c"]),
+            (
+                Lang::C,
+                &["#include <a.h>", "#  include \"a.h\"", "#import \"a.h\""],
             ),
             (
-                Lang::Tsx,
-                &["import a from \"a\";", "import{a} from \"a\";"],
+                Lang::Cpp,
+                &["#include <a>", "#\tinclude \"a.h\"", "#import \"a.h\""],
             ),
             (
-                Lang::JavaScript,
-                &["import a from \"a\";", "import{a} from \"a\";"],
+                Lang::Php,
+                &["use A\\B;", "use function A\\b;", "use A\\{B, C};"],
             ),
-            (Lang::Python, &["import a", "from a import b"]),
-            (Lang::Go, &["import \"a\""]),
-            (Lang::Java, &["import a.b;"]),
-            (Lang::Scala, &["import a.b"]),
-            (Lang::Kotlin, &["import a.b"]),
-            (Lang::C, &["#include <a.h>"]),
-            (Lang::Cpp, &["#include <a>"]),
+            (
+                Lang::CSharp,
+                &[
+                    "using A.B;",
+                    "using static A.B;",
+                    "using X = A.B;",
+                    "using X=A.B;",
+                    "global using A;",
+                ],
+            ),
+            (
+                Lang::Swift,
+                &[
+                    "import A",
+                    "import struct A.B",
+                    "@testable import A",
+                    "public import A",
+                ],
+            ),
             (Lang::Elixir, &["alias A", "import A", "use A", "require A"]),
-            (Lang::Bash, &["source a", ". a"]),
+            (Lang::Bash, &["source ./a", ". ./a", "source\t./a"]),
         ] {
-            for line in lines {
-                assert!(
-                    is_import_line(&format!("  {line}"), lang),
-                    "{lang:?} {line}"
-                );
-                assert!(
-                    !is_import_line(&format!("x {line}"), lang),
-                    "{lang:?} {line}"
-                );
+            for statement in statements {
+                let shown = format!("{lang:?} {statement}");
+                let content = match lang {
+                    Lang::Php => format!("<?php\n{statement}\n"),
+                    _ => format!("{statement}\n"),
+                };
+                assert!(!sources(&content, lang).is_empty(), "no import: {shown}");
+                assert!(is_import_line(&format!("  {statement}"), lang), "{shown}");
+                assert!(!is_import_line(&format!("x {statement}"), lang), "{shown}");
             }
+        }
+    }
+
+    const JS_STATEMENTS: &[&str] = &[
+        "import a from \"a\";",
+        "import{a} from \"a\";",
+        "import * as a from \"a\";",
+        "import*as a from \"a\";",
+        "import \"a\";",
+        "import'a';",
+        "export { a } from \"a\";",
+        "export * from \"a\";",
+        "export*from\"a\";",
+    ];
+
+    const TS_STATEMENTS: &[&str] = &[
+        "import type { A } from \"a\";",
+        "import a = require(\"a\");",
+        "export type { A } from \"a\";",
+    ];
+
+    #[test]
+    fn a_statement_that_opens_like_an_import_is_no_import_line() {
+        for (lang, line) in [
+            (Lang::JavaScript, "import(\"a\").then(f);"),
+            (Lang::JavaScript, "import.meta.url;"),
+            (Lang::JavaScript, "export { a };"),
+            (Lang::JavaScript, "export const a = \"from b\";"),
+            (Lang::C, "#include_next <a.h>"),
+            (Lang::C, "#includes"),
+            (Lang::Php, "use ($a) {"),
+            (Lang::CSharp, "using (var a = b()) {"),
+            (Lang::CSharp, "using var a = b();"),
+            (Lang::CSharp, "using A a = b();"),
+            (Lang::Rust, "pub fn used() {}"),
+            (Lang::Swift, "public func imported() {}"),
+        ] {
+            assert!(!is_import_line(line, lang), "{lang:?} {line}");
+            assert!(sources(line, lang).is_empty(), "{lang:?} {line}");
         }
     }
 
@@ -298,6 +373,8 @@ mod tests {
         for (lang, statement, module) in [
             (Some(Lang::Rust), "use std::fs;", "std::fs"),
             (Some(Lang::Rust), "use std::{fs, io};", "std"),
+            (Some(Lang::Rust), "pub use a::{b, c};", "a"),
+            (Some(Lang::Rust), "pub(crate) use a::b;", "a::b"),
             (
                 Some(Lang::Php),
                 "use App\\Models\\User;",
@@ -305,6 +382,7 @@ mod tests {
             ),
             (Some(Lang::Tsx), "import X from \"react\";", "react"),
             (Some(Lang::JavaScript), "import './side';", "./side"),
+            (Some(Lang::JavaScript), "export { a } from './a';", "./a"),
             (Some(Lang::Java), "import java.util.List;", "java.util.List"),
             (Some(Lang::Python), "from a.b import c, d", "a.b"),
             (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),

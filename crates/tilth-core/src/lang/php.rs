@@ -59,7 +59,11 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_use,
     },
-    is_line: |_| false,
+    // A closure's `use ($x)` takes variables.
+    is_line: |line| {
+        line.strip_prefix("use ")
+            .is_some_and(|rest| !rest.starts_with('('))
+    },
     is_external: |_| true,
     source_in: source_by_shape,
     resolver: None,
