@@ -13,10 +13,13 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::diag;
+use crate::scope::ServerRoot;
 use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
 
 #[cfg(test)]
 mod pinned_tests;
+#[cfg(test)]
+mod root_tests;
 #[cfg(test)]
 mod session_tests;
 mod tools;
@@ -42,11 +45,11 @@ struct Services {
     /// The project root: what a call without `root` resolves against, and
     /// what it searches when it names no scope. `None` when the launch
     /// directory could not be read and no other root has arrived.
-    root: Option<PathBuf>,
+    root: Option<ServerRoot>,
 }
 
 impl Services {
-    fn new(config: Config, edit_mode: bool, root: Option<PathBuf>) -> Self {
+    fn new(config: Config, edit_mode: bool, root: Option<ServerRoot>) -> Self {
         Self {
             cache: Arc::new(OutlineCache::new()),
             bloom: Arc::new(BloomFilterCache::new()),
@@ -78,8 +81,8 @@ impl Services {
         self.edit_mode
     }
 
-    fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
+    const fn root(&self) -> Option<&ServerRoot> {
+        self.root.as_ref()
     }
 
     /// The start-up overview of `dir`, or `None` when it is turned off or
@@ -96,21 +99,40 @@ impl Services {
         (!overview.text.is_empty()).then_some(overview.text)
     }
 
-    /// Make the client's `root` the server's root. A root the server cannot
-    /// read leaves the old one, and the error is the warning that says so.
-    fn take_client_root(&mut self, root: &Path) -> Result<(), String> {
-        let dir = readable_dir(root).map_err(|e| {
-            let kept = self.root().map_or_else(
-                || "the server has no project root".to_string(),
-                |r| format!("searches keep resolving against {}", shown::path(r)),
-            );
-            format!(
-                "cannot enter the client's root {}: {e}; {kept}.",
-                shown::path(root)
-            )
-        })?;
-        self.root = Some(dir);
-        Ok(())
+    /// Make one of the roots the client `offered` the server's root: the
+    /// first that is a project, else the first the server can read. With
+    /// neither, the old root stays. The answer names each root not taken, and
+    /// why; `None` when there is none.
+    fn take_client_root(&mut self, offered: &[PathBuf], home: Option<&Path>) -> Option<String> {
+        let read: Vec<io::Result<ServerRoot>> = offered
+            .iter()
+            .map(|root| readable_dir(root).map(|dir| ServerRoot::found(dir, home)))
+            .collect();
+        let is_project = |root: &ServerRoot| root.wide().is_none();
+        let taken = read
+            .iter()
+            .position(|root| root.as_ref().is_ok_and(is_project))
+            .or_else(|| read.iter().position(Result::is_ok));
+        let mut left: Vec<String> = Vec::new();
+        for (i, (root, read)) in offered.iter().zip(read).enumerate() {
+            let shown = shown::path(root);
+            match read {
+                Ok(dir) if Some(i) == taken => self.root = Some(dir),
+                Ok(dir) => left.push(dir.wide().map_or_else(
+                    || format!("the client's root {shown} is not used: a server has one root"),
+                    |wide| format!("the client's root {shown} is not used: it is {wide}"),
+                )),
+                Err(e) => left.push(format!("cannot enter the client's root {shown}: {e}")),
+            }
+        }
+        if left.is_empty() {
+            return None;
+        }
+        left.push(self.root().map_or_else(
+            || "the server has no project root".to_string(),
+            |root| format!("the server's root is {}", shown::path(root.dir())),
+        ));
+        Some(format!("{}.", left.join("; ")))
     }
 }
 
@@ -129,8 +151,9 @@ const EDIT_MODE_EXTRA: &str = include_str!("../../prompts/mcp-edit.md");
 ///
 /// The project root is resolved here, once: an explicit `scope` (`--scope`),
 /// else the package around `launch_dir`, else `launch_dir` itself. A client
-/// that supports MCP roots replaces it with its first root, unless `scope`
-/// was given. This fixes MCP hosts that launch tilth with cwd=/ (e.g., Codex).
+/// that supports MCP roots replaces it with its first usable root, unless
+/// `scope` was given. This fixes MCP hosts that launch tilth with cwd=/ (e.g.,
+/// Codex).
 ///
 /// The start-up overview opens the `initialize` instructions, the one text
 /// every agent of a session gets, and no tool result: one process can
@@ -145,16 +168,17 @@ pub fn run(
     launch_dir: io::Result<PathBuf>,
 ) -> io::Result<()> {
     let scope_is_explicit = scope.is_some();
+    let home = crate::scope::home();
     // The root, or why there is none. A scope the server cannot read stops
     // the launch instead.
     let start = match scope {
-        Some(scope) => Ok(readable_dir(&scope).map_err(|e| {
+        Some(scope) => Ok(ServerRoot::named(readable_dir(&scope).map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("cannot enter scope {}: {e}", shown::path(&scope)),
             )
-        })?),
-        None => launch_dir.map(project_root),
+        })?)),
+        None => launch_dir.map(|dir| launch_root(dir, home.as_deref())),
     };
     let (root, no_root) = match start {
         Ok(root) => (Some(root), None),
@@ -162,15 +186,15 @@ pub fn run(
     };
     // What the overview describes: the scope, else the project the server
     // was launched in. An "overview" of `/` or the home folder is none.
-    let described = if scope_is_explicit {
-        root.clone()
-    } else {
-        let home = home::home_dir().and_then(|h| canonical::path(&h).ok());
-        root.clone().filter(|root| {
-            canonical::path(root)
-                .is_ok_and(|root| crate::scope::in_a_checkout(&root, home.as_deref()))
+    let described = root
+        .as_ref()
+        .map(ServerRoot::dir)
+        .filter(|dir| {
+            scope_is_explicit
+                || canonical::path(dir)
+                    .is_ok_and(|dir| crate::scope::in_a_checkout(&dir, home.as_deref()))
         })
-    };
+        .map(Path::to_path_buf);
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: the MCP transport's one stdout writer, for JSON-RPC only"
@@ -185,7 +209,8 @@ pub fn run(
         client_roots: false,
         held: Vec::new(),
         described,
-        refused_root: None,
+        home,
+        left_roots: None,
     };
 
     let lines = stdin_lines()?;
@@ -242,8 +267,11 @@ struct Connection<W> {
     /// The directory the start-up overview describes, or `None` when the
     /// server was launched outside any project.
     described: Option<PathBuf>,
-    /// Why the root the client names cannot be used, while it names one.
-    refused_root: Option<String>,
+    /// The user's home folder, canonical.
+    home: Option<PathBuf>,
+    /// The client's roots that are not the server's root, and why, while it
+    /// offers any.
+    left_roots: Option<String>,
 }
 
 impl<W: Write> Connection<W> {
@@ -353,9 +381,10 @@ impl<W: Write> Connection<W> {
     /// that waited for it.
     fn take_roots_answer(&mut self, msg: &Value) -> io::Result<()> {
         self.roots.answered();
-        self.refused_root = extract_root_from_response(msg)
-            .and_then(|root| self.services.take_client_root(&root).err());
-        if let Some(warning) = &self.refused_root {
+        self.left_roots = self
+            .services
+            .take_client_root(&offered_roots(msg), self.home.as_deref());
+        if let Some(warning) = &self.left_roots {
             diag::emit(format_args!("tilth: warning: {warning}"));
         }
         self.warn_no_root();
@@ -371,7 +400,7 @@ impl<W: Write> Connection<W> {
     }
 
     /// Answer the tool call `req`. The result first says what changed the
-    /// root it answers for: a client root the server cannot enter, and,
+    /// root it answers for: each client root the server did not take, and,
     /// while the newest roots request is unanswered, the root the call used.
     /// Both are said on every result while they hold, so the same call gives
     /// the same answer whichever agent sends it.
@@ -379,11 +408,11 @@ impl<W: Write> Connection<W> {
         let unanswered = self.roots.unanswered().then(|| {
             let used = self.services.root().map_or_else(
                 || "and the server has no project root".to_string(),
-                |root| format!("so this call used {}", shown::path(root)),
+                |root| format!("so this call used {}", shown::path(root.dir())),
             );
             format!("the client has not answered roots/list, {used}.")
         });
-        let notes: Vec<&str> = [self.refused_root.as_deref(), unanswered.as_deref()]
+        let notes: Vec<&str> = [self.left_roots.as_deref(), unanswered.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -489,11 +518,13 @@ impl RootsRequests {
 }
 
 /// The root for a server launched in `dir`: the package around it, or `dir`
-/// itself outside any package.
-fn project_root(dir: PathBuf) -> PathBuf {
+/// itself outside any package. A manifest in a folder that holds every
+/// project, such as a `package.json` at home, makes no package of it.
+fn launch_root(dir: PathBuf, home: Option<&Path>) -> ServerRoot {
     tilth_core::program::lang::package_root(&dir)
-        .map(Path::to_path_buf)
-        .unwrap_or(dir)
+        .map(|package| ServerRoot::found(package.to_path_buf(), home))
+        .filter(|package| package.wide().is_none())
+        .unwrap_or_else(|| ServerRoot::found(dir, home))
 }
 
 /// `path` as a root: a directory the server can read, with its symlinks
@@ -504,24 +535,31 @@ fn readable_dir(path: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Extract the first root directory path from a roots/list response.
-/// Parses `file://` URIs and returns the path, or None if no valid roots.
-fn extract_root_from_response(msg: &Value) -> Option<PathBuf> {
-    let roots = msg.get("result")?.get("roots")?.as_array()?;
-    for root in roots {
-        let uri = root.get("uri")?.as_str()?;
-        let raw_path = uri.strip_prefix("file://").unwrap_or(uri);
-        // On invalid UTF-8 in a percent-encoded path, fall back to the
-        // original input rather than substituting U+FFFD replacements.
-        let decoded = percent_encoding::percent_decode_str(raw_path)
-            .decode_utf8()
-            .map_or_else(|_| raw_path.to_string(), std::borrow::Cow::into_owned);
-        let path = local_path(&decoded);
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-    None
+/// Every root a roots/list answer offers, as a path. An entry without a `uri`
+/// is no root MCP knows; its JSON stands for it, so that a note can name it.
+fn offered_roots(msg: &Value) -> Vec<PathBuf> {
+    let roots = msg["result"]["roots"].as_array();
+    roots
+        .into_iter()
+        .flatten()
+        .map(|root| {
+            root["uri"]
+                .as_str()
+                .map_or_else(|| root.to_string().into(), path_of_uri)
+        })
+        .collect()
+}
+
+/// The local path of a `file://` URI. Any other address is taken as a path
+/// as it is, and no folder here has it.
+fn path_of_uri(uri: &str) -> PathBuf {
+    let raw_path = uri.strip_prefix("file://").unwrap_or(uri);
+    // On invalid UTF-8 in a percent-encoded path, fall back to the
+    // original input rather than substituting U+FFFD replacements.
+    let decoded = percent_encoding::percent_decode_str(raw_path)
+        .decode_utf8()
+        .map_or_else(|_| raw_path.to_string(), std::borrow::Cow::into_owned);
+    local_path(&decoded)
 }
 
 /// The local path a decoded `file:` URI path names. A URI writes a Windows
@@ -774,7 +812,7 @@ fn write_line(w: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // -- extract_root_from_response -------------------------------------------
+    // -- offered_roots --------------------------------------------------------
 
     /// `dir` as a client names it in a roots answer: `file:///Users/x/project`,
     /// or `file:///C:/Users/x/project` on Windows.
@@ -788,19 +826,18 @@ mod tests {
     }
 
     #[test]
-    fn extract_root_valid_file_uri() {
+    fn offered_root_valid_file_uri() {
         // Claude Code sends: {"result":{"roots":[{"uri":"file:///Users/x/project"}]}}
         let tmp = tempfile::tempdir().unwrap();
         let uri = client_uri(tmp.path());
         let msg = serde_json::json!({
             "result": { "roots": [{ "uri": uri }] }
         });
-        let path = extract_root_from_response(&msg);
-        assert_eq!(path, Some(tmp.path().to_path_buf()));
+        assert_eq!(offered_roots(&msg), [tmp.path()]);
     }
 
     #[test]
-    fn extract_root_percent_encoded_uri() {
+    fn offered_root_percent_encoded_uri() {
         let tmp = tempfile::tempdir().unwrap();
         let space_dir = tmp.path().join("my project");
         std::fs::create_dir(&space_dir).unwrap();
@@ -808,37 +845,37 @@ mod tests {
         let msg = serde_json::json!({
             "result": { "roots": [{ "uri": encoded }] }
         });
-        let path = extract_root_from_response(&msg);
-        assert_eq!(path, Some(space_dir));
+        assert_eq!(offered_roots(&msg), [space_dir]);
     }
 
     #[test]
-    fn extract_root_empty_roots() {
+    fn offered_roots_of_an_empty_list() {
         // Codex sends: {"result":{"roots":[]}}
         let msg = serde_json::json!({
             "result": { "roots": [] }
         });
-        assert_eq!(extract_root_from_response(&msg), None);
+        assert_eq!(offered_roots(&msg), Vec::<PathBuf>::new());
     }
 
     #[test]
-    fn extract_root_nonexistent_path() {
+    fn offered_root_that_does_not_exist_is_kept() {
         let msg = serde_json::json!({
             "result": { "roots": [{ "uri": "file:///nonexistent/path/that/does/not/exist" }] }
         });
-        assert_eq!(extract_root_from_response(&msg), None);
+        let path = Path::new("/nonexistent/path/that/does/not/exist");
+        assert_eq!(offered_roots(&msg), [path]);
     }
 
     #[test]
-    fn extract_root_no_result() {
+    fn offered_roots_of_an_error() {
         let msg = serde_json::json!({"error": {"code": -1, "message": "nope"}});
-        assert_eq!(extract_root_from_response(&msg), None);
+        assert_eq!(offered_roots(&msg), Vec::<PathBuf>::new());
     }
 
     /// VS Code names a Windows drive in lower case with its colon encoded.
     #[cfg(windows)]
     #[test]
-    fn extract_root_encoded_drive_uri() {
+    fn offered_root_encoded_drive_uri() {
         let tmp = tempfile::tempdir().unwrap();
         let uri = client_uri(tmp.path());
         let (drive, rest) = uri["file:///".len()..].split_at(2);
@@ -846,16 +883,16 @@ mod tests {
         let msg = serde_json::json!({
             "result": { "roots": [{ "uri": encoded }] }
         });
-        let path = extract_root_from_response(&msg).expect("the root is a directory");
+        let path = &offered_roots(&msg)[0];
         // The drive letter's case differs, so compare what both resolve to.
         assert_eq!(
-            canonical::path(&path).unwrap(),
+            canonical::path(path).unwrap(),
             canonical::path(tmp.path()).unwrap()
         );
     }
 
     #[test]
-    fn extract_root_multiple_roots_takes_first_valid() {
+    fn offered_roots_keeps_every_root_in_order() {
         let tmp = tempfile::tempdir().unwrap();
         let uri = client_uri(tmp.path());
         let msg = serde_json::json!({
@@ -864,9 +901,7 @@ mod tests {
                 { "uri": uri },
             ]}
         });
-        // First root is invalid, second is valid — should return second
-        let path = extract_root_from_response(&msg);
-        assert_eq!(path, Some(tmp.path().to_path_buf()));
+        assert_eq!(offered_roots(&msg), [Path::new("/nonexistent"), tmp.path()]);
     }
 
     // -- package_root fallback from subdirectory ------------------------------
@@ -1179,7 +1214,7 @@ mod tests {
     #[test]
     fn every_argument_refuses_a_wrong_type_or_an_out_of_range_value() {
         let tmp = tree_with_an_ignored_caller();
-        let services = Services::new(Config::default(), true, Some(tmp.path().to_path_buf()));
+        let services = Services::new(Config::default(), true, Some(ServerRoot::named(tmp.path())));
         let schemas = tools::tool_definitions(true);
         for (tool, base) in valid_calls(tmp.path()) {
             dispatch_tool(tool, &base, &services).unwrap_or_else(|e| panic!("{tool}: {e}"));
@@ -1205,7 +1240,7 @@ mod tests {
     #[test]
     fn null_and_empty_arguments_read_as_absent() {
         let tmp = tree_with_an_ignored_caller();
-        let services = Services::new(Config::default(), true, Some(tmp.path().to_path_buf()));
+        let services = Services::new(Config::default(), true, Some(ServerRoot::named(tmp.path())));
         let schemas = tools::tool_definitions(true);
         for (tool, base) in valid_calls(tmp.path()) {
             let schema = schemas.iter().find(|t| t["name"] == tool).unwrap();
@@ -1316,7 +1351,11 @@ mod tests {
             request_timeout: std::time::Duration::ZERO,
             ..Config::default()
         };
-        Services::new(config, true, Some(canonical::path(root).unwrap()))
+        Services::new(
+            config,
+            true,
+            Some(ServerRoot::named(canonical::path(root).unwrap())),
+        )
     }
 
     /// A write that outlives the time limit must not be reported as timed
@@ -1409,7 +1448,7 @@ mod tests {
             Services::new(
                 Config::default(),
                 true,
-                Some(canonical::path(root).unwrap()),
+                Some(ServerRoot::named(canonical::path(root).unwrap())),
             )
         });
         assert!(text.contains("user.rs:2"), "{text}");
@@ -1428,7 +1467,7 @@ mod tests {
         let services = Services::new(
             Config::default(),
             false,
-            Some(canonical::path(dir.path()).unwrap()),
+            Some(ServerRoot::named(canonical::path(dir.path()).unwrap())),
         );
         let tracker = services.tracker();
         for _ in 0..=crate::timeout::MAX_ABANDONED_THREADS {
@@ -1466,7 +1505,7 @@ mod tests {
     #[test]
     fn every_tool_refuses_an_argument_its_schema_does_not_list() {
         let dir = tempfile::tempdir().unwrap();
-        let services = Services::new(Config::default(), true, Some(dir.path().to_path_buf()));
+        let services = Services::new(Config::default(), true, Some(ServerRoot::named(dir.path())));
         for tool in tool_definitions(true) {
             let name = tool["name"].as_str().unwrap();
             let takes: Vec<&String> = tool["inputSchema"]["properties"]
@@ -1569,7 +1608,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical::path(dir.path()).unwrap();
         std::fs::write(root.join("e.txt"), "one\n").unwrap();
-        let services = Services::new(Config::default(), true, Some(root.clone()));
+        let services = Services::new(Config::default(), true, Some(ServerRoot::named(&root)));
         let hash = crate::format::line_hash(b"one");
         let arguments = serde_json::json!({
             "files": [
@@ -1603,7 +1642,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical::path(dir.path()).unwrap();
         std::fs::write(root.join("old.txt"), "old\n").unwrap();
-        let services = Services::new(Config::default(), true, Some(root));
+        let services = Services::new(Config::default(), true, Some(ServerRoot::named(root)));
         let exists = serde_json::json!({ "path": "old.txt", "mode": "overwrite", "content": "x" });
         let no_edits = serde_json::json!({ "path": "old.txt" });
         let outside =

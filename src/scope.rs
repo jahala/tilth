@@ -3,9 +3,10 @@
 //! - The CLI ([`cli`]) resolves `--scope` against its working directory. A
 //!   scope that does not exist is refused.
 //! - The MCP tools (`mcp`) take no working directory: a relative scope needs
-//!   an absolute `root`, and no scope means `root`, else the server's root. A
-//!   scope that does not exist falls back to `root` with a [`Fallback`] note,
-//!   and is refused only when there is no `root` to fall back to.
+//!   an absolute `root`, and no scope means `root`, else the server's root
+//!   ([`default_dir`]). A scope that does not exist falls back to `root` with
+//!   a [`Fallback`] note, and is refused only when there is no `root` to fall
+//!   back to.
 //!
 //! Both name the directory the caller probably meant (a [`Hint`]).
 
@@ -79,6 +80,14 @@ pub enum ScopeError {
          or set \"root\" to an absolute checkout directory."
     )]
     NoServerRoot,
+    /// The call names no folder, and the server's root is one that is used
+    /// only when it is named.
+    #[error(
+        "the call names no folder, and the server's root is \"{}\", {wide}, which is used only \
+         when a call names it. Set \"root\" to an absolute checkout directory.",
+        shown::path(dir)
+    )]
+    WideServerRoot { dir: PathBuf, wide: Wide },
 }
 
 impl ScopeError {
@@ -90,7 +99,8 @@ impl ScopeError {
             Self::IsFile { .. }
             | Self::GlobInFile { .. }
             | Self::NoRootFor { .. }
-            | Self::RelativeRoot { .. } => Exit::Refused,
+            | Self::RelativeRoot { .. }
+            | Self::WideServerRoot { .. } => Exit::Refused,
             Self::Denied { .. } => Exit::Denied,
         }
     }
@@ -137,6 +147,80 @@ impl fmt::Display for Hint {
             ),
             Self::Unknown => Ok(()),
         }
+    }
+}
+
+/// What makes a folder hold every project, and so be none itself. A desktop
+/// host often starts tilth in one, so tilth looks through it only when it is
+/// named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wide {
+    /// `/`, or the top of a Windows drive or share.
+    FileSystemRoot,
+    /// The user's home folder.
+    Home,
+}
+
+impl Wide {
+    /// What makes `dir` too wide, if anything does. `dir` and `home` are
+    /// canonical.
+    fn of(dir: &Path, home: Option<&Path>) -> Option<Self> {
+        if dir.parent().is_none() {
+            Some(Self::FileSystemRoot)
+        } else if home == Some(dir) {
+            Some(Self::Home)
+        } else {
+            None
+        }
+    }
+}
+
+impl fmt::Display for Wide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::FileSystemRoot => "the root of the file system",
+            Self::Home => "the home folder",
+        })
+    }
+}
+
+/// The user's home folder, canonical.
+pub(crate) fn home() -> Option<PathBuf> {
+    home::home_dir().and_then(|home| canonical::path(&home).ok())
+}
+
+/// The MCP server's root: what a call without a `root` starts from.
+#[derive(Clone, Debug)]
+pub(crate) struct ServerRoot {
+    dir: PathBuf,
+    /// Set when the folder is too wide to look through and nobody named it.
+    wide: Option<Wide>,
+}
+
+impl ServerRoot {
+    /// The folder the user names with `--scope`, however wide.
+    pub(crate) fn named(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            wide: None,
+        }
+    }
+
+    /// A folder the server was started in or its client offers. `home` is
+    /// canonical.
+    pub(crate) fn found(dir: PathBuf, home: Option<&Path>) -> Self {
+        let wide = canonical::path(&dir).map_or(None, |dir| Wide::of(&dir, home));
+        Self { dir, wide }
+    }
+
+    /// The folder, to place a path in or bound a write by. A tool that looks
+    /// through it asks [`default_dir`].
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) const fn wide(&self) -> Option<Wide> {
+        self.wide
     }
 }
 
@@ -262,9 +346,9 @@ pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
 /// When `scope` is absent, the scope is `root` when it is absolute: it is
 /// the caller's checkout, and searching the server's root instead answered
 /// from the wrong tree in worktree setups. Otherwise it is `server_root`,
-/// the project the server was started for. A bare repo-wide search (no
-/// `scope`, no `root`) must keep working: that is the default flow of
-/// every session.
+/// the project the server was started for ([`default_dir`]). A bare
+/// repo-wide search (no `scope`, no `root`) must keep working: that is the
+/// default flow of every session.
 ///
 /// A file resolves to [`Scope::File`]; each tool decides what a file means
 /// to it. A file never falls back to `root`: that widened a narrowing
@@ -275,12 +359,12 @@ pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
 pub(crate) fn mcp(
     scope: Option<&str>,
     root: Option<&Path>,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
     walk: WalkConfig,
 ) -> Result<(Scope, Option<Fallback>), ScopeError> {
     let absolute_root = root.filter(|r| r.is_absolute());
     let Some(raw_str) = scope else {
-        let scope = absolute_root.map_or_else(|| require_root(server_root), Ok)?;
+        let scope = absolute_root.map_or_else(|| default_dir(server_root), Ok)?;
         return Ok((Scope::Dir(scope.to_path_buf()), None));
     };
     let raw = Path::new(raw_str);
@@ -301,7 +385,7 @@ pub(crate) fn mcp(
     // With no project at all, "/" lets the hint scan inside a checkout
     // only.
     let project = absolute_root
-        .or(server_root)
+        .or_else(|| server_root.map(ServerRoot::dir))
         .unwrap_or_else(|| Path::new("/"));
     let hint = missing_scope_hint(raw, &resolved, project, walk);
     let Some(root) = absolute_root else {
@@ -371,6 +455,18 @@ pub(crate) fn anchor_path(
     }
 }
 
+/// The folder a tool works in for a call that names none: the server's root,
+/// unless it is too wide to look through unasked.
+pub(crate) fn default_dir(server_root: Option<&ServerRoot>) -> Result<&Path, ScopeError> {
+    let root = server_root.ok_or(ScopeError::NoServerRoot)?;
+    root.wide.map_or(Ok(&root.dir), |wide| {
+        Err(ScopeError::WideServerRoot {
+            dir: root.dir.clone(),
+            wide,
+        })
+    })
+}
+
 /// `server_root`, or the one refusal of a call that needs it when there is
 /// none.
 pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, ScopeError> {
@@ -378,20 +474,13 @@ pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, ScopeErr
 }
 
 /// Is `dir` inside a checkout: at or below a directory that holds `.git`
-/// or a package manifest, other than the filesystem root and `home`? A
-/// desktop host often starts tilth in `/` or the home directory, which hold
-/// every path, so neither makes a project. `dir` and `home` are canonical.
+/// or a package manifest, and that is not too [`Wide`] to be a project?
+/// `dir` and `home` are canonical.
 pub(crate) fn in_a_checkout(dir: &Path, home: Option<&Path>) -> bool {
-    let bounds = |d: &Path| bounds_a_project(d, home);
+    let bounds = |d: &Path| Wide::of(d, home).is_none();
     dir.ancestors()
         .any(|d| bounds(d) && d.join(".git").exists())
         || tilth_core::program::lang::package_root(dir).is_some_and(bounds)
-}
-
-/// Whether `dir` can bound a project: it is neither the filesystem root
-/// nor `home`.
-fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
-    dir.parent().is_some() && home != Some(dir)
 }
 
 /// A hint for a `scope` that is not an existing directory, usually a typo.
@@ -412,10 +501,10 @@ fn bounds_a_project(dir: &Path, home: Option<&Path>) -> bool {
 /// neither is the filesystem root or the home directory; anywhere else, the
 /// hint names the parent alone.
 fn missing_scope_hint(raw: &Path, resolved: &Path, project: &Path, walk: WalkConfig) -> Hint {
-    scope_hint(raw, resolved, project, home::home_dir().as_deref(), walk)
+    scope_hint(raw, resolved, project, home().as_deref(), walk)
 }
 
-/// [`missing_scope_hint`] with the home directory given.
+/// [`missing_scope_hint`] with the home directory given, canonical.
 fn scope_hint(
     raw: &Path,
     resolved: &Path,
@@ -455,13 +544,11 @@ fn scope_hint(
     // Scan for close names only inside a project: the caller's own, or the
     // checkout the scope points into. Anywhere else the nearest parent can
     // be `/` or a mount point, where listing directories is slow or, on a
-    // stale network mount, blocks. A desktop MCP server often runs in `/`
-    // or the home directory, which hold every path, so neither counts.
-    let home = home.and_then(|h| canonical::path(h).ok());
+    // stale network mount, blocks. Those that hold every project do not count.
     let in_project = canonical::path(&base).is_ok_and(|base| {
-        canonical::path(project).is_ok_and(|project| {
-            bounds_a_project(&project, home.as_deref()) && base.starts_with(project)
-        }) || in_a_checkout(&base, home.as_deref())
+        canonical::path(project)
+            .is_ok_and(|project| Wide::of(&project, home).is_none() && base.starts_with(project))
+            || in_a_checkout(&base, home)
     });
     let close = if in_project {
         close_directories(&base, &wanted, walk)
@@ -668,6 +755,13 @@ mod tests {
                  \"root\" to an absolute checkout directory."
                     .into(),
             ),
+            (
+                default_dir(Some(&ServerRoot::found("/".into(), None))).unwrap_err(),
+                "the call names no folder, and the server's root is \"/\", the root of the file \
+                 system, which is used only when a call names it. Set \"root\" to an absolute \
+                 checkout directory."
+                    .into(),
+            ),
         ];
         for (error, words) in rows {
             assert_eq!(error.to_string(), words);
@@ -757,20 +851,21 @@ mod tests {
         let dir = dir_tree();
         let raw = dir.path().join("dosc");
         let nearest = Hint::Nearest(dir.path().to_path_buf());
+        let home = canonical::path(dir.path()).unwrap();
         let walk = WalkConfig::default();
         assert_eq!(
             missing_scope_hint(&raw, &raw, Path::new("/"), walk),
             nearest
         );
         assert_eq!(
-            scope_hint(&raw, &raw, dir.path(), Some(dir.path()), walk),
+            scope_hint(&raw, &raw, dir.path(), Some(&home), walk),
             nearest
         );
         // A checkout at home is no project either.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let elsewhere = tempfile::tempdir().expect("tempdir");
         assert_eq!(
-            scope_hint(&raw, &raw, elsewhere.path(), Some(dir.path()), walk),
+            scope_hint(&raw, &raw, elsewhere.path(), Some(&home), walk),
             nearest
         );
     }
@@ -884,8 +979,8 @@ mod tests {
     #[test]
     fn mcp_no_arg_no_root_defaults_to_the_server_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let scope = None;
-        let (scope, warning) = mcp(scope, None, Some(tmp.path()), WalkConfig::default()).unwrap();
+        let server = ServerRoot::named(tmp.path());
+        let (scope, warning) = mcp(None, None, Some(&server), WalkConfig::default()).unwrap();
         assert_eq!(scope, Scope::Dir(tmp.path().to_path_buf()));
         assert!(warning.is_none());
     }
@@ -929,7 +1024,7 @@ mod tests {
         let (scope, warning) = mcp(
             scope,
             Some(Path::new("rel")),
-            Some(tmp.path()),
+            Some(&ServerRoot::named(tmp.path())),
             WalkConfig::default(),
         )
         .unwrap();

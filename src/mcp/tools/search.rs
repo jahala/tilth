@@ -8,7 +8,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
 use super::walk_for_call;
-use crate::scope;
+use crate::scope::{self, ServerRoot};
 use crate::search::{self, Find, Names, Query};
 use crate::types::estimate_tokens;
 
@@ -69,7 +69,7 @@ pub(in crate::mcp) fn tool_search(
     cache: &OutlineCache,
     bloom: &Arc<BloomFilterCache>,
     config: WalkConfig,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let config = walk_for_call(request.gitignore, config);
@@ -79,7 +79,9 @@ pub(in crate::mcp) fn tool_search(
     let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     // A relative context names a file in the caller's checkout, as every
     // other relative path does. With no root to place it, it boosts nothing.
-    let base = root.filter(|r| r.is_absolute()).or(server_root);
+    let base = root
+        .filter(|r| r.is_absolute())
+        .or_else(|| server_root.map(ServerRoot::dir));
     let context_path = request.context.and_then(|c| {
         if c.is_absolute() {
             Some(c.to_path_buf())
@@ -387,7 +389,7 @@ mod tests {
             &cache,
             &bloom,
             WalkConfig::default(),
-            Some(tmp.path()),
+            Some(&ServerRoot::named(tmp.path())),
         )
         .unwrap();
         assert!(out.contains("lib.rs:1"), "{out}");
@@ -408,7 +410,7 @@ mod tests {
                 &OutlineCache::new(),
                 &Arc::new(BloomFilterCache::new()),
                 WalkConfig::default(),
-                Some(tmp.path()),
+                Some(&ServerRoot::named(tmp.path())),
             )
             .unwrap();
             let a = out.find("a/m.rs").unwrap();

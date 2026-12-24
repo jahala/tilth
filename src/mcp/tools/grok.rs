@@ -7,7 +7,8 @@ use crate::config::Config;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
-use crate::{grok, scope};
+use crate::grok;
+use crate::scope::{self, ServerRoot};
 
 /// What a `tilth_grok` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -37,7 +38,7 @@ pub(in crate::mcp) fn tool_grok(
     bloom: &Arc<BloomFilterCache>,
     walk: WalkConfig<'_>,
     config: &Config,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     let (scope, fallback) =
@@ -81,7 +82,14 @@ mod tests {
         let args = serde_json::json!({ "target": "huge", "full": true });
         let bloom = Arc::new(BloomFilterCache::new());
         let config = Config::default();
-        let capped = tool_grok(&args, &bloom, config.walk, &config, Some(dir.path())).unwrap();
+        let capped = tool_grok(
+            &args,
+            &bloom,
+            config.walk,
+            &config,
+            Some(&ServerRoot::named(dir.path())),
+        )
+        .unwrap();
         let request = grok::Request {
             target: "huge".to_owned(),
             scope: scope::Scope::Dir(dir.path().to_path_buf()),
@@ -105,7 +113,14 @@ mod tests {
         let args = serde_json::json!({ "target": "big", "budget": 100 });
         let config = Config::default();
         let bloom = Arc::new(BloomFilterCache::new());
-        let out = tool_grok(&args, &bloom, config.walk, &config, Some(dir.path())).unwrap();
+        let out = tool_grok(
+            &args,
+            &bloom,
+            config.walk,
+            &config,
+            Some(&ServerRoot::named(dir.path())),
+        )
+        .unwrap();
         assert!(crate::fit::fits(&out, 100), "{out}");
         assert!(out.contains(" left out (budget: 100). "), "{out}");
     }
