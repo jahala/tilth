@@ -14,22 +14,36 @@
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::io::{PipeWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tilth_core::{canonical, shown};
+
+/// A pipe whose read end is closed. A child that another test starts just as
+/// the pipe opens can take a copy of that end with it, where the system opens
+/// a pipe and keeps it from children in two steps, so this writes until the
+/// last copy is gone.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn closed_pipe() -> PipeWriter {
+    let (reader, mut writer) = std::io::pipe().expect("create pipe");
+    drop(reader);
+    while writer.write_all(&[0; 1024]).is_ok() {}
+    writer
+}
 
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn run_into_closed_pipe(args: &[&str], cwd: &Path) -> Output {
-    let (reader, writer) = std::io::pipe().expect("create pipe");
-    drop(reader);
     Command::new(env!("CARGO_BIN_EXE_tilth"))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(writer)
+        .stdout(closed_pipe())
         .stderr(Stdio::piped())
         .output()
         .expect("run tilth")
@@ -837,7 +851,6 @@ fn grok_deps_and_help_into_a_closed_pipe_exit_quietly() {
 #[cfg(unix)]
 #[test]
 fn a_result_that_cannot_be_written_is_an_error() {
-    use std::io::Write as _;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     let dir = project();
@@ -879,13 +892,11 @@ fn an_mcp_server_that_cannot_answer_exits_1() {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
     )
     .expect("write file");
-    let (reader, writer) = std::io::pipe().expect("create pipe");
-    drop(reader);
     let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
         .arg("--mcp")
         .current_dir(dir.path())
         .stdin(std::fs::File::open(&session).expect("open file"))
-        .stdout(writer)
+        .stdout(closed_pipe())
         .output()
         .expect("run tilth");
     let stderr = String::from_utf8_lossy(&out.stderr);
