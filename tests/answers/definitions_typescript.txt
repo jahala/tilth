@@ -54,7 +54,7 @@ print(): void;                              print 50                    function
 
 // property_signature
 interface Page {                            Page 100                    interface Page                  Interface Page
-width: number;                              width 70                    interface Page                  Property width
+width: number;                              width 70                    property Page.width             Property width
 }                                           -                           interface Page                  -
 
 // type_alias_declaration

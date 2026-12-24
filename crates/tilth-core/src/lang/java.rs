@@ -27,8 +27,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("annotation_type_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
-    Row::new("constant_declaration", Thing::Constant)
-        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
+    Row::new("constant_declaration", Thing::Constant).differs(&[Difference::NotInOutline]),
     Row::new("field_declaration", Thing::Field),
 ]);
 

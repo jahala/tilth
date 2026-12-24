@@ -22,7 +22,7 @@ Ledger                                      -                           struct P
 
 // method_elem
 type Audit interface {                      Audit 100                   interface Audit                 Interface Audit
-check()                                     check 50                    interface Audit                 Function check, bodiless
+check()                                     check 50                    function Audit.check            Function check, bodiless
 }                                           -                           interface Audit                 -
 
 // type_alias
@@ -54,7 +54,7 @@ type Side int                               Side 100                    type Sid
 type (                                      -                           -                               -
 Till struct{}                               Till 100                    struct Till                     Struct Till
 Printer interface {                         Printer 100                 interface Printer               Interface Printer
-print()                                     print 50                    interface Printer               Function print, bodiless
+print()                                     print 50                    function Printer.print          Function print, bodiless
 }                                           -                           interface Printer               -
 _ struct{}                                  _ 100                       struct _                        -
 )                                           -                           -                               -

@@ -21,14 +21,14 @@ struct Purse {                              Purse 100                   struct P
 // field_declaration
 struct Bank {                               Bank 100                    struct Bank                     Struct Bank
 int coins, notes;                           coins 70, notes 70          struct Bank                     -
-int count();                                count 50                    struct Bank                     -
-virtual int close() = 0;                    close 50                    struct Bank                     -
+int count();                                count 50                    function Bank.count             -
+virtual int close() = 0;                    close 50                    function Bank.close             -
 };                                          -                           struct Bank                     -
 
 // declaration
 struct Till {                               Till 100                    struct Till                     Struct Till
-Till();                                     Till 50                     struct Till                     -
-template <class T> void ring(T t);          ring 50                     struct Till                     -
+Till();                                     Till 50                     function Till.Till              -
+template <class T> void ring(T t);          ring 50                     function Till.ring              -
 };                                          -                           struct Till                     -
 
 // union_specifier

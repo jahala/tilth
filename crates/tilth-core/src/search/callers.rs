@@ -135,9 +135,9 @@ where
 /// that define each of `owner_names` (each a subset of `targets`): `per_file`
 /// receives a file's call sites and its (name, owner) pairs, the owners a
 /// caller label would name for an owned definition with a body. A plain
-/// function adds no owner, and neither does a member declared without a body
-/// (a trait or interface method): a call through it runs an implementor's
-/// body, whose type is counted. `per_file` runs for each file with a call
+/// function adds no owner, and neither does a property, or a member declared
+/// without a body (a trait or interface method): a call through it runs an
+/// implementor's body, whose type is counted. `per_file` runs for each file with a call
 /// site or an owned definition.
 ///
 /// A call site names a method without its type (`x.run()`), so a name that
@@ -327,8 +327,8 @@ where
     })
 }
 
-/// The (name, owner) pair of each owned definition with a body of one of
-/// `names` in a parsed file.
+/// The (name, owner) pair of each owned function or type of one of `names`
+/// that has a body in a parsed file.
 fn owners_in_tree(
     root: tree_sitter::Node,
     lines: &[&str],
@@ -340,7 +340,10 @@ fn owners_in_tree(
     loop {
         let node = cursor.node();
         if let Some(definition) = super::scope::definition(node, lines, lang) {
-            if names.contains(&definition.name) && !definition.is_bodiless() {
+            if names.contains(&definition.name)
+                && !definition.is_bodiless()
+                && !definition.thing().is_binding()
+            {
                 if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
                     owners.push((definition.name, owner));
                 }

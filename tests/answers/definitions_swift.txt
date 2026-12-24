@@ -39,7 +39,7 @@ func check(                                 check 50                    function
 
 // protocol_property_declaration
 protocol Page {                             Page 100                    protocol Page                   Interface Page
-var width: Int { get }                      width 70                    protocol Page                   Property width
+var width: Int { get }                      width 70                    property Page.width             Property width
 }                                           -                           protocol Page                   -
 
 // property_declaration

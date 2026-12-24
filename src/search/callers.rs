@@ -594,6 +594,24 @@ mod tests {
         }
     }
 
+    /// Two types that define a method leave its calls unattributed. A type
+    /// with a property of the name defines no method, so `top` calls `run`.
+    #[test]
+    fn a_property_of_a_methods_name_leaves_the_second_hop_its_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.ts"),
+            "class Service {\n  run() {\n    target();\n  }\n}\ninterface Options {\n  run: boolean;\n}\nfunction top(s: Service) {\n  s.run();\n}\n",
+        )
+        .unwrap();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = callers_of("target", walk, 0, false);
+        assert!(
+            out.contains("top                  a.ts:10  -> run"),
+            "{out}"
+        );
+    }
+
     /// The caller walk quit on a shared counter at 50 sites, so the header
     /// total was wherever the threads stopped: "175 call sites" for 625, and
     /// the sites listed changed from run to run.

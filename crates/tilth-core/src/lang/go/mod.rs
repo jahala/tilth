@@ -101,11 +101,13 @@ const TESTS: TestRules = TestRules {
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("method_declaration", Thing::Function),
-    Row::new("method_elem", Thing::Signature).differs(&[Difference::NotInScope]),
+    Row::new("method_elem", Thing::Signature),
     Row::new("type_spec", Thing::Struct)
-        .named(|node, lines| name_of_type(node, "struct_type", lines)),
+        .named(|node, lines| name_of_type(node, "struct_type", lines))
+        .differs(&[Difference::Owns]),
     Row::new("type_spec", Thing::Interface)
-        .named(|node, lines| name_of_type(node, "interface_type", lines)),
+        .named(|node, lines| name_of_type(node, "interface_type", lines))
+        .differs(&[Difference::Owns]),
     Row::new("type_spec", Thing::Type),
     Row::new("type_alias", Thing::Type),
     Row::new("const_spec", Thing::Constant),

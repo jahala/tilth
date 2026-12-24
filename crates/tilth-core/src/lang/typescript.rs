@@ -27,7 +27,7 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("module", Thing::Module),
     Row::new("lexical_declaration", Thing::Variable),
     Row::new("variable_declaration", Thing::Variable),
-    Row::new("property_signature", Thing::Property).differs(&[Difference::NotInScope]),
+    Row::new("property_signature", Thing::Property),
     Row::new("public_field_definition", Thing::Field),
     Row::new("export_statement", Thing::Export).named(exported),
     function_value("arrow_function"),

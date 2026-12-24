@@ -61,15 +61,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Signature)
         .named(member_function)
-        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
+        .differs(&[Difference::NotInOutline]),
     Row::new("field_declaration", Thing::Field),
     Row::new("declaration", Thing::Signature)
         .named(member)
-        .differs(&[
-            Difference::NotInScope,
-            Difference::NotInOutline,
-            Difference::FreeAtTop,
-        ]),
+        .differs(&[Difference::NotInOutline, Difference::FreeAtTop]),
 ]);
 
 /// The name of a member function declared in its class (`int run();`), whose
