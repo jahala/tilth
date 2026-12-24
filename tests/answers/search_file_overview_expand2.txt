@@ -8,10 +8,6 @@
              pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
 
 ### core/engine.rs:4-6 [definition]
-  [1-]   imports: crate::core::context::Context, crate::core::router::Router
--> [4-6]        struct Engine
-  [8-131]      impl Engine
-    [10-130]     fn run
 
 ```core/engine.rs:4-6
    4 | pub struct Engine {
@@ -20,11 +16,6 @@
 ```
 
 ### core/engine.rs:8 [usage]
-  [1-]   imports: crate::core::context::Context, crate::core::router::Router
-  [4-6]        struct Engine
--> [8-131]      impl Engine
-    [10-130]     fn run
-               pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
 
 ```core/engine.rs:1-18
    1 | use crate::core::context::Context;
@@ -47,4 +38,4 @@
   18 |         let step_6 = ctx.id + 6;
 ```
 
-(~433 tokens)
+(~331 tokens)

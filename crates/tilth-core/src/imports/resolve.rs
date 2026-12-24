@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::references;
 use crate::canonical::normalize_path;
-use crate::lang::import_rules::{Reference, Target};
+use crate::lang::import_rules::{Binding, Import, Reference, Target};
 use crate::lang::table::spec;
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
@@ -33,7 +33,8 @@ pub fn resolve_units(file_path: &Path, parsed: &Parsed) -> Vec<Unit> {
     first_of_each(
         references(parsed)
             .iter()
-            .flat_map(|reference| reference.resolve_units(file_path, parsed.lang(), &manifests)),
+            .flat_map(|reference| reference.takes(file_path, parsed.lang(), &manifests))
+            .map(|taken| taken.unit),
     )
 }
 
@@ -58,6 +59,34 @@ impl Unit {
     }
 }
 
+/// What an import takes from one unit it names.
+pub(crate) struct Taken {
+    pub(crate) unit: Unit,
+    /// The files that hold what it takes: the unit's own, or its package's.
+    pub(crate) files: Vec<PathBuf>,
+    /// The names it binds, by what they stand for in those files.
+    pub(crate) bindings: Vec<Binding>,
+}
+
+impl Taken {
+    /// What `import` takes from the unit by a path that starts at a name this
+    /// binds to its module: Rust's `use shop::Till` after `mod shop`.
+    pub(crate) fn takes_through(&self, import: &Import) -> Option<Binding> {
+        let bound = self.bindings.iter().filter_map(|binding| match binding {
+            Binding::Source { name } => Some(name),
+            _ => None,
+        });
+        let mut paths =
+            bound.filter_map(|name| import.source.strip_prefix(name)?.strip_prefix("::"));
+        let path = paths.next()?;
+        Some(match (import.bindings.first()?, path.split_once("::")) {
+            (Binding::Source { name }, None) => Binding::member(name, path),
+            (binding, None) => binding.clone(),
+            (_, Some((first, _))) => Binding::member(first, first),
+        })
+    }
+}
+
 /// `items` without repeats, each where it first appears.
 fn first_of_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut out = Vec::new();
@@ -78,23 +107,33 @@ impl Reference {
         lang: Lang,
         manifests: &Manifests,
     ) -> Vec<PathBuf> {
-        match self.target(file_path, lang, manifests) {
-            Some(Target::Files(files) | Target::Package { files, .. }) => files,
-            None => Vec::new(),
-        }
+        let taken = self.takes(file_path, lang, manifests);
+        first_of_each(taken.into_iter().flat_map(|taken| taken.files))
     }
 
-    /// What this reference names, as the units a reader opens: a package as
-    /// one, where [`Self::resolve`] gives its files.
-    pub(crate) fn resolve_units(
-        &self,
-        file_path: &Path,
-        lang: Lang,
-        manifests: &Manifests,
-    ) -> Vec<Unit> {
+    /// What this reference takes from each unit it names. A unit can come
+    /// more than once.
+    pub(crate) fn takes(&self, file_path: &Path, lang: Lang, manifests: &Manifests) -> Vec<Taken> {
+        let bound = || self.import().map_or_else(Vec::new, |i| i.bindings.clone());
+        let of_file = |file: PathBuf, bindings| Taken {
+            unit: Unit::File(file.clone()),
+            files: vec![file],
+            bindings,
+        };
         match self.target(file_path, lang, manifests) {
-            Some(Target::Files(files)) => files.into_iter().map(Unit::File).collect(),
-            Some(Target::Package { dir, .. }) => vec![Unit::Package(dir)],
+            Some(Target::Files(files)) => files
+                .into_iter()
+                .map(|file| of_file(file, bound()))
+                .collect(),
+            Some(Target::ByName(named)) => named
+                .into_iter()
+                .map(|(file, binding)| of_file(file, vec![binding]))
+                .collect(),
+            Some(Target::Package { dir, files }) => vec![Taken {
+                unit: Unit::Package(dir),
+                files,
+                bindings: bound(),
+            }],
             None => Vec::new(),
         }
     }
@@ -107,6 +146,14 @@ impl Reference {
             Target::Files(files) => Some(Target::Files(
                 files.iter().map(|file| normalize_path(file)).collect(),
             )),
+            Target::ByName(named) => {
+                let named = named.into_iter();
+                Some(Target::ByName(
+                    named
+                        .map(|(file, name)| (normalize_path(&file), name))
+                        .collect(),
+                ))
+            }
             package @ Target::Package { .. } => Some(package),
         }
     }

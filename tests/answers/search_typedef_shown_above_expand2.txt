@@ -15,6 +15,6 @@
 ### native/point.c:1-4 [definition]
 -> [4]   } Point;
 
-[shown above] native/point.c:1-4 } Point;
+[shown above] native/point.c:1-4
 
-(~134 tokens)
+(~131 tokens)

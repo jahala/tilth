@@ -1414,6 +1414,26 @@ type (
         assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
     }
 
+    /// The two openings of one brace leave the whole guard in an error.
+    #[test]
+    fn what_a_grammar_could_not_read_lists_the_definitions_in_it() {
+        let header = "#ifndef SHAPES_H
+#define SHAPES_H
+int area(int side) { return side * side; }
+#ifdef WIDE
+int wide(int side) {
+#else
+int wide(long side) {
+#endif
+  return side > 9;
+}
+struct point { int x; };
+#endif
+";
+        assert_eq!(names(header, Lang::C), ["area", "wide", "point"]);
+        assert_eq!(names(header, Lang::Cpp), ["area", "wide", "point"]);
+    }
+
     /// Every call of Ruby is a `call`, and a method may be named as a kind of
     /// node is.
     #[test]

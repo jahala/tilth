@@ -41,11 +41,6 @@ $ tilth get_typed_signature --scope fastapi --expand=1
 # Search: "get_typed_signature" in fastapi — 2 matches (1 definition, 1 usage)
 
 ### dependencies/utils.py:218-232 [definition]
-  [203-215]    fn _get_signature
-             def _get_signature(call: Callable[..., Any]) -> inspect.Signature
--> [218-232]    fn get_typed_signature
-             def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
-  [235-241]    fn get_typed_annotation
 
 ```dependencies/utils.py:218-232
  218 | def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature:
@@ -60,16 +55,12 @@ $ tilth get_typed_signature --scope fastapi --expand=1
   get_typed_annotation  dependencies/utils.py:235-241  def get_typed_annotation(annotation: Any, globalns: dict[str, Any]) -> Any
 
 ### dependencies/utils.py:277 [usage in function get_dependant]
-  [244-253]    fn get_typed_return_annotation
-             def get_typed_return_annotation(call: Callable[..., Any]) -> Any
--> [256-328]    fn get_dependant
-             def get_dependant(
-  [331-352]    fn add_non_field_param_to_dependency
+-> [277]       endpoint_signature = get_typed_signature(call)
 
-(~439 tokens)
+(~305 tokens)
 ````
 
-tilth uses the syntax tree to tell a definition from a mention, and it lists definitions first. Each match is shown with the symbols around it, so you can see where you are without reading the file.
+tilth uses the syntax tree to tell a definition from a mention, and it lists definitions first. Each match shows its line and names the function, class or section it is in, so you can see where you are without reading the file.
 
 An expanded definition ends with a `-- calls --` footer. It lists the functions the definition calls, each with its file, line range and signature. An agent can follow a call chain from there without searching again.
 
@@ -131,15 +122,13 @@ See what a file uses and what uses it. This is worth a look before you rename or
 
 ```
 $ tilth recovery.go --deps
-# Deps: recovery.go — 6 local, 0 external, 5 dependents
+# Deps: recovery.go — 4 local, 0 external, 5 dependents
 
 ## Uses (local)
-context.go                     Abort, AbortWithStatus, Error, Next
+context.go                     Context
 debug.go                       IsDebugging
-fs.go                          Open
-gin.go                         New
+gin.go                         HandlerFunc
 internal/bytesconv/            BytesToString
-routergroup.go                 handle
 
 ## Used by
 gin.go:239                     Default              → Recovery (same package)
@@ -152,7 +141,7 @@ recovery_test.go:22            TestPanicClean       → RecoveryWithWriter (same
 ...
 ```
 
-"Uses (local)" lists each file the file imports or calls into, with the names it uses from it. A Go import names a package, so a package of the module shows once, as its directory (`internal/bytesconv/`), with the names used from any of its files. In Ruby an import is a `require`, `require_relative`, `load` or `autoload`, found on the load path the project's gemspecs and Gemfile give. In PHP it is an `include` or `require` of a path the file spells out from `__DIR__`; a class reached through `use` is not resolved to its file.
+"Uses (local)" lists each file the file imports, with the names it takes from it: those the import binds, and those it reaches through them (`render` for `view.render()` after `import view`, `Till` and `open` for `Till::open()` after `use crate::shop::Till`). An import of every name (`from lib import *`, a C `#include`, a Ruby `require_relative`) gives those of the file's names that the target uses. A method called on a value (`till.ring()`) is not listed, since the file does not say what type the value has. A Go file also uses the files beside it in its package, which need no import. A Go import names a package, so a package of the module shows once, as its directory (`internal/bytesconv/`), with the names used from any of its files. In Ruby an import is a `require`, `require_relative`, `load` or `autoload`, found on the load path the project's gemspecs and Gemfile give. In PHP it is an `include` or `require` of a path the file spells out from `__DIR__`; a class reached through `use` is not resolved to its file.
 
 "Used by" lists the files that call the file's names or use its types, and the files that import it and do neither (`imports it`), also through a re-exporting `index.ts`, `__init__.py`, CommonJS `module.exports = require(…)` or `Object.assign(module.exports, require(…))`, or TypeScript `export = require(…)` (`imports it through …`). The dependents an import confirms come first, together with the files in the file's package, which reach it without an import (`same package`: a Go file of its directory with the same `package` clause, a Java, Kotlin or Scala file that declares the same package, or a C# or PHP file in the same namespace). Then come the dependents found by a name alone. Each row says how its names reach the file, where that differs from the row above: `imports it` when an import of the file, or of a file that re-exports it, binds the first name the call is written with (`helper()` after `from lib import helper`, `lib.helper()` after `import lib`, `json.API.Marshal()` after a Go import of the package, `foo::Widget::new()` after `mod foo;`), `same package`, or `by name`, since such a call may reach another function of the same name. A call on a value (`w.render()`) is `by name` even in a file that imports the file, and a file whose imports bind none of its calls keeps an `imports it` line of its own. A file's rows follow its callers in line order. In Rust, a name the file does not declare `pub` is not looked for in the files of other Cargo packages, which cannot use it, except in a file that compiles it as its own module through `#[path]`. It lists the first 15 confirmed dependents and the first 5 found by name, and counts the rest. Where a file can be used without an import tilth resolves, it lists every dependent found by name, since real ones are among them: in Java, Kotlin, Scala, Ruby, PHP, C#, Swift and Elixir, for a Go test file or a Go file outside a module, and for a C or C++ source file, whose header is what others include. `--full` lists them all, and so does `full` on `tilth_deps`. The header counts the dependents found by name (`3 dependents, 1 of them by name only`), and the note under it stays under any budget.
 

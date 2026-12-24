@@ -61,8 +61,9 @@ When there are more matches than shown, `## Every location` lists where all of t
 
 Output per match:
 ```
-## <path>:<start>-<end> [definition|usage|impl]
-<outline context>
+### <path>:<start>-<end> [definition in <owner>]   or [impl]
+### <path>:<lines> [usage in <scope>]              [match in <scope>] for text and regex
+-> [<line>]   <the matched line, when the source below does not hold it>
 <expanded source block>
 -- calls --
   <callee>  <path>:<start>-<end>  <signature>
