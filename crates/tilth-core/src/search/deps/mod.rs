@@ -34,8 +34,9 @@ use names::{Exports, Meaning};
 /// parse most of the tree. Past this many, the file's types come first in a
 /// language that names another file's types without an import of the file;
 /// then the names other files import by name, the most imported first; then
-/// the longest, with the methods an interface only declares last. A short name (`new`, `fmt`) is
-/// one other files define too, so its calls say least about this file.
+/// the longest, with the methods an interface only declares last. A short
+/// name (`new`, `fmt`) is one other files define too, so its calls say least
+/// about this file.
 pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 
 /// Result of a full dependency analysis for a single file.
@@ -45,8 +46,8 @@ pub struct DepsResult {
     pub uses_local: Vec<LocalDep>,
     pub uses_external: Vec<String>,
     /// Every file that calls one of the target's symbols, uses one of its
-    /// types or imports it, same directory
-    /// first, then non-tests before tests, then by path.
+    /// types or imports it, same directory first, then non-tests before
+    /// tests, then by path.
     pub used_by: Vec<Dependent>,
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
