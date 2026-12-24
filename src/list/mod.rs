@@ -264,7 +264,8 @@ fn preview(path: &Path) -> Option<Preview> {
 /// that rule looks at. A pipe, socket or device reads as empty, which is
 /// not binary.
 fn is_binary_file(path: &Path) -> bool {
-    use tilth_core::lang::detection::{is_binary, read_prefix, BINARY_WINDOW};
+    use tilth_core::lang::detection::read_prefix;
+    use tilth_core::source::{is_binary, BINARY_WINDOW};
     let Ok(Some(mut file)) = tilth_core::source::OpenFile::open(path) else {
         return false;
     };

@@ -22,7 +22,7 @@ use tilth_core::lang::detection;
 use tilth_core::lang::outline::{heading_level, heading_text, parse_markdown};
 use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
 use tilth_core::shown;
-use tilth_core::source::{read_chunks, OpenFile, STREAM_CHUNK};
+use tilth_core::source::{is_binary, read_chunks, OpenFile, STREAM_CHUNK};
 use tilth_core::source::{strip_bom, strip_bom_bytes};
 use tilth_core::types::FileType;
 use tilth_core::Unit;
@@ -452,7 +452,7 @@ fn answer_file(
     // a multi-gigabyte binary or bundle is never held in memory.
     let mut reader = file.reader().map_err(|e| path_error(path, e))?;
     let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
-    if detection::is_binary(&head) {
+    if is_binary(&head) {
         let mime = format::mime_from_ext(path);
         return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     }

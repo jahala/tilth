@@ -1208,7 +1208,7 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    `Error::InvalidSection`, which names the argument. A batch read (`paths`) refuses
    `section` and `sections`: a section names lines of one file.
 5. **The head decides first.** `detection::read_head` reads the first
-   `HEAD_WINDOW` bytes, and `is_binary` (null bytes in the first 512),
+   `HEAD_WINDOW` bytes, and `source::is_binary` (null bytes in the first 512),
    the generated markers (`@generated`, `DO NOT EDIT`, …, or a name such
    as `Cargo.lock`) and the minified check (`.min.<ext>`, or for files
    over 100 KB a newline-density heuristic) all look only there. A binary
@@ -1367,8 +1367,6 @@ Dockerfile and Make.
 
 `lang::detection` is the heuristic layer:
 
-- `is_binary(buf)` — null byte in first 512 bytes (single SIMD
-  `memchr` pass).
 - `is_generated_by_name`, `is_generated_by_content` — lockfile names
   and `@generated`/`DO NOT EDIT`-style markers (12 variants).
 - `is_minified_by_name`, `is_minified_by_content` — naming convention
