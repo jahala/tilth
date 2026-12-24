@@ -81,6 +81,8 @@ fn is_keyword(name: &str) -> bool {
 const DEFINES: Definitions = Definitions::keyed(
     word,
     &[
+        // A module is Elixir's unit of code, as a class is elsewhere, so it
+        // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
             .differs(&[
@@ -132,7 +134,8 @@ const fn head(word: &'static str) -> Row {
 }
 
 /// A struct is the module around it (`%MyModule{}`) and has no name of its
-/// own, so it goes by the word that defines it.
+/// own, so it goes by the word that defines it. That word names a macro
+/// (`Kernel.defstruct`), whose definition ranks above each use of it.
 const fn structure(word: &'static str) -> Row {
     Row::new(word, Thing::Struct).named(keyword).differs(&[
         Difference::Owns,
