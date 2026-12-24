@@ -23,7 +23,7 @@ use crate::search::callers::{find_callers_batch, CallerMatch};
 use crate::search::scope::Caller;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
-use crate::types::{FileType, Lang, OutlineKind};
+use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
@@ -185,7 +185,6 @@ pub fn analyze_deps(
     let parsed = Parsed::new(content, lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
-    let mut all_names: Vec<String> = Vec::new();
     // The names only declared here, without a body: an interface's or a
     // trait's methods. Past the cap they are searched last.
     let mut bodied: HashSet<&str> = HashSet::new();
@@ -201,28 +200,7 @@ pub fn analyze_deps(
         }
     }
     let declared_only: HashSet<&str> = declared.difference(&bodied).copied().collect();
-    for entry in &entries {
-        match entry.kind {
-            OutlineKind::Import => {}
-            // A clause specifier is a name other files import from here,
-            // under its exported name: `export { readPlan as parsePlan }`
-            // is used as `parsePlan`. Other export entries (`export * from`,
-            // `export default <expr>`) name nothing.
-            OutlineKind::Export => {
-                if entry.signature.is_some() && spec(lang).names.is_name(&entry.name) {
-                    all_names.push(entry.name.clone());
-                }
-            }
-            _ => collect_symbol_names(entry, &mut all_names),
-        }
-    }
-
-    // Deduplicate
-    all_names.sort();
-    all_names.dedup();
-
-    all_names.retain(|n| !is_noise_name(n));
-
+    let all_names = exported_names(&entries, lang);
     let exported_count = all_names.len();
 
     // The files that import this one. What their import statements name
@@ -243,59 +221,10 @@ pub fn analyze_deps(
 
     // ── Phase 2: Forward dependencies ────────────────────────────────────────
 
-    // What the imports name, whether or not a name is used from it: a file,
-    // or the package a Go import names.
-    let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
-    let mut external_set: HashSet<String> = HashSet::new();
-    for reference in parsed.as_ref().map_or_else(Vec::new, references) {
-        let units = reference.resolve_units(path, lang, manifests);
-        if !units.is_empty() {
-            for unit in units {
-                local.entry(unit).or_default();
-            }
-        } else if let Reference::Import { import, .. } = reference {
-            if is_external(&import.source, lang)
-                && !is_stdlib(&import.source, lang)
-                && is_valid_module_path(&import.source)
-            {
-                external_set.insert(import.source);
-            }
-        }
-    }
-
-    // The names used from them, by callee resolution. A name defined in a
-    // file of an imported package is used from the package; any other is
-    // used from its file, as one of the target's own package is.
-    let callees = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        resolve_callees(&extract_callee_names(parsed, None), path, parsed, bloom)
-    });
-    for callee in callees {
-        if callee.file == *path {
-            continue;
-        }
-        let package = callee
-            .file
-            .parent()
-            .map(|dir| Unit::Package(dir.to_path_buf()))
-            .filter(|package| local.contains_key(package));
-        let unit = package.unwrap_or(Unit::File(callee.file));
-        local.entry(unit).or_default().push(callee.name);
-    }
-
-    // Sort symbols within each dep, then build the list sorted by path
-    let mut uses_local: Vec<LocalDep> = local
-        .into_iter()
-        .map(|(unit, mut symbols)| {
-            symbols.sort();
-            symbols.dedup();
-            LocalDep { unit, symbols }
-        })
-        .collect();
-    uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
-
-    // External deps: one per module the imports name that is not local
-    let mut uses_external: Vec<String> = external_set.into_iter().collect();
-    uses_external.sort();
+    let (uses_local, uses_external) = parsed
+        .as_ref()
+        .map(|parsed| uses(path, parsed, manifests, bloom))
+        .unwrap_or_default();
 
     // ── Phase 3: Reverse dependencies ────────────────────────────────────────
 
@@ -441,6 +370,93 @@ pub fn analyze_deps(
         unsearched,
         importable: can_be_imported(path, lang, manifests),
     })
+}
+
+/// The names other files can use the target by, from its outline `entries`
+/// in `lang`: sorted, each once.
+fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        match entry.kind {
+            OutlineKind::Import => {}
+            // A clause specifier is a name other files import from here,
+            // under its exported name: `export { readPlan as parsePlan }`
+            // is used as `parsePlan`. Other export entries (`export * from`,
+            // `export default <expr>`) name nothing.
+            OutlineKind::Export => {
+                if entry.signature.is_some() && spec(lang).names.is_name(&entry.name) {
+                    names.push(entry.name.clone());
+                }
+            }
+            _ => collect_symbol_names(entry, &mut names),
+        }
+    }
+    names.sort();
+    names.dedup();
+    names.retain(|name| !is_noise_name(name));
+    names
+}
+
+/// What the file at `path` uses: the local files and packages, by path, each
+/// with the names used from it, and the external modules, sorted.
+fn uses(
+    path: &Path,
+    parsed: &Parsed,
+    manifests: &Manifests,
+    bloom: &crate::index::bloom::BloomFilterCache,
+) -> (Vec<LocalDep>, Vec<String>) {
+    let lang = parsed.lang();
+    // What the imports name, whether or not a name is used from it: a file,
+    // or the package a Go import names.
+    let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
+    let mut external_set: HashSet<String> = HashSet::new();
+    for reference in references(parsed) {
+        let units = reference.resolve_units(path, lang, manifests);
+        if !units.is_empty() {
+            for unit in units {
+                local.entry(unit).or_default();
+            }
+        } else if let Reference::Import { import, .. } = reference {
+            if is_external(&import.source, lang)
+                && !is_stdlib(&import.source, lang)
+                && is_valid_module_path(&import.source)
+            {
+                external_set.insert(import.source);
+            }
+        }
+    }
+
+    // The names used from them, by callee resolution. A name defined in a
+    // file of an imported package is used from the package; any other is
+    // used from its file, as one of the target's own package is.
+    for callee in resolve_callees(&extract_callee_names(parsed, None), path, parsed, bloom) {
+        if callee.file == *path {
+            continue;
+        }
+        let package = callee
+            .file
+            .parent()
+            .map(|dir| Unit::Package(dir.to_path_buf()))
+            .filter(|package| local.contains_key(package));
+        let unit = package.unwrap_or(Unit::File(callee.file));
+        local.entry(unit).or_default().push(callee.name);
+    }
+
+    // Sort symbols within each dep, then build the list sorted by path
+    let mut uses_local: Vec<LocalDep> = local
+        .into_iter()
+        .map(|(unit, mut symbols)| {
+            symbols.sort();
+            symbols.dedup();
+            LocalDep { unit, symbols }
+        })
+        .collect();
+    uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
+
+    // External deps: one per module the imports name that is not local
+    let mut uses_external: Vec<String> = external_set.into_iter().collect();
+    uses_external.sort();
+    (uses_local, uses_external)
 }
 
 /// Whether `file` is in `package`, the one `target`, of `lang`, declares: it
@@ -925,7 +941,7 @@ fn import_rules_of(path: &Path) -> Option<&'static ImportRules> {
 // ---------------------------------------------------------------------------
 
 /// Collect symbol names from an outline entry and its children.
-fn collect_symbol_names(entry: &crate::types::OutlineEntry, out: &mut Vec<String>) {
+fn collect_symbol_names(entry: &OutlineEntry, out: &mut Vec<String>) {
     out.push(entry.name.clone());
     for child in &entry.children {
         // Include public methods of classes/structs/impls
