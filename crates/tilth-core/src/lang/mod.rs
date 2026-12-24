@@ -312,6 +312,7 @@ mod tests {
             ("src/commonTest/kotlin/AppTest.kt", true),
             ("src/androidTestDebug/kotlin/AppTest.kt", true),
             ("src/integrationTest/java/acme/AppIT.java", true),
+            ("integrationTests/java/acme/AppIT.java", true),
             ("src/testFixtures/java/acme/Orders.java", true),
             ("core/testSlow/src/Slow.scala", true),
             ("NewTypesTests/PetTests.cs", true),

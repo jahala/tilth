@@ -280,8 +280,8 @@ impl TestRules {
     pub(crate) const BY_SOURCE_SET: Self = Self {
         directory: |name| {
             let camel_case = name.chars().all(char::is_alphanumeric);
-            (camel_case && words(name).any(|word| word.eq_ignore_ascii_case("test")))
-                .then_some("*Test*/")
+            let is_test = |word: &str| matches!(word, "test" | "tests" | "Test" | "Tests");
+            (camel_case && words(name).any(is_test)).then_some("*Test*/")
         },
         ..Self::BY_DIRECTORY
     };
