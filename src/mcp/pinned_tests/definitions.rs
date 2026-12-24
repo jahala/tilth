@@ -67,7 +67,7 @@ fn heading(line: &str) -> Option<&str> {
 /// The kind and first row of every named node of `text`; a call is of the
 /// kind of the word it starts with, too, and so is an attribute (`@type`).
 fn kinds(lang: Lang, text: &str) -> Vec<(String, usize)> {
-    let tree = tilth_core::parsed::tree(&outline_language(lang).unwrap(), text).unwrap();
+    let tree = tilth_core::parser::tree(&outline_language(lang).unwrap(), text).unwrap();
     assert!(!tree.root_node().has_error(), "{lang:?} does not parse");
     let mut kinds = Vec::new();
     let mut nodes = vec![tree.root_node()];

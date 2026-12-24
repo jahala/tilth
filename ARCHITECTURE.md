@@ -1507,7 +1507,7 @@ is why the limit stays where it is.
 To a grammar, the markers of a merge conflict are errors, and its
 recovery can swallow every definition after them (#616). So where a parse
 leaves part of a text unread, and the text holds complete conflicts,
-`parsed::tree` parses it again without the marker lines and the `diff3`
+`parser::tree` parses it again without the marker lines and the `diff3`
 base: with both sides of each conflict, then ours alone, then theirs
 alone. It keeps the tree that leaves the fewest bytes unread, the earlier
 of equals, and stops at one that leaves none. The parser is given the
@@ -1523,7 +1523,7 @@ always leaves the markers out.
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
 seconds and 3.9 GB (#584). So every parse, in both crates, goes through
-`tilth_core::parsed::tree`, which counts the parser's work and gives no
+`tilth_core::parser::tree`, which counts the parser's work and gives no
 tree past a bound. A unit of work is a progress callback (every 100
 parse operations) or a chunk of at most 1 KB the lexer reads; the chunks
 count because a grammar's scanner can read through the whole text within

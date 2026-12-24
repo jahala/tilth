@@ -687,7 +687,7 @@ pub(crate) mod tests {
     /// so a grouped import or a method call names its parts.
     pub(crate) fn identifiers(code: &str) -> HashSet<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parsed::tree(&rust, code).unwrap();
+        let tree = tilth_core::parser::tree(&rust, code).unwrap();
         let mut names = HashSet::new();
         let mut nodes = vec![tree.root_node()];
         while let Some(node) = nodes.pop() {

@@ -25,7 +25,7 @@ pub(crate) fn build_diff_symbols(content: &str, lang: Lang) -> Vec<DiffSymbol> {
     let Some(language) = outline_language(lang) else {
         return Vec::new();
     };
-    let Some(tree) = tilth_core::parsed::tree(&language, content) else {
+    let Some(tree) = tilth_core::parser::tree(&language, content) else {
         return Vec::new();
     };
     let lines: Vec<&str> = content.lines().collect();
@@ -686,7 +686,7 @@ fn compute_structural_hash(source: &str, symbol_name: &str, lang: Lang) -> u64 {
         return hash_string(source);
     };
 
-    let Some(tree) = tilth_core::parsed::tree(&ts_lang, source) else {
+    let Some(tree) = tilth_core::parser::tree(&ts_lang, source) else {
         return hash_string(source);
     };
 

@@ -566,7 +566,7 @@ mod tests {
     /// under them. A glob import shows as `*`.
     fn names_from_read(code: &str) -> Vec<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parsed::tree(&rust, code).unwrap();
+        let tree = tilth_core::parser::tree(&rust, code).unwrap();
         let text = |node: tree_sitter::Node| &code[node.byte_range()];
         let mut names = Vec::new();
         let mut nodes = vec![tree.root_node()];

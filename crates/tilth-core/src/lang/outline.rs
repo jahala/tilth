@@ -21,7 +21,7 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 /// Merge conflict markers are left out: `=======` would make a heading of
 /// the line above it.
 ///
-/// `None` as for [`crate::parsed::tree`]. The block grammar is what tilth's outline / definition
+/// `None` as for [`crate::parser::tree`]. The block grammar is what tilth's outline / definition
 /// scanners need: it emits `atx_heading`, `setext_heading`, `section`, and
 /// `fenced_code_block` nodes. Inline structure (emphasis, links inside the
 /// heading text) is parsed by a separate inline grammar tilth doesn't use —
@@ -32,7 +32,7 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 /// way.
 #[must_use]
 pub fn parse_markdown(content: &str) -> Option<tree_sitter::Tree> {
-    crate::parsed::tree_without_markers(&tree_sitter_md::LANGUAGE.into(), content)
+    crate::parser::tree_without_markers(&tree_sitter_md::LANGUAGE.into(), content)
 }
 
 /// Map an `atx_heading` or `setext_heading` node to its 1-6 level by

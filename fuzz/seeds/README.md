@@ -31,7 +31,7 @@ cargo +nightly fuzz run edit fuzz/seeds/edit/*
 ### outline/
 
 Each passes: every parse is bounded by the work it does
-(`tilth_core::parsed::tree`), and a parse past the bound gives no tree.
+(`tilth_core::parser::tree`), and a parse past the bound gives no tree.
 
 - **`oom-rust-imports-9kb`**: 9 KB of Rust (`globset/src/serde_impl.rs` in
   the ripgrep tree). Parsed as Kotlin, it took 154 seconds and 4.5 GB

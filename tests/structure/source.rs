@@ -72,7 +72,7 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
         }
     }
     let rust = outline_language(Lang::Rust).expect("Rust has a grammar");
-    let tree = tilth_core::parsed::tree(&rust, source).expect("the file parses");
+    let tree = tilth_core::parser::tree(&rust, source).expect("the file parses");
     let mut code = Vec::new();
     collect(tree.root_node(), depth, "", source, &mut code);
     code

@@ -473,7 +473,7 @@ fn find_defs_treesitter(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    let Some(tree) = tilth_core::parsed::tree(ts_lang, content) else {
+    let Some(tree) = tilth_core::parser::tree(ts_lang, content) else {
         return FileDefs::default();
     };
 

@@ -29,6 +29,8 @@ mod manifests;
 #[doc(hidden)]
 pub mod parsed;
 #[doc(hidden)]
+pub mod parser;
+#[doc(hidden)]
 pub mod search;
 #[doc(hidden)]
 pub mod shown;
