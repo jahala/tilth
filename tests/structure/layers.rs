@@ -63,13 +63,9 @@ const LIBRARY: Order = &[
 /// The languages stand between what `spec` is made of and `table`, which finds
 /// one by its `Lang`.
 const LANG: Order = &[
-    &[
-        "treesitter",
-        "detection",
-        "import_rules",
-        "entries",
-        "test_calls",
-    ],
+    // What the node kinds of all grammars have in common.
+    &["treesitter"],
+    &["detection", "import_rules", "entries", "test_calls"],
     &["definitions"],
     &["spec"],
     &[
