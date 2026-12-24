@@ -174,7 +174,7 @@ pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 /// What the nodes of one kind define. Several rows may share a kind: a node
 /// is of the first whose reader gives it a name.
 pub struct Row {
-    /// The node kind, or what [`Definitions::keyed`] looks a node up by.
+    /// The node kind, or in Elixir the word a call starts with.
     pub kind: &'static str,
     thing: Thing,
     name: NameReader,
