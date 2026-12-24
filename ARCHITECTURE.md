@@ -1293,7 +1293,7 @@ The `outline/` submodule dispatches on `FileType` through
 
 A whole-file read of a file large enough to outline (`would_outline`)
 gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
-`Related` asks for it. `tilth_core::imports::resolve_related_units`
+`Related` asks for it. `resolve_related_units` in `read/mod.rs`
 does the resolution: it returns every local import as a `Unit`: a file,
 or the package a Go import names, which the hint shows as its directory
 (`binding/`, which a read lists). The hint names the first

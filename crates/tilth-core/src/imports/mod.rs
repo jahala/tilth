@@ -6,7 +6,7 @@
 mod resolve;
 
 pub(crate) use resolve::{can_be_imported, resolves_imports};
-pub use resolve::{resolve_related_files, resolve_related_units, resolve_units, Unit};
+pub use resolve::{resolve_related_files, resolve_units, Unit};
 
 use streaming_iterator::StreamingIterator;
 
