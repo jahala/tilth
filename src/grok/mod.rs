@@ -147,7 +147,8 @@ fn resolve_with_source(
 /// Resolve a symbol target to its top-ranked definition. A qualified target
 /// (`Type::method`, `Type.method`) resolves among the definitions its owner
 /// holds. When the owner holds none, the error lists the definitions of the
-/// name there are, so the next call can name one.
+/// name there are, so the next call can name one, and the files that hold
+/// the name and were not searched.
 fn resolve_by_name(
     name: &str,
     walk: Walk<'_>,
@@ -160,9 +161,18 @@ fn resolve_by_name(
     let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
-        return Err(Error::NotFound {
-            path: PathBuf::from(name),
-            suggestion,
+        return Err(if result.skipped.is_empty() {
+            Error::NotFound {
+                path: PathBuf::from(name),
+                suggestion,
+            }
+        } else {
+            Error::NotSearched {
+                query: name.to_owned(),
+                skipped: result.skipped,
+                scope: walk.scope.to_path_buf(),
+                suggestion,
+            }
         });
     };
     // A doc heading that names the symbol is no rival definition.
@@ -1110,6 +1120,42 @@ mod tests {
             }
             other => panic!("expected NotFound, got {other}"),
         }
+    }
+
+    /// A name that only skipped files hold is not known to be missing, so
+    /// the error names them.
+    #[test]
+    fn grok_names_the_skipped_files_that_hold_an_undefined_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let big = "// padding\n".repeat(limit / 10) + "fn far() {}\nfn run() {}\n";
+        for (name, text) in [
+            ("big.rs", big.as_str()),
+            ("x.min.js", "function far(){}function packed(){}"),
+            ("m.rs", "struct A;\nimpl A { fn run(&self) {} }\n"),
+            // A usage defines nothing, so the minified file is still named.
+            ("use.js", "packed();\n"),
+        ] {
+            write_fixture(tmp.path(), name, text);
+        }
+        let large =
+            |name| format!("\n> 1 file over 500 KB contains `{name}` and was not searched: big.rs");
+        let minified =
+            |name| format!("\n> 1 minified file contains `{name}` and was not searched: x.min.js");
+        for (target, notes) in [
+            ("far", large("far") + &minified("far")),
+            ("packed", minified("packed")),
+            ("B::run", large("run") + "\ndid you mean: A::run (m.rs:2)"),
+        ] {
+            let error = grok_target(tmp.path(), target).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("not found in the files searched: {target}{notes}")
+            );
+            assert_eq!(error.exit(), crate::exit::Exit::Missing);
+        }
+        let error = grok_target(tmp.path(), "absent").unwrap_err();
+        assert_eq!(error.to_string(), "not found: absent");
     }
 
     /// `path:line` on a decorator or attribute line resolves to the

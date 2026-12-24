@@ -38,12 +38,25 @@ pub(crate) struct Cut<'a> {
     chars: usize,
     /// The hits on the line after the one the window shows.
     more_hits: usize,
+    /// The file's line goes on past `line`, so both counts are lower bounds.
+    goes_on: bool,
 }
 
 impl Cut<'_> {
     /// The text the window shows.
     pub(crate) fn text(&self) -> &str {
         &self.line[self.span.clone()]
+    }
+}
+
+impl Shown<'_> {
+    /// The same window, of a line that goes on in the file past the text
+    /// shown here when `goes_on`.
+    pub(crate) fn of_line_that_goes_on(mut self, goes_on: bool) -> Self {
+        if let Self::Cut(cut) = &mut self {
+            cut.goes_on = goes_on;
+        }
+        self
     }
 }
 
@@ -74,6 +87,7 @@ fn window<'a>(line: &'a str, hits: Option<&RegexMatcher>, width: usize) -> Shown
         span: floor_grapheme(line, span.start)..ceil_grapheme(line, span.end),
         chars,
         more_hits: count.saturating_sub(1),
+        goes_on: false,
     })
 }
 
@@ -138,7 +152,8 @@ fn ceil_grapheme(line: &str, at: usize) -> usize {
 }
 
 /// A cut line reads `…` where text is left out, then the line's length:
-/// `…xxx needle xxx… [6011 chars, 2 more matches]`.
+/// `…xxx needle xxx… [6011 chars, 2 more matches]`. Of a line read only in
+/// part it says "at least" before each count.
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let cut = match self {
@@ -152,10 +167,15 @@ impl fmt::Display for Shown<'_> {
         if cut.span.end < cut.line.len() {
             f.write_str("…")?;
         }
-        write!(f, " [{} chars", cut.chars)?;
+        let at_least = if cut.goes_on { "at least " } else { "" };
+        write!(f, " [{at_least}{} chars", cut.chars)?;
         if cut.more_hits > 0 {
             let more = cut.more_hits;
-            write!(f, ", {more} more {}", noun(more, "match", "matches"))?;
+            write!(
+                f,
+                ", {at_least}{more} more {}",
+                noun(more, "match", "matches")
+            )?;
         }
         f.write_str("]")
     }

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::fit::counted;
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
-use crate::types::estimate_tokens;
+use crate::types::{estimate_tokens, Skip};
 use tilth_core::shown;
 
 use super::fit::{Doc, Item, Part, Section};
@@ -664,7 +664,7 @@ fn warning_line(warning: &Warning) -> Option<String> {
             under,
         } => {
             let held = names_phrase(names.iter().map(String::as_str));
-            let note = skipped_files_note(files, &held, under)?;
+            let note = skipped_files_note(Skip::TooLarge, files, &held, under)?;
             format!("blast: {note}")
         }
         Warning::UntrackedLeftOut(n) => format!(

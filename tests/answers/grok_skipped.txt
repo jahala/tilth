@@ -1,11 +1,10 @@
 # grok: flush [store/flush.py:1]
 
+> 1 file over 500 KB contains `flush` and was not searched: store/big.py
+
 ## signature
 def flush(buffer)
 
 ## body
 def flush(buffer):
     return buffer
-
-
-> 1 file over 500 KB contains `flush` and was not searched: store/big.py

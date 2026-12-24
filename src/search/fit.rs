@@ -292,7 +292,10 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         .collect();
     let keep = |part: &CallerPart<'a>, steps: &[Step]| match part {
         CallerPart::Sites(sites) => CallerPart::Sites(keep_sites(sites, steps, budget)),
-        &CallerPart::NoSites { target, seen } => CallerPart::NoSites { target, seen },
+        CallerPart::NoSites { target, name } => CallerPart::NoSites {
+            target,
+            name: name.clone(),
+        },
     };
     answer.parts = cut(parts, &shapes, room, keep, len);
     answer
@@ -319,6 +322,7 @@ fn keep_sites<'a>(part: &CallSites<'a>, steps: &[Step], budget: u64) -> CallSite
         sites,
         locations: keep_rows(part.locations.as_ref(), steps),
         impact: part.impact.clone().filter(|_| section),
+        skipped: part.skipped.clone(),
         left_out: None,
         ..*part
     };
@@ -340,7 +344,7 @@ mod tests {
     use super::*;
     use crate::search::answer::{Capped, Fence, FenceLine, Preview, Rows};
     use crate::search::callers;
-    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult};
+    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped};
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
@@ -422,9 +426,9 @@ mod tests {
             facet_totals: [shapes.len() + 7, 0, 0, 0, 0],
             matches,
             places: [].into(),
-            skipped_large: Vec::new(),
+            skipped: Skipped::default(),
             past_line_bound: Vec::new(),
-            skipped_for: "target".to_owned(),
+            held: vec!["target".to_owned()],
             other_owners: Vec::new(),
             hits: RegexMatcher::new("target").unwrap(),
         }

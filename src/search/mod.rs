@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{suggest_similar, Error, QueryFault};
-use crate::format::{self, names_phrase, rel, skipped_files_note, FILES_SHOWN};
+use crate::format::{self, names_phrase, rel, skipped_files_note, skipped_notes, FILES_SHOWN};
 use crate::scope::is_denied;
-use crate::types::SearchResult;
+use crate::types::{SearchResult, Skip};
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::walk::Walk;
@@ -40,26 +40,30 @@ fn parse_pattern(query: &str) -> (&str, bool) {
     }
 }
 
-/// The notes under a result: where else a qualified name is defined, the
-/// files the walk skipped for size although they hold what it looked for,
-/// and the files with a hit past the part of a line a text search reads.
-/// Empty when there is nothing to say.
-fn skipped_large_note(result: &SearchResult) -> String {
-    let mut note = other_owners_note(result);
-    let held = names_phrase([result.skipped_for.as_str()]);
-    if let Some(skipped) = skipped_files_note(&result.skipped_large, &held, &result.scope) {
-        note.push_str("\n\n> ");
-        note.push_str(&skipped);
+/// The notes on what a search did not read: the files the walk skipped
+/// although they hold what it looked for, and the files with a hit past the
+/// part of a line a text search reads. Empty when there are none.
+fn unsearched_note(result: &SearchResult) -> String {
+    let held = names_phrase(result.held.iter().map(String::as_str));
+    let (skipped, scope) = (&result.skipped, &result.scope);
+    let skipped: Vec<String> = if result.total_found == 0 {
+        skipped_notes(skipped, &held, scope)
+    } else {
+        let large = skipped_files_note(Skip::TooLarge, &skipped.too_large, &held, scope);
+        large.into_iter().collect()
+    };
+    let mut note = String::new();
+    for sentence in skipped {
+        let _ = write!(note, "\n\n> {sentence}");
     }
     let past = &result.past_line_bound;
     if !past.is_empty() {
         let _ = write!(
             note,
-            "\n\n> {} {} {} {} past the first {} of a line, which a text search does not read: {}",
+            "\n\n> {} {} {} {held} past the first {} of a line, which a text search does not read: {}",
             past.len(),
             format::noun(past.len(), "file", "files"),
             format::noun(past.len(), "holds", "hold"),
-            names_phrase([result.query.as_str()]),
             tilth_core::source::max_file_size_label(),
             format::capped_list(past.iter().map(|p| rel(p, &result.scope)), FILES_SHOWN),
         );
@@ -80,8 +84,13 @@ fn other_owners_note(result: &SearchResult) -> String {
     if result.other_owners.iter().all(|o| o.owner.is_none()) {
         return String::new();
     }
+    let searched = if result.skipped.is_empty() {
+        ""
+    } else {
+        " in the files searched"
+    };
     format!(
-        "\n\n> No `{name}` is defined in `{owner}`. Definitions of `{name}`: {}",
+        "\n\n> No `{name}` is defined in `{owner}`{searched}. Definitions of `{name}`: {}",
         owner_candidates(&result.query, &result.other_owners, &result.scope)
     )
 }
@@ -239,7 +248,7 @@ fn guessed(
             }
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
-            if text.total_found > 0 {
+            if text.total_found > 0 || !text.past_line_bound.is_empty() {
                 return show(&text);
             }
             let missing = walk.scope.join(path);
@@ -273,10 +282,17 @@ fn guessed(
             };
             let mut relaxed = content::search(&near, walk, true, context, full)?;
             phrase.clone_into(&mut relaxed.query);
+            relaxed.held = words.iter().map(ToString::to_string).collect();
             if relaxed.total_found > 0 {
                 return show(&relaxed);
             }
-            nothing(&exact, words.first().copied().unwrap_or(phrase))
+            // Both are empty: show the one that names a file it read in part.
+            let empty = if exact.past_line_bound.is_empty() {
+                &relaxed
+            } else {
+                &exact
+            };
+            nothing(empty, words.first().copied().unwrap_or(phrase))
         }
     }
 }
@@ -1039,12 +1055,12 @@ mod tests {
                 "{pattern}"
             );
             assert_eq!(result.total_found, 1, "{pattern}");
-            assert_eq!(result.skipped_large, Vec::<PathBuf>::new(), "{pattern}");
+            assert!(result.skipped.is_empty(), "{pattern}");
         }
 
         let symbol = symbol::search("needle_target_fn", walk(), None, false).unwrap();
         assert!(symbol.matches.is_empty());
-        assert_eq!(symbol.skipped_large, [big]);
+        assert_eq!(symbol.skipped.too_large, [big]);
     }
 
     /// Text search finds a match in a file over the parse limit, and the
@@ -1187,7 +1203,7 @@ mod tests {
             let result = content::search(pattern, walk, is_regex, None, false).unwrap();
             let found: Vec<_> = result.matches.iter().map(|m| m.line).collect();
             assert_eq!(found, [1], "{pattern}");
-            assert_eq!(result.skipped_large, Vec::<PathBuf>::new(), "{pattern}");
+            assert!(result.skipped.is_empty(), "{pattern}");
         }
     }
 
@@ -1243,7 +1259,7 @@ mod tests {
         let content = content::search("needle_target_fn", walk, false, None, false).unwrap();
         let lines: Vec<_> = content.matches.iter().map(|m| m.line).collect();
         assert_eq!(lines, [2 * u32::try_from(pad.lines().count()).unwrap() + 2]);
-        assert_eq!(content.skipped_large, Vec::<PathBuf>::new());
+        assert!(content.skipped.is_empty(), "{:?}", content.skipped);
     }
 
     /// The caller walk skipped big files with no word, so callers, grok and
@@ -1303,7 +1319,7 @@ mod tests {
             crate::deps::deps(&request, &BloomFilterCache::new(), WalkConfig::default()).unwrap();
         for (held, out) in [
             ("`big_callee`", callers),
-            ("`big_callee` or `small_caller`", multi),
+            ("`big_callee`", multi),
             ("`big_callee`", grok),
             ("a name from `lib.rs`", deps),
         ] {
@@ -1356,15 +1372,16 @@ mod tests {
         assert!(out.contains("response.js:3"), "{out}");
         assert!(!out.contains("is defined in"), "{out}");
 
-        // A multi-target walk looks for each target's bare name, once.
+        // Each target of a caller search is looked for by its bare name.
         let out = answer_to(
             Find::Callers(Names::parse("A.run,start,B::run").unwrap()),
             Walk::new(tmp.path(), WalkConfig::default()),
             0,
             DEFAULT_BUDGET,
         );
-        assert!(out.contains("not searched: big.rs"), "{out}");
-        assert!(out.contains("contains `run` or `start` and was"), "{out}");
+        let note = "contains `run` and was not searched: big.rs";
+        assert_eq!(out.matches(note).count(), 2, "{out}");
+        assert_eq!(out.matches("not searched").count(), 2, "{out}");
     }
 
     /// A qualified symbol query counts the usages that spell its text, and
@@ -1652,5 +1669,207 @@ mod tests {
                 .and_then(|rest| rest.split(" (").next());
             assert_eq!(shown, want, "{query:?} with {walk:?}: {out}");
         }
+    }
+
+    /// `text` after enough comment lines to put the file over the parse limit.
+    fn over_limit(text: &str) -> String {
+        let filler = "// padding line to push the file over the size limit\n";
+        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        filler.repeat(limit / filler.len() + 1) + text
+    }
+
+    /// A folder holding `files`, each a name and its text.
+    fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        dir
+    }
+
+    /// What the CLI answers `query` in `dir`, with no flags.
+    fn cli(query: &str, dir: &Path) -> Result<String, Error> {
+        let walk = Walk::new(dir, WalkConfig::default());
+        crate::run(query, walk, crate::Flags::default(), &OutlineCache::new())
+    }
+
+    /// The caller search of `names` in `dir`.
+    fn callers_in(names: &str, dir: &Path, budget: u64) -> String {
+        let find = Find::Callers(Names::parse(names).unwrap());
+        answer_to(find, Walk::new(dir, WalkConfig::default()), 0, budget)
+    }
+
+    #[test]
+    fn a_name_only_a_skipped_file_calls_gets_that_file_and_no_other_cause() {
+        let big = over_limit("fn f99() { f100(); }\nfn f100() {}\n");
+        let dir = folder(&[("huge.rs", &big), ("small.rs", "fn small() {}\n")]);
+        for budget in [1, DEFAULT_BUDGET] {
+            assert_eq!(
+                callers_in("f100", dir.path(), budget),
+                format!(
+                    "# Callers of \"f100\" in {} — no call site found in the files searched\n\n\
+                     > 1 file over 500 KB contains `f100` and was not searched: huge.rs\n\
+                     > A text search reads a file of any size: `tilth_search` with query \"f100\" \
+                     and kind \"content\", or `tilth '/\\bf100\\b/'` on the command line.",
+                    tilth_core::shown::path(dir.path())
+                )
+            );
+        }
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let call = "fn f99() { f100(); }";
+        let mcp = answer_to(Find::Text("f100"), walk, 0, DEFAULT_BUDGET);
+        assert!(mcp.contains(call), "{mcp}");
+        let command = cli(r"/\bf100\b/", dir.path()).unwrap();
+        assert!(command.contains(call), "{command}");
+    }
+
+    #[test]
+    fn each_name_of_a_caller_search_speaks_only_of_the_files_that_hold_it() {
+        let dir = folder(&[
+            ("one.rs", &over_limit("fn a() { only_one(); called(); }\n")),
+            ("two.rs", &over_limit("fn b() { only_two(); }\n")),
+            (
+                "small.rs",
+                "fn called() {}\nfn c() { called(); }\nfn quiet() {}\n",
+            ),
+        ]);
+        for budget in [1, DEFAULT_BUDGET] {
+            let out = callers_in("only_one,called,quiet,only_two,absent", dir.path(), budget);
+            let parts: Vec<&str> = out.split("# Callers of ").skip(1).collect();
+            let [only_one, called, quiet, only_two, absent] = parts[..] else {
+                panic!("five parts: {out}");
+            };
+            for (part, name, file) in [
+                (only_one, "only_one", "one.rs"),
+                (called, "called", "one.rs"),
+                (only_two, "only_two", "two.rs"),
+            ] {
+                let note = format!(
+                    "\n> 1 file over 500 KB contains `{name}` and was not searched: {file}\n"
+                );
+                assert!(part.contains(&note), "{part}");
+                assert!(!part.contains("reachable via"), "{part}");
+            }
+            assert!(called.contains("1 call site"), "{called}");
+            assert!(quiet.contains("reachable via"), "{quiet}");
+            assert!(absent.contains("does not appear anywhere"), "{absent}");
+            for part in [quiet, absent] {
+                assert!(!part.contains("not searched"), "{part}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_second_hop_counts_at_least_what_it_found_when_it_skipped_a_file() {
+        let small = "fn target() {}\nfn mid() { target(); }\nfn top() { mid(); }\n";
+        let whole = folder(&[("small.rs", small)]);
+        let out = callers_in("target", whole.path(), DEFAULT_BUDGET);
+        assert!(out.contains("\n2 functions affected"), "{out}");
+        let part = folder(&[
+            ("small.rs", small),
+            ("big.rs", &over_limit("fn far() { mid(); }\n")),
+        ]);
+        let out = callers_in("target", part.path(), DEFAULT_BUDGET);
+        assert!(out.contains("\nat least 2 functions affected"), "{out}");
+    }
+
+    #[test]
+    fn a_minified_file_is_named_when_nothing_else_holds_the_name() {
+        // Skipped by its content: over 100 KB with its first lines unbroken.
+        let bundle = format!("function packed_sym(){{}}{}", "var a=1;".repeat(15_000));
+        let dir = folder(&[
+            ("x.min.js", "function needle_sym(){}\nfunction shared(){}"),
+            ("bundle.js", &bundle),
+            ("other.min.js", "function my_needle_sym(){}"),
+            ("a.js", "function shared(){}\n"),
+        ]);
+        for (name, file) in [("needle_sym", "x.min.js"), ("packed_sym", "bundle.js")] {
+            let note =
+                format!("\n\n> 1 minified file contains `{name}` and was not searched: {file}\n");
+            for budget in [1, DEFAULT_BUDGET] {
+                let walk = Walk::new(dir.path(), WalkConfig::default());
+                let out = answer_to(symbols(name), walk, 0, budget);
+                assert!(out.contains(&note), "{out}");
+            }
+            let out = cli(name, dir.path()).unwrap();
+            assert!(out.contains(&note), "{out}");
+        }
+        for name in ["shared", "sym"] {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = answer_to(symbols(name), walk, 0, DEFAULT_BUDGET);
+            assert!(!out.contains("minified"), "{out}");
+        }
+    }
+
+    /// An empty answer says what was not searched before it shows the file
+    /// the query names or the definitions other owners hold.
+    #[test]
+    fn an_empty_answer_leads_with_what_was_not_searched() {
+        let past = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN) + " gadget";
+        let dir = folder(&[
+            ("gadget.rs", "fn unrelated() {}\n"),
+            ("big.rs", &over_limit("fn gadget() {}\nfn run() {}\n")),
+            ("m.rs", "struct A;\nimpl A { fn run(&self) {} }\n"),
+        ]);
+        let answers = |find| {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            answer_to(find, walk, 0, DEFAULT_BUDGET)
+        };
+        let leads = |out: &str, note: &str, rest: &str| {
+            let (header, after) = out.split_once("\n\n").unwrap();
+            assert!(header.ends_with("0 matches"), "{out}");
+            assert!(after.starts_with(note), "{out}");
+            assert!(after.contains(rest), "{out}");
+        };
+        let symbol = "> 1 file over 500 KB contains";
+        leads(&answers(symbols("gadget")), symbol, "## File overview");
+        leads(
+            &answers(symbols("B::run")),
+            symbol,
+            "\n\n> No `run` is defined in `B` in the files searched. Definitions of `run`: A::run",
+        );
+        std::fs::remove_file(dir.path().join("big.rs")).unwrap();
+        std::fs::write(dir.path().join("past.js"), past).unwrap();
+        leads(
+            &answers(Find::Text("gadget")),
+            "> 1 file holds `gadget` past the first 500 KB of a line",
+            "## File overview",
+        );
+    }
+
+    /// The CLI's guess at a path or a phrase ended in "not found", or in a
+    /// bare "0 matches", though a file holds it past the part of a line a
+    /// text search reads.
+    #[test]
+    fn a_guess_names_the_file_that_holds_it_past_the_line_bound() {
+        let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
+        let dir = folder(&[("past.js", &format!("{pad} lib/gadget beta or alpha"))]);
+        for (query, held) in [
+            ("lib/gadget", "`lib/gadget`"),
+            ("alpha beta", "`alpha` or `beta`"),
+        ] {
+            let out = cli(query, dir.path()).unwrap();
+            let note = format!("0 matches\n\n> 1 file holds {held} past the first 500 KB");
+            assert!(out.contains(&note), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_line_cut_at_the_read_bound_counts_at_least_what_it_read() {
+        let bound = tilth_core::source::MAX_LINE_LEN;
+        let whole = format!("{}{}", "hit ".repeat(3), "x".repeat(bound - 12));
+        let dir = folder(&[("cut.txt", &"hit ".repeat(bound))]);
+        let search = |dir: &Path| {
+            let walk = Walk::new(dir, WalkConfig::default());
+            answer_to(Find::Text("hit"), walk, 0, DEFAULT_BUDGET)
+        };
+        let out = search(dir.path());
+        assert!(
+            out.contains("… [at least 499999 chars, at least 124999 more matches]"),
+            "{out}"
+        );
+        let dir = folder(&[("whole.txt", &whole)]);
+        let out = search(dir.path());
+        assert!(out.contains("… [500000 chars, 2 more matches]"), "{out}");
     }
 }

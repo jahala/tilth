@@ -532,7 +532,8 @@ builds. With `expand` 0, `answer` searches it by a cascade:
   result, with a similar-file hint when one exists.
 - **Path** (`Guess::Path`, path-shaped but no such file): any symbol
   hit, else a text search (`/x/` is a regex there), else `NotFound`,
-  because that query really named a missing path.
+  because that query really named a missing path. A text search that
+  names a file with a hit past the line bound counts as an answer.
 - **Phrase** (`Guess::Phrase`, two to four simple words): an exact
   text search; on no hits, each word escaped into a relaxed regex
   (`a.*b|b.*a` for two words; full OR for 3+). Ranking's
@@ -725,8 +726,10 @@ The biggest production-only file in the subsystem. Three layers stacked:
    definitions, usages) ends on path and line, so it is total, and a
    match in the overall top N is in its own file's top N; the bound
    loses nothing. `FacetTotals` are summed from the per-file counts,
-   and a file skipped for size that holds the query is named in
-   `skipped_large`. Returns a `SearchResult`.
+   and a file that holds the name but was not searched is listed in
+   `skipped`, by why: too large, or minified (`Skip`). A file too large
+   is always named; a minified one only when nothing was found, since it
+   is built from a source elsewhere. Returns a `SearchResult`.
 2. **Per-language definition extraction**:
    - `find_defs_treesitter` walks the tree-sitter tree and picks
      definitions whose name equals the query. What a node defines, and
@@ -813,7 +816,7 @@ matched line as a 400-character window around its first hit
 (`window.rs`). A file whose line search cut a line is checked for a hit
 that ends past a line's first 500 KB (`hit_past_bound`: one more
 streamed read in 64 KB windows that stops at the first such hit), and
-one that holds such a hit is named under the result, beside any matches
+one that holds such a hit is named with the result, beside any matches
 it has (``> 1 file holds `q` past the first 500 KB of a line, which a
 text search does not read: …``). A match in a
 file over the parse limit shows its line only: `enrich` expands a
@@ -884,7 +887,8 @@ characters prints whole. A longer one prints as a window of that width
 around its first hit, the hit being what `SearchResult::hits` matches
 (the pattern, or the bare name as a word), and ends with the line's
 length and the count of further hits:
-`…xxx needle xxx… [6011 chars, 2 more matches]`. A line with no hit, or
+`…xxx needle xxx… [6011 chars, 2 more matches]`. Of a line cut at
+`MAX_LINE_LEN` both are lower bounds, and each says `at least`. A line with no hit, or
 a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
 ### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `src/blast.rs`)
@@ -947,7 +951,11 @@ machinery:
   `target_seen_in_scope` helper in the binary does a literal scan so
   `no_callers_message` can distinguish typo from "real symbol with no
   direct callers" (indirect dispatch, dead code, framework
-  registration).
+  registration). Each target's part names only the skipped files that hold
+  its own name. A target with no call site and such a file gets that note
+  and the text search that reads the file, and none of those causes. The
+  second hop's total says `at least` when its walk skipped a file that
+  holds a caller's name.
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
   expanded match. A name resolves to a definition with a body before
@@ -1478,8 +1486,11 @@ TypeScript bundles or vendored single-file libraries. Above the cap,
 `parsed` returns `None` and callers fall back to text-based
 heuristics. The walkers of symbol search, callers, grok and deps skip
 files over the same limit; a skipped file that contains what the walk
-looked for is named under the result (``> 1 file over 500 KB contains
-`run` and was not searched: …``). The check (`file_mentions`) looks for
+looked for is named with the result (``> 1 file over 500 KB contains
+`run` and was not searched: …``). An answer that found nothing (no
+match, no call site, no dependent, no caller of a grok) puts that note
+right under its header, and a grok whose target only such files hold
+fails with `Error::NotSearched`, which carries them. The check (`file_mentions`) looks for
 whole identifiers. It streams the file in 64 KB chunks and stops at the
 first match, so a multi-gigabyte file in the scope costs a few chunks
 of memory whatever its line length. A NUL byte in the first 512 bytes
@@ -1970,7 +1981,7 @@ A handful of small files cut across every subsystem.
   one reads `1 line`. `and_more(total, limit)` ends a list cut to its
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`. `skipped_files_note` is the one
-  sentence for the files a walk skipped for size, and `names_phrase` the
+  sentence for the files a walk did not search and why, and `names_phrase` the
   names it looked for in them.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
   output string to a token budget.
