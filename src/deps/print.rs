@@ -157,11 +157,11 @@ impl<'a> Page<'a> {
                 by_name.len()
             );
         }
-        let has_names = matches!(
+        let is_code = matches!(
             detect_file_type(&result.target),
             FileType::Code(lang) if outline_language(lang).is_some()
         );
-        let held = if has_names {
+        let held = if is_code {
             "a name from"
         } else {
             "the name of"
@@ -170,7 +170,7 @@ impl<'a> Page<'a> {
         let skipped = skipped_files_note(Skip::TooLarge, &result.skipped_large, &held, scope)
             .map(|sentence| format!("> {sentence}"))
             .unwrap_or_default();
-        let unsearched = if has_names {
+        let unsearched = if is_code {
             unsearched_note(result)
         } else if total == 0 {
             imports_only_note(&result.target)
@@ -325,8 +325,8 @@ fn unsearched_note(result: &DepsResult) -> String {
     )
 }
 
-/// The note that keeps the zero of a `target` with no names from reading as
-/// "unused".
+/// The note that keeps the zero of a `target` that is not code from reading
+/// as "unused".
 fn imports_only_note(target: &Path) -> String {
     let name = target.file_name().map_or(target, Path::new);
     format!(
