@@ -97,12 +97,11 @@ fn header_start(node: Node, lines: &[&str]) -> Point {
     .map_or(start, |first| first.start_position())
 }
 
-/// Where the header of `node`, an entry of kind
-/// `entry`, ends: after the last part
-/// before its body, or after its last part when it has none. The body is its
-/// `body` field or a node of one of the kinds `bodies` of its language. An
-/// assignment has the body of the function it sets. A property's value is in
-/// its header as far as [`first_line_end`] reads.
+/// Where the header of `node`, an entry of kind `entry`, ends: after the last
+/// part before its body, or after its last part when it has none. The body is
+/// its `body` field or a node of one of the kinds `bodies` of its language.
+/// An assignment has the body of the function it sets. A property's value is
+/// in its header as far as [`first_line_end`] reads.
 pub(crate) fn header_end(mut node: Node, entry: OutlineKind, bodies: &[&str]) -> Point {
     while node.kind() == "assignment_expression" {
         let Some(value) = node.child_by_field_name("right") else {
@@ -521,6 +520,10 @@ mod signature_tests {
     /// in a return type where it can write one, a member on the line of its
     /// type, and a body on the line of its header.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "by design: a table of cases, several per language; its length is the data"
+    )]
     fn a_signature_ends_where_the_body_starts() {
         let cases: &[(Lang, &str, &str, &str)] = &[
             (Lang::Rust, "fn f(a: u8) -> u8 { a }\n", "f", "fn f(a: u8) -> u8"),
