@@ -1,0 +1,22 @@
+# Deps: shop/labels.py — 1 local, 0 external, 1 dependent
+
+## Uses (local)
+shop/words.py                  WORD_00, WORD_01, WORD_02, WORD_03, WORD_04, WORD_05, WORD_06, WORD_07, WORD_08, WORD_09, WORD_10, WORD_11, WORD_12, WORD_13, WORD_14, WORD_15, WORD_16, WORD_17, WORD_18, WORD_19, WORD_20, WORD_21, WORD_22, WORD_23, WORD_24, WORD_25, WORD_26, WORD_27, WORD_28, WORD_29
+
+## Used by
+shop/printer.py:5              print_00             → label, label (imports it)
+shop/printer.py:10             print_01             → label, label
+shop/printer.py:15             print_02             → label, label
+shop/printer.py:20             print_03             → label, label
+shop/printer.py:25             print_04             → label, label
+shop/printer.py:30             print_05             → label, label
+shop/printer.py:35             print_06             → label, label
+shop/printer.py:40             print_07             → label, label
+shop/printer.py:45             print_08             → label, label
+shop/printer.py:50             print_09             → label, label
+shop/printer.py:55             print_10             → label, label
+shop/printer.py:60             print_11             → label, label
+shop/printer.py:65             print_12             → blank_label, label, label
+shop/printer.py:70             print_13             → blank_label, label, label
+
+[~349 tokens]

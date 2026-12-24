@@ -13,6 +13,7 @@ use crate::deps::{self, print::print};
 use crate::scope;
 
 const CART: &str = "shop/cart.py";
+const LABELS: &str = "shop/labels.py";
 
 /// Every pinned deps call: what it reaches, and the call's arguments. The
 /// cart at falling budgets, from all but a few rows down to the floor.
@@ -30,6 +31,8 @@ fn pins() -> Vec<(&'static str, Value)> {
             "scope_warning",
             json!({"path": "shop/stock.py", "scope": "shpo"}),
         ),
+        ("one_file", json!({"path": LABELS})),
+        ("one_file_full", json!({"path": LABELS, "full": true})),
     ]
 }
 
@@ -43,7 +46,8 @@ pub(super) fn names() -> impl Iterator<Item = String> {
 /// A shop whose cart imports two local modules, the standard library and
 /// six external packages, and defines more names than the call search takes;
 /// five views and three tests import it. A file over the size limit imports
-/// the stock.
+/// the stock. The labels use thirty names of one module, and fourteen
+/// functions of one file use the labels.
 fn checkout(root: &Path) {
     let mut cart = String::from(
         "import json\nimport os\n\n\
@@ -94,6 +98,37 @@ fn checkout(root: &Path) {
             &[(&format!("tests/test_cart_{i}.py"), test.as_bytes())],
         );
     }
+    let words: Vec<String> = (0..30).map(|i| format!("WORD_{i:02}")).collect();
+    let labels = format!(
+        "from shop.words import *\n\n\n\
+         def label(sku):\n    return sku.join([{}])\n\n\n\
+         def blank_label():\n    return \"\"\n",
+        words.join(", ")
+    );
+    let mut printer = String::from("from shop.labels import blank_label, label\n");
+    for i in 0..14 {
+        let last = if i < 12 {
+            "label(sku)"
+        } else {
+            "blank_label()"
+        };
+        write!(
+            printer,
+            "\n\ndef print_{i:02}(sku):\n    first = label(sku)\n    return first + label(sku) + {last}\n"
+        )
+        .unwrap();
+    }
+    write_files(
+        root,
+        &[
+            (
+                "shop/words.py",
+                (words.join(" = \"\"\n") + " = \"\"\n").as_bytes(),
+            ),
+            (LABELS, labels.as_bytes()),
+            ("shop/printer.py", printer.as_bytes()),
+        ],
+    );
     let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
     let big = format!(
         "from shop.stock import reserve\n{}",
