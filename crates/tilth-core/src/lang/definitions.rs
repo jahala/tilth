@@ -504,11 +504,14 @@ mod tests {
 
     /// A misspelled kind would match no node and fail silently.
     #[test]
-    fn every_row_is_of_a_node_kind_of_its_grammar() {
+    fn every_row_and_body_is_of_a_node_kind_of_its_grammar() {
         for (lang, grammar, rows) in by_kind() {
             assert!(!rows.is_empty(), "{lang:?} defines nothing");
             for row in rows {
                 assert!(has_kind(&grammar, row.kind), "{lang:?} has no {}", row.kind);
+            }
+            for body in spec(lang).entries.bodies {
+                assert!(has_kind(&grammar, body), "{lang:?} has no {body}");
             }
         }
     }

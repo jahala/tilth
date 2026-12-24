@@ -6,7 +6,7 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::entries::signature_of;
+use crate::lang::entries::{header, signature_of};
 use crate::lang::import_rules::{
     after_include, header_name, line_of, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Resolver, Statements, Target,
@@ -14,7 +14,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{extract_definition_name, first_line};
+use crate::lang::treesitter::extract_definition_name;
 use crate::manifests::Manifests;
 use crate::types::{Lang, OutlineKind};
 
@@ -44,12 +44,13 @@ pub(crate) const ENTRIES: EntryRules = EntryRules {
 
 /// A macro reads by its parameters: the text it stands for starts on their
 /// line.
-fn signature(node: Node, kind: OutlineKind, lines: &[&str]) -> Option<String> {
+fn signature(node: Node, kind: OutlineKind, bodies: &[&str], lines: &[&str]) -> Option<String> {
     if node.kind() != "preproc_function_def" {
-        return signature_of(node, kind, lines);
+        return signature_of(node, kind, bodies, lines);
     }
     let name = extract_definition_name(node, lines)?;
-    let parameters = first_line(node.child_by_field_name("parameters")?, lines);
+    let parameters = node.child_by_field_name("parameters")?;
+    let parameters = header(parameters, parameters.end_position(), lines);
     Some(format!("#define {name}{parameters}"))
 }
 

@@ -3,7 +3,9 @@
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::spec::{
+    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+};
 use crate::lang::treesitter::{
     declared_name, declares_function, extract_definition_name, first_line, PASS_THROUGH_KINDS,
 };
@@ -128,7 +130,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: crate::lang::c::ENTRIES,
+    entries: EntryRules {
+        // A constructor's code starts at its initializers.
+        bodies: &["field_initializer_list"],
+        ..crate::lang::c::ENTRIES
+    },
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

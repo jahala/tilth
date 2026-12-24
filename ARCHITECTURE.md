@@ -129,7 +129,8 @@ crates/tilth-core/src/
 │   ├── spec.rs          LangSpec, what a language is to tilth, and the
 │   │                    types of its fields
 │   ├── entries.rs       signature_of and doc_comment: what most languages'
-│   │                    outline entries say of a node
+│   │                    outline entries say of a node; header_end, where a
+│   │                    definition's header stops and its code starts
 │   ├── test_calls.rs    called_tests: the describe/it/test calls most
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
@@ -758,10 +759,10 @@ The biggest production-only file in the subsystem. Three layers stacked:
    facet, and gives the line of each match; only the first matches in
    display order are kept whole: each file's are merged into a running
    top N as it arrives. The display
-   order (`display_order`: rank, then code definitions, doc-heading
-   definitions, usages) ends on path and line, so it is total, and a
-   match in the overall top N is in its own file's top N; the bound
-   loses nothing. `FacetTotals` are summed from the per-file counts,
+   order (`display_order`: rank, then code definitions, those in test
+   files, doc-heading definitions, usages) ends on path and line, so it
+   is total, and a match in the overall top N is in its own file's top
+   N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
    `skipped`, by why: too large, or minified (`Skip`). A file too large
    is always named; a minified one only when nothing was found, since it
@@ -871,7 +872,10 @@ because the renderer suppresses facet headers on zero totals).
 integer score. A hit starts at ten times its `Hit::weight` (a usage
 weighs 0, a heading 30, an impl 80); an exact match adds 500, a file
 under 200 lines 50; a test file loses 120 unless the query looks like a
-test query, and a vendored path loses 200. The named boosts and penalties add the rest:
+test query, and a vendored path loses 200. A rule that reads a path reads
+the part below the scope (`below`), as `is_test_file` does: the folders
+above it say where the project is checked out. The named boosts and
+penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
@@ -887,6 +891,11 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 - `scope_proximity` and `context_proximity` — closer-to-the-edited-file
   matches outrank distant ones (the MCP `context` argument feeds this).
 - `recency` — recently-modified files outrank stale ones.
+
+The score alone does not decide a symbol search. A definition in a test file
+comes after every one in the code, whatever they score
+(`stratum_for_display` in `symbol.rs`): what the code only declares weighs 50
+and a test's body 100, and that is worth more than the 120 a test file loses.
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `src/strip.rs`)
 
@@ -1413,9 +1422,11 @@ So a new language is its own file and the lines that point at it:
   where its tests are (`TestRules`: the names of test files, tests
   inside application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
-  group definitions, the name, the doc comment and the signature), the
-  words its outline prints (`OutlineWords`), and its `ImportRules`. An
-  answer most languages share has a name, as `TestRules::BY_DIRECTORY`,
+  group definitions, the name, the doc comment, the signature, and the
+  nodes that hold a definition's code where the grammar gives them no
+  `body` field, before which a signature ends), the words its outline
+  prints (`OutlineWords`), and its `ImportRules`. An answer most
+  languages share has a name, as `TestRules::BY_DIRECTORY`,
   `EntryRules::COMMON` and `OutlineWords::COMMON` do.
 - List what its nodes define as the rows of its `Definitions`, each a
   node kind of the grammar with the `Thing` it defines ("What a
@@ -1540,7 +1551,7 @@ the overview's language counts stay path-only.
 
 `lang::package_root(path)` walks up looking for known manifests
 (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, etc.) and is
-used by both ranking (`scope_proximity`) and faceting
+used by both ranking (`context_proximity`) and faceting
 (`is_same_package`). It's also what the MCP server uses at startup to
 resolve a project root from its launch directory.
 
@@ -1773,9 +1784,10 @@ again after deleting the repository it came from, and another fails if
    outlines them and matches their symbols (`matching::match_symbols`:
    identity, then structural hash, then fuzzy similarity). Members are
    qualified by their type (`A::run`), so same-named methods stay apart.
-   A function's signature is its whole header from the syntax tree,
-   compared by tokens, so a re-wrapped header is not a signature change
-   and a change on its third line is one. Each changed line goes to the
+   A function's signature is its whole header from the syntax tree, which
+   ends where the outline's does (`outline::header_end`). It is compared by
+   tokens, so a re-wrapped header is not a signature change and a change on
+   its third line is one. Each changed line goes to the
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
    context out of sight. Lines no symbol takes, and all lines of a
