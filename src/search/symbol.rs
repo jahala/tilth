@@ -20,7 +20,7 @@ use tilth_core::{detect_file_type_with_content, FileType, Lang, Walk};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped};
+use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UsagesAre};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
@@ -149,7 +149,11 @@ fn search_capped(
         definitions,
         candidates,
         usages: total - definitions,
-        usages_by_qualified_text: owner.is_some(),
+        usages_are: if owner.is_some() {
+            UsagesAre::QualifiedName
+        } else {
+            UsagesAre::Name
+        },
         facet_totals,
         skipped,
         past_line_bound: Vec::new(),

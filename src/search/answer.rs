@@ -108,23 +108,24 @@ pub(super) struct Facet<'a> {
     pub entries: Vec<Entry<'a>>,
 }
 
-/// One entry of an answer: what it shows of its hits.
+/// One entry of an answer: what it shows of its hits. Each hit's line shows
+/// in the entry's source, or above it where the source does not hold it.
 #[derive(Clone)]
 pub(super) enum Entry<'a> {
-    /// One hit, and the source under it. `scope` names the definition or
-    /// section around a usage. A fence holds the hit's line, so a `Line`
-    /// preview is not printed over a body of source.
-    One {
+    /// A definition, the type or module that holds it, and the source under
+    /// it. A Markdown heading shows the section it opens instead.
+    Definition {
         hit: &'a Hit,
-        scope: Option<String>,
-        preview: Preview,
+        owner: Option<String>,
+        section: Option<Section>,
         body: Option<Body>,
     },
-    /// Usages in one file and one outline entry, collapsed into one entry.
-    Group {
+    /// Usages in one file and one innermost scope, `scope`, and the lines
+    /// around as many of them as show theirs.
+    Usages {
         hits: Vec<&'a Hit>,
         scope: Option<String>,
-        outline: Option<Outline>,
+        around: Option<Fence>,
     },
     /// One line of the test facet.
     Test(&'a Hit),
@@ -134,14 +135,18 @@ impl Entry<'_> {
     /// How many hits the entry shows.
     pub(super) fn hits(&self) -> usize {
         match self {
-            Self::Group { hits, .. } => hits.len(),
-            Self::One { .. } | Self::Test(_) => 1,
+            Self::Usages { hits, .. } => hits.len(),
+            Self::Definition { .. } | Self::Test(_) => 1,
         }
     }
 
-    /// Whether the entry shows a body, or points up at one.
+    /// Whether the entry shows source, or points up at it.
     pub(super) fn has_body(&self) -> bool {
-        matches!(self, Self::One { body: Some(_), .. })
+        match self {
+            Self::Definition { body, .. } => body.is_some(),
+            Self::Usages { around, .. } => around.is_some(),
+            Self::Test(_) => false,
+        }
     }
 }
 
@@ -169,26 +174,15 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// The lines under a hit's heading.
+/// The first lines of the section a Markdown heading opens, and how many
+/// more it holds.
 #[derive(Clone)]
-pub(super) enum Preview {
-    /// The hit's own line.
-    Line,
-    /// The outline entries around the hit.
-    Outline(Outline),
-    /// The first lines of the section a Markdown heading opens, and how many
-    /// more it holds.
-    Section { lines: Vec<String>, more: usize },
-}
-
-/// Lines of a file's outline, and which of them holds the hit.
-#[derive(Clone)]
-pub(super) struct Outline {
+pub(super) struct Section {
     pub lines: Vec<String>,
-    pub at: usize,
+    pub more: usize,
 }
 
-/// The source under a hit.
+/// The source under a definition.
 #[derive(Clone)]
 pub(super) enum Body {
     Source {
@@ -211,12 +205,21 @@ pub(super) struct Fence {
     pub lines: Vec<FenceLine>,
 }
 
+impl Fence {
+    /// Whether the fence shows line `line` of its file.
+    pub(super) fn shows(&self, line: u32) -> bool {
+        let mut lines = self.lines.iter();
+        lines.any(|shown| matches!(shown, FenceLine::Code(n, _) if *n == line))
+    }
+}
+
 /// One line inside a fence.
 #[derive(Clone)]
 pub(super) enum FenceLine {
     /// A source line and its number.
     Code(u32, String),
-    /// A run of more than three lines left out as noise.
+    /// A run of more than three lines left out: noise, or the lines between
+    /// two usages.
     Gap(u32),
 }
 
@@ -294,11 +297,11 @@ impl CallSites<'_> {
     /// part shows.
     pub(super) fn counts(&self) -> [usize; 4] {
         let rows = self.locations.as_ref().map_or(0, |list| list.kept);
-        let fences = self.sites.iter().filter(|s| s.fence.is_some()).count();
+        let bodies = self.sites.iter().filter(|s| s.body.is_some()).count();
         [
             self.sites.len(),
             rows,
-            fences,
+            bodies,
             usize::from(self.impact.is_some()),
         ]
     }
@@ -313,8 +316,15 @@ pub(super) struct Site {
     pub caller: Caller,
     /// The call's line.
     pub text: String,
-    /// The caller's lines. Its fence opens bare, so no range is kept.
-    pub fence: Option<Vec<FenceLine>>,
+    pub body: Option<CallerBody>,
+}
+
+/// The source of the function that makes a call.
+#[derive(Clone)]
+pub(super) enum CallerBody {
+    Source(Fence),
+    /// The function at this range is shown higher up in the answer.
+    Above((u32, u32)),
 }
 
 /// The second hop: the functions that call the target's callers.

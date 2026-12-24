@@ -215,10 +215,11 @@ src/
 │   ├── mod.rs           Query, Find and answer(): dispatch, several
 │   │                    names in sections, the token footer
 │   ├── answer.rs        The answer as data: Part, Layout, Facet,
-│   │                    Entry, Preview, Body, Fence; Callers,
-│   │                    CallerPart, CallSites, Site, Impact
+│   │                    Entry, Section, Body, Fence; Callers,
+│   │                    CallerPart, CallSites, Site, CallerBody,
+│   │                    Impact
 │   ├── enrich.rs        Every read an answer needs past the search:
-│   │                    outlines, bodies, callees, siblings, sections,
+│   │                    scopes, bodies, callees, siblings, sections,
 │   │                    the file overview
 │   ├── print.rs         Writes an answer, callers included; reads no
 │   │                    file (a test in it holds that)
@@ -612,12 +613,23 @@ This gate prevents collisions with regex (`/foo,bar/`) and brace globs
 (`*.{rs,ts}`). `--callers` always reads its query as a list.
 
 A search's answer is data before it is text: `enrich` reads what the
-hits show (outlines, bodies, callees, siblings, Markdown sections, the
+hits show (scopes, bodies, callees, siblings, Markdown sections, the
 file overview) into a `Part` per name, and `print` writes it without
 touching the disk. A caller search does the same: `callers::answer`
 reads each expanded caller's source and walks the 2nd hop into
 `Callers`, and `print::callers` writes it. Between the two, `fit` cuts
 the answer to the budget, and nothing cuts it after.
+
+Every hit shows the line it matched, at any `expand`: in the source under
+its heading, or above it where that source does not hold the line. The
+heading says where the hit is. For a definition it names the type or
+module that holds it, and for a usage the innermost scope around it.
+Consecutive usages share an entry only while they are in one such scope,
+told from another of the same name by the line it starts on. `expand`
+counts places to show: a usage shows ten lines either side, a second one
+within them adds its own to the same fence, and one further away spends
+the next slot. A body shows once in an answer, and a later hit of it, or
+a later call from it, reads `[shown above]`.
 
 A part that shows fewer matches than it found holds `Locations`: where
 every match is, the shown ones too, a row per file. `locations.rs`
@@ -630,14 +642,15 @@ heading of its own, so it never reads as part of a facet. A definition is
 listed at the line of its name, which its heading's range holds.
 
 An answer that fits its budget whole is returned whole. Otherwise each
-part orders its steps once: the first entry, then its body, the other
-entries in print order and the location list row by row, then the file
-overview or second hop and the other bodies. An entry that prints longer
-than all the other entries together waits behind them, and so does a
-first body longer than all the entries after the first; one longer than
-the location list waits behind that too. The list comes after the
-entries because no match may give way to it, and before the overview and
-the other bodies because it says more in fewer tokens. A caller search
+part orders its steps once: the first hit, then its body, the other
+hits in print order and the location list row by row, then the file
+overview or second hop and the other bodies. A group gives up its hits
+one by one. A hit that prints longer than all the other hits together
+waits behind them, and so does a first body longer than all the hits
+after the first; one longer than the location list waits behind that
+too. The list comes after the hits because no match may give way to it,
+and before the overview and the other bodies because it says more in
+fewer tokens. A caller search
 lists every call site, then the location list, before any caller's
 source.
 
@@ -827,7 +840,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
      names its module (`scope::names_module`: the file's stem, its
      directory, or a Go package clause), as in `gin.New`. Its usages are
      the qualified text itself, so a call through a receiver (`e.run()`)
-     is not one; `usages_by_qualified_text` puts a line under the
+     is not one; `UsagesAre::QualifiedName` puts a line under the
      header's usage count that says so and points at callers. When
      nothing matches, the definitions other owners hold come back in
      `other_owners`; grok lists them, and search notes them when one of
@@ -876,7 +889,7 @@ one that holds such a hit is named with the result, beside any matches
 it has (``> 1 file holds `q` past the first 500 KB of a line, which a
 text search does not read: …``). A match in a
 file over the parse limit shows its line only: `enrich` expands a
-match, labels its markdown section or outlines a file only within the
+match, labels the scope around it or outlines a file only within the
 limit (`within_parse_limit`). Binary files (a NUL in the first 512
 bytes) are skipped at any size. Minified and generated files are
 searched like any other. Both paths return a
@@ -1629,9 +1642,9 @@ Reads fill the cache with the outlines of code, Markdown and data
 files; only search fills the tree table. The
 first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
-collects the view in the same pass. `tilth_search` fills it with every
-file whose matches it shows (the enclosing scope and the outline context
-of each match), and the CLI's map with what each code file declares
+collects the view in the same pass. `tilth_search` fills it with the tree
+of every file whose matches it shows (for the enclosing scope of each) and
+the outline of a file its query names, and the CLI's map with what each code file declares
 (its `Outline`). Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
@@ -1758,7 +1771,8 @@ often. A search response dedups within itself only, where the body is
 in the text the reader is given: a definition that comes up twice in
 one response is printed once, and the second place reads
 `[shown above]` (`Body::Above`, from the reader's `shown` set in
-`search/enrich.rs`).
+`search/enrich.rs`, and `CallerBody::Above` across the names of a caller
+search).
 
 Memory across calls could return only for a host that vouches for both
 halves: one opaque token per context, which the host changes whenever

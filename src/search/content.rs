@@ -6,7 +6,7 @@ use super::file_metadata;
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult, Skipped};
+use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
@@ -200,7 +200,7 @@ fn search_capped(
         definitions: 0,
         candidates: 0,
         usages: total,
-        usages_by_qualified_text: false,
+        usages_are: UsagesAre::Text,
         facet_totals: FacetTotals::default(),
         skipped: Skipped::default(),
         past_line_bound,

@@ -123,11 +123,11 @@ src/
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
-    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Preview, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, Impact.
-    enrich.rs          Every read a search answer needs past the search itself: outlines, bodies, callees, siblings, Markdown sections, the file overview.
+    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Section, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, CallerBody, Impact.
+    enrich.rs          Every read a search answer needs past the search itself: scopes, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     locations.rs       Where every match is, in an answer that does not show them all: every location, or counts per file, in 1,000 tokens.
-    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's heads, location rows, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
+    fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's hits, location rows, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
   install.rs           `tilth install <host>` — writes MCP config for 23 hosts. InstallError says why it could not.
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.

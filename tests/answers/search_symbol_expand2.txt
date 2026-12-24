@@ -23,6 +23,7 @@
 ```
 
 ### docs/guide.md:3-64 [definition]
+-> [3]   ## Context
 
 Line 0 of the section on the context.
 Line 1 of the section on the context.
