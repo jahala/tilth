@@ -19,7 +19,7 @@ use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Sk
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::lang::{detect_file_type_with_content, is_test_file, outline_language};
+use tilth_core::lang::{detect_file_type_with_content, outline_language};
 use tilth_core::outline::{heading_text, parse_markdown};
 use tilth_core::search::scope::{
     definition_owner, names_definition, names_module, split_qualified,
@@ -31,38 +31,6 @@ const MAX_MATCHES: usize = 10;
 /// Match-count cap when `--full` is set. Generous but bounded so a `tilth
 /// foo --full` on a huge repo can't blow up output.
 const FULL_MAX_MATCHES: usize = 100;
-
-/// Display-side stratum: 0 = code def, 1 = def in a test file, 2 = doc-heading
-/// def, 3 = usage. Used as a stable sort key after `rank::sort` so the
-/// `MAX_MATCHES` cap can't drop real code defs in favor of markdown-heading
-/// defs of the same query, and a test's body can't outrank by its weight what
-/// the code only declares.
-fn stratum_for_display(m: &Hit, scope: &Path) -> u8 {
-    match m.kind {
-        HitKind::Definition { .. } | HitKind::Impl { .. } => u8::from(is_test_file(&m.path, scope)),
-        HitKind::Heading { .. } => 2,
-        HitKind::Usage => 3,
-    }
-}
-
-/// Put matches in display order: by rank, then stratified so a real code
-/// definition always comes before one in a test file, that before a
-/// markdown-heading "definition" of the same query, and all before usages.
-/// Stable within each stratum, so the relevance ordering from `rank::sort` is
-/// kept. The walk applies this to each file and keeps its first `k`, then to
-/// the union with what it kept so far. That loses nothing: the order
-/// restricted to one file is the same order, so a match in the overall first
-/// `k` is in its own file's first `k`.
-fn display_order(
-    matches: &mut Vec<Hit>,
-    query: &str,
-    scope: &Path,
-    context: Option<&Path>,
-    now: SystemTime,
-) {
-    rank::sort(matches, query, scope, context, now);
-    matches.sort_by_cached_key(|m| stratum_for_display(m, scope));
-}
 
 /// Symbol search: find definitions via tree-sitter and usages via ripgrep in
 /// one walk. The walk always runs to the end, so the totals are exact and the
@@ -158,7 +126,7 @@ fn search_capped(
         other_owners.clear();
     }
     other_owners.sort();
-    display_order(&mut merged, name, walk.scope, context, now);
+    rank::sort(&mut merged, name, walk.scope, context, now);
 
     let (file_facets, mut places): (Vec<_>, Vec<_>) = walked
         .per_file
@@ -288,7 +256,7 @@ fn walk_scope(
                 }
             };
 
-            display_order(&mut file_matches, wanted.name, walk.scope, context, now);
+            rank::sort(&mut file_matches, wanted.name, walk.scope, context, now);
             // Two grammar nodes can name one definition, as a C `typedef
             // struct` does: the first in display order is its one hit.
             let mut defined = HashSet::new();
@@ -317,7 +285,7 @@ fn walk_scope(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             found.kept.extend(file_matches);
-            display_order(&mut found.kept, wanted.name, walk.scope, context, now);
+            rank::sort(&mut found.kept, wanted.name, walk.scope, context, now);
             found.kept.truncate(keep);
             found.per_file.push(count);
             found.other_owners.extend(others);
@@ -1549,60 +1517,6 @@ Body to end.
             .all(|m| m.path == docs && m.is_definition()));
     }
 
-    #[test]
-    fn stratify_for_display_keeps_code_defs_above_doc_defs() {
-        // When the cap drops matches, real code defs must keep their slots
-        // and those of tests, then doc-heading defs slide below them. Rank
-        // order within each stratum is preserved by the stable sort.
-        let mk = |path: &str, line: u32, kind: HitKind| {
-            Hit::new(
-                Path::new(path),
-                line,
-                "",
-                false,
-                100,
-                SystemTime::now(),
-                kind,
-            )
-        };
-        let def = |weight| HitKind::Definition {
-            name: String::new(),
-            range: None,
-            weight,
-        };
-        let heading = || HitKind::Heading {
-            name: String::new(),
-            section: (1, 1),
-        };
-
-        // Pre-cap order (after rank::sort): doc def, test def, code def, doc
-        // def, code def, usage.
-        let mut matches = vec![
-            mk("a.md", 1, heading()),      // doc def — high relevance
-            mk("tests/a.rs", 6, def(100)), // def in a test file
-            mk("a.js", 2, def(40)),        // low-weight code def
-            mk("a.md", 3, heading()),      // doc def
-            mk("a.rs", 4, def(70)),        // code def
-            mk("a.md", 5, HitKind::Usage),
-        ];
-        matches.sort_by_key(|m| stratum_for_display(m, Path::new("")));
-
-        // Code defs first (stable order: line 2 before line 4), then the
-        // test's, then doc defs (line 1 before line 3), then the usage.
-        let lines: Vec<u32> = matches.iter().map(|m| m.line).collect();
-        assert_eq!(lines, vec![2, 4, 6, 1, 3, 5]);
-
-        // Truncate-to-2 should keep both code defs, drop both doc defs.
-        matches.truncate(2);
-        assert!(
-            matches
-                .iter()
-                .all(|m| m.path.extension().is_some_and(|e| e != "md")),
-            "displayed slice after cap must be all code defs, got {:?}",
-            matches.iter().map(Hit::weight).collect::<Vec<_>>()
-        );
-    }
-
     /// What the project's code declares comes before a body in a test, which
     /// ranks higher by weight, whatever the query's name. A definition only a
     /// test holds still comes before a use of it in the code.
@@ -1647,10 +1561,10 @@ Body to end.
         }
     }
 
-    /// The display stratum and the definition shape must agree on a line the
-    /// keyword heuristic would call a definition. In a grammarless code file
-    /// it is one (stratum 0); in Markdown the heuristic never runs, so the
-    /// same line is a usage (3) and only the heading defines (2).
+    /// The order and the definition shape must agree on a line the keyword
+    /// heuristic would call a definition. In a grammarless code file it is
+    /// one; in Markdown the heuristic never runs, so the same line is a usage
+    /// and only the heading defines.
     #[test]
     fn a_definition_shaped_line_in_markdown_is_a_usage_below_its_heading() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1670,22 +1584,27 @@ Body to end.
             false,
         )
         .expect("search");
-        let mut strata: Vec<(String, u32, u8)> = result
+        let mut hits: Vec<(&str, u32, &str)> = result
             .matches
             .iter()
             .map(|m| {
-                let name = m.path.file_name().expect("file name").to_str().unwrap();
-                (name.to_owned(), m.line, stratum_for_display(m, dir.path()))
+                let kind = match m.kind {
+                    HitKind::Definition { .. } => "definition",
+                    HitKind::Impl { .. } => "impl",
+                    HitKind::Heading { .. } => "heading",
+                    HitKind::Usage => "usage",
+                };
+                (m.path.file_name().unwrap().to_str().unwrap(), m.line, kind)
             })
             .collect();
-        strata.sort();
+        hits[..2].sort_unstable();
         assert_eq!(
-            strata,
+            hits,
             [
-                ("Makefile".to_string(), 1, 0),
-                ("lib.rs".to_string(), 1, 0),
-                ("notes.md".to_string(), 1, 2),
-                ("notes.md".to_string(), 3, 3),
+                ("Makefile", 1, "definition"),
+                ("lib.rs", 1, "definition"),
+                ("notes.md", 1, "heading"),
+                ("notes.md", 3, "usage"),
             ]
         );
     }

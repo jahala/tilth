@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -19,11 +20,37 @@ const VENDOR_DIRS: &[&str] = &[
     "out",
 ];
 
-/// Sort matches by score (highest first), ties by path then line. Each match
-/// is scored once. Deterministic: same inputs, same order. `now` is the
-/// clock the recency boost reads; a search passes one value to every call so
-/// that its per-file bound and its final sort rank by the same scores. When
-/// `context` is provided, matches near the context file are boosted.
+/// What a search lists first, whatever the scores: a test's body outranks by
+/// its weight what the code only declares, and enough headings would fill the
+/// cap on matches.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Stratum {
+    Definition,
+    DefinitionInTest,
+    Heading,
+    Usage,
+}
+
+impl Stratum {
+    fn of(m: &Hit, scope: &Path) -> Self {
+        match m.kind {
+            HitKind::Definition { .. } | HitKind::Impl { .. } if is_test_file(&m.path, scope) => {
+                Self::DefinitionInTest
+            }
+            HitKind::Definition { .. } | HitKind::Impl { .. } => Self::Definition,
+            HitKind::Heading { .. } => Self::Heading,
+            HitKind::Usage => Self::Usage,
+        }
+    }
+}
+
+/// Sort matches by [`Stratum`], then by score (highest first), ties by path
+/// then line. Each match is scored once. Deterministic: same inputs, same
+/// order. The order is total, so a match among the first `k` of a search is
+/// among the first `k` of its own file. `now` is the clock the recency boost
+/// reads; a search passes one value to every call so that its per-file bound
+/// and its final sort rank by the same scores. When `context` is provided,
+/// matches near the context file are boosted.
 pub fn sort(
     matches: &mut Vec<Hit>,
     query: &str,
@@ -40,7 +67,7 @@ pub fn sort(
     // Cache package roots for match paths — avoids repeated stat walks
     let mut pkg_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
 
-    let mut scored: Vec<(i32, Hit)> = std::mem::take(matches)
+    let mut scored: Vec<((Stratum, Reverse<i32>), Hit)> = std::mem::take(matches)
         .into_iter()
         .map(|m| {
             let s = score(
@@ -52,12 +79,12 @@ pub fn sort(
                 &mut pkg_cache,
                 now,
             );
-            (s, m)
+            ((Stratum::of(&m, scope), Reverse(s)), m)
         })
         .collect();
     // Stable, so matches equal on every key keep their input order.
-    scored.sort_by(|(sa, a), (sb, b)| {
-        sb.cmp(sa)
+    scored.sort_by(|(ka, a), (kb, b)| {
+        ka.cmp(kb)
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.line.cmp(&b.line))
     });
@@ -679,6 +706,36 @@ mod tests {
             "expected model_mapping.go first, got {:?}",
             matches[0].path,
         );
+    }
+
+    /// A cap on the matches drops usages first, then headings, then the
+    /// definitions of tests, however well each scores.
+    #[test]
+    fn every_definition_in_code_comes_before_a_test_s_a_heading_and_a_usage() {
+        let hit = |path: &str, line, kind| {
+            let now = SystemTime::now();
+            Hit::new(Path::new(path), line, "", false, 100, now, kind)
+        };
+        let definition = |weight| HitKind::Definition {
+            name: String::new(),
+            range: None,
+            weight,
+        };
+        let heading = || HitKind::Heading {
+            name: String::new(),
+            section: (1, 1),
+        };
+        let mut matches = vec![
+            hit("run.md", 1, heading()),
+            hit("tests/run.rs", 2, definition(100)),
+            hit("a.js", 3, definition(40)),
+            hit("run.md", 4, heading()),
+            hit("a.rs", 5, definition(70)),
+            hit("run.rs", 6, HitKind::Usage),
+        ];
+        sort(&mut matches, "run", Path::new(""), None, SystemTime::now());
+        let lines: Vec<u32> = matches.iter().map(|m| m.line).collect();
+        assert_eq!(lines, [5, 3, 2, 1, 4, 6]);
     }
 
     /// Where a project is checked out says nothing about its files. Each
