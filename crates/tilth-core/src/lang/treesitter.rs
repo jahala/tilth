@@ -41,6 +41,7 @@ pub const TYPE_KINDS: &[&str] = &[
     "type_declaration",
     "enum_item",
     "enum_declaration",
+    "enum_definition",
     "module",
     "mod_item",
     "internal_module",

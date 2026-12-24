@@ -74,7 +74,7 @@ work()                                      -                           function
 }                                           -                           class Till                      -
 
 // typealias_declaration
-typealias Money = Int                       -                           -                               TypeAlias Money
+typealias Money = Int                       Money 100                   type Money                      TypeAlias Money
 
 // property_declaration
 let (left, right) = pair                    -                           property (left, right)          Property (left, right)

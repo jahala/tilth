@@ -110,7 +110,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("enum_item", Thing::Enum),
     Row::new("trait_item", Thing::Trait),
     Row::new("type_item", Thing::Type),
-    Row::new("associated_type", Thing::Type).differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("associated_type", Thing::Type),
     // Search lists an `impl` by its trait.
     Row::new("impl_item", Thing::Impl)
         .named(extract_impl_type)

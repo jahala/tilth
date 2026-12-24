@@ -92,27 +92,27 @@ end                                         -                           module O
 
 # @type
 defmodule Types do                          Types 100                   module Types                    Module Types
-@type side :: :left | :right                -                           module Types                    TypeAlias side
+@type side :: :left | :right                side 100                    type Types.side                 TypeAlias side
 end                                         -                           module Types                    -
 
 # @typep
 defmodule Types1 do                         Types1 100                  module Types1                   Module Types1
-@typep shape(a) :: {:ok, a}                 -                           module Types1                   TypeAlias shape
+@typep shape(a) :: {:ok, a}                 shape 100                   type Types1.shape               TypeAlias shape
 end                                         -                           module Types1                   -
 
 # @opaque
 defmodule Types2 do                         Types2 100                  module Types2                   Module Types2
-@opaque token :: binary                     -                           module Types2                   TypeAlias token
+@opaque token :: binary                     token 100                   type Types2.token               TypeAlias token
 end                                         -                           module Types2                   -
 
 # @callback
 defmodule Behaves do                        Behaves 100                 module Behaves                  Module Behaves
-@callback fetch(key :: term) :: {:ok, term} -                           module Behaves                  Function fetch, bodiless
+@callback fetch(key :: term) :: {:ok, term} fetch 50                    function Behaves.fetch          Function fetch, bodiless
 end                                         -                           module Behaves                  -
 
 # @macrocallback
 defmodule Behaves1 do                       Behaves1 100                module Behaves1                 Module Behaves1
-@macrocallback expand(ast :: term) :: term  -                           module Behaves1                 Function expand, bodiless
+@macrocallback expand(ast :: term) :: term  expand 50                   function Behaves1.expand        Function expand, bodiless
 end                                         -                           module Behaves1                 -
 
 # defmodule

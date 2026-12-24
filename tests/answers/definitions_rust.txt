@@ -67,7 +67,7 @@ fn nested() {}                              nested 100                  function
 
 // associated_type
 trait Shelf {                               Shelf 100                   trait Shelf                     Interface Shelf
-type Item;                                  -                           trait Shelf                     TypeAlias Item
+type Item;                                  Item 100                    type Shelf.Item                 TypeAlias Item
 }                                           -                           trait Shelf                     -
 
 // impl_item
