@@ -109,40 +109,36 @@ fn from_bindings(node: Node, src: &str) -> Vec<Binding> {
 fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
     let import = reference.import()?;
     let dir = file.parent()?;
-    let members: Vec<&str> = import
-        .bindings
-        .iter()
-        .filter_map(|binding| match binding {
-            Binding::Member { member, .. } => Some(member.as_str()),
-            _ => None,
-        })
-        .collect();
-    if members.is_empty() {
-        return module_file(dir, &import.source).map(Target::from);
-    }
-    let mut files = Vec::new();
-    let mut names_the_module = false;
-    for name in members {
+    let (mut submodules, mut members) = (Vec::new(), Vec::new());
+    for binding in &import.bindings {
+        let Binding::Member { name, member } = binding else {
+            members.push(match binding {
+                // `import a.b` binds `a`, and the file is reached as `a.b`.
+                Binding::Source { name } if import.source.starts_with(&format!("{name}.")) => {
+                    Binding::source(&import.source)
+                }
+                _ => binding.clone(),
+            });
+            continue;
+        };
         // `from . import x` names `.x`; `from pkg import x` names `pkg.x`.
         let submodule = if import.source.ends_with('.') {
-            format!("{}{name}", import.source)
+            format!("{}{member}", import.source)
         } else {
-            format!("{}.{name}", import.source)
+            format!("{}.{member}", import.source)
         };
         match module_file(dir, &submodule) {
-            Some(file) if !files.contains(&file) => files.push(file),
-            Some(_) => {}
-            None => names_the_module = true,
+            Some(file) => submodules.push((file, Binding::source(name))),
+            None => members.push(binding.clone()),
         }
     }
-    if names_the_module {
-        if let Some(file) = module_file(dir, &import.source) {
-            if !files.contains(&file) {
-                files.push(file);
-            }
+    let mut named = submodules;
+    if !members.is_empty() {
+        if let Some(module) = module_file(dir, &import.source) {
+            named.extend(members.into_iter().map(|binding| (module.clone(), binding)));
         }
     }
-    (!files.is_empty()).then_some(Target::Files(files))
+    (!named.is_empty()).then_some(Target::ByName(named))
 }
 
 /// The file of the module `source` names from a file in `dir`. A leading

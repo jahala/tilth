@@ -5,7 +5,7 @@
 
 mod resolve;
 
-pub(crate) use resolve::{reached_by_import, resolves_imports};
+pub(crate) use resolve::{reached_by_import, resolves_imports, Taken};
 pub use resolve::{resolve_related_files, resolve_units, Unit};
 
 use streaming_iterator::StreamingIterator;
@@ -97,6 +97,16 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
         Reference::Import { import, .. } => !import.source.is_empty(),
         Reference::Mod(_) => true,
     });
+    out
+}
+
+/// What the path of `lang` that starts at `node`, a word of the language's own,
+/// names without an import: Rust's `crate::a::b`.
+pub(crate) fn written_out(node: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Reference> {
+    let mut out = Vec::new();
+    if let Statements::Tree { read, .. } = spec(lang).imports.statements {
+        read(node, content, &mut out);
+    }
     out
 }
 

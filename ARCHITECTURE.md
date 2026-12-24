@@ -106,7 +106,8 @@ crates/tilth-core/src/
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
 │   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
-│   │                    the names in a file mean of the target
+│   │                    the names in a file mean of the target; taken.rs:
+│   │                    the names the target takes from what it imports
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -1068,9 +1069,19 @@ machinery:
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
-  package's directory, not its files (`Reference::resolve_units`,
+  package's directory, not its files (`Reference::takes`,
   `resolve_units`): `uses_local` holds one `LocalDep` per
-  package, with the names callee resolution finds in any of its files.
+  package, with the names the target takes from any of its files.
+  `deps/taken.rs` finds those names from what the import binds in the
+  file (`Taken`), and never by looking for a file that defines a name of
+  the same spelling: a `Binding::Member` is a name itself, a
+  `Binding::Source` gives the name written after the module, and a
+  `Binding::Glob` gives those top-level names of the file that the target
+  uses and does not define. From there a path goes on (`Till::open`) for
+  as long as the file defines its next name. A resolver whose import can
+  mean a file or a name in one, as Rust's and Python's can, says which
+  (`Target::ByName`). A member of a value is left out, as nothing in the
+  file says what the value's type is.
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`

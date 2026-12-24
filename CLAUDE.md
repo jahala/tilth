@@ -30,6 +30,7 @@ crates/tilth-core/src/
     deps/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
+      taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.

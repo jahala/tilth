@@ -250,20 +250,20 @@ struct Occurrence<'t> {
 }
 
 /// A name as the code around it writes it: `x.y.Till.MAX`, at `Till`.
-struct Written<'t> {
+pub(super) struct Written<'t> {
     /// `x`, `y`.
-    before: Vec<&'t str>,
+    pub(super) before: Vec<&'t str>,
     /// It starts at the outermost package, by the mark the language has.
-    from_root: bool,
+    pub(super) from_root: bool,
     /// `MAX`.
-    next: Option<&'t str>,
+    pub(super) after: Vec<&'t str>,
 }
 
 impl<'t> Written<'t> {
     /// The name around `at` of `text`. `None` for a member of an expression
     /// (`make().Till`). `root` is what a name that starts at the outermost
     /// package starts with.
-    fn read(text: &'t str, at: &Range<usize>, root: Option<&str>) -> Option<Self> {
+    pub(super) fn read(text: &'t str, at: &Range<usize>, root: Option<&str>) -> Option<Self> {
         const SEPARATORS: [&str; 3] = ["::", ".", "\\"];
         let mut before = Vec::new();
         let mut start = at.start;
@@ -293,22 +293,34 @@ impl<'t> Written<'t> {
         } else if follows_nothing {
             return None;
         }
-        let after = text[at.end..].trim_start();
-        let next = ["?.", "::", ".", "\\"]
+        let mut after = Vec::new();
+        let mut rest = &text[at.end..];
+        while let Some(name) = ["?.", "::", ".", "\\"]
             .iter()
-            .find_map(|separator| after.strip_prefix(separator))
+            .find_map(|separator| rest.trim_start().strip_prefix(separator))
             .map(str::trim_start)
-            .and_then(|after| after.split(|c| !is_word_char(c)).next())
-            .filter(|next| !next.is_empty());
+        {
+            let end = name.find(|c| !is_word_char(c)).unwrap_or(name.len());
+            if end == 0 {
+                break;
+            }
+            after.push(&name[..end]);
+            rest = &name[end..];
+        }
         Some(Self {
             before,
             from_root,
-            next,
+            after,
         })
     }
 }
 
-impl Written<'_> {
+impl<'t> Written<'t> {
+    /// The name right after it.
+    fn next(&self) -> Option<&'t str> {
+        self.after.first().copied()
+    }
+
     fn is_plain(&self) -> bool {
         self.before.is_empty() && !self.from_root
     }
@@ -530,10 +542,9 @@ impl<'t> File<'t> {
         own: &[Own],
     ) -> Option<(&'t Item, Meaning, Option<&Imported>)> {
         let Written {
-            before,
-            from_root,
-            next,
+            before, from_root, ..
         } = &at.written;
+        let next = at.written.next();
         let is_own = |own: &Own| own.word == at.word && own.seen_in.contains(&at.node.start_byte());
         if at.written.is_plain() && own.iter().any(is_own) {
             return None;
@@ -553,7 +564,7 @@ impl<'t> File<'t> {
                 let full: Parts = source.chain(rest.map(ToString::to_string)).collect();
                 let item = types
                     .clone()
-                    .find(|item| item.is_named_by(&full, self.rules) && item.holds(*next))?;
+                    .find(|item| item.is_named_by(&full, self.rules) && item.holds(next))?;
                 Some((item, Meaning::Target(Link::Imports), Some(import)))
             });
         }
@@ -562,7 +573,7 @@ impl<'t> File<'t> {
                 .is_some_and(|rest| rest.iter().eq(before.iter()))
         };
         types.find_map(|item| {
-            if item.word != at.word || !item.holds(*next) {
+            if item.word != at.word || !item.holds(next) {
                 return None;
             }
             let package = self.rules.package.as_ref();
@@ -630,7 +641,7 @@ impl<'t> File<'t> {
             // A name can be written two ways, and one of them says more.
             let line = at.node.start_position().row as u32 + 1;
             for place in [Some(line), None] {
-                let word = (at.word, at.written.next, place);
+                let word = (at.word, at.written.next(), place);
                 let known = meanings.entry(word).or_insert(meaning);
                 *known = meaning.min(*known);
             }
@@ -788,7 +799,7 @@ impl Imported {
 }
 
 /// The parts of `name`, whatever marks part them.
-fn parts(name: &str) -> Parts {
+pub(super) fn parts(name: &str) -> Parts {
     let parts = name.split(|c| !is_word_char(c));
     parts
         .filter(|part| !part.is_empty())
