@@ -1,14 +1,18 @@
 //! PHP language spec.
 
+use std::path::Path;
+
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Reference, Statements,
+    ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::is_bodiless;
+use crate::manifests::Manifests;
+use crate::parser::{self, plain_text};
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: (name) @callee)\n",
@@ -62,23 +66,125 @@ const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
         // The `use` of a trait in a class names no module.
         outlined: &["namespace_use_declaration", "use_declaration"],
-        query: "(namespace_use_declaration) @statement",
+        query: "[(namespace_use_declaration)
+                 (include_expression) (include_once_expression)
+                 (require_expression) (require_once_expression)] @statement",
         max_depth: None,
-        read: read_use,
+        read: |node, src, out| match node.kind() {
+            "namespace_use_declaration" => read_use(node, src, out),
+            _ => read_include(node, src, out),
+        },
     },
     // A closure's `use ($x)` takes variables.
     is_line: |line| {
-        line.strip_prefix("use ")
-            .is_some_and(|rest| !rest.starts_with('('))
+        opens_include(line)
+            || line
+                .strip_prefix("use ")
+                .is_some_and(|rest| !rest.starts_with('('))
     },
-    is_external: |_| true,
-    source_in: source_by_shape,
-    resolver: None,
+    is_external: |source| !source.starts_with('.'),
+    source_in: |statement| {
+        if opens_include(statement) {
+            included_path(statement).unwrap_or_default()
+        } else {
+            source_by_shape(statement)
+        }
+    },
+    resolver: Some(Resolver {
+        target: included_file,
+        // An autoloader finds most classes, and no statement names their file.
+        reached_by_import: |_, _| false,
+    }),
     module_name: module_by_stem,
     package: None,
     reexports: None,
     private_names: None,
 };
+
+/// Whether `line` opens with one of the four expressions that include a file.
+fn opens_include(line: &str) -> bool {
+    let word = line.split(|c| !SPEC.names.continues(c)).next();
+    matches!(
+        word,
+        Some("include" | "include_once" | "require" | "require_once")
+    )
+}
+
+/// The path that `statement`, the text of an `include`, names.
+fn included_path(statement: &str) -> Option<String> {
+    let code = format!("<?php {statement};");
+    let tree = parser::tree(&tree_sitter_php::LANGUAGE_PHP.into(), &code)?;
+    let include = tree.root_node().named_child(1)?.named_child(0)?;
+    spelled_path(include.named_child(0)?, &code)
+}
+
+/// Read an `include` or a `require`, which declares in the file all that the
+/// file it names declares.
+fn read_include(include: Node, src: &str, out: &mut Vec<Reference>) {
+    let named = || {
+        let path = include.named_child(0)?;
+        let source = spelled_path(path, src)?;
+        Some(Import::new(include, path, source, vec![Binding::Glob]))
+    };
+    out.extend(named().map(Reference::from));
+}
+
+/// The path an expression spells: a string, a directory above the file, or
+/// several of them joined. A directory reads as `.` and `..`, from the file's.
+fn spelled_path(expression: Node, src: &str) -> Option<String> {
+    let part = |field| spelled_path(expression.child_by_field_name(field)?, src);
+    match expression.kind() {
+        "string" | "encapsed_string" => Some(text(plain_text(expression)?, src).to_string()),
+        "parenthesized_expression" => spelled_path(expression.named_child(0)?, src),
+        "binary_expression" if text(expression.child_by_field_name("operator")?, src) == "." => {
+            Some(part("left")? + &part("right")?)
+        }
+        "name" if text(expression, src) == "DIRECTORY_SEPARATOR" => Some("/".to_string()),
+        _ => Some(match levels_up(expression, src)? {
+            0 => ".".to_string(),
+            levels => vec![".."; levels.into()].join("/"),
+        }),
+    }
+}
+
+/// How far above the file's directory the one that `__DIR__`, or a `dirname`
+/// of it or of `__FILE__`, stands for is.
+fn levels_up(directory: Node, src: &str) -> Option<u8> {
+    if directory.kind() == "name" && text(directory, src) == "__DIR__" {
+        return Some(0);
+    }
+    let function = directory.child_by_field_name("function")?;
+    if text(function, src).trim_start_matches('\\') != "dirname" {
+        return None;
+    }
+    let arguments = directory.child_by_field_name("arguments")?;
+    let argument = |index| arguments.named_child(index)?.named_child(0);
+    let up = match argument(1) {
+        Some(levels) => text(levels, src).parse::<u8>().ok()?,
+        None => 1,
+    };
+    let of = argument(0)?;
+    if of.kind() == "name" && text(of, src) == "__FILE__" {
+        up.checked_sub(1)
+    } else {
+        up.checked_add(levels_up(of, src)?)
+    }
+}
+
+/// The file an `include` in `file` names, looked for from the file's
+/// directory. PHP looks a name without a leading dot up on the include path,
+/// which the installation sets, and then there; one with a dot starts where
+/// the process runs, which no file says. What a `use` names has no file by any
+/// rule of PHP's.
+fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
+    let import = reference.import()?;
+    let path = Path::new(&import.source);
+    if import.bindings != [Binding::Glob] || path.has_root() {
+        return None;
+    }
+    let candidate = file.parent()?.join(path);
+    candidate.is_file().then(|| candidate.into())
+}
 
 /// `use A\B;`, `use A\B as C, D\E;` and the group `use A\{B, C as D};`, one
 /// module per clause, its alias left out. A group's members sit under its
@@ -129,7 +235,8 @@ fn read_use(node: Node, src: &str, out: &mut Vec<Reference>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_imports::{assert_binds, sources, whole};
+    use crate::lang::import_rules::Binding;
+    use crate::test_imports::{assert_binds, related, sources, whole, write_tree};
     use crate::types::Lang;
 
     /// A group names each member under its prefix, and no alias is part of a
@@ -147,6 +254,84 @@ mod tests {
                 "Qux",
                 "Foo\\helper"
             ]
+        );
+    }
+
+    #[test]
+    fn a_file_is_included_wherever_an_expression_can_stand() {
+        for (statement, source) in [
+            ("require __DIR__ . '/u.php';", "./u.php"),
+            ("require_once __DIR__.\"/../u.php\";", "./../u.php"),
+            ("include 'u.php';", "u.php"),
+            ("include_once('lib/u.php');", "lib/u.php"),
+            ("require './u.php';", "./u.php"),
+            ("$c = require dirname(__FILE__) . '/u.php';", "./u.php"),
+            ("return include dirname(__DIR__) . '/u.php';", "../u.php"),
+            ("require \\dirname(__DIR__, 2) . '/u.php';", "../../u.php"),
+            ("require dirname(dirname(__FILE__)) . '/u.php';", "../u.php"),
+            (
+                "require(__DIR__ . DIRECTORY_SEPARATOR . 'u' . '.php');",
+                "./u.php",
+            ),
+            ("function f() { if (x()) { @include 'u.php'; } }", "u.php"),
+        ] {
+            let content = format!("<?php\n{statement}\n");
+            assert_eq!(sources(&content, Lang::Php), [source], "{statement}");
+        }
+    }
+
+    #[test]
+    fn a_path_the_file_does_not_spell_out_is_no_import() {
+        for statement in [
+            "require \"$dir/u.php\";",
+            "require \"{$dir}/u.php\";",
+            "require $dir . '/u.php';",
+            "require ROOT . '/u.php';",
+            "require dirname($dir) . '/u.php';",
+            "require dirname(__DIR__, $n) . '/u.php';",
+            "require basename(__DIR__) . '/u.php';",
+            "require __DIR__ + '/u.php';",
+            "require dirname(__DIR__, 4000000000) . '/u.php';",
+            "$x->require('u.php');",
+            "// require 'u.php';",
+            "$s = \"require 'u.php';\";",
+        ] {
+            let content = format!("<?php\n{statement}\n");
+            assert!(sources(&content, Lang::Php).is_empty(), "{statement}");
+        }
+    }
+
+    #[test]
+    fn an_included_file_gives_every_name_it_declares() {
+        assert_binds(
+            "<?php\nrequire 'u.php';\n",
+            Lang::Php,
+            &[("u.php", vec![Binding::Glob])],
+        );
+    }
+
+    /// A bare name is looked up on the include path, which only the
+    /// installation knows, and then beside the script.
+    #[test]
+    fn an_included_path_is_one_from_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = "<?php\nuse Plain;\nrequire __DIR__ . '/u.php';\ninclude 'v.phtml';\n\
+                    include 'b/w.php';\nrequire dirname(__DIR__) . '/u.php';\n\
+                    include 'PEAR.php';\ninclude '/u.php';\n";
+        write_tree(
+            tmp.path(),
+            &[
+                ("u.php", ""),
+                ("a/Plain", ""),
+                ("a/u.php", ""),
+                ("a/v.phtml", ""),
+                ("a/b/w.php", ""),
+                ("a/main.php", main),
+            ],
+        );
+        assert_eq!(
+            related(tmp.path(), "a/main.php"),
+            ["a/u.php", "a/v.phtml", "a/b/w.php", "u.php"]
         );
     }
 

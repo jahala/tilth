@@ -165,6 +165,9 @@ mod tests {
             ("mod/a_test.go", Lang::Go, false),
             ("a.go", Lang::Go, false),
             ("A.java", Lang::Java, false),
+            // An autoloader finds most of them with no statement.
+            ("a.rb", Lang::Ruby, false),
+            ("a.php", Lang::Php, false),
         ] {
             let path = tmp.path().join(file);
             let by_import = reached_by_import(&path, lang, &Manifests::default());
