@@ -1,7 +1,7 @@
 //! The project manifests that name a project's own modules: a Go module's
-//! `go.mod`, and the `Cargo.toml` files of a Cargo workspace. Import
-//! resolution reads them to tell an import of the project's own code from
-//! an import of another project's.
+//! `go.mod`, the `Cargo.toml` files of a Cargo workspace, and the gemspecs
+//! and `Gemfile` of Ruby gems. Import resolution reads them to tell an import
+//! of the project's own code from an import of another project's.
 
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
@@ -27,6 +27,15 @@ pub(crate) struct RustLibrary {
     pub(crate) root: PathBuf,
 }
 
+/// What the `Gemfile` of a Ruby project gives the programs Bundler starts.
+#[derive(Debug)]
+pub(crate) struct Bundle {
+    /// The directory holding it.
+    pub(crate) root: PathBuf,
+    /// The directories of the project it puts on the load path.
+    pub(crate) load_path: Vec<PathBuf>,
+}
+
 /// The manifests above the directories asked about, each found and read
 /// once for the life of the value. One value serves every resolution of a
 /// call, across threads: a deps call makes one and resolves every import
@@ -41,6 +50,11 @@ pub(crate) struct Manifests {
     /// Per directory, the library of the nearest Cargo package at or above
     /// it, for a package no workspace above claims.
     packages: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
+    /// Per directory, the load path of the Ruby gem whose gemspec is the
+    /// nearest at or above it.
+    gems: DashMap<PathBuf, Option<Arc<[PathBuf]>>>,
+    /// Per directory, what the nearest `Gemfile` at or above it gives.
+    bundles: DashMap<PathBuf, Option<Arc<Bundle>>>,
 }
 
 impl Manifests {
@@ -69,6 +83,22 @@ impl Manifests {
             .map(|library| library.name.clone())
     }
 
+    /// The directories that the Ruby gem `dir` belongs to puts on the load
+    /// path. `None` outside any gem.
+    pub(crate) fn gem_load_path(
+        &self,
+        dir: &Path,
+        read: Read<[PathBuf]>,
+    ) -> Option<Arc<[PathBuf]>> {
+        nearest(&self.gems, dir, read)
+    }
+
+    /// What the `Gemfile` for `dir` gives: the nearest at or above it, as
+    /// Bundler looks for one.
+    pub(crate) fn bundle(&self, dir: &Path, read: Read<Bundle>) -> Option<Arc<Bundle>> {
+        nearest(&self.bundles, dir, read)
+    }
+
     /// The libraries code in `dir` can name: those of the members of its
     /// workspace. By Cargo's rule a package that no workspace above claims
     /// is the root of its own, with itself as the one member.
@@ -78,13 +108,17 @@ impl Manifests {
     }
 }
 
+/// Reads the manifest in a directory: stops the climb with what it says, or
+/// goes on to the directory above. Ruby's own file reads Ruby's.
+pub(crate) type Read<T> = fn(&Path) -> ControlFlow<Option<Arc<T>>>;
+
 /// What `read` finds in the nearest directory at or above `dir` where it
 /// stops the climb, `None` when it stops nowhere. Each directory climbed
 /// through keeps the answer in `memo`, so no directory is read twice.
 fn nearest<T: ?Sized>(
     memo: &DashMap<PathBuf, Option<Arc<T>>>,
     dir: &Path,
-    read: fn(&Path) -> ControlFlow<Option<Arc<T>>>,
+    read: Read<T>,
 ) -> Option<Arc<T>> {
     let mut climbed = Vec::new();
     let mut found = None;
@@ -225,13 +259,18 @@ fn members(root: &Path, pattern: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The directories in `dir`, sorted.
-fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    entries(dir, Path::is_dir)
+}
+
+/// The paths in `dir` that `keep` accepts, sorted.
+pub(crate) fn entries(dir: &Path, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| keep(path))
         .collect();
     found.sort();
     found

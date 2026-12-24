@@ -1414,6 +1414,24 @@ type (
         assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
     }
 
+    /// Every call of Ruby is a `call`, and a method may be named as a kind of
+    /// node is.
+    #[test]
+    fn a_ruby_call_that_loads_a_file_is_an_import() {
+        let src = "require 'a'\nrequire_relative('b')\nload 'c.rake'\nrequire d\nputs 'e'\n\
+                   method 'f'\ng.load 'h'\nmodule M\n  autoload :I, 'i'\nend\n";
+        assert_eq!(
+            names(src, Lang::Ruby),
+            [
+                "require 'a'",
+                "require_relative('b')",
+                "load 'c.rake'",
+                "M",
+                "autoload :I, 'i'"
+            ]
+        );
+    }
+
     /// The grammar calls a module's name an `alias` too.
     #[test]
     fn an_elixir_module_name_is_no_import() {

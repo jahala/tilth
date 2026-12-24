@@ -23,7 +23,7 @@ pub(crate) struct ImportRules {
     pub(crate) is_external: fn(&str) -> bool,
     /// The module a statement names, read from its text without the space
     /// around it and a closing `;` (`imports::extract_import_source`).
-    pub(crate) source_in: fn(&str) -> &str,
+    pub(crate) source_in: fn(&str) -> String,
     /// How an import finds what it names on disk. `None` where only a build
     /// system knows.
     pub(crate) resolver: Option<Resolver>,
@@ -102,8 +102,8 @@ pub(crate) enum Statements {
     None,
     /// The syntax tree holds them.
     Tree {
-        /// The node kinds, or in Elixir the words, an outline lists as
-        /// imports. An include or a sourced script is none.
+        /// The node kinds, or in Elixir and Ruby the words, an outline lists
+        /// as imports. An include or a sourced script is none.
         outlined: &'static [&'static str],
         /// Matches the nodes that can be a statement.
         query: &'static str,
@@ -161,7 +161,10 @@ impl From<PathBuf> for Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     /// The module as the file spells it, without an alias: `example.com/m/core`,
-    /// `crate::seams::git`, `json`, `./core`, `"util.h"`. `is_external` reads it.
+    /// `crate::seams::git`, `json`, `./core`, `"util.h"`. A path that starts at
+    /// the file's directory by the statement's own words starts with a dot:
+    /// `./u` for Ruby's `require_relative "u"`, `../u.php` for PHP's
+    /// `require dirname(__DIR__) . '/u.php'`. `is_external` reads it.
     pub source: String,
     /// The 1-based line on which the statement names this module.
     pub line: u32,
@@ -313,12 +316,12 @@ pub(crate) enum CommonJsExport {
 /// `use`, an `import` with or without a `from`, an `export … from`, a Python
 /// `from`, and a C `#include`, whose quotes or angle brackets `is_external`
 /// reads. The last word of any other.
-pub(crate) fn source_by_shape(statement: &str) -> &str {
+pub(crate) fn source_by_shape(statement: &str) -> String {
     if let Some(path) = after_use(statement) {
         let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
-        return stem.trim().trim_end_matches("::");
+        return stem.trim().trim_end_matches("::").to_string();
     }
-    if statement.starts_with("import") || statement.starts_with("export") {
+    let source = if statement.starts_with("import") || statement.starts_with("export") {
         statement
             .split_once("from ")
             .map(|(_, source)| source)
@@ -332,7 +335,8 @@ pub(crate) fn source_by_shape(statement: &str) -> &str {
         header_name(rest)
     } else {
         statement.split_whitespace().last().unwrap_or(statement)
-    }
+    };
+    source.to_string()
 }
 
 /// What follows the `use` that `line` opens, under any visibility of Rust's:

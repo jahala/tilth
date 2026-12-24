@@ -180,7 +180,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         query: SIBLING_QUERY,
         own: OwnObject::Receiver(method_receiver),
     }),
-    stdlib: StdlibRule::GoRoots(GO_STDLIB_ROOTS),
+    stdlib: StdlibRule::Paths(GO_STDLIB_ROOTS),
     manifests: &["go.mod"],
     defines: DEFINES,
     entries: ENTRIES,

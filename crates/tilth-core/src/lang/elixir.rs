@@ -446,7 +446,7 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
 }
 
 /// The module a directive names, without its options.
-fn directive_module(statement: &str) -> &str {
+fn directive_module(statement: &str) -> String {
     DIRECTIVES
         .iter()
         .find_map(|directive| statement.strip_prefix(directive)?.strip_prefix(' '))
@@ -455,6 +455,7 @@ fn directive_module(statement: &str) -> &str {
                 .map_or(rest, |(module, _)| module)
                 .trim()
         })
+        .to_string()
 }
 
 #[cfg(test)]

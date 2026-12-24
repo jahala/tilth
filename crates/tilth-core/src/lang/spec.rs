@@ -87,9 +87,9 @@ pub enum StdlibRule {
     Prefixes(&'static [&'static str]),
     /// Source matches if its first `'.'`-delimited segment is in `set` (Python).
     PythonSegment(&'static [&'static str]),
-    /// Source matches if its first `'/'`-delimited segment is in `set` (Go:
-    /// the import's root path segment is a stdlib package root).
-    GoRoots(&'static [&'static str]),
+    /// Source matches if it is one of these paths or lies under one (Go's
+    /// `net`, Ruby's `net/http`).
+    Paths(&'static [&'static str]),
 }
 
 impl StdlibRule {
@@ -102,7 +102,11 @@ impl StdlibRule {
                 let first = source.split('.').next().unwrap_or("");
                 set.contains(&first)
             }
-            Self::GoRoots(set) => set.contains(&source.split('/').next().unwrap_or(source)),
+            Self::Paths(paths) => paths.iter().any(|path| {
+                source
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }),
         }
     }
 }
@@ -335,12 +339,12 @@ mod tests {
         assert!(!rule.matches("mypackage.os"));
     }
 
-    // Go's rule (post-PR-71): a GoRoots allowlist keyed on the first `/`-segment.
+    // Go's rule (post-PR-71): a Paths allowlist keyed on the first `/`-segment.
     // A multi-segment import (`net/http`) is stdlib when its root (`net`) is in the
     // set; a bare local package (`mypackage`) is NOT stdlib. These pin that rule.
     #[test]
     fn stdlib_go_root_segment_is_stdlib() {
-        let rule = StdlibRule::GoRoots(&["fmt", "net", "encoding"]);
+        let rule = StdlibRule::Paths(&["fmt", "net", "encoding"]);
         assert!(rule.matches("fmt"), "bare stdlib root");
         assert!(rule.matches("net/http"), "multi-segment stdlib via root");
         assert!(
@@ -351,7 +355,7 @@ mod tests {
 
     #[test]
     fn stdlib_go_non_root_is_not_stdlib() {
-        let rule = StdlibRule::GoRoots(&["fmt", "net"]);
+        let rule = StdlibRule::Paths(&["fmt", "net"]);
         // Local/third-party roots are not in the set.
         assert!(
             !rule.matches("mypackage"),
