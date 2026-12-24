@@ -373,21 +373,21 @@ fn diff_has_the_default_budget_of_the_mcp_tool() {
 /// `ROOT` in stderr is the folder they run in.
 type Ending<'a> = (i32, bool, &'a str, &'a [&'a str]);
 
-/// Run each command line in `cwd` and compare how it ends. Every one that
-/// differs is reported, so one run shows the whole change.
+/// Run each command line in `cwd`, resolved, and compare how it ends. Every
+/// one that differs is reported, so one run shows the whole change.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn assert_endings(cwd: &Path, endings: &[Ending]) {
-    let root = canonical::path(cwd).expect("resolve the folder");
-    let root = root.to_str().expect("UTF-8 path").replace('\\', "/");
+    let cwd = canonical::path(cwd).expect("resolve the folder");
+    let root = cwd.to_str().expect("UTF-8 path").replace('\\', "/");
     let mut wrong = String::new();
     for &(code, prints, says, lines) in endings {
         let says = says.replace("ROOT", &root);
         for line in lines {
             let args: Vec<&str> = line.split_whitespace().collect();
-            let (got, stdout, stderr) = run(&args, cwd);
+            let (got, stdout, stderr) = run(&args, &cwd);
             let stderr = without_deadline_note(&stderr);
             let as_said = stderr.starts_with(&says) && stderr.is_empty() == says.is_empty();
             if got != Some(code) || stdout.is_empty() == prints || !as_said {
