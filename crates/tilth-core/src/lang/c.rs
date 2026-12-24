@@ -2,9 +2,12 @@
 
 use std::path::Path;
 
+use tree_sitter::Node;
+
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
-    module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
+    after_include, header_name, line_of, module_by_stem, source_by_shape, text, Binding, Import,
+    ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
@@ -51,10 +54,19 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     words: OutlineWords::COMMON,
 };
 
-/// The import rules of C and C++: one `#include` per line.
+/// The import rules of C and C++.
 pub(crate) const IMPORTS: ImportRules = ImportRules {
-    statements: Statements::Lines,
-    is_line: |line| line.starts_with("#include"),
+    statements: Statements::Tree {
+        outlined: &[],
+        // The directive, whatever node holds it: the grammar has a
+        // `preproc_include` between statements only. In a struct or an enum an
+        // include is a `preproc_call`, and in an expression its token stands
+        // in an error.
+        query: "[\"#include\" (preproc_directive)] @directive",
+        max_depth: None,
+        read: read_include,
+    },
+    is_line: |line| after_include(line).is_some(),
     is_external,
     source_in: source_by_shape,
     resolver: Some(Resolver {
@@ -67,6 +79,30 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     reexports: None,
     private_names: None,
 };
+
+/// Read the include `directive` opens. The path is the first node after it
+/// that is no comment, and makes every name the header declares visible.
+fn read_include(directive: Node, src: &str, out: &mut Vec<Reference>) {
+    if after_include(text(directive, src)).is_none() {
+        return;
+    }
+    let mut after = std::iter::successors(Some(directive), |node| following(*node)).skip(1);
+    if let Some(path) = after.find(|node| node.kind() != "comment") {
+        out.push(Reference::from(Import {
+            source: header_name(&src[path.start_byte()..]).to_string(),
+            line: line_of(path),
+            start_line: line_of(directive),
+            end_line: line_of(path),
+            bindings: vec![Binding::Glob],
+        }));
+    }
+}
+
+/// The node that starts after `node` ends, beside it or beside the nearest
+/// node around it that has one.
+fn following(node: Node) -> Option<Node> {
+    std::iter::successors(Some(node), Node::parent).find_map(|around| around.next_sibling())
+}
 
 /// `.h` names C's headers and C++'s: one that holds C++ syntax is C++.
 fn header_lang(path: &Path, content: &str) -> Lang {
@@ -234,7 +270,10 @@ int main(void) { return add(1, 2); }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::imports::{extract_import_source, extract_imports};
     use crate::lang::detect_file_type_with_content;
+    use crate::parsed::parse;
+    use crate::test_imports::{related, sources, write_tree};
     use crate::types::FileType;
 
     fn header(content: &str) -> FileType {
@@ -293,5 +332,92 @@ mod tests {
             detect_file_type_with_content(Path::new("x.rs"), cpp),
             FileType::Code(Lang::Rust)
         );
+    }
+
+    #[test]
+    fn an_include_is_read_as_the_preprocessor_reads_its_line() {
+        for (content, named) in [
+            ("#include \"a.h\" // why\n", &["\"a.h\""][..]),
+            ("#include <a.h> /* why */\n", &["<a.h>"]),
+            ("#include /* why */ \"a.h\"\n", &["\"a.h\""]),
+            ("#include\"a.h\"\n", &["\"a.h\""]),
+            ("  #  include \"a.h\"\n", &["\"a.h\""]),
+            ("#\tinclude\t<a.h>\r\n", &["<a.h>"]),
+            ("#include \\\n  \"a.h\"\n", &["\"a.h\""]),
+            ("#include \"a.h\"", &["\"a.h\""]),
+            ("#include \"a.h\";\n", &["\"a.h\""]),
+            ("#include \"a//b.h\"\n", &["\"a//b.h\""]),
+            ("#import \"a.h\"\n", &["\"a.h\""]),
+            // No path spelled out, and a path only the build's search finds.
+            ("#include CONFIG_H\n#include AT(\"a.h\")\n", &[]),
+            ("#include_next \"a.h\"\n#include_next <a.h>\n", &[]),
+            ("/*\n#include \"a.h\"\n*/\n// #include \"b.h\"\n", &[]),
+            ("#define X \\\n#include \"a.h\"\n", &[]),
+        ] {
+            for lang in [Lang::C, Lang::Cpp] {
+                assert_eq!(sources(content, lang), named, "{lang:?} {content:?}");
+            }
+        }
+        let raw = "auto s = R\"(\n#include \"a.h\"\n)\";\n";
+        assert_eq!(sources(raw, Lang::Cpp), [""; 0]);
+    }
+
+    /// The preprocessor takes an include on any line, where the grammar has
+    /// one only between statements.
+    #[test]
+    fn an_include_is_read_wherever_it_stands() {
+        for content in [
+            "#ifdef A\n@\n#endif\n",
+            "#if A\n#else\n@\n#endif\n",
+            "extern \"C\" {\n@\n}\n",
+            "void f(void) {\n  if (x) {\n@\n  }\n}\n",
+            "struct s {\n  int a;\n@\n};\n",
+            "enum e {\n@\n};\n",
+            "int t[] = {\n@\n};\n",
+            "int t[] = {\n  1,\n@\n  2,\n};\n",
+            "int x =\n@\n;\n",
+            "int x = f(1,\n@\n);\n",
+            "void f(int a,\n@\n);\n",
+            "int f( { @@ )) }\n@\nstruct {{{\n",
+        ] {
+            for include in ["#include \"a.h\"", "# include \"a.h\" // why"] {
+                let content = content.replace("\n@\n", &format!("\n{include}\n"));
+                for lang in [Lang::C, Lang::Cpp] {
+                    assert_eq!(sources(&content, lang), ["\"a.h\""], "{lang:?} {content:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_include_on_two_lines_names_its_header_on_the_second() {
+        let import = extract_imports(&parse("\n#include \\\n  \"a.h\"\n", Lang::C)).remove(0);
+        assert_eq!((import.line, import.start_line, import.end_line), (3, 2, 3));
+    }
+
+    #[test]
+    fn an_include_with_a_comment_finds_its_header() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("util.h", ""),
+                ("b.h", ""),
+                (
+                    "a.c",
+                    "#include \"util.h\" // helpers\n#  include \"b.h\"\n#include <util.h>\n",
+                ),
+            ],
+        );
+        assert_eq!(related(tmp.path(), "a.c"), ["util.h", "b.h"]);
+    }
+
+    #[test]
+    fn an_includes_text_names_its_header_without_the_comment() {
+        for lang in [Some(Lang::C), Some(Lang::Cpp), None] {
+            for statement in ["#include \"a.h\" // why", "#  include \"a.h\" /* why */"] {
+                assert_eq!(extract_import_source(statement, lang), "\"a.h\"");
+            }
+        }
     }
 }

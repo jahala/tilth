@@ -100,14 +100,10 @@ pub(crate) struct Takes {
 pub(crate) enum Statements {
     /// tilth reads none.
     None,
-    /// Each line `is_line` accepts names one file.
-    Lines,
-    /// The syntax tree holds them, for a language whose statement can name
-    /// several modules, span lines, or carry an alias or modifier that is
-    /// not part of the module.
+    /// The syntax tree holds them.
     Tree {
         /// The node kinds, or in Elixir the words, an outline lists as
-        /// imports.
+        /// imports. An include or a sourced script is none.
         outlined: &'static [&'static str],
         /// Matches the nodes that can be a statement.
         query: &'static str,
@@ -122,12 +118,11 @@ pub(crate) enum Statements {
 }
 
 impl Statements {
-    /// What an outline lists as an import. An include or a sourced script is
-    /// none.
+    /// What an outline lists as an import.
     pub(crate) fn outlined(&self) -> &'static [&'static str] {
         match self {
             Self::Tree { outlined, .. } => outlined,
-            Self::None | Self::Lines => &[],
+            Self::None => &[],
         }
     }
 }
@@ -315,15 +310,15 @@ pub(crate) enum CommonJsExport {
 }
 
 /// The module a statement names, by the form of the statement: a Rust or PHP
-/// `use`, an `import` with or without a `from`, a Python `from`, and a C
-/// `#include`, whose quotes or angle brackets `is_external` reads. The last
-/// word of any other.
+/// `use`, an `import` with or without a `from`, an `export … from`, a Python
+/// `from`, and a C `#include`, whose quotes or angle brackets `is_external`
+/// reads. The last word of any other.
 pub(crate) fn source_by_shape(statement: &str) -> &str {
-    if let Some(path) = statement.strip_prefix("use ") {
+    if let Some(path) = after_use(statement) {
         let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
         return stem.trim().trim_end_matches("::");
     }
-    if statement.starts_with("import") {
+    if statement.starts_with("import") || statement.starts_with("export") {
         statement
             .split_once("from ")
             .map(|(_, source)| source)
@@ -333,11 +328,48 @@ pub(crate) fn source_by_shape(statement: &str) -> &str {
             .trim_matches(['"', '\'', ';'])
     } else if let Some(module) = statement.strip_prefix("from ") {
         module.split_whitespace().next().unwrap_or_default()
-    } else if let Some(file) = statement.strip_prefix("#include") {
-        file.trim()
+    } else if let Some(rest) = after_include(statement) {
+        header_name(rest)
     } else {
         statement.split_whitespace().last().unwrap_or(statement)
     }
+}
+
+/// What follows the `use` that `line` opens, under any visibility of Rust's:
+/// `pub`, `pub(crate)`, `pub(in a::b)`.
+pub(crate) fn after_use(line: &str) -> Option<&str> {
+    let item = line.strip_prefix("pub").map_or(line, |rest| {
+        let scope = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
+        scope.map_or(rest, |(_, item)| item).trim_start()
+    });
+    item.strip_prefix("use ")
+}
+
+/// What follows the directive when `line` opens a C `#include` or `#import`,
+/// which includes a file once. `#include_next` is neither: the header it
+/// names comes after this file in the build's search path, so it is never the
+/// one beside it.
+pub(crate) fn after_include(line: &str) -> Option<&str> {
+    let directive = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+    let rest = directive
+        .strip_prefix("include")
+        .or_else(|| directive.strip_prefix("import"))?;
+    let word_goes_on = rest.starts_with(|c: char| c == '_' || c.is_alphanumeric());
+    (!word_goes_on).then_some(rest)
+}
+
+/// The header a C include names, in its quotes or angle brackets, from the
+/// text after the directive. Empty for a macro, which spells none.
+pub(crate) fn header_name(text: &str) -> &str {
+    let line = text.trim_start().lines().next().unwrap_or_default();
+    let close = match line.chars().next() {
+        Some('"') => '"',
+        Some('<') => '>',
+        _ => return "",
+    };
+    line[1..]
+        .find(close)
+        .map_or("", |length| &line[..length + 2])
 }
 
 /// The name of a file's module where that is the file's stem.

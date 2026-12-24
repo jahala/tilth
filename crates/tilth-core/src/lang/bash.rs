@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
-    module_by_stem, ImportRules, Reference, Resolver, Statements, Target,
+    module_by_stem, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
@@ -100,12 +100,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 };
 
 const IMPORTS: ImportRules = ImportRules {
-    statements: Statements::Lines,
-    is_line: |line| {
-        line.strip_prefix("source")
-            .or_else(|| line.strip_prefix('.'))
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    statements: Statements::Tree {
+        outlined: &[],
+        query: "(command) @statement",
+        max_depth: None,
+        read: read_source,
     },
+    is_line: |line| after_source(line).is_some(),
     is_external,
     source_in: sourced_path,
     resolver: Some(Resolver {
@@ -117,6 +118,22 @@ const IMPORTS: ImportRules = ImportRules {
     reexports: None,
     private_names: None,
 };
+
+/// Read a `source` or `.` command, whose first argument is the script. The
+/// file sees every name the script declares.
+fn read_source(command: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) {
+    let sources = |name| matches!(text(name, src), "source" | ".");
+    if !command.child_by_field_name("name").is_some_and(sources) {
+        return;
+    }
+    let script = command
+        .child_by_field_name("argument")
+        .filter(|script| matches!(script.kind(), "word" | "string" | "raw_string"));
+    if let Some(script) = script {
+        let source = spelled_path(text(script, src)).to_string();
+        out.push(Import::new(command, script, source, vec![Binding::Glob]).into());
+    }
+}
 
 /// Whether `source` is no path relative to the script: a bare name, which the
 /// shell looks up on its `PATH`, or an absolute path.
@@ -235,25 +252,50 @@ fn leading_bash_command(mut node: tree_sitter::Node) -> Option<tree_sitter::Node
     (node.kind() == "command").then_some(node)
 }
 
-/// The path a `source` or `.` line names. Empty where a variable is part of
-/// it.
-fn sourced_path(statement: &str) -> &str {
-    let path = statement
-        .strip_prefix("source")
-        .or_else(|| statement.strip_prefix('.'))
+/// What follows the command's name when `line` opens a `source` or `.`
+/// command.
+fn after_source(line: &str) -> Option<&str> {
+    line.strip_prefix("source")
+        .or_else(|| line.strip_prefix('.'))
         .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(statement, str::trim_start);
-    if path.contains('$') {
+}
+
+/// The path a `source` or `.` line names: its first argument, which ends at
+/// a space or an operator outside quotes.
+fn sourced_path(statement: &str) -> &str {
+    let arguments = after_source(statement).unwrap_or(statement).trim_start();
+    let mut quote = None;
+    let end = arguments.find(|c: char| match quote {
+        Some(open) => {
+            if c == open {
+                quote = None;
+            }
+            false
+        }
+        None if matches!(c, '"' | '\'') => {
+            quote = Some(c);
+            false
+        }
+        None => c.is_whitespace() || ";&|<>()".contains(c),
+    });
+    spelled_path(end.map_or(arguments, |end| &arguments[..end]))
+}
+
+/// The path an argument spells, without its quotes. Empty where an expansion
+/// is part of it.
+fn spelled_path(argument: &str) -> &str {
+    if argument.contains(['$', '`']) {
         ""
     } else {
-        path.trim_matches(['"', '\''])
+        argument.trim_matches(['"', '\''])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::imports::{extract_import_source, is_import_line};
-    use crate::test_imports::{related, write_tree};
+    use crate::imports::{extract_import_source, extract_imports, is_import_line};
+    use crate::parsed::parse;
+    use crate::test_imports::{related, sources, write_tree};
     use crate::types::Lang;
 
     #[test]
@@ -280,6 +322,75 @@ mod tests {
             ".bashrc must not be detected as an import line"
         );
     }
+
+    #[test]
+    fn a_script_is_sourced_wherever_a_command_can_stand() {
+        for content in [
+            "source ./a.sh # helpers\n",
+            ". ./a.sh\n",
+            ". './a.sh' arg\n",
+            "source \"./a.sh\";\n",
+            "source \\\n  ./a.sh\n",
+            "[ -r ./a.sh ] && . ./a.sh\n",
+            "true || . ./a.sh || exit 1\n",
+            "if true; then . ./a.sh; fi\n",
+            "f() { source ./a.sh; }\n",
+            "case $x in a) . ./a.sh ;; esac\n",
+            "(. ./a.sh) > log 2>&1\n",
+            "x=$(. ./a.sh; echo $y)\n",
+            "@test \"x\" {\n  source ./a.sh\n}\n",
+            // The grammar reads only part of these.
+            "if [ x ; then {{ (\nsource ./a.sh\n}}\n",
+        ] {
+            assert_eq!(sources(content, Lang::Bash), ["./a.sh"], "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_the_file_does_not_spell_out_is_no_import() {
+        for content in [
+            "source \"$dir/a.sh\"\n",
+            "source \"$dir\"/a.sh\n",
+            ". ${dir}/a.sh\n",
+            "source `dirname x`/a.sh\n",
+            "source <(./a.sh)\n",
+            ". $x ./a.sh\n",
+            "source\n",
+            "source < ./a.sh\n",
+            "echo source ./a.sh\n",
+            "cat <<EOF\nsource ./a.sh\nEOF\n",
+            "echo '\nsource ./a.sh\n'\n",
+            "# source ./a.sh\n",
+            "./a.sh\n",
+        ] {
+            assert!(sources(content, Lang::Bash).is_empty(), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_sourced_script_is_on_the_line_that_names_it() {
+        let import = extract_imports(&parse("\nsource \\\n  ./a.sh\n", Lang::Bash)).remove(0);
+        assert_eq!((import.line, import.start_line, import.end_line), (3, 2, 3));
+    }
+
+    #[test]
+    fn a_source_statements_text_names_its_first_argument() {
+        for (statement, path) in [
+            ("source ./a.sh # helpers", "./a.sh"),
+            (". \"./a b.sh\" arg", "./a b.sh"),
+            ("source ./a.sh; echo", "./a.sh"),
+            (". ./a.sh>/dev/null", "./a.sh"),
+            ("source \"$dir\"/a.sh", ""),
+            ("source `dirname x`/a.sh", ""),
+        ] {
+            assert_eq!(
+                extract_import_source(statement, Some(Lang::Bash)),
+                path,
+                "{statement}"
+            );
+        }
+    }
+
     /// The shell looks a bare name up on its `PATH`, so only a path relative
     /// to the script names a file beside it.
     #[test]
