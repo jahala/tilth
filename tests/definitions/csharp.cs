@@ -39,7 +39,8 @@ int coins, notes;
 
 // variable_declaration
 class Rates {
-const int LEFT = 1, RIGHT = 2;
+const
+int LEFT = 1, RIGHT = 2;
 event Sent Changed;
 }
 

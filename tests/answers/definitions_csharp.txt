@@ -40,7 +40,8 @@ int coins, notes;                           coins 70, notes 70          class Li
 
 // variable_declaration
 class Rates {                               Rates 100                   class Rates                     Class Rates
-const int LEFT = 1, RIGHT = 2;              LEFT 70, RIGHT 70           class Rates                     -
+const                                       -                           class Rates                     -
+int LEFT = 1, RIGHT = 2;                    LEFT 80, RIGHT 80           const Rates.LEFT                -
 event Sent Changed;                         Changed 70                  class Rates                     -
 }                                           -                           class Rates                     -
 

@@ -11,7 +11,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::treesitter::{declared_without_body, extract_definition_name};
+use crate::lang::treesitter::{declared_without_body, extract_definition_name, first_line};
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
 /// `generic_name`): free, through a member access, or through a
@@ -40,9 +40,22 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
+    Row::new("variable_declaration", Thing::Constant).named(constant),
     Row::new("variable_declaration", Thing::Field).named(field),
     Row::new("variable_declaration", Thing::Variable),
 ]);
+
+/// The first name a `const` declares.
+fn constant(node: Node, lines: &[&str]) -> Option<String> {
+    let declaration = node.parent()?;
+    let mut cursor = declaration.walk();
+    let is_const = declaration
+        .children(&mut cursor)
+        .any(|c| c.kind() == "modifier" && first_line(c, lines) == "const");
+    is_const
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
+}
 
 /// The first name a field or an event declares. The variables of a function
 /// and of a file's own statements are of the same kind.
