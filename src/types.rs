@@ -6,6 +6,8 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     Full,
+    /// The first lines of a file that has no outline.
+    Start,
     Outline,
     Signature,
     Keys,
@@ -20,6 +22,7 @@ impl std::fmt::Display for ViewMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Full => write!(f, "full"),
+            Self::Start => write!(f, "start of file"),
             Self::Outline => write!(f, "outline"),
             Self::Signature => write!(f, "signature"),
             Self::Keys => write!(f, "keys"),

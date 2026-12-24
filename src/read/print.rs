@@ -14,7 +14,7 @@ use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use tilth_core::program::shown;
-use tilth_core::{OutlineEntry, OutlineKind, Unit};
+use tilth_core::{OutlineEntry, Unit};
 
 /// How many of a file's local imports the "Related:" hint names, in
 /// import order.
@@ -26,8 +26,8 @@ enum Printed<'a> {
     Text(Text<'a>),
     /// Something made from the file, in place of its lines.
     Outline(OutlineView<'a>),
-    /// The whole file where it fits, its outline where it does not.
-    TextOrOutline(Text<'a>, OutlineView<'a>),
+    /// The whole file where it fits, the other view where it does not.
+    WholeOr(Text<'a>, Box<Self>),
     /// A directory's entries, a line each, under the header.
     Listing(String, &'a [String]),
     /// What no budget shortens: the line on an empty file, a binary, an error.
@@ -52,7 +52,7 @@ impl Printed<'_> {
     /// What a read with no budget prints.
     fn whole(&self) -> String {
         match self {
-            Self::Text(text) | Self::TextOrOutline(text, _) => text.whole(),
+            Self::Text(text) | Self::WholeOr(text, _) => text.whole(),
             Self::Outline(outline) => outline.fit(u64::MAX),
             Self::Listing(head, entries) => listing(head, entries, u64::MAX, u64::MAX),
             Self::Fixed(text) => text.clone(),
@@ -62,7 +62,7 @@ impl Printed<'_> {
     /// The bytes of the whole print.
     fn len(&self) -> usize {
         match self {
-            Self::Text(text) | Self::TextOrOutline(text, _) => text.len(),
+            Self::Text(text) | Self::WholeOr(text, _) => text.len(),
             _ => self.whole().len(),
         }
     }
@@ -71,14 +71,24 @@ impl Printed<'_> {
         self.len() <= bytes(budget)
     }
 
+    /// Whether a budget cuts it to lines of the file, which it ends with the
+    /// call that reads on.
+    fn cuts_to_lines(&self) -> bool {
+        match self {
+            Self::Text(_) => true,
+            Self::WholeOr(_, other) => other.cuts_to_lines(),
+            Self::Outline(_) | Self::Listing(..) | Self::Fixed(_) => false,
+        }
+    }
+
     /// The whole print where it fits `budget`. Otherwise as much of it as
     /// fits, by whole lines or entries, under the header and above a line
     /// that says what is left out, `of` the file it names when lines of that
     /// file stand between the two.
     fn fit(&self, budget: u64, of: &str) -> String {
         match self {
-            Self::TextOrOutline(text, outline) if !text.fits(budget) => outline.fit(budget),
-            Self::Text(text) | Self::TextOrOutline(text, _) => {
+            Self::WholeOr(text, other) if !text.fits(budget) => other.fit(budget, of),
+            Self::Text(text) | Self::WholeOr(text, _) => {
                 let kept = text.kept(budget);
                 text.cut(kept, budget, if kept == 0 { "" } else { of })
             }
@@ -95,7 +105,8 @@ impl Printed<'_> {
         loop {
             let floor = match self {
                 Self::Text(text) => text.cut(0, budget, ""),
-                Self::Outline(outline) | Self::TextOrOutline(_, outline) => outline.fit(0),
+                Self::Outline(outline) => outline.fit(0),
+                Self::WholeOr(_, other) => return other.floor(),
                 Self::Listing(head, entries) => listing(head, entries, 0, budget),
                 Self::Fixed(text) => text.clone(),
             };
@@ -130,9 +141,11 @@ pub(super) fn fits(answer: &FileAnswer, budget: u64) -> bool {
 /// Whether what `answer` prints in `budget` leaves room for a hint under it.
 /// A cut text takes none: it ends with the call that reads on.
 pub(super) fn takes_hint(answer: &FileAnswer, budget: u64) -> bool {
-    let len = match view(answer) {
-        Printed::Text(text) => text.len(),
-        view => view.fit(budget, "").len(),
+    let view = view(answer);
+    let len = if view.cuts_to_lines() {
+        view.len()
+    } else {
+        view.fit(budget, "").len()
     };
     len < bytes(budget)
 }
@@ -218,9 +231,10 @@ struct Part<'a> {
 
 impl<'a> Part<'a> {
     fn of(path: &Path, file: &'a Printed<'a>) -> Self {
-        let of = match file {
-            Printed::Text(_) => format!(" of {}", shown::path(path)),
-            _ => String::new(),
+        let of = if file.cuts_to_lines() {
+            format!(" of {}", shown::path(path))
+        } else {
+            String::new()
         };
         let beside = estimate_tokens((SEPARATOR.len() + of.len()) as u64);
         let most = estimate_tokens((file.len() + SEPARATOR.len()) as u64);
@@ -332,13 +346,15 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
             outline: outline.view(),
             bytes: head.bytes,
         }),
-        Body::Small { whole, outline } => {
-            let whole = full_view(head, whole);
-            match outline {
-                Some(outline) => Printed::TextOrOutline(whole, outline_view(head, outline)),
-                None => Printed::Text(whole),
-            }
+        Body::Small {
+            whole,
+            outline: Some(outline),
+        } => whole_or_outline(head, whole, outline_view(head, outline)),
+        Body::Small {
+            whole,
+            outline: None,
         }
+        | Body::Unoutlined(whole) => whole_or_start(head, whole),
         Body::Large { outline, whole } => {
             let outline = outline_view(head, outline);
             // OGATE, only when the full view fits the budget, though: cut to
@@ -346,13 +362,11 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
             // them, where the outline names them all.
             let saves = outline_saves_enough(outline.outline.text(), estimate_tokens(head.bytes));
             match whole {
-                Some(whole) if !saves => Printed::TextOrOutline(full_view(head, whole), outline),
+                Some(whole) if !saves => whole_or_outline(head, whole, outline),
                 _ => Printed::Outline(outline),
             }
         }
-        Body::Signature { text, outline } => {
-            Printed::Text(signature(head, text, outline.as_deref()))
-        }
+        Body::Signature { text, outline } => Printed::Text(signature(head, text, outline)),
         Body::Stripped { text, skip } => Printed::Text(stripped(head, text, skip)),
     }
 }
@@ -373,6 +387,20 @@ fn full_view<'a>(head: &Head, whole: &'a Whole) -> Text<'a> {
     let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Full);
     let numbers = (1..=head.lines).collect();
     Text::of(header, Holds::Line, text, numbers, head.lines)
+}
+
+fn whole_or_outline<'a>(head: &Head, whole: &'a Whole, outline: OutlineView<'a>) -> Printed<'a> {
+    Printed::WholeOr(full_view(head, whole), Box::new(Printed::Outline(outline)))
+}
+
+/// The file whole where it fits, else the start of it under a header that
+/// says so.
+fn whole_or_start<'a>(head: &Head, whole: &'a Whole) -> Printed<'a> {
+    let start = Text {
+        head: format::file_header(&head.path, head.bytes, head.lines, ViewMode::Start),
+        ..full_view(head, whole)
+    };
+    Printed::WholeOr(full_view(head, whole), Box::new(Printed::Text(start)))
 }
 
 /// `outlined` under the file's header.
@@ -447,41 +475,28 @@ fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> Text<'static> {
     }
 }
 
-/// A code file's declaration lines, each with its hash anchor; the whole
-/// file, anchored, when it declares nothing.
-fn signature(head: &Head, text: &str, outline: Option<&tilth_core::Outline>) -> Text<'static> {
-    let mut numbers = Vec::new();
+/// The lines that declare something in a code file, or name a suite or a
+/// test of a test file, each once and with its hash anchor.
+fn signature(head: &Head, text: &str, outline: &tilth_core::Outline) -> Text<'static> {
+    let mut numbers: Vec<u32> = outline.tests.iter().map(|test| test.start_line).collect();
+    declared(&outline.entries, &mut numbers);
+    numbers.retain(|&number| (1..=head.lines).contains(&number));
+    numbers.sort_unstable();
+    numbers.dedup();
+    let lines: Vec<&str> = text.lines().collect();
     let mut body = String::new();
-    if let Some(outline) = outline {
-        let lines: Vec<&str> = text.lines().collect();
-        declared(&outline.entries, &mut numbers);
-        numbers.retain(|&number| (1..=head.lines).contains(&number));
-        for &number in &numbers {
-            let line = lines[number as usize - 1];
-            body.push_str(&format::hashlines_of([line], number));
-        }
-    }
-    let mut holds = Holds::Declaration;
-    if numbers.is_empty() {
-        holds = Holds::Line;
-        numbers.extend(1..=head.lines);
-        body = format::hashlines(text, 1);
+    for &number in &numbers {
+        let line = lines[number as usize - 1];
+        body.push_str(&format::hashlines_of([line], number));
     }
     body.truncate(body.trim_end().len());
     let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Signature);
-    Text::of(header, holds, body.into(), numbers, head.lines)
+    Text::of(header, Holds::Declaration, body.into(), numbers, head.lines)
 }
 
 /// The first line of each of `entries` and of their members.
 fn declared(entries: &[OutlineEntry], out: &mut Vec<u32>) {
-    let mut previous_start = None;
     for entry in entries {
-        // The specifiers of one export clause are entries on the same line;
-        // the line prints once.
-        if previous_start == Some(entry.start_line) && entry.kind == OutlineKind::Export {
-            continue;
-        }
-        previous_start = Some(entry.start_line);
         out.push(entry.start_line);
         declared(&entry.children, out);
     }

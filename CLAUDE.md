@@ -17,7 +17,7 @@ crates/tilth-core/src/
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
-    test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of.
+    test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
     treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
@@ -104,16 +104,15 @@ src/
     mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
     print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
     fit.rs             Cuts what a read prints of one file to its budget. Text: the lines asked for (full, stripped, signature, ranges), the longest prefix that fits, and a last line that names those left out as the section or sections that read them. rows(): the same for an outline's or a listing's rows.
-    views.rs           The signature and stripped views of a code file, read into their answers.
+    views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           FileOutline (a code file's cached Outline, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
-      code.rs          Rows: a code file's tilth_core::Outline as rows up to a cap, formatted at a Detail.
+      code.rs          Rows: a code file's tilth_core::Outline, its suites and tests among its entries, as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       structured.rs    JSON/YAML/TOML structured outlines.
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
-      test_file.rs     Test-suite outline, rendered from an Outline's test entries.
   search/
     mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).

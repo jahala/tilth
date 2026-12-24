@@ -600,9 +600,10 @@ mod tests {
         assert!(shrank, "a longer prefix fits where the empty one does not");
     }
 
-    /// The hint under a full read prints only where the whole text and the
-    /// hint fit, so a cut text ends with the lines it leaves out, and the
-    /// imports are not looked up for it.
+    /// The hint under the text of a file, read in full or for want of an
+    /// outline, prints only where the whole text and the hint fit, so a cut
+    /// text ends with the lines it leaves out, and the imports are not looked
+    /// up for it.
     #[test]
     fn a_hint_never_takes_the_room_of_a_line() {
         let dir = tempfile::tempdir().unwrap();
@@ -610,12 +611,8 @@ mod tests {
         let path = dir.path().join("a.js");
         let text = format!("import {{ b }} from \"./b\";\n{}", "b();\n".repeat(6_000));
         std::fs::write(&path, &text).unwrap();
-        // What a full read prints, and how many imports it looked up.
-        let full = |budget| {
-            let view = View::Full {
-                cap: u64::MAX,
-                anchors: false,
-            };
+        // What a read prints, and how many imports it looked up.
+        let read = |view, budget| {
             let related = Related::AsRead;
             let path = path.clone();
             let show = Show::View { view, related };
@@ -626,14 +623,18 @@ mod tests {
             };
             (print(&answer), related.len())
         };
-        let (whole, _) = full(None);
-        let (without, _) = whole.split_once("\n\n> Related: ").unwrap();
-        let tokens = |text: &str| crate::types::estimate_tokens(text.len() as u64);
-        assert_eq!(full(Some(tokens(&whole))), (whole.clone(), 1));
-        assert_eq!(full(Some(tokens(&whole) - 1)).0, without);
-        let (cut, imports) = full(Some(tokens(without) - 1));
-        assert!(cut.ends_with("-6001\"."), "{}", &cut[cut.len() - 200..]);
-        assert_eq!(imports, 0, "a hint that cannot print is not worked out");
+        let anchors = false;
+        let cap = u64::MAX;
+        for view in [View::Full { cap, anchors }, View::Auto { anchors }] {
+            let (whole, _) = read(view, None);
+            let (without, _) = whole.split_once("\n\n> Related: ").unwrap();
+            let tokens = |text: &str| crate::types::estimate_tokens(text.len() as u64);
+            assert_eq!(read(view, Some(tokens(&whole))), (whole.clone(), 1));
+            assert_eq!(read(view, Some(tokens(&whole) - 1)).0, without);
+            let (cut, imports) = read(view, Some(tokens(without) - 1));
+            assert!(cut.ends_with("-6001\"."), "{}", &cut[cut.len() - 200..]);
+            assert_eq!(imports, 0, "a hint that cannot print is not worked out");
+        }
     }
 
     /// `count` files: a missing one, one with a line longer than most
