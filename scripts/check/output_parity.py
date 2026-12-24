@@ -47,6 +47,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -55,11 +56,13 @@ from typing import NoReturn
 
 REPOS = ("express", "fastapi", "gin", "ripgrep")
 
-# Extensions tilth parses with a tree-sitter grammar, as `lang/mod.rs` maps them.
+# The extensions of every language, from the tables tilth itself reads.
+LANGUAGES = Path(__file__).resolve().parents[2] / "crates/tilth-core/src/lang"
 SOURCE_EXTS = {
-    ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".java",
-    ".scala", ".sc", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx",
-    ".rb", ".php", ".swift", ".kt", ".kts", ".cs", ".ex", ".exs", ".sh", ".bash",
+    f".{ext}"
+    for table in LANGUAGES.rglob("*.rs")
+    for exts in re.findall(r"^    extensions: &\[(.*?)\]", table.read_text(), re.M | re.S)
+    for ext in re.findall(r'"([^"]+)"', exts)
 }
 # Markdown and the data files a read outlines by their keys.
 DOC_EXTS = {".md", ".json", ".yaml", ".yml", ".toml"}
