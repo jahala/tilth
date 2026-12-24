@@ -89,8 +89,6 @@ const GO_STDLIB_ROOTS: &[&str] = &[
 
 const TESTS: TestRules = TestRules {
     file_name: |stem, _| stem.ends_with("_test").then_some("*_test.go"),
-    // The go tool keeps it for the data its tests need.
-    directory: |name| (name == "testdata").then_some("testdata/"),
     ..TestRules::BY_DIRECTORY
 };
 

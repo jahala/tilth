@@ -316,7 +316,6 @@ mod tests {
             ("core/testSlow/src/Slow.scala", true),
             ("NewTypesTests/PetTests.cs", true),
             ("AppUITests/LaunchCase.swift", true),
-            ("testdata/proto/a.pb.go", true),
             ("main.py", false),
             ("src/main.rs", false),
             ("src/tests.rs", false),
@@ -338,7 +337,7 @@ mod tests {
             ("src/main/java/acme/test_utils/App.java", false),
             ("src/abTest/index.ts", false),
             ("Contests/Contest.cs", false),
-            ("testdata/a.py", false),
+            ("testdata/proto/a.pb.go", false),
         ] {
             assert_eq!(is_test_file(&under(rel), &scope), is_test, "{rel}");
         }
