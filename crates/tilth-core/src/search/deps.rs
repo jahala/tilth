@@ -132,11 +132,6 @@ pub enum Link {
 /// `scope`, walking it as `config` says. A file in no language is not read:
 /// it has only the files that import it. The paths in the result are
 /// canonical.
-///
-/// Phase 1: Extract exported symbols from the outline.
-/// Phase 2: Forward dependencies — what this file uses.
-/// Phase 3: Reverse dependencies — what uses this file.
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 pub fn analyze_deps(
     path: &Path,
     scope: &Path,
@@ -160,57 +155,21 @@ pub fn analyze_deps(
     // this one value, so each is found and read once.
     let manifests = &Manifests::default();
 
-    // Any file can be imported. Only one in a language is read, for its own
-    // imports and the names it defines: another may be a picture or an archive.
     let lang = match detect_file_type(path) {
         FileType::Code(lang) => Some(lang),
         _ => None,
     };
-    let unreadable = |source| TilthError::IoError {
-        path: path.clone(),
-        source,
-    };
-    if path.is_dir() {
-        return Err(unreadable(std::io::ErrorKind::IsADirectory.into()));
-    }
-    let text = if lang.is_some() {
-        crate::source::read_source(path).map_err(unreadable)?
-    } else {
-        None
-    };
-    let parsed = lang.zip(text).and_then(|(lang, content)| {
-        let lang = refine_lang(lang, path, &content);
-        Parsed::new(content, lang)
-    });
-
-    // ── Phase 1: Extract exported symbols ────────────────────────────────────
-
+    let parsed = read_target(path, lang)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
-
-    // The names only declared here, without a body: an interface's or a
-    // trait's methods. Past the cap they are searched last.
-    let mut bodied: HashSet<&str> = HashSet::new();
-    let mut declared: HashSet<&str> = HashSet::new();
-    for entry in entries
-        .iter()
-        .chain(entries.iter().flat_map(|e| &e.children))
-    {
-        if entry.bodiless {
-            declared.insert(&entry.name);
-        } else {
-            bodied.insert(&entry.name);
-        }
-    }
-    let declared_only: HashSet<&str> = declared.difference(&bodied).copied().collect();
-    let all_names = parsed
+    let names = parsed
         .as_ref()
         .map_or_else(Vec::new, |parsed| exported_names(&entries, parsed.lang()));
-    let exported_count = all_names.len();
+    let exported_count = names.len();
 
     // The files that import this one. What their import statements name
     // is what other files use, so past the cap those names are searched
     // first.
-    let mut skipped_importers = Vec::new();
+    let mut skipped_large = Vec::new();
     let direct = importers_of(
         std::slice::from_ref(path),
         Search {
@@ -219,18 +178,14 @@ pub fn analyze_deps(
             keep: &|_| true,
             through: false,
         },
-        &mut skipped_importers,
+        &mut skipped_large,
     )?;
-    let (searched, unsearched) = choose_names(all_names, &direct, &declared_only);
-
-    // ── Phase 2: Forward dependencies ────────────────────────────────────────
+    let (searched, unsearched) = choose_names(names, &direct, &declared_only(&entries));
 
     let (uses_local, uses_external) = parsed
         .as_ref()
         .map(|parsed| uses(path, parsed, manifests, bloom))
         .unwrap_or_default();
-
-    // ── Phase 3: Reverse dependencies ────────────────────────────────────────
 
     // Files that import the target, whether or not they call it, and the
     // files that import it through a re-exporting file. The names keep the
@@ -243,109 +198,159 @@ pub fn analyze_deps(
         walk,
         manifests,
         &every_name,
-        &mut skipped_importers,
+        &mut skipped_large,
     )?;
-    let importer_of: HashMap<&Path, &Importer> =
-        importers.iter().map(|i| (i.path.as_path(), i)).collect();
-    // Files under the target's own manifest count as its build package,
-    // which keeps every call its other crates (tests, binaries) may make, and
-    // so does a file that declares the target as its module (through
-    // `#[path]`).
-    let private_names = parsed
-        .as_ref()
-        .and_then(|parsed| {
-            let names = spec(parsed.lang()).imports.private_names?;
-            Some(names(parsed.root(), parsed.text()))
-        })
-        .unwrap_or_default();
-    let own_package = manifest_root(path, lang.as_slice());
-    // The names the target declares at its top level, which an import of
-    // all of them binds: a call can be written through one, `Engine.start(e)`.
-    let top_level: HashSet<&str> = entries
-        .iter()
-        .filter(|e| e.kind != OutlineKind::Import)
-        .map(|e| e.name.as_str())
-        .collect();
 
-    let (mut found_by_path, skipped_large) = if searched.is_empty() {
-        (HashMap::new(), Vec::new())
-    } else {
-        let symbols_set: HashSet<String> = searched.iter().cloned().collect();
-        // One `Dependent` per file that calls the target's symbols. Calls from
-        // within the target file itself are self-references, not dependents.
-        let found = find_callers_batch(&symbols_set, walk, bloom, None, |sites| {
-            let dep_path = sites.first().map(|(_, m)| m.path.clone())?;
-            if dep_path == *path {
-                return None;
-            }
-            let importer = importer_of.get(dep_path.as_path()).copied();
-            let declares_target =
-                importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
-            let other_package = !private_names.is_empty()
-                && !declares_target
-                && manifest_root(&dep_path, lang.as_slice()) != own_package;
-            let mut calls: Vec<Call> = sites
-                .into_iter()
-                .filter(|(name, _)| !(other_package && private_names.contains(name)))
-                .map(|(name, m)| Call {
-                    link: link(&m, importer, &top_level),
-                    caller: m.caller,
-                    name,
-                    line: m.line,
-                })
-                .collect();
-            if calls.is_empty() {
-                return None;
-            }
-            calls.sort();
-            calls.dedup();
-            let is_test = is_test_file(&dep_path, scope);
-            Some(Dependent {
-                path: dep_path,
-                calls,
-                is_test,
-                import_lines: Vec::new(),
-                via: None,
-                same_package: false,
-            })
-        })?;
-        let by_path: HashMap<PathBuf, Dependent> = found
-            .per_file
-            .into_iter()
-            .flatten()
-            .map(|d| (d.path.clone(), d))
-            .collect();
-        (by_path, found.skipped_large)
-    };
+    let target = Target::new(path, lang, parsed.as_ref(), &entries);
+    let searched: HashSet<String> = searched.into_iter().collect();
+    let mut found = callers_of(
+        &target,
+        &searched,
+        &importers,
+        walk,
+        bloom,
+        &mut skipped_large,
+    )?;
+    add_importers(&mut found, importers, scope);
+    target.mark_package(&mut found);
 
-    // A big file that names the target's module was not read for imports.
-    let mut skipped_large = skipped_large;
-    skipped_large.extend(skipped_importers);
     // The target is no dependent of its own, whatever it holds.
     skipped_large.retain(|file| file != path);
     skipped_large.sort();
     skipped_large.dedup();
-    for importer in importers {
-        let dependent = found_by_path
-            .entry(importer.path.clone())
-            .or_insert_with(|| Dependent {
-                is_test: is_test_file(&importer.path, scope),
-                path: importer.path,
-                calls: Vec::new(),
-                import_lines: Vec::new(),
-                via: None,
-                same_package: false,
-            });
-        dependent.import_lines = importer.lines;
-        dependent.via = importer.via;
+    Ok(DepsResult {
+        target: path.clone(),
+        uses_local,
+        uses_external,
+        used_by: in_order(found, path),
+        skipped_large,
+        exported_count,
+        unsearched,
+        importable: lang.is_none_or(|lang| reached_by_import(path, lang, manifests)),
+    })
+}
+
+/// The target at `path`, parsed. Any file can be imported, but only one in a
+/// language is read, for its own imports and the names it defines: another
+/// may be a picture or an archive.
+fn read_target(path: &Path, lang: Option<Lang>) -> Result<Option<Parsed>, TilthError> {
+    let unreadable = |source| TilthError::IoError {
+        path: path.to_path_buf(),
+        source,
+    };
+    if path.is_dir() {
+        return Err(unreadable(std::io::ErrorKind::IsADirectory.into()));
+    }
+    let Some(lang) = lang else {
+        return Ok(None);
+    };
+    let text = crate::source::read_source(path).map_err(unreadable)?;
+    Ok(text.and_then(|text| {
+        let lang = refine_lang(lang, path, &text);
+        Parsed::new(text, lang)
+    }))
+}
+
+/// The names `entries` and their members only declare, without a body: an
+/// interface's or a trait's methods.
+fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
+    let with_members = entries
+        .iter()
+        .chain(entries.iter().flat_map(|e| &e.children));
+    let (declared, bodied): (Vec<_>, Vec<_>) = with_members.partition(|entry| entry.bodiless);
+    let bodied: HashSet<&str> = bodied.iter().map(|entry| entry.name.as_str()).collect();
+    let declared = declared.iter().map(|entry| entry.name.as_str());
+    declared.filter(|name| !bodied.contains(name)).collect()
+}
+
+/// The file whose dependents are looked for, as the files that use it see it.
+struct Target<'a> {
+    path: &'a Path,
+    lang: Option<Lang>,
+    /// The names only its own build package can use.
+    private_names: HashSet<String>,
+    /// The nearest directory above it with a manifest of its language.
+    /// Files under it count as the target's build package, which keeps every
+    /// call its other crates (tests, binaries) may make.
+    build_package: Option<&'a Path>,
+    /// The names it declares at its top level, which an import of all of
+    /// them binds: a call can be written through one, `Engine.start(e)`.
+    top_level: HashSet<&'a str>,
+    /// The language it is parsed in and the package it declares.
+    package: Option<(Lang, String)>,
+}
+
+impl<'a> Target<'a> {
+    fn new(
+        path: &'a Path,
+        lang: Option<Lang>,
+        parsed: Option<&Parsed>,
+        entries: &'a [OutlineEntry],
+    ) -> Self {
+        let private_names = parsed.and_then(|parsed| {
+            let names = spec(parsed.lang()).imports.private_names?;
+            Some(names(parsed.root(), parsed.text()))
+        });
+        let top_level = entries.iter().filter(|e| e.kind != OutlineKind::Import);
+        Self {
+            path,
+            lang,
+            private_names: private_names.unwrap_or_default(),
+            build_package: manifest_root(path, lang.as_slice()),
+            top_level: top_level.map(|e| e.name.as_str()).collect(),
+            package: parsed.and_then(|parsed| Some((parsed.lang(), declared_package(parsed)?))),
+        }
     }
 
-    let declared = parsed
-        .as_ref()
-        .and_then(|parsed| Some((parsed.lang(), declared_package(parsed)?)));
-    if let Some((lang, package)) = declared {
-        for dependent in found_by_path.values_mut() {
-            dependent.same_package = in_package(&dependent.path, path, lang, &package);
+    /// The file that holds the call `sites` of the target's names, as a
+    /// dependent. `None` for the target itself, whose calls are references
+    /// to itself, and for a file with no call that can reach it.
+    fn dependent(
+        &self,
+        sites: Vec<(String, CallerMatch)>,
+        importer_of: &HashMap<&Path, &Importer>,
+        scope: &Path,
+    ) -> Option<Dependent> {
+        let path = sites.first().map(|(_, m)| m.path.clone())?;
+        if path == self.path {
+            return None;
+        }
+        let importer = importer_of.get(path.as_path()).copied();
+        // A file that declares the target as its module (through `#[path]`)
+        // is of its build package, whatever its place.
+        let declares_target = importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
+        let other_package = !self.private_names.is_empty()
+            && !declares_target
+            && manifest_root(&path, self.lang.as_slice()) != self.build_package;
+        let mut calls: Vec<Call> = sites
+            .into_iter()
+            .filter(|(name, _)| !(other_package && self.private_names.contains(name)))
+            .map(|(name, m)| Call {
+                link: link(&m, importer, &self.top_level),
+                caller: m.caller,
+                name,
+                line: m.line,
+            })
+            .collect();
+        if calls.is_empty() {
+            return None;
+        }
+        calls.sort();
+        calls.dedup();
+        Some(Dependent {
+            calls,
+            ..Dependent::new(path, scope)
+        })
+    }
+
+    /// Marks each of `found` that is in the target's package, and its calls
+    /// that no import ties.
+    fn mark_package(&self, found: &mut HashMap<PathBuf, Dependent>) {
+        let Some((lang, package)) = &self.package else {
+            return;
+        };
+        for dependent in found.values_mut() {
+            dependent.same_package = in_package(&dependent.path, self.path, *lang, package);
             if dependent.same_package {
                 for call in &mut dependent.calls {
                     if call.link == Link::ByName {
@@ -355,29 +360,70 @@ pub fn analyze_deps(
             }
         }
     }
+}
 
-    let target_dir = path.parent();
-    let mut used_by: Vec<Dependent> = found_by_path.into_values().collect();
-    // Sort: same directory first, non-tests before tests, then alphabetical
+impl Dependent {
+    /// The file at `path` before anything is known of its use of the target.
+    fn new(path: PathBuf, scope: &Path) -> Self {
+        Self {
+            is_test: is_test_file(&path, scope),
+            path,
+            calls: Vec::new(),
+            import_lines: Vec::new(),
+            via: None,
+            same_package: false,
+        }
+    }
+}
+
+/// The files `walk` finds that call one of the `searched` names of `target`,
+/// by path. A file it does not read for its size is added to `skipped_large`
+/// when its text holds one.
+fn callers_of(
+    target: &Target<'_>,
+    searched: &HashSet<String>,
+    importers: &[Importer],
+    walk: Walk<'_>,
+    bloom: &crate::index::bloom::BloomFilterCache,
+    skipped_large: &mut Vec<PathBuf>,
+) -> Result<HashMap<PathBuf, Dependent>, TilthError> {
+    if searched.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let importer_of: HashMap<&Path, &Importer> =
+        importers.iter().map(|i| (i.path.as_path(), i)).collect();
+    let found = find_callers_batch(searched, walk, bloom, None, |sites| {
+        target.dependent(sites, &importer_of, walk.scope)
+    })?;
+    skipped_large.extend(found.skipped_large);
+    let dependents = found.per_file.into_iter().flatten();
+    Ok(dependents.map(|d| (d.path.clone(), d)).collect())
+}
+
+/// Adds what each of `importers` imports to the dependents `found`, among
+/// them the files that import the target and call nothing of it.
+fn add_importers(found: &mut HashMap<PathBuf, Dependent>, importers: Vec<Importer>, scope: &Path) {
+    for importer in importers {
+        let dependent = found
+            .entry(importer.path.clone())
+            .or_insert_with(|| Dependent::new(importer.path, scope));
+        dependent.import_lines = importer.lines;
+        dependent.via = importer.via;
+    }
+}
+
+/// The dependents `found` of `target`: those in its directory first, then
+/// non-tests before tests, then by path.
+fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent> {
+    let mut used_by: Vec<Dependent> = found.into_values().collect();
     used_by.sort_by(|a, b| {
-        let a_same_dir = target_dir.is_some_and(|d| a.path.parent() == Some(d));
-        let b_same_dir = target_dir.is_some_and(|d| b.path.parent() == Some(d));
-        b_same_dir
-            .cmp(&a_same_dir)
+        let elsewhere = |d: &Dependent| d.path.parent() != target.parent();
+        elsewhere(a)
+            .cmp(&elsewhere(b))
             .then_with(|| a.is_test.cmp(&b.is_test))
             .then_with(|| a.path.cmp(&b.path))
     });
-
-    Ok(DepsResult {
-        target: path.clone(),
-        uses_local,
-        uses_external,
-        used_by,
-        skipped_large,
-        exported_count,
-        unsearched,
-        importable: lang.is_none_or(|lang| reached_by_import(path, lang, manifests)),
-    })
+    used_by
 }
 
 /// The names other files can use the target by, from its outline `entries`
