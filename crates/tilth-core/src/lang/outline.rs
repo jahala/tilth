@@ -1,7 +1,7 @@
 use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
 use crate::lang::treesitter::{
-    extract_definition_name, is_bodiless_declaration, is_or_body_of, is_type_reference,
-    node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
+    extract_impl_type, is_bodiless_declaration, is_or_body_of, is_type_reference, node_text_simple,
+    NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
 };
 use std::path::Path;
 
@@ -134,10 +134,6 @@ fn push_entries(
 }
 
 /// Convert a tree-sitter node to an `OutlineEntry` based on its kind.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one name extractor replaces the per-kind branches in #310"
-)]
 fn node_to_entry(
     node: tree_sitter::Node,
     lines: &[&str],
@@ -145,181 +141,37 @@ fn node_to_entry(
     depth: usize,
 ) -> Option<OutlineEntry> {
     // A keyword token is never an entry: Ruby's `class` keyword has the kind
-    // of the class it opens.
-    if !node.is_named() {
+    // of the class it opens. Nor is a bare `struct point` or `class Forward;`,
+    // which names a type defined elsewhere.
+    if !node.is_named() || is_type_reference(node) {
         return None;
     }
     let kind_str = node.kind();
     let start_line = node.start_position().row as u32 + 1;
     let end_line = node.end_position().row as u32 + 1;
 
-    let (kind, name, signature) = match kind_str {
-        // Functions, with or without a body: a trait or interface lists the
-        // methods it declares, as a class lists the methods it defines.
-        "function_declaration"
-        | "function_definition"
-        | "function_item"
-        | "generator_function_declaration"
-        | "method_definition"
-        | "method_declaration"
-        | "constructor_declaration"
-        | "init_declaration"
-        | "deinit_declaration"
-        | "method"
-        | "singleton_method" => function_entry(node, lines),
-        _ if BODILESS_MEMBER_KINDS.contains(&kind_str) => function_entry(node, lines),
-
-        // Classes & structs. `class` is Ruby's; a JS/TS class expression
-        // never sits where outline entries are read.
-        "class_declaration" | "class_definition" | "abstract_class_declaration" | "class" => {
-            let name = find_child_text(node, "name", lines)
-                .or_else(|| find_child_text(node, "identifier", lines))
-                .unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Class, name, None)
-        }
-        "struct_item" | "struct_declaration" => {
-            let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Struct, name, None)
-        }
-
-        // C/C++ types. Only a specifier with a body defines one; a bare
-        // `struct point` or `class Forward;` names a type defined elsewhere.
-        "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier" => {
-            if is_type_reference(node) {
-                return None;
-            }
-            let name = extract_definition_name(node, lines).unwrap_or_else(|| "<anonymous>".into());
-            let kind = match kind_str {
-                "class_specifier" => OutlineKind::Class,
-                "enum_specifier" => OutlineKind::Enum,
-                _ => OutlineKind::Struct,
-            };
-            (kind, name, None)
-        }
-
-        // Interfaces & traits
-        "interface_declaration"
-        | "type_alias_declaration"
-        | "trait_item"
-        | "trait_declaration"
-        | "trait_definition"
-        | "protocol_declaration" => {
-            let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Interface, name, None)
-        }
-        "type_item"
-        | "type_definition"
-        | "typealias_declaration"
-        | "alias_declaration"
-        | "associated_type" => {
-            // A C `typedef` names its type in a declarator, not a `name` field.
-            let name = extract_definition_name(node, lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::TypeAlias, name, None)
-        }
-
-        // Enums
-        "enum_item" | "enum_declaration" | "enum_definition" => {
-            let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Enum, name, None)
-        }
-
-        // Impl blocks (Rust)
-        "impl_item" => {
-            let name = find_child_text(node, "type", lines).unwrap_or_else(|| "<impl>".into());
-            (OutlineKind::Module, format!("impl {name}"), None)
-        }
-
-        // Objects (Scala companion objects, singletons; Kotlin object declarations)
-        "object_declaration" | "object_definition" => {
-            let name = find_child_text(node, "name", lines)
-                .or_else(|| find_child_text(node, "identifier", lines))
-                .unwrap_or_else(|| "<anonymous>".into());
-            (OutlineKind::Module, name, None)
-        }
-
-        // Constants and variables
-        "const_item" | "const_declaration" | "static_item" => {
-            let name = find_child_text(node, "name", lines)
-                .or_else(|| first_identifier_text(node, lines))
-                .unwrap_or_else(|| "<const>".into());
-            (OutlineKind::Constant, name, None)
-        }
-        "val_definition" => {
-            let name = first_identifier_text(node, lines).unwrap_or_else(|| "<val>".into());
-            (OutlineKind::ImmutableVariable, name, None)
-        }
-        "lexical_declaration" | "variable_declaration" | "var_definition" => {
-            let name = first_identifier_text(node, lines).unwrap_or_else(|| "<var>".into());
-            (OutlineKind::Variable, name, None)
-        }
-
-        // Properties (C#, Swift, Kotlin, and a TS interface's)
-        "property_declaration" | "protocol_property_declaration" | "property_signature" => {
-            let name = find_child_text(node, "name", lines)
-                .or_else(|| first_identifier_text(node, lines))
-                .unwrap_or_else(|| "<property>".into());
-            let sig = first_line_signature(node, lines);
-            (OutlineKind::Property, name, Some(sig))
-        }
-
-        // Imports — collect as a group
-        "import_statement"
-        | "import_from_statement"
-        | "future_import_statement"
-        | "import_declaration"
-        | "import"
-        | "use_declaration"
-        | "namespace_use_declaration"
-        | "use_item"
-        | "using_directive" => {
-            let text = node_text(node, lines);
-            (OutlineKind::Import, text, None)
-        }
-
-        // Wrappers — `export` and Python decorators are modifiers on a wrapped
-        // declaration, not peers of `function`/`class`/`const`. Recurse into
-        // the inner declaration so the entry renders with its real kind. An
-        // `export` shares the declaration's line, so the entry's range is
-        // extended to cover it and still points at the whole statement. A
-        // decorated entry keeps the `def`/`class` line as its first line, the
-        // line every view prints for it. An `export` with no nameable declaration inside
-        // (`export { … }`, `export * from …`, `export default <expr>`) falls
-        // back to `OutlineKind::Export`. Without the unwrap,
-        // `export_statement`'s `name` is the full source span (already starts
-        // with `export `), and the renderer prepends the `Export` kind_label
-        // `"export"` again — producing the doubled-keyword outline header
-        // `export export async function foo(`.
+    let kind = match kind_str {
+        // `export` and Python decorators modify the declaration they wrap,
+        // which is the entry. An `export` shares the declaration's line, so
+        // the entry's range covers it. A decorated entry keeps the
+        // `def`/`class` line as its first line, the line every view prints
+        // for it. An `export` of no declaration (`export * from …`,
+        // `export default <expr>`) is an entry of its own.
         "export_statement" | "decorated_definition" => {
             let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                if let Some(mut inner) = node_to_entry(child, lines, lang, depth) {
-                    if kind_str == "export_statement" {
-                        inner.start_line = start_line;
-                    }
-                    return Some(inner);
-                }
-            }
+            let inner = node
+                .children(&mut cursor)
+                .find_map(|child| node_to_entry(child, lines, lang, depth));
             if kind_str == "decorated_definition" {
-                return None;
+                return inner;
             }
-            // No nameable inner declaration; strip leading `export ` so the
-            // rendered name doesn't duplicate the `kind_label`.
-            let raw = node_text(node, lines);
-            let name = raw
-                .strip_prefix("export ")
-                .map(str::to_string)
-                .unwrap_or(raw);
-            (OutlineKind::Export, name, None)
-        }
-
-        // Module declarations
-        "mod_item"
-        | "module"
-        | "namespace_declaration"
-        | "namespace_definition"
-        | "file_scoped_namespace_declaration" => {
-            let name = find_child_text(node, "name", lines).unwrap_or_else(|| "<module>".into());
-            (OutlineKind::Module, name, None)
+            if let Some(inner) = inner {
+                return Some(OutlineEntry {
+                    start_line,
+                    ..inner
+                });
+            }
+            OutlineKind::Export
         }
 
         // Elixir: all definitions are `call` nodes distinguished by target identifier
@@ -332,30 +184,20 @@ fn node_to_entry(
             return elixir_attr_to_entry(node, lines);
         }
 
-        // Bash: top-level variable assignments (`MY_VAR=value`, `ARR[0]=value`)
-        "variable_assignment" if lang == Lang::Bash => {
-            let name = assignment_name(node, lines).unwrap_or_else(|| "<var>".into());
-            (OutlineKind::Variable, name, None)
+        // Bash: an assignment, or the `export`, `declare` or `readonly` of
+        // one. A `local` sits in a function body, which holds no entries.
+        "variable_assignment" | "declaration_command" if lang == Lang::Bash => {
+            OutlineKind::Variable
         }
 
-        // Bash: top-level `export` / `declare` / `readonly` declarations. The name
-        // is the `name` of the inner variable_assignment (`export FOO=bar`) or a
-        // bare variable_name child (`export FOO`). Function-local `local`
-        // declarations are nested in function bodies, so walk_top_level never
-        // reaches them here. Multi-variable declarations surface their first name.
-        "declaration_command" if lang == Lang::Bash => {
-            let mut cursor = node.walk();
-            let name = node
-                .children(&mut cursor)
-                .find_map(|child| match child.kind() {
-                    "variable_assignment" => assignment_name(child, lines),
-                    "variable_name" => Some(node_text(child, lines)),
-                    _ => None,
-                })?;
-            (OutlineKind::Variable, name, None)
-        }
+        _ => entry_kind(kind_str)?,
+    };
 
-        _ => return None,
+    let name = entry_name(node, kind, lines, lang)?;
+    let signature = match kind {
+        OutlineKind::Function => Some(extract_signature(node, lines)),
+        OutlineKind::Property => Some(first_line_signature(node, lines)),
+        _ => None,
     };
 
     // Collect children for classes, impls, modules, traits/interfaces
@@ -389,21 +231,156 @@ fn node_to_entry(
     })
 }
 
-/// The kind, name and signature of a function or method entry.
-fn function_entry(
-    node: tree_sitter::Node,
-    lines: &[&str],
-) -> (OutlineKind, String, Option<String>) {
-    let name = extract_definition_name(node, lines).unwrap_or_else(|| {
-        // Swift deinit has no name field — use the node kind as name
-        if node.kind() == "deinit_declaration" {
-            "deinit".into()
-        } else {
-            "<anonymous>".into()
+/// The kind of entry a node of `node_kind` is, where its kind alone tells.
+fn entry_kind(node_kind: &str) -> Option<OutlineKind> {
+    let kind = match node_kind {
+        // Functions, with or without a body: a trait or interface lists the
+        // methods it declares, as a class lists the methods it defines.
+        "function_declaration"
+        | "function_definition"
+        | "function_item"
+        | "generator_function_declaration"
+        | "method_definition"
+        | "method_declaration"
+        | "constructor_declaration"
+        | "init_declaration"
+        | "deinit_declaration"
+        | "method"
+        | "singleton_method" => OutlineKind::Function,
+        _ if BODILESS_MEMBER_KINDS.contains(&node_kind) => OutlineKind::Function,
+
+        // `class` is Ruby's, and the JS/TS class expression of an
+        // `export default class { ... }`.
+        "class_declaration"
+        | "class_definition"
+        | "abstract_class_declaration"
+        | "class"
+        | "class_specifier" => OutlineKind::Class,
+        "struct_item" | "struct_declaration" | "struct_specifier" | "union_specifier" => {
+            OutlineKind::Struct
         }
-    });
-    let signature = extract_signature(node, lines);
-    (OutlineKind::Function, name, Some(signature))
+        "interface_declaration"
+        | "type_alias_declaration"
+        | "trait_item"
+        | "trait_declaration"
+        | "trait_definition"
+        | "protocol_declaration" => OutlineKind::Interface,
+        "type_item"
+        | "type_definition"
+        | "typealias_declaration"
+        | "alias_declaration"
+        | "associated_type" => OutlineKind::TypeAlias,
+        "enum_item" | "enum_declaration" | "enum_definition" | "enum_specifier" => {
+            OutlineKind::Enum
+        }
+
+        // Rust impl blocks, Scala and Kotlin objects, and namespaces.
+        "impl_item"
+        | "object_declaration"
+        | "object_definition"
+        | "mod_item"
+        | "module"
+        | "namespace_declaration"
+        | "namespace_definition"
+        | "file_scoped_namespace_declaration" => OutlineKind::Module,
+
+        "const_item" | "const_declaration" | "static_item" => OutlineKind::Constant,
+        "val_definition" => OutlineKind::ImmutableVariable,
+        "lexical_declaration" | "variable_declaration" | "var_definition" => OutlineKind::Variable,
+        "property_declaration" | "protocol_property_declaration" | "property_signature" => {
+            OutlineKind::Property
+        }
+
+        "import_statement"
+        | "import_from_statement"
+        | "future_import_statement"
+        | "import_declaration"
+        | "import"
+        | "use_declaration"
+        | "namespace_use_declaration"
+        | "use_item"
+        | "using_directive" => OutlineKind::Import,
+
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// What starts the name of an entry the source gives none: `unnamed enum`.
+pub(crate) const UNNAMED: &str = "unnamed ";
+
+/// The name of the entry of `kind` for `node`: the one the language's name
+/// reader gives it, as in symbol search, or what the source has in place of
+/// one. `None` for a Bash `declare -p`, which declares nothing.
+fn entry_name(
+    node: tree_sitter::Node,
+    kind: OutlineKind,
+    lines: &[&str],
+    lang: Lang,
+) -> Option<String> {
+    let extract_name = spec(lang).definitions.extract_name;
+    match node.kind() {
+        _ if kind == OutlineKind::Import => Some(node_text(node, lines)),
+        // The outline prints `export` before the name.
+        "export_statement" => {
+            let text = node_text(node, lines);
+            Some(text.strip_prefix("export ").unwrap_or(&text).to_string())
+        }
+        "impl_item" => extract_impl_type(node, lines).map(|name| format!("impl {name}")),
+        "deinit_declaration" => Some("deinit".into()),
+        // The first name of `export FOO=bar BAZ`.
+        "declaration_command" => {
+            let mut cursor = node.walk();
+            let name = node
+                .children(&mut cursor)
+                .find_map(|child| match child.kind() {
+                    "variable_assignment" => extract_name(child, lines),
+                    "variable_name" => Some(node_text(child, lines)),
+                    _ => None,
+                });
+            name
+        }
+        node_kind => bound_pattern(node)
+            .map(|pattern| {
+                // A formatter ends a wrapped pattern's last line with a comma.
+                let text = statement_on_one_line(pattern, lines).replace(", }", " }");
+                elide_middle(&text)
+            })
+            .or_else(|| extract_name(node, lines))
+            // A syntax error after Kotlin's `val x` leaves `x` alone in its
+            // declaration.
+            .or_else(|| {
+                let only = node.named_child(0)?;
+                (only.kind() == "identifier").then(|| node_text(only, lines))
+            })
+            .or_else(|| {
+                // A definition's kind starts with its keyword: `enum_specifier`.
+                let keyword = node_kind.split('_').next()?;
+                Some(format!("{UNNAMED}{keyword}"))
+            }),
+    }
+}
+
+/// The pattern a variable or property declaration binds in place of one
+/// name: `{ a, b }` in JavaScript, `(a, b)` in Swift, Scala and Kotlin.
+fn bound_pattern(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let mut cursor = node.walk();
+    let bound = node
+        .child_by_field_name("pattern")
+        .or_else(|| node.child_by_field_name("name"))
+        .or_else(|| {
+            node.named_children(&mut cursor)
+                .find_map(|child| match child.kind() {
+                    "variable_declarator" => child.child_by_field_name("name"),
+                    "multi_variable_declaration" => Some(child),
+                    _ => None,
+                })
+        })?;
+    // A Swift name is a `pattern` too, around its `bound_identifier`.
+    let is_pattern = matches!(bound.kind(), "identifiers" | "multi_variable_declaration")
+        || bound.kind().ends_with("pattern")
+            && bound.child_by_field_name("bound_identifier").is_none();
+    is_pattern.then_some(bound)
 }
 
 /// Collect child entries from a class/struct/impl body.
@@ -624,61 +601,9 @@ fn first_line_signature(node: tree_sitter::Node, lines: &[&str]) -> String {
     }
 }
 
-/// Find a named child and return its text.
-fn find_child_text(node: tree_sitter::Node, field: &str, lines: &[&str]) -> Option<String> {
-    node.child_by_field_name(field).map(|n| node_text(n, lines))
-}
-
-/// Resolve the variable name from an assignment `name` field, unwrapping a
-/// `subscript` (`ARR[0]=x`) to its base `variable_name` so the symbol
-/// surfaces as `ARR`, not `ARR[0]`.
-fn assignment_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let name = node.child_by_field_name("name")?;
-    if name.kind() == "subscript" {
-        let mut cursor = name.walk();
-        let base = name
-            .children(&mut cursor)
-            .find(|c| c.kind() == "variable_name")
-            .unwrap_or(name);
-        Some(node_text(base, lines))
-    } else {
-        Some(node_text(name, lines))
-    }
-}
-
 /// Get the text of a node, truncated to the first line.
 fn node_text(node: tree_sitter::Node, lines: &[&str]) -> String {
     node_text_simple(node, lines, NodeTextMode::Truncated)
-}
-
-/// Find the first identifier-like child.
-/// Recurses one level through declarators and `variable_declaration` nodes to find
-/// the actual identifier inside wrapper nodes (e.g. Kotlin `property_declaration`
-/// → `variable_declaration` → `simple_identifier`).
-fn first_identifier_text(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        let kind = child.kind();
-        if kind.contains("identifier") || kind.contains("name") {
-            let text = node_text(child, lines);
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-        // Recurse one level through wrapper nodes (variable_declarator, variable_declaration)
-        if kind.contains("declarator") || kind.contains("declaration") {
-            let mut inner = child.walk();
-            for grandchild in child.children(&mut inner) {
-                if grandchild.kind().contains("identifier") {
-                    let text = node_text(grandchild, lines);
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The doc comment above `node`: the comment right before it, and the
@@ -2293,14 +2218,12 @@ type (
                 leaf("Size", Property, 4, 4),
             ])
         );
-        // The Swift property's name keeps its `var` keyword; see the
-        // property arm of `node_to_entry`.
         assert_eq!(
             tree(entries_of(swift, Lang::Swift)),
             store(vec![
                 leaf("get", Function, 2, 2),
                 leaf("set", Function, 3, 3),
-                leaf("var size", Property, 4, 4),
+                leaf("size", Property, 4, 4),
             ])
         );
         // The Kotlin grammar parses an `interface` as a class declaration.
@@ -2318,6 +2241,157 @@ type (
                 ],
             )]
         );
+    }
+
+    #[test]
+    fn an_exported_entry_starts_where_its_statement_does() {
+        let src = "@Injectable()\nexport class Store {\n  run() {}\n}\n";
+        let expected = vec![Node(
+            "Store".into(),
+            OutlineKind::Class,
+            1,
+            4,
+            vec![leaf("run", OutlineKind::Function, 3, 3)],
+        )];
+        assert_eq!(tree(entries_of(src, Lang::TypeScript)), expected);
+    }
+
+    /// The names of the entries of `src`, each member after its container.
+    fn names(src: &str, lang: Lang) -> Vec<String> {
+        fn push(entries: Vec<OutlineEntry>, out: &mut Vec<String>) {
+            for entry in entries {
+                out.push(entry.name);
+                push(entry.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        push(entries_of(src, lang), &mut out);
+        out
+    }
+
+    #[test]
+    fn constants_properties_and_variables_carry_their_names() {
+        let cases: &[(Lang, &str, &[&str])] = &[
+            (
+                Lang::Php,
+                "<?php\nconst TOP = 1;\nclass A {\n  const PROXY = 1;\n  const int LIMIT = 2;\n  private $hash;\n  public ?int $size = 1;\n}\n",
+                &["TOP", "A", "PROXY", "LIMIT", "hash", "size"],
+            ),
+            (
+                Lang::Swift,
+                "let limit = 1\nprotocol P {\n  var af: Int { get }\n}\nclass C {\n  var size = 1\n  deinit {}\n}\n",
+                &["limit", "P", "af", "C", "size", "deinit"],
+            ),
+            (
+                Lang::Kotlin,
+                "const val LIMIT = 1\nval String.tail: Int get() = 1\nclass C {\n  val size = 1\n}\n",
+                &["LIMIT", "tail", "C", "size"],
+            ),
+            (
+                Lang::CSharp,
+                "class C {\n  int Size { get; set; }\n}\n",
+                &["C", "Size"],
+            ),
+            (
+                Lang::Scala,
+                "object O {\n  val limit = 1\n  var size: Int = 2\n}\n",
+                &["O", "limit", "size"],
+            ),
+            (
+                Lang::JavaScript,
+                "const limit = 1;\nvar size = 2;\n",
+                &["limit", "size"],
+            ),
+            (
+                Lang::TypeScript,
+                "export const limit: number = 1;\ninterface I {\n  size: number;\n}\n",
+                &["limit", "I", "size"],
+            ),
+            (
+                Lang::Rust,
+                "const LIMIT: u8 = 1;\nstatic SIZE: u8 = 2;\n",
+                &["LIMIT", "SIZE"],
+            ),
+            (
+                Lang::Go,
+                "package p\n\nconst Limit = 1\n\nvar a, b int\n",
+                &["Limit", "a, b"],
+            ),
+            (
+                Lang::Bash,
+                "LIMIT=1\nexport SIZE=2\nexport HOME\nARR[0]=x\ndeclare MAP[k]=v\ndeclare -p\n",
+                &["LIMIT", "SIZE", "HOME", "ARR", "MAP"],
+            ),
+        ];
+        for (lang, src, expected) in cases {
+            assert_eq!(names(src, *lang), *expected, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn a_kotlin_value_keeps_its_name_when_what_follows_does_not_parse() {
+        let src = "val spec by suite { a\n  run(, b = object : Base";
+        assert_eq!(names(src, Lang::Kotlin), ["spec"]);
+    }
+
+    #[test]
+    fn a_pattern_names_its_entry_as_written_on_one_line() {
+        let cases: &[(Lang, &str, &[&str])] = &[
+            (
+                Lang::JavaScript,
+                "const { Buffer } = require(\"buffer\");\nconst { a, b: c } = value;\nconst [d, e] = value;\nconst {\n  f,\n  g,\n} = value;\n",
+                &["{ Buffer }", "{ a, b: c }", "[d, e]", "{ f, g }"],
+            ),
+            (Lang::Swift, "let (a, b) = pair\n", &["(a, b)"]),
+            (
+                Lang::Scala,
+                "val (a, b) = pair\nval Some(c) = option\nvar d, e = 1\n",
+                &["(a, b)", "Some(c)", "d, e"],
+            ),
+            (Lang::Kotlin, "val (a, b) = pair\n", &["(a, b)"]),
+        ];
+        for (lang, src, expected) in cases {
+            assert_eq!(names(src, *lang), *expected, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_pattern_loses_its_middle() {
+        let fields: Vec<String> = (0..40).map(|i| format!("field_{i}")).collect();
+        let src = format!("const {{ {} }} = value;\n", fields.join(", "));
+        let name = names(&src, Lang::JavaScript).remove(0);
+        assert!(name.len() <= super::MAX_SIGNATURE + 8, "{name}");
+        assert!(name.starts_with("{ field_0, ") && name.ends_with(", field_39 }"));
+    }
+
+    #[test]
+    fn an_entry_without_a_name_says_what_it_is() {
+        let cases: &[(Lang, &str, &[&str])] = &[
+            (
+                Lang::Cpp,
+                "namespace {\nint f() { return 1; }\n}\nenum { limit = 4 };\nunion { int a; };\nstruct { int b; };\n",
+                &[
+                    "unnamed namespace",
+                    "f",
+                    "unnamed enum",
+                    "unnamed union",
+                    "unnamed struct",
+                ],
+            ),
+            (
+                Lang::Php,
+                "<?php\nnamespace {\n  function f() {}\n}\n",
+                &["unnamed namespace"],
+            ),
+            (
+                Lang::JavaScript,
+                "export default class {\n  run() {}\n}\n",
+                &["unnamed class", "run"],
+            ),
+        ];
+        for (lang, src, expected) in cases {
+            assert_eq!(names(src, *lang), *expected, "{lang:?}");
+        }
     }
 
     /// A generator function is an outline function, as a plain one is.
