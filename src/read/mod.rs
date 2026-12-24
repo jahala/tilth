@@ -1127,8 +1127,6 @@ fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
     Ok(entries)
 }
 
-/// Public entry point for did-you-mean on path-like fallthrough queries.
-/// Resolves the query relative to scope and checks the parent directory.
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

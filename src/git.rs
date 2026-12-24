@@ -8,9 +8,9 @@
 //! otherwise make git overwrite that file (#277).
 //!
 //! A failure is a [`GitError`]. Its text is git's own words after the
-//! command that failed, or names the revision git does not know. Nothing reads meaning out of git's stderr, because
-//! git translates it; the variants come from what was asked and how git
-//! exited.
+//! command that failed, or names the revision git does not know. Nothing
+//! reads meaning out of git's stderr, because git translates it; the variants
+//! come from what was asked and how git exited.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
