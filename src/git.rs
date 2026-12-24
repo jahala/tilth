@@ -8,9 +8,9 @@
 //! otherwise make git overwrite that file (#277).
 //!
 //! A failure is a [`GitError`]. Its text is git's own words after the
-//! command that failed. Nothing reads meaning out of git's stderr, because
-//! git translates it; the variants come from what was asked and how git
-//! exited.
+//! command that failed, or names the revision git does not know. Nothing
+//! reads meaning out of git's stderr, because git translates it; the variants
+//! come from what was asked and how git exited.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
+
+use crate::exit::Exit;
 
 /// Settings pinned on every command. User config can otherwise blank out
 /// empty context lines, which the diff parser misreads as changed lines
@@ -42,6 +44,8 @@ pub(crate) struct Git<'a> {
     command: &'static str,
     args: Vec<&'static str>,
     revisions: Vec<&'a str>,
+    /// The ones of `revisions` that the caller wrote.
+    ranges: Vec<&'a str>,
     paths: Vec<&'a Path>,
     also_success: Option<i32>,
     deadline: Option<Instant>,
@@ -55,6 +59,7 @@ impl<'a> Git<'a> {
             command,
             args: Vec::new(),
             revisions: Vec::new(),
+            ranges: Vec::new(),
             paths: Vec::new(),
             also_success: None,
             deadline: None,
@@ -72,6 +77,14 @@ impl<'a> Git<'a> {
     pub(crate) fn revision(mut self, revision: &'a str) -> Self {
         self.revisions.push(revision);
         self
+    }
+
+    /// A [`revision`](Self::revision) or range the caller wrote. A command
+    /// that fails because git does not know it says so, with
+    /// [`GitError::UnknownRevision`].
+    pub(crate) fn range(mut self, range: &'a str) -> Self {
+        self.ranges.push(range);
+        self.revision(range)
     }
 
     /// A path, passed after `--`.
@@ -120,9 +133,13 @@ impl<'a> Git<'a> {
                 .ok_or(GitError::TimedOut { command })?,
         };
         if !(output.status.success() || output.status.code() == self.also_success) {
-            return Err(GitError::Failed {
-                command,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            let unknown = self.ranges.iter().find_map(|r| unknown_end(self.dir, r));
+            return Err(match unknown {
+                Some(revision) => GitError::UnknownRevision { revision },
+                None => GitError::Failed {
+                    command,
+                    stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                },
             });
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -226,6 +243,33 @@ fn drained(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8
     )
 }
 
+/// The first end of `range` that names nothing in the repository at `dir`.
+/// Git exits 128 for any fatal error, so a command that failed does not tell;
+/// `rev-parse --verify --quiet` exits 1 for this alone.
+fn unknown_end(dir: &Path, range: &str) -> Option<String> {
+    let is_unknown = |end: &str| {
+        // Git takes any full hash for a revision until it needs the object. A
+        // `<rev>:<path>` takes no suffix, which would be part of the path.
+        let spec = if end.contains(':') {
+            end.to_owned()
+        } else {
+            format!("{end}^{{object}}")
+        };
+        let id = Git::new(dir, "rev-parse")
+            .args(&["--verify", "--quiet"])
+            .revision(&spec)
+            .success_on(1)
+            .run();
+        id.is_ok_and(|id| id.is_empty())
+    };
+    range
+        .split("..")
+        // The third dot of `a...b`.
+        .map(|end| end.strip_prefix('.').unwrap_or(end))
+        .find(|end| !end.is_empty() && is_unknown(end))
+        .map(str::to_owned)
+}
+
 /// The top of the work tree `dir` is in. Git prints every diff path
 /// relative to it, wherever it runs.
 pub(crate) fn toplevel(dir: &Path) -> Result<PathBuf, GitError> {
@@ -251,8 +295,8 @@ pub(crate) fn empty_tree(dir: &Path) -> Result<String, GitError> {
 /// The best common ancestor of `a` and `b`.
 pub(crate) fn merge_base(dir: &Path, a: &str, b: &str) -> Result<String, GitError> {
     Git::new(dir, "merge-base")
-        .revision(a)
-        .revision(b)
+        .range(a)
+        .range(b)
         .run()
         .map(|id| id.trim().to_string())
 }
@@ -270,6 +314,9 @@ pub enum GitError {
     /// The directory is in no work tree, from [`toplevel`].
     #[error("git rev-parse failed: {stderr}")]
     NotARepository { stderr: String },
+    /// Git knows no `revision`, which the caller named.
+    #[error("git knows no revision '{revision}'")]
+    UnknownRevision { revision: String },
     /// Git exited with a failure; `stderr` is what it said.
     #[error("git {command} failed: {stderr}")]
     Failed {
@@ -279,6 +326,19 @@ pub enum GitError {
     /// Git had not exited by its deadline and was stopped.
     #[error("git {command} did not finish in time")]
     TimedOut { command: &'static str },
+}
+
+impl GitError {
+    #[must_use]
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::Io { .. }
+            | Self::NotARepository { .. }
+            | Self::Failed { .. }
+            | Self::TimedOut { .. } => Exit::Failed,
+            Self::UnknownRevision { .. } => Exit::Missing,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -417,16 +477,62 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_command_carries_git_s_own_words() {
         let repo = repo();
-        let err = merge_base(repo.path(), "no-such-ref", "HEAD").unwrap_err();
-        let said = git_stderr(
-            repo.path(),
-            &["merge-base", "--end-of-options", "no-such-ref", "HEAD"],
-        );
+        let err = Git::new(repo.path(), "show")
+            .revision("no-such-ref")
+            .run()
+            .unwrap_err();
+        let said = git_stderr(repo.path(), &["show", "--end-of-options", "no-such-ref"]);
         assert!(
-            matches!(&err, GitError::Failed { command: "merge-base", stderr } if *stderr == said),
+            matches!(&err, GitError::Failed { command: "show", stderr } if *stderr == said),
             "{err:?}"
         );
-        assert_eq!(err.to_string(), format!("git merge-base failed: {said}"));
+        assert_eq!(err.to_string(), format!("git show failed: {said}"));
+    }
+
+    /// A revision the caller wrote is named when git does not know it, and
+    /// any other failure of its command stays git's.
+    #[test]
+    fn an_unknown_revision_is_told_from_any_other_failure() {
+        let repo = repo();
+        let commit = |message| {
+            git(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", message],
+            );
+        };
+        commit("one");
+        git(repo.path(), &["checkout", "-q", "--orphan", "other"]);
+        commit("two");
+        let hash = "1".repeat(40);
+        for (range, unknown) in [
+            ("nosuch", "nosuch"),
+            ("nosuch..HEAD", "nosuch"),
+            ("..nosuch", "nosuch"),
+            ("HEAD...nosuch", "nosuch"),
+            ("HEAD~9", "HEAD~9"),
+            ("HEAD:gone.rs", "HEAD:gone.rs"),
+            (hash.as_str(), hash.as_str()),
+        ] {
+            let err = Git::new(repo.path(), "log").range(range).run().unwrap_err();
+            assert!(
+                matches!(&err, GitError::UnknownRevision { revision } if revision == unknown),
+                "{range}: {err:?}"
+            );
+        }
+        std::fs::write(repo.path().join("there.rs"), "").unwrap();
+        git(repo.path(), &["add", "there.rs"]);
+        commit("three");
+        // It is there, and a diff takes no single file of a revision.
+        let one_file = Git::new(repo.path(), "diff").range("HEAD:there.rs").run();
+        assert!(
+            matches!(one_file, Err(GitError::Failed { .. })),
+            "{one_file:?}"
+        );
+        let unrelated = merge_base(repo.path(), "main", "other").unwrap_err();
+        assert!(
+            matches!(unrelated, GitError::Failed { .. }),
+            "{unrelated:?}"
+        );
     }
 
     #[test]

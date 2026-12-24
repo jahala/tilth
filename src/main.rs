@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -9,11 +9,12 @@ use std::time::{Instant, SystemTime};
 
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
-use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
+use clap::{CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{env_var, launch_dir, Config};
 use tilth::diff::DiffError;
 use tilth::error::Error;
+use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
 use tilth::{diag, scope};
@@ -23,7 +24,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
 #[derive(Parser)]
-#[command(name = "tilth", version, about)]
+#[command(name = "tilth", version, about, after_long_help = exit_codes())]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "by design: clap derives the CLI from this struct, one bool per on/off flag"
@@ -213,10 +214,22 @@ struct GrokArgs {
     budget: Option<u64>,
 }
 
-/// The command line `matches` holds. A command reads only the arguments after
-/// it, so one before it is an error, except `--respect-gitignore`, which sets
-/// how every walk goes.
-fn parse(matches: &ArgMatches) -> Result<Cli, clap::Error> {
+/// The table of exit codes that ends `--help`.
+fn exit_codes() -> String {
+    let mut table = String::from(
+        "Exit codes:\n  0  the command did its work; a search without matches is an answer too",
+    );
+    for exit in Exit::ALL {
+        let _ = write!(table, "\n  {}  {}", exit as u8, exit.meaning());
+    }
+    table
+}
+
+/// The command line. A command reads only the arguments after it, so one
+/// before it is an error, except `--respect-gitignore`, which sets how every
+/// walk goes.
+fn parse() -> Result<Cli, clap::Error> {
+    let matches = Cli::command().try_get_matches()?;
     if let Some(command) = matches.subcommand_name() {
         let mut cli = Cli::command();
         cli.build();
@@ -232,18 +245,24 @@ fn parse(matches: &ArgMatches) -> Result<Cli, clap::Error> {
             return Err(cli.error(ErrorKind::ArgumentConflict, message));
         }
     }
-    Cli::from_arg_matches(matches)
+    Cli::from_arg_matches(&matches)
 }
 
 fn main() -> ExitCode {
-    let matches = Cli::command().get_matches();
-    // clap words its own refusals, and picks their code.
-    let cli = parse(&matches).unwrap_or_else(|e| e.exit());
-    match run(cli).and_then(print) {
+    let ended = match parse() {
+        Ok(cli) => run(cli).and_then(print),
+        // clap words its own refusals, and prints them on stderr.
+        Err(refusal) if refusal.use_stderr() => {
+            let _ = refusal.print();
+            return Exit::Refused.into();
+        }
+        Err(help_or_version) => written(help_or_version.print()),
+    };
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
             diag::emit(format_args!("{failure}"));
-            ExitCode::from(failure.code())
+            failure.exit().into()
         }
     }
 }
@@ -276,17 +295,16 @@ enum Failure {
 }
 
 impl Failure {
-    /// The code the process ends with.
-    fn code(&self) -> u8 {
+    fn exit(&self) -> Exit {
         match self {
-            Self::Install(_)
-            | Self::Diff(_)
-            | Self::LaunchDir { .. }
-            | Self::Mcp(_)
-            | Self::NoOverview
-            | Self::Output(_) => 1,
-            Self::Query(e) | Self::Grok(e) => e.exit_code(),
-            Self::NoQuery | Self::Scope(_) => 3,
+            Self::NoQuery => Exit::Refused,
+            Self::Scope(e) => e.exit(),
+            Self::Query(e) | Self::Grok(e) => e.exit(),
+            Self::Install(e) => e.exit(),
+            Self::Diff(e) => e.exit(),
+            Self::LaunchDir { .. } | Self::Mcp(_) | Self::NoOverview | Self::Output(_) => {
+                Exit::Failed
+            }
         }
     }
 }
@@ -583,16 +601,22 @@ fn page(output: &str) -> bool {
 }
 
 /// Write a whole response to stdout, the one sink every CLI path prints
-/// through. A reader that went away early (`tilth big.rs --full | head -1`)
-/// ends the run quietly with exit 0, as Unix tools do. `print!` panicked
-/// there instead. Any other write failure, such as a full disk, is reported.
+/// through.
 fn write_stdout(output: &str) -> Result<(), Failure> {
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: this is the CLI's one stdout sink"
     )]
     let stdout = io::stdout();
-    match write_output(&mut stdout.lock(), output) {
+    written(write_output(&mut stdout.lock(), output))
+}
+
+/// How a write to stdout ends a run. A reader that went away early
+/// (`tilth big.rs --full | head -1`) ends it quietly with exit 0, as Unix
+/// tools do. `print!` panicked there instead. Any other failure, such as a
+/// full disk, is reported.
+fn written(result: io::Result<()>) -> Result<(), Failure> {
+    match result {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(Failure::Output(e)),
         _ => Ok(()),
     }

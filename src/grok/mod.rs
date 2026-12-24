@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use tilth_core::canonical;
 
 use crate::config::Config;
-use crate::error::{Error, QueryFault};
+use crate::error::{path_error, Error, QueryFault};
 use crate::scope::{Fallback, Scope};
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type;
-use tilth_core::lang::outline::outline_entries;
+use tilth_core::lang::outline::{outline_entries, outline_language};
 use tilth_core::lang::treesitter::decorated_definition_line;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::search::callers::{find_callers_batch, Caller, CallerMatch};
@@ -169,7 +169,6 @@ fn resolve_by_name(
     let other_def_count = result.code_definitions.saturating_sub(1);
     let range = top.range().ok_or_else(|| Error::NoGrammar {
         path: top.path.clone(),
-        name: name.to_owned(),
     })?;
     let def_name = top.name().unwrap_or(name).to_string();
     enrich_from_outline(
@@ -188,6 +187,11 @@ fn resolve_by_path_line(
     size_cap: u64,
 ) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
     let (content, lang) = read_code_file(path, size_cap)?;
+    if outline_language(lang).is_none() {
+        return Err(Error::NoGrammar {
+            path: path.to_path_buf(),
+        });
+    }
     let parsed = Parsed::new(content.clone(), lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
     // A decorator or attribute line belongs to the definition it decorates,
@@ -210,10 +214,7 @@ fn resolve_by_path_line(
 fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
     // Stat before judging the extension: a missing path must report
     // file-not-found, not "not a code file", whatever its suffix.
-    let meta = fs::metadata(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
     let FileType::Code(lang) = detect_file_type(path) else {
         return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
@@ -232,10 +233,7 @@ fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
             },
         });
     }
-    let bytes = tilth_core::source::read(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let bytes = tilth_core::source::read(path).map_err(|e| path_error(path, e))?;
     let Some(mut content) = tilth_core::source::into_text(bytes) else {
         return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
@@ -1525,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_by_path_line_missing_file_is_io_error() {
+    fn resolve_by_path_line_missing_file_is_not_found() {
         // Missing-file wins over every content judgement — including for
         // non-code extensions, where a typo'd path must not be reported as
         // "not a code file".
@@ -1534,8 +1532,8 @@ mod tests {
             let path = tmp.path().join(missing);
             let err = resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap_err();
             assert!(
-                matches!(err, Error::Io { .. }),
-                "{missing}: expected IoError, got {err}"
+                matches!(err, Error::NotFound { .. }),
+                "{missing}: expected NotFound, got {err}"
             );
         }
     }

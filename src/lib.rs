@@ -8,6 +8,7 @@ pub mod deps;
 pub mod diag;
 pub mod diff;
 pub mod error;
+pub mod exit;
 pub(crate) mod fit;
 pub(crate) mod format;
 pub(crate) mod git;

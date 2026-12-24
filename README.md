@@ -370,6 +370,16 @@ tilth --map --scope <dir>         # codebase skeleton (CLI only)
 
 `tilth --help` lists every flag. `--map` is a command-line feature only. It is not offered as an MCP tool, because in testing agents called it far more often than it helped.
 
+The exit code tells a script how a command ended, whichever command it was:
+
+| Code | Meaning |
+|---|---|
+| 0 | the command did its work; a search without matches is an answer too |
+| 1 | it failed on the way: git, the system, the output or the MCP server |
+| 2 | something it names is not there: a file, a folder, a symbol, a definition, a heading or lines of a file, a revision |
+| 3 | it cannot be taken as written: an unknown flag, a malformed value, flags that exclude each other, a file for a folder or a folder for a file |
+| 4 | something it names may not be read |
+
 ## Speed
 
 Median of 15 runs of the release build (main after v0.10.1) on an Apple M5 Pro. Each time includes process startup. MCP mode pays startup once.

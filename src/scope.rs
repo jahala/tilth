@@ -10,13 +10,15 @@
 //! Both name the directory the caller probably meant (a [`Hint`]).
 
 use std::ffi::OsStr;
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs, io};
 
 use thiserror::Error;
 use tilth_core::canonical;
 use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
 use tilth_core::shown;
+
+use crate::exit::Exit;
 
 /// Why a call's scope, or a path placed the same way, cannot be used.
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -31,6 +33,9 @@ pub enum ScopeError {
          Pass an absolute scope or set \"root\" to an absolute checkout directory. {hint}"
     )]
     MissingWithoutRoot { scope: String, hint: Hint },
+    /// `--scope` lies in a directory that may not be searched.
+    #[error("{} [permission denied]", shown::path(scope))]
+    Denied { scope: PathBuf },
     /// The scope is a file where only a directory has a use, which `role`
     /// says.
     #[error(
@@ -76,6 +81,33 @@ pub enum ScopeError {
     NoServerRoot,
 }
 
+impl ScopeError {
+    #[must_use]
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::NoServerRoot => Exit::Failed,
+            Self::Missing { .. } | Self::MissingWithoutRoot { .. } => Exit::Missing,
+            Self::IsFile { .. }
+            | Self::GlobInFile { .. }
+            | Self::NoRootFor { .. }
+            | Self::RelativeRoot { .. } => Exit::Refused,
+            Self::Denied { .. } => Exit::Denied,
+        }
+    }
+
+    /// Why nothing is found at `resolved`, which the command line names as
+    /// `raw`. A close name is looked for as `walk` says, in the caller's
+    /// working directory `cwd`.
+    pub(crate) fn nothing_at(raw: &Path, resolved: &Path, cwd: &Path, walk: WalkConfig) -> Self {
+        let scope = raw.to_path_buf();
+        if is_denied(resolved) {
+            return Self::Denied { scope };
+        }
+        let hint = missing_scope_hint(raw, resolved, cwd, walk);
+        Self::Missing { scope, hint }
+    }
+}
+
 /// What the caller of a scope that does not exist probably meant. It prints
 /// as a sentence, or as nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +138,12 @@ impl fmt::Display for Hint {
             Self::Unknown => Ok(()),
         }
     }
+}
+
+/// Whether the system refuses to say what is at `path`, as it does below a
+/// directory that may not be searched.
+pub(crate) fn is_denied(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// The directory that holds the file at `path`: `.` for a bare name.
@@ -214,10 +252,7 @@ impl Scope {
 /// the settings the search would use.
 pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
     let path = canonical::path(raw).unwrap_or_else(|_| raw.to_path_buf());
-    Scope::at(&path).ok_or_else(|| ScopeError::Missing {
-        scope: raw.to_path_buf(),
-        hint: missing_scope_hint(raw, &path, Path::new("."), walk),
-    })
+    Scope::at(&path).ok_or_else(|| ScopeError::nothing_at(raw, &path, Path::new("."), walk))
 }
 
 /// The MCP tools' rule: a call's `scope`, placed by its `root`
