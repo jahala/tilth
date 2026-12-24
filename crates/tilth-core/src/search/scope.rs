@@ -102,8 +102,8 @@ pub(super) fn definition<'t>(
 /// The name of the type or module that owns definition `node`, if any: the
 /// nearest enclosing one (a Rust `impl` by its type), a Go method's receiver
 /// type, the class a C++ member defined outside it names (`int B::run()`),
-/// or a definition whose row says it owns what it holds. This is the owner a qualified name such as `B::run`
-/// or `Context.reset` names.
+/// or a definition whose row says it owns what it holds. This is the owner a
+/// qualified name such as `B::run` or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
     if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {

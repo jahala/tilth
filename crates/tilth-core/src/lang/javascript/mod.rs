@@ -78,7 +78,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 ]);
 
 /// A function set as a member of an object, `res.send = function () {}`: how
-/// a CommonJS module defines what it exports. The function names the scope.
+/// a module that `require` reads defines what it exports. The function names
+/// the scope.
 pub(crate) const MEMBER_FUNCTION: Row = Row::new("assignment_expression", Thing::Function)
     .when(sets_function)
     .named(member_set)

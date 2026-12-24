@@ -132,8 +132,7 @@ fn header_comments<'t>(
 /// that holds the body in grammars without one (Kotlin's `function_body`,
 /// Elixir's `do_block`, the first rule of Rust's `macro_rules!`). An
 /// assignment has the body of the function it sets.
-fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
-    let mut node = node;
+fn function_body(mut node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     while let Some(value) = node.child_by_field_name("right") {
         node = value;
     }

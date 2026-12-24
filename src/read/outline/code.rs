@@ -202,7 +202,9 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
     };
 
     let word = spec(lang).words.of(entry);
-    let title = if entry.name.starts_with(&format!("{word} ")) {
+    // An `impl Store` and an `import Plug.Conn` start with their word.
+    let after_word = entry.name.strip_prefix(word);
+    let title = if after_word.is_some_and(|rest| rest.starts_with(' ')) {
         entry.name.clone()
     } else {
         format!("{word} {}", entry.name)
@@ -314,7 +316,11 @@ type UserId = String
                 "protocol P {}\nextension S {}\n",
                 &["protocol P", "extension S"],
             ),
-            (Lang::Elixir, "defprotocol P do\nend\n", &["protocol P"]),
+            (
+                Lang::Elixir,
+                "defprotocol P do\nend\ndefmodule M do\n  import Shop.Till\nend\n",
+                &["protocol P", " import Shop.Till"],
+            ),
             (
                 Lang::Kotlin,
                 "object O {\n    fun f() {}\n}\n",
