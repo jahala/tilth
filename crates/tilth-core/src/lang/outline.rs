@@ -1855,6 +1855,10 @@ type (
         let expected = [leaf("spec", OutlineKind::Variable, 1, 1)];
         assert_eq!(tree(entries_of(kotlin, Lang::Kotlin)), expected);
 
+        let csharp = "for (Row row; row < at(t, at(t, ref c";
+        let expected = [leaf("row", OutlineKind::Variable, 1, 1)];
+        assert_eq!(tree(entries_of(csharp, Lang::CSharp)), expected);
+
         let javascript = "import (\nfunction f() {\n";
         let expected = [leaf("import", OutlineKind::Import, 1, 1)];
         assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
