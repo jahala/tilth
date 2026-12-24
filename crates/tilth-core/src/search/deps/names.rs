@@ -1508,7 +1508,55 @@ mod tests {
                     &[(5, "Till", Imports)],
                 ),
                 ("d/d.go", "package till\n\nfunc f(a Till) {}\n", &[]),
+                (
+                    "e/e.go",
+                    "package e\n\nimport \"m/till\"\n\nvar _ any = (*till.Till)(nil)\n",
+                    &[(5, "Till", Imports)],
+                ),
             ],
         );
+    }
+
+    /// A Go type often has the name its values get too.
+    #[test]
+    fn a_go_variable_with_the_name_of_a_type_hides_it_where_it_is_in_scope() {
+        let target = (
+            "till/till.go",
+            "package till\n\ntype till struct{ next *till }\n",
+        );
+        let uses = [
+            "func f() { g := (*till).run; till := 1; _ = till }",
+            "func f() { { till := 1; _ = till }; g := (*till).run }",
+            "func f(till till) { till.run() }",
+            "func f() { for _, till := range xs { till.run() }; till.run(nil) }",
+            "var _ any = (*till)(nil)",
+        ];
+        let others = [
+            "func f() { till := g(); till.next = nil }",
+            "func f() { var a, till = g(); a(*till) }",
+            "func f() { var ( till = g() ); till.run() }",
+            "func f() { const till = 1; till.run() }",
+            "func f() { for _, till := range xs { till.run() } }",
+            "func f() { for till := g(); till.ok; { h(till.next) } }",
+            "func f() { if till, ok := g(); ok { till.run() } }",
+            "func f() { switch till := x.(type) { case int: till.run() } }",
+            "func f() { select { case till := <-c: till.run() } }",
+            "func f() { till := g(); h(func() { till.run() }) }",
+            "func f() (till int) { till.run(); return }",
+        ];
+        let text = |line: &&str| format!("package till\n\n{line}\n");
+        let files = |lines: &[&str], stem: &str| -> Vec<(String, String)> {
+            let files = lines.iter().enumerate();
+            files
+                .map(|(i, line)| (format!("till/{stem}{i}.go"), text(line)))
+                .collect()
+        };
+        let (uses, others) = (files(&uses, "use"), files(&others, "other"));
+        let expected: &[_] = &[(3, "till", SamePackage)];
+        let uses = uses.iter().map(|(p, t)| (p.as_str(), t.as_str(), expected));
+        let others = others
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str(), &[][..]));
+        assert_uses(target, &uses.chain(others).collect::<Vec<_>>());
     }
 }
