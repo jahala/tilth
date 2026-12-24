@@ -103,13 +103,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
     Row::new("method_elem", Thing::Signature).differs(&[Difference::NotInScope]),
     Row::new("type_spec", Thing::Struct)
-        .named(|node, lines| name_of_type(node, "struct_type", lines))
-        .differs(&[Difference::NotInScope]),
+        .named(|node, lines| name_of_type(node, "struct_type", lines)),
     Row::new("type_spec", Thing::Interface)
-        .named(|node, lines| name_of_type(node, "interface_type", lines))
-        .differs(&[Difference::NotInScope]),
-    Row::new("type_spec", Thing::Type).differs(&[Difference::NotInScope]),
-    Row::new("type_alias", Thing::Type).differs(&[Difference::NotInScope]),
+        .named(|node, lines| name_of_type(node, "interface_type", lines)),
+    Row::new("type_spec", Thing::Type),
+    Row::new("type_alias", Thing::Type),
     Row::new("const_spec", Thing::Constant).differs(&[Difference::NotInScope]),
     Row::new("var_spec", Thing::Variable).differs(&[Difference::NotInScope]),
     Row::new("field_declaration", Thing::Field),

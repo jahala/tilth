@@ -10,23 +10,23 @@ work()                                      -                           function
 }                                           -                           function Ledger.open            -
 
 // type_spec
-type Ledger struct {                        Ledger 100                  -                               Struct Ledger
-total int                                   total 70                    -                               -
-}                                           -                           -                               -
+type Ledger struct {                        Ledger 100                  struct Ledger                   Struct Ledger
+total int                                   total 70                    struct Ledger                   -
+}                                           -                           struct Ledger                   -
 
 // field_declaration
-type Purse struct {                         Purse 100                   -                               Struct Purse
-coins, notes int                            coins 70, notes 70          -                               -
-Ledger                                      -                           -                               -
-}                                           -                           -                               -
+type Purse struct {                         Purse 100                   struct Purse                    Struct Purse
+coins, notes int                            coins 70, notes 70          struct Purse                    -
+Ledger                                      -                           struct Purse                    -
+}                                           -                           struct Purse                    -
 
 // method_elem
-type Audit interface {                      Audit 100                   -                               Interface Audit
-check()                                     check 50                    -                               Function check, bodiless
-}                                           -                           -                               -
+type Audit interface {                      Audit 100                   interface Audit                 Interface Audit
+check()                                     check 50                    interface Audit                 Function check, bodiless
+}                                           -                           interface Audit                 -
 
 // type_alias
-type Money = int                            Money 100                   -                               TypeAlias Money
+type Money = int                            Money 100                   type Money                      TypeAlias Money
 
 // const_spec
 const LIMIT = 1                             LIMIT 80                    -                               Constant LIMIT
@@ -44,19 +44,19 @@ var count, floor int                        count 40, floor 40          -       
 func locals() {                             locals 100                  function locals                 Function locals
 const localConst = 1                        -                           function locals                 -
 var localVar = 1                            -                           function locals                 -
-type localType int                          -                           function locals                 -
+type localType int                          -                           type localType                  -
 }                                           -                           function locals                 -
 
 // type_spec
-type Side int                               Side 100                    -                               TypeAlias Side
+type Side int                               Side 100                    type Side                       TypeAlias Side
 
 // type_spec
 type (                                      -                           -                               -
-Till struct{}                               Till 100                    -                               Struct Till
-Printer interface {                         Printer 100                 -                               Interface Printer
-print()                                     print 50                    -                               Function print, bodiless
-}                                           -                           -                               -
-_ struct{}                                  _ 100                       -                               -
+Till struct{}                               Till 100                    struct Till                     Struct Till
+Printer interface {                         Printer 100                 interface Printer               Interface Printer
+print()                                     print 50                    interface Printer               Function print, bodiless
+}                                           -                           interface Printer               -
+_ struct{}                                  _ 100                       struct _                        -
 )                                           -                           -                               -
 
 // var_spec

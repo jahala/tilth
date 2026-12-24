@@ -50,15 +50,15 @@ fn is_member(node: tree_sitter::Node) -> bool {
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
-    Row::new("class_specifier", Thing::Class).differs(&[Difference::NotInScope]),
-    Row::new("struct_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("union_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("enum_specifier", Thing::Enum).differs(&[Difference::NotInScope]),
-    Row::new("type_definition", Thing::Type).differs(&[Difference::NotInScope]),
-    Row::new("alias_declaration", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("class_specifier", Thing::Class),
+    Row::new("struct_specifier", Thing::Struct),
+    Row::new("union_specifier", Thing::Struct),
+    Row::new("enum_specifier", Thing::Enum),
+    Row::new("type_definition", Thing::Type),
+    Row::new("alias_declaration", Thing::Type),
     Row::new("namespace_definition", Thing::Module),
-    Row::new("preproc_def", Thing::Macro).differs(&[Difference::NotInScope]),
-    Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("preproc_def", Thing::Macro),
+    Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Signature)
         .named(member_function)
         .differs(&[Difference::NotInScope, Difference::NotInOutline]),
