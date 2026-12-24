@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::imports::extract_imports;
@@ -87,18 +88,36 @@ pub fn heading_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 /// Walk top-level children of the root node, extracting outline entries.
 #[must_use]
 pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Vec<OutlineEntry> {
-    let mut entries = Vec::new();
+    let mut entries = Entries::default();
     let mut cursor = root.walk();
 
     for child in root.children(&mut cursor) {
         if let Some(specifiers) = export_clause_entries(child, lines) {
-            entries.extend(specifiers);
+            entries.listed.extend(specifiers);
         } else {
             push_entries(child, root, lines, lang, 0, &mut entries);
         }
     }
 
-    entries
+    entries.listed
+}
+
+/// The entries of a file or a type, and the names they define.
+#[derive(Default)]
+struct Entries {
+    listed: Vec<OutlineEntry>,
+    names: HashSet<String>,
+}
+
+impl Entries {
+    /// Lists `entry`, which `node` defines. Python and Ruby define a name by
+    /// its first assignment: a later one sets it anew and is not listed.
+    fn push(&mut self, node: tree_sitter::Node, entry: OutlineEntry) {
+        let is_first = self.names.insert(entry.name.clone());
+        if is_first || node.kind() != "assignment" {
+            self.listed.push(entry);
+        }
+    }
 }
 
 /// Push the outline entry for `node`, a child of `parent`. A pass-through
@@ -111,7 +130,7 @@ fn push_entries(
     lines: &[&str],
     lang: Lang,
     depth: usize,
-    out: &mut Vec<OutlineEntry>,
+    out: &mut Entries,
 ) {
     if spec(lang).entries.groups.contains(&node.kind())
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
@@ -121,12 +140,7 @@ fn push_entries(
             push_entries(child, node, lines, lang, depth, out);
         }
     } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
-        // Python and Ruby define a name by its first assignment. A later one
-        // sets it anew.
-        let rebinds = node.kind() == "assignment" && out.iter().any(|e| e.name == entry.name);
-        if !rebinds {
-            out.push(entry);
-        }
+        out.push(node, entry);
     }
 }
 
@@ -296,7 +310,7 @@ fn collect_children(
     lang: Lang,
     depth: usize,
 ) -> Vec<OutlineEntry> {
-    let mut children = Vec::new();
+    let mut children = Entries::default();
     let mut cursor = node.walk();
 
     // Look for a body node first (C# uses `declaration_list` instead of
@@ -320,7 +334,7 @@ fn collect_children(
         push_entries(child, parent, lines, lang, depth, &mut children);
     }
 
-    children
+    children.listed
 }
 
 /// Get the text of a node, truncated to the first line.
@@ -580,6 +594,28 @@ mod macro_outline_tests {
                 })
                 .collect();
             assert_eq!(listed, expected, "{lang:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod assignment_outline_tests {
+    use super::entries_of;
+    use crate::types::Lang;
+
+    /// As many as a file under the parser's size limit holds: comparing each
+    /// name with every entry before it took seconds.
+    #[test]
+    fn a_file_of_assignments_lists_each_name_once_where_it_is_first_set() {
+        const NAMES: u32 = 25_000;
+        let once: String = (0..NAMES).map(|i| format!("A{i}=1\n")).collect();
+        for lang in [Lang::Python, Lang::Ruby] {
+            let entries = entries_of(&once.repeat(2), lang);
+            assert!(
+                entries.iter().map(|e| e.start_line).eq(1..=NAMES),
+                "{lang:?}: {}",
+                entries.len()
+            );
         }
     }
 }

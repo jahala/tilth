@@ -982,8 +982,6 @@ mod tests {
         }
     }
 
-    /// A qualified target resolves to the definition its owner holds, with
-    /// either separator, and not to another owner's definition of the name.
     #[test]
     fn grok_of_a_type_answers_with_the_type_and_not_its_constructor() {
         for (class_in, class, constructor_in, constructor) in [
@@ -1005,6 +1003,8 @@ mod tests {
         }
     }
 
+    /// A qualified target resolves to the definition its owner holds, with
+    /// either separator, and not to another owner's definition of the name.
     #[test]
     fn grok_resolves_a_qualified_name_by_its_owner() {
         let tmp = tempfile::tempdir().unwrap();
