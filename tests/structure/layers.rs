@@ -104,9 +104,12 @@ const SEARCH: Order = &[
     &[ROOT],
 ];
 
-/// The orders of each crate, by its root file: the path of each ordered folder
-/// from there, empty for the crate itself, and the order of its modules.
-const CRATES: &[(&str, &[(&[&str], Order)])] = &[
+/// A folder, by the path of its module from the crate's root (empty for the
+/// crate itself), and the order of its modules.
+type Folder = (&'static [&'static str], Order);
+
+/// Each crate, by its root file, and its folders with an order.
+const CRATES: &[(&str, &[Folder])] = &[
     ("src/lib.rs", &[(&[], PROGRAM)]),
     (
         "crates/tilth-core/src/lib.rs",
@@ -231,11 +234,14 @@ fn faults(files: &[File], folder: &[&str], order: Order) -> Vec<String> {
         }
     }
     let ordered: Vec<&str> = order.concat();
-    for module in modules.iter().filter(|m| !ordered.contains(m)) {
-        faults.push(format!("{module} is not in the order"));
-    }
-    for name in ordered.iter().filter(|name| !modules.contains(name)) {
-        faults.push(format!("{name} is in the order and is no module"));
+    for root in files.iter().filter(|file| file.module == folder) {
+        let root = root.path.display();
+        for module in modules.iter().filter(|m| !ordered.contains(m)) {
+            faults.push(format!("{root}: {module} is not in the order"));
+        }
+        for name in ordered.iter().filter(|name| !modules.contains(name)) {
+            faults.push(format!("{root}: {name} is in the order and is no module"));
+        }
     }
     faults.sort_unstable();
     faults
@@ -243,18 +249,18 @@ fn faults(files: &[File], folder: &[&str], order: Order) -> Vec<String> {
 
 #[test]
 fn every_module_uses_only_modules_below_it() {
-    let mut broken = String::new();
-    for (root_file, orders) in CRATES {
+    let mut found = Vec::new();
+    for (root_file, folders) in CRATES {
         let files = files(root_file);
-        for (folder, order) in *orders {
-            let faults = faults(&files, folder, order);
-            if !faults.is_empty() {
-                let folder = [&["crate"], *folder].concat().join("::");
-                broken += &format!("\n{folder} of {root_file}\n{}\n", faults.join("\n"));
-            }
+        for (folder, order) in *folders {
+            found.extend(faults(&files, folder, order));
         }
     }
-    assert!(broken.is_empty(), "modules break their order:\n{broken}");
+    assert!(
+        found.is_empty(),
+        "modules break their order:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
