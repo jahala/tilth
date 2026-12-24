@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tilth_core::program::canonical;
+use tilth_core::program::{canonical, shown};
 
 use serde_json::{json, Value};
 /// What one server run printed: its responses.
@@ -261,8 +261,8 @@ fn every_client_root_the_server_cannot_enter_is_named_on_each_result() {
     let (note, answer) = run.text(1).split_once("\n\n").unwrap();
     for root in [
         "remote://build-box/srv/app: ",
-        &format!("{}: ", gone.display()),
-        &format!("{}: ", file.display()),
+        &format!("{}: ", shown::path(&gone)),
+        &format!("{}: ", shown::path(&file)),
         "unaddressed",
     ] {
         assert!(note.contains(root), "{root} is not named: {note}");
@@ -288,10 +288,11 @@ fn a_client_with_no_roots_gets_no_note() {
     assert!(run.text(1).starts_with("# Search"), "{}", run.text(1));
 }
 
-/// The first root the server can use becomes its root, and each result names
-/// the ones before and after it that did not (#530).
+/// The first root the server can use becomes its root. Each result names the
+/// one before it that is not there (#530), and not the one after it: a second
+/// project is no fault.
 #[test]
-fn the_first_usable_root_is_taken_and_the_others_are_named() {
+fn the_first_usable_root_is_taken_and_only_an_unusable_one_is_named() {
     let launch = tempfile::tempdir().unwrap();
     let gone = launch.path().join("gone");
     let taken = defining("in_taken_zq");
@@ -310,8 +311,14 @@ fn the_first_usable_root_is_taken_and_the_others_are_named() {
         ],
     );
     let (note, answer) = run.text(1).split_once("\n\n").unwrap();
-    assert!(note.contains(&format!("{}: ", gone.display())), "{note}");
-    assert!(note.contains(second.path().to_str().unwrap()), "{note}");
+    assert!(
+        note.contains(&format!("{}: ", shown::path(&gone))),
+        "{note}"
+    );
+    assert!(
+        !note.contains(&shown::path(second.path()).to_string()),
+        "{note}"
+    );
     assert!(answer.contains("lib.rs:1"), "{answer}");
 }
 
@@ -354,12 +361,8 @@ fn the_home_folder_is_searched_only_when_a_call_names_it() {
             &json!({ "query": "in_project_zq" }),
         )],
     );
+    assert!(run.text(1).starts_with("# Search"), "{}", run.text(1));
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
-    assert!(
-        run.text(1).contains(home.path().to_str().unwrap()),
-        "{}",
-        run.text(1)
-    );
 }
 
 /// `--scope` names the folder, so the home folder is searched as asked.

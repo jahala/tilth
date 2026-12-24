@@ -101,38 +101,30 @@ impl Services {
 
     /// Make one of the roots the client `offered` the server's root: the
     /// first that is a project, else the first the server can read. With
-    /// neither, the old root stays. The answer names each root not taken, and
-    /// why; `None` when there is none.
+    /// neither, the old root stays. The answer names each root the server
+    /// cannot read, and why; `None` when there is none.
     fn take_client_root(&mut self, offered: &[PathBuf], home: Option<&Path>) -> Option<String> {
-        let read: Vec<io::Result<ServerRoot>> = offered
-            .iter()
-            .map(|root| readable_dir(root).map(|dir| ServerRoot::found(dir, home)))
-            .collect();
-        let is_project = |root: &ServerRoot| root.wide().is_none();
-        let taken = read
-            .iter()
-            .position(|root| root.as_ref().is_ok_and(is_project))
-            .or_else(|| read.iter().position(Result::is_ok));
-        let mut left: Vec<String> = Vec::new();
-        for (i, (root, read)) in offered.iter().zip(read).enumerate() {
-            let shown = shown::path(root);
-            match read {
-                Ok(dir) if Some(i) == taken => self.root = Some(dir),
-                Ok(dir) => left.push(dir.wide().map_or_else(
-                    || format!("the client's root {shown} is not used: a server has one root"),
-                    |wide| format!("the client's root {shown} is not used: it is {wide}"),
+        let mut found = Vec::new();
+        let mut refused = Vec::new();
+        for root in offered {
+            match readable_dir(root) {
+                Ok(dir) => found.push(ServerRoot::found(dir, home)),
+                Err(e) => refused.push(format!(
+                    "cannot enter the client's root {}: {e}",
+                    shown::path(root)
                 )),
-                Err(e) => left.push(format!("cannot enter the client's root {shown}: {e}")),
             }
         }
-        if left.is_empty() {
+        let first = found.into_iter().min_by_key(|root| root.wide().is_some());
+        self.root = first.or_else(|| self.root.take());
+        if refused.is_empty() {
             return None;
         }
-        left.push(self.root().map_or_else(
+        refused.push(self.root().map_or_else(
             || "the server has no project root".to_string(),
             |root| format!("the server's root is {}", shown::path(root.dir())),
         ));
-        Some(format!("{}.", left.join("; ")))
+        Some(format!("{}.", refused.join("; ")))
     }
 }
 
@@ -210,7 +202,7 @@ pub fn run(
         held: Vec::new(),
         described,
         home,
-        left_roots: None,
+        refused_roots: None,
     };
 
     let lines = stdin_lines()?;
@@ -269,9 +261,9 @@ struct Connection<W> {
     described: Option<PathBuf>,
     /// The user's home folder, canonical.
     home: Option<PathBuf>,
-    /// The client's roots that are not the server's root, and why, while it
+    /// The client's roots that the server cannot read, and why, while it
     /// offers any.
-    left_roots: Option<String>,
+    refused_roots: Option<String>,
 }
 
 impl<W: Write> Connection<W> {
@@ -381,10 +373,10 @@ impl<W: Write> Connection<W> {
     /// that waited for it.
     fn take_roots_answer(&mut self, msg: &Value) -> io::Result<()> {
         self.roots.answered();
-        self.left_roots = self
+        self.refused_roots = self
             .services
             .take_client_root(&offered_roots(msg), self.home.as_deref());
-        if let Some(warning) = &self.left_roots {
+        if let Some(warning) = &self.refused_roots {
             diag::emit(format_args!("tilth: warning: {warning}"));
         }
         self.warn_no_root();
@@ -400,7 +392,7 @@ impl<W: Write> Connection<W> {
     }
 
     /// Answer the tool call `req`. The result first says what changed the
-    /// root it answers for: each client root the server did not take, and,
+    /// root it answers for: each client root the server cannot enter, and,
     /// while the newest roots request is unanswered, the root the call used.
     /// Both are said on every result while they hold, so the same call gives
     /// the same answer whichever agent sends it.
@@ -412,7 +404,7 @@ impl<W: Write> Connection<W> {
             );
             format!("the client has not answered roots/list, {used}.")
         });
-        let notes: Vec<&str> = [self.left_roots.as_deref(), unanswered.as_deref()]
+        let notes: Vec<&str> = [self.refused_roots.as_deref(), unanswered.as_deref()]
             .into_iter()
             .flatten()
             .collect();

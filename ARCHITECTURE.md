@@ -2031,11 +2031,12 @@ counts, and an answer to an older one is dropped. The overview stays what
 each result names.
 
 When none of the roots in the answer can be read, the server keeps its
-old root. Each root it did not take is named with the reason, and with the
+old root. Each root it cannot read is named with the reason, and with the
 root the server has, on stderr and on every tool result until a newer
 answer: a remote address, a path that is not there, a folder it may not
-read, or a second project, since a server has one root. An answer with no
-roots is no fault and says nothing. The warning is state, not an event: one
+enter. An answer with no roots is no fault and says nothing, and neither is
+a second project: a server has one root, and each result names the folder
+it answers for. The warning is state, not an event: one
 process can answer many agents (#434), so a message said once reaches
 only the agent that sends the next call. For the same reason the
 overview is never said on a tool result (#437): `instructions` are the
