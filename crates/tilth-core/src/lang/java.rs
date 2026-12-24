@@ -9,7 +9,6 @@ use crate::lang::import_rules::{
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
@@ -18,10 +17,6 @@ const SIBLING_QUERY: &str = concat!(
     "(field_access object: (this) field: (identifier) @ref)\n",
     "(method_invocation object: (this) name: (identifier) @ref)\n",
 );
-
-/// Java declarations: a field of a class, enum or record (`int a, b;`
-/// declares two), and a constant of an interface.
-const JAVA_DECLARATION_KINDS: &[&str] = &["field_declaration", "constant_declaration"];
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
@@ -47,8 +42,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: JAVA_DECLARATION_KINDS,
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule {
@@ -60,7 +53,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

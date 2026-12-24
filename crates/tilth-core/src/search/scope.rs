@@ -753,9 +753,7 @@ mod tests {
 
     #[test]
     fn enclosing_at_kind_labels_for_common_definition_kinds() {
-        // One case per kind_label match arm beyond `function`/`module`,
-        // so a regression that miscategorizes (e.g.) a Rust `struct` as
-        // `definition` would surface here.
+        // The labels beyond `function` and `module` that most code meets.
         let cases: &[(&str, &str, u32, &str, &str)] = &[
             ("a.rs", "struct Foo { x: u32 }\n", 1, "struct", "Foo"),
             ("b.rs", "enum Color { Red, Blue }\n", 1, "enum", "Color"),

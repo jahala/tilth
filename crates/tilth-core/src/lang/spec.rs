@@ -1,12 +1,13 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
 //! `spec(lang)`, the one place that tells languages apart: shared code asks the
 //! table and never which language it reads. `tests/structure/languages.rs` of
-//! the binary's crate holds that, and lists the definition rules that still
+//! the binary's crate holds that, and lists the outline's rules that still
 //! match on `Lang` (#544).
 //!
-//! An answer several languages share is a named constant or function here
-//! (`DEFAULT_DEFS`, `TestRules::BY_DIRECTORY`, `OutlineWords::COMMON`); each
-//! language's file holds what is its own.
+//! What a language's nodes define is a table of its own in it
+//! (`definitions::Definitions`). An answer several languages share is a named
+//! constant or function (`TestRules::BY_DIRECTORY`, `OutlineWords::COMMON`);
+//! each language's file holds what is its own.
 
 use std::path::Path;
 
@@ -14,10 +15,6 @@ use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
 use crate::lang::import_rules::ImportRules;
-use crate::lang::treesitter::{
-    definition_weight as default_definition_weight,
-    extract_definition_name as default_extract_definition_name, DEFINITION_KINDS,
-};
 use crate::parsed::Parsed;
 use crate::test_structure::{called_tests, TestEntry};
 use crate::types::Lang;
@@ -49,17 +46,8 @@ pub struct LangSpec {
     pub stdlib: StdlibRule,
     /// Build-manifest filenames contributed by this language (`package_root`).
     pub manifests: &'static [&'static str],
-    /// Definition node kinds for AST definition detection (`DEFINITION_KINDS`).
-    pub definition_kinds: &'static [&'static str],
-    /// Node kinds that declare a name and hold no code of their own: a field
-    /// of a class or struct, a property or constant a type declares, a member
-    /// function declared without a body, and a name bound by assignment at
-    /// module or class level. Symbol search counts them as definitions, under
-    /// the rules `definitions.extract_name` and [`crate::lang::treesitter::rebinds`]
-    /// apply. An enclosing-scope label never names one, so a usage in a
-    /// field's initializer stays in its class.
-    pub declaration_kinds: &'static [&'static str],
-    /// What its nodes define, read by symbol search and by the scope of a line.
+    /// What its nodes define: read by symbol search and by the scope of a
+    /// line.
     pub defines: Definitions,
     /// How its files name other modules (`imports`).
     pub(crate) imports: ImportRules,
@@ -81,8 +69,6 @@ pub struct LangSpec {
     pub tests: TestRules,
     /// The words an outline prints before a name.
     pub words: OutlineWords,
-    /// Definition-name extraction + weight (Elixir overrides the defaults).
-    pub definitions: DefinitionOps,
 }
 
 /// How an import source is recognised as standard-library (and thus noise that
@@ -251,33 +237,6 @@ impl OutlineWords {
         module: "mod",
     };
 }
-
-/// Definition-name extraction + semantic weight for a language. The default
-/// (`DEFAULT_DEFS`) walks standard field names; Elixir overrides both because
-/// its definitions are `call` nodes.
-pub struct DefinitionOps {
-    /// Extract the defined symbol name from a definition node.
-    pub extract_name: fn(tree_sitter::Node, &[&str]) -> Option<String>,
-    /// Semantic ranking weight for a definition node.
-    pub weight: fn(tree_sitter::Node, &[&str]) -> u16,
-}
-
-/// Shared default definition kinds — used by every language except Elixir, Go,
-/// C and C++.
-pub const DEFAULT_DEF_KINDS: &[&str] = DEFINITION_KINDS;
-
-/// Default weight adapter: weight is keyed on the node kind, so the node's
-/// `lines` argument is unused. Kept in the `(node, lines)` shape so every
-/// `DefinitionOps.weight` has one uniform signature.
-fn default_defs_weight(node: tree_sitter::Node, _lines: &[&str]) -> u16 {
-    default_definition_weight(node.kind())
-}
-
-/// Shared default `DefinitionOps` — referenced by every non-Elixir spec.
-pub const DEFAULT_DEFS: DefinitionOps = DefinitionOps {
-    extract_name: default_extract_definition_name,
-    weight: default_defs_weight,
-};
 
 /// The table of `lang`.
 #[must_use]
@@ -483,45 +442,6 @@ mod tests {
                     panic!("extension {ext:?} claimed by both {other:?} and {lang:?}");
                 }
                 seen.push((ext, lang));
-            }
-        }
-    }
-
-    #[test]
-    fn only_elixir_go_and_c_family_override_definition_kinds() {
-        // The refactor's shared-default-plus-override design: every spec points at
-        // DEFAULT_DEF_KINDS except Elixir, whose definitions are `call` nodes, Go,
-        // whose `type`/`const`/`var` names live on specs inside a declaration,
-        // and C/C++, whose types are defined by `*_specifier` nodes with a body.
-        for &lang in Lang::ALL {
-            let uses_default = spec(lang).definition_kinds == DEFAULT_DEF_KINDS;
-            assert_eq!(
-                uses_default,
-                !matches!(lang, Lang::Elixir | Lang::Go | Lang::C | Lang::Cpp),
-                "{lang:?} definition_kinds override mismatch — only Elixir, Go, C and C++ diverge"
-            );
-        }
-    }
-
-    /// A misspelled kind would match no node and fail silently.
-    #[test]
-    fn every_declaration_kind_is_a_node_kind_of_its_grammar() {
-        for &lang in Lang::ALL {
-            let s = spec(lang);
-            if s.declaration_kinds.is_empty() {
-                continue;
-            }
-            let grammar: tree_sitter::Language = s.grammar.expect("a grammar").into();
-            for kind in s.declaration_kinds {
-                assert_ne!(
-                    grammar.id_for_node_kind(kind, true),
-                    0,
-                    "{lang:?}: {kind} is no node kind of its grammar"
-                );
-                assert!(
-                    !s.definition_kinds.contains(kind),
-                    "{lang:?}: {kind} is a definition kind too"
-                );
             }
         }
     }

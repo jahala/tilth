@@ -6,7 +6,7 @@ mod imports;
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::spec::{
     InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
+    StripFamily, TestRules,
 };
 use crate::test_structure::called_tests;
 
@@ -92,10 +92,6 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
     false
 }
 
-/// Rust declarations: a named field of a struct, union or enum variant. The
-/// same node kind is Java's field, and the same rule holds for both.
-const RUST_DECLARATION_KINDS: &[&str] = &["field_declaration"];
-
 const TESTS: TestRules = TestRules {
     file_name: |_, _| None,
     in_source: Some(InSourceTests {
@@ -134,8 +130,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::Prefixes(&["std::", "core::", "alloc::"]),
     manifests: &["Cargo.toml"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: RUST_DECLARATION_KINDS,
     defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
@@ -144,5 +138,4 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };

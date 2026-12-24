@@ -12,6 +12,7 @@ use std::path::Path;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::lang::outline::outline_language;
+use tilth_core::lang::spec::spec;
 use tilth_core::search::scope::enclosing_definition_at;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::Lang;
@@ -166,4 +167,20 @@ fn definition_answers_match_their_files() {
     assert_pinned(
         SOURCES.map(|(lang, file, extension)| (name(lang), answer(lang, file, extension))),
     );
+}
+
+/// A row added to a language's table is pinned with it.
+#[test]
+fn every_row_has_a_heading_in_its_source() {
+    let mut unpinned = Vec::new();
+    for (lang, file, _) in SOURCES {
+        let text = source(file);
+        let headings: Vec<&str> = text.lines().filter_map(heading).collect();
+        for row in spec(lang).defines.rows {
+            if !headings.contains(&row.kind) {
+                unpinned.push((lang, row.kind));
+            }
+        }
+    }
+    assert_eq!(unpinned, []);
 }

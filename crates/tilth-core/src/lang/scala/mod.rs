@@ -8,7 +8,6 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -398,8 +397,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &["build.sbt"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
     defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule {
@@ -416,5 +413,4 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         variable: "var",
         module: "object",
     },
-    definitions: DEFAULT_DEFS,
 };

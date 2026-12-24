@@ -11,7 +11,7 @@ pub mod c;
 pub mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod dockerfile;
-pub mod elixir;
+pub(crate) mod elixir;
 pub mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;

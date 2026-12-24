@@ -7,7 +7,6 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 use crate::test_structure::called_tests;
@@ -29,9 +28,6 @@ pub(crate) const NAMES: NameRule = NameRule {
     letters: &['$'],
     marks: &[],
 };
-
-/// JavaScript declarations: a class field (`maxItems = 10`, `static count = 0`).
-const JS_DECLARATION_KINDS: &[&str] = &["field_definition"];
 
 /// Test rules shared by JavaScript, TypeScript, and TSX.
 pub(crate) const TESTS: TestRules = TestRules {
@@ -127,8 +123,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: Some(SIBLINGS),
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: JS_DECLARATION_KINDS,
     defines: DEFINES,
     imports: imports::IMPORTS,
     names: NAMES,
@@ -137,5 +131,31 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parsed::parse;
+    use crate::types::Lang;
+
+    /// An `export` goes by the declaration it wraps, or by the class it is
+    /// given as a value. Any other value has no name an export could go by.
+    #[test]
+    fn an_export_is_named_by_the_definition_it_holds() {
+        for (source, name) in [
+            ("export function handler() {}\n", Some("handler")),
+            ("export const total = 42;\n", Some("total")),
+            ("export default class Till {}\n", Some("Till")),
+            ("export = class Rack {};\n", Some("Rack")),
+            ("export default () => {};\n", None),
+            ("export { handler };\n", None),
+        ] {
+            let parsed = parse(source, Lang::TypeScript);
+            let export = parsed.root().named_child(0).expect("a statement");
+            assert_eq!(export.kind(), "export_statement", "{source}");
+            let lines: Vec<&str> = source.lines().collect();
+            assert_eq!(exported(export, &lines).as_deref(), name, "{source}");
+        }
+    }
+}

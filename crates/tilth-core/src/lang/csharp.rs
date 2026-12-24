@@ -9,7 +9,6 @@ use crate::lang::import_rules::{
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
@@ -53,8 +52,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
@@ -63,7 +60,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

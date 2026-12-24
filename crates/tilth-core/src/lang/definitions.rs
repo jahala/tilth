@@ -409,65 +409,99 @@ mod tests {
         );
     }
 
-    /// The rows say what the lists said, before the lists go.
     #[test]
-    fn the_rows_are_the_kinds_the_lists_held() {
-        use crate::lang::treesitter::{definition_weight, BINDING_KINDS};
-        let mut unnamed = Vec::new();
-        let mut binding = Vec::new();
-        for (lang, grammar, rows) in by_kind() {
-            let s = spec(lang);
-            let listed: Vec<&str> = s
-                .definition_kinds
-                .iter()
-                .chain(s.declaration_kinds)
-                .copied()
-                .collect();
-            for kind in listed.iter().filter(|kind| has_kind(&grammar, kind)) {
-                if !rows.iter().any(|row| row.kind == *kind) {
-                    unnamed.push((lang, *kind));
-                }
-            }
-            for row in rows {
-                assert_eq!(
-                    listed.contains(&row.kind),
-                    !row.has(Difference::NotInSearch),
-                    "{lang:?} {}",
-                    row.kind
-                );
-                let weight = if lang == Lang::Cpp && row.thing == Thing::Signature {
-                    50
-                } else {
-                    definition_weight(row.kind)
-                };
-                if listed.contains(&row.kind) {
-                    assert_eq!(row.weight(), weight, "{lang:?} {}", row.kind);
-                }
-                if (row.thing.is_binding() && !row.has(Difference::NeverLocal))
-                    != BINDING_KINDS.contains(&row.kind)
-                {
-                    binding.push((lang, row.kind));
-                }
+    fn only_elixir_looks_a_node_up_by_its_word() {
+        let elixir = spec(Lang::Elixir);
+        let grammar = elixir.grammar.expect("a grammar").into();
+        for row in elixir.defines.rows {
+            assert!(!has_kind(&grammar, row.kind), "{} is a node kind", row.kind);
+        }
+    }
+
+    /// Primary declarations rank first, and a member without a body below the
+    /// body that implements it.
+    #[test]
+    fn a_row_ranks_with_its_counterparts_in_the_other_languages() {
+        let rows = |lang, kind| {
+            let rows = spec(lang).defines.rows.iter();
+            rows.filter(move |row| row.kind == kind)
+        };
+        for (weight, kinds) in [
+            (
+                100,
+                &[
+                    (Lang::Rust, "function_item"),
+                    (Lang::Rust, "enum_item"),
+                    (Lang::TypeScript, "class_declaration"),
+                    (Lang::TypeScript, "interface_declaration"),
+                    (Lang::TypeScript, "abstract_class_declaration"),
+                    (Lang::JavaScript, "generator_function_declaration"),
+                    (Lang::Ruby, "method"),
+                    (Lang::Ruby, "singleton_method"),
+                    (Lang::Ruby, "class"),
+                    (Lang::Cpp, "class_specifier"),
+                    (Lang::C, "struct_specifier"),
+                    (Lang::C, "union_specifier"),
+                    (Lang::C, "enum_specifier"),
+                    (Lang::C, "type_definition"),
+                    (Lang::Cpp, "alias_declaration"),
+                    (Lang::Go, "type_spec"),
+                    (Lang::Go, "type_alias"),
+                ][..],
+            ),
+            (
+                90,
+                &[
+                    (Lang::Rust, "impl_item"),
+                    (Lang::Kotlin, "object_declaration"),
+                ],
+            ),
+            (
+                80,
+                &[
+                    (Lang::Rust, "const_item"),
+                    (Lang::Rust, "static_item"),
+                    (Lang::Rust, "macro_definition"),
+                    (Lang::C, "preproc_def"),
+                    (Lang::Java, "constant_declaration"),
+                    (Lang::Go, "const_spec"),
+                ],
+            ),
+            (
+                70,
+                &[
+                    (Lang::Rust, "mod_item"),
+                    (Lang::Kotlin, "property_declaration"),
+                    (Lang::Java, "field_declaration"),
+                    (Lang::JavaScript, "field_definition"),
+                    (Lang::TypeScript, "public_field_definition"),
+                    (Lang::TypeScript, "property_signature"),
+                    (Lang::Swift, "protocol_property_declaration"),
+                ],
+            ),
+            (60, &[(Lang::Bash, "variable_assignment")]),
+            (
+                50,
+                &[
+                    (Lang::Rust, "function_signature_item"),
+                    (Lang::Go, "method_elem"),
+                ],
+            ),
+            (
+                40,
+                &[
+                    (Lang::JavaScript, "lexical_declaration"),
+                    (Lang::CSharp, "variable_declaration"),
+                    (Lang::Go, "var_spec"),
+                    (Lang::Python, "assignment"),
+                    (Lang::Ruby, "assignment"),
+                ],
+            ),
+        ] {
+            for &(lang, kind) in kinds {
+                let weights: Vec<u16> = rows(lang, kind).map(Row::weight).collect();
+                assert_eq!(weights, [weight], "{lang:?} {kind}");
             }
         }
-        // No node of these has a name, so they defined nothing.
-        assert_eq!(
-            unnamed,
-            [
-                (Lang::Python, "module"),
-                (Lang::Python, "decorated_definition"),
-                (Lang::Swift, "macro_definition"),
-                (Lang::Kotlin, "variable_declaration"),
-                (Lang::CSharp, "type_declaration"),
-            ]
-        );
-        // These sit in a type and never in a function's own body.
-        assert_eq!(
-            binding,
-            [
-                (Lang::Java, "constant_declaration"),
-                (Lang::Swift, "protocol_property_declaration"),
-            ]
-        );
     }
 }

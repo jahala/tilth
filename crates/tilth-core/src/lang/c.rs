@@ -7,9 +7,7 @@ use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
 use crate::manifests::Manifests;
 use crate::types::Lang;
 
@@ -17,24 +15,6 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
     "(call_expression function: (field_expression field: (field_identifier) @callee))\n",
 );
-
-/// C definition node kinds: functions with a body, the types a
-/// `struct`/`union`/`enum` body or a `typedef` defines, and `#define` macros.
-/// A prototype is a
-/// `declaration`, so it is not a definition; neither is a `struct point` with
-/// no body, which `extract_definition_name` gives no name.
-const C_DEFINITION_KINDS: &[&str] = &[
-    "function_definition",
-    "struct_specifier",
-    "union_specifier",
-    "enum_specifier",
-    "type_definition",
-    "preproc_def",
-    "preproc_function_def",
-];
-
-/// C declarations: a field of a struct or union (`int y, z;` declares two).
-const C_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
 /// A prototype is a `declaration`, so it defines nothing; neither does a
 /// `struct point` with no body.
@@ -59,8 +39,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: C_DEFINITION_KINDS,
-    declaration_kinds: C_DECLARATION_KINDS,
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
@@ -69,7 +47,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 /// The import rules of C and C++: one `#include` per line.

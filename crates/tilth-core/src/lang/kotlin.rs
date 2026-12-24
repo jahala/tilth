@@ -5,10 +5,7 @@ use crate::lang::import_rules::{
     declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
 };
 use crate::lang::java::dotted_import;
-use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
-};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -32,8 +29,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
@@ -46,7 +41,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         module: "object",
         ..OutlineWords::COMMON
     },
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

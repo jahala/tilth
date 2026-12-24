@@ -7,9 +7,7 @@ use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
-};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: (name) @callee)\n",
@@ -42,8 +40,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
@@ -52,7 +48,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

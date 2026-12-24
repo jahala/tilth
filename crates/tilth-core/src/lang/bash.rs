@@ -6,10 +6,7 @@ use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, ImportRules, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
-};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
 use crate::lang::treesitter::{
     extract_definition_name, in_function, node_text_simple, NodeTextMode,
 };
@@ -70,8 +67,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
     defines: DEFINES,
     imports: IMPORTS,
     names: NameRule {
@@ -83,7 +78,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

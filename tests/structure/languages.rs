@@ -18,7 +18,6 @@ const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/li
 const LANG: &str = "crates/tilth-core/src/lang";
 const SPEC: &str = "crates/tilth-core/src/lang/spec.rs";
 const OUTLINE: &str = "crates/tilth-core/src/lang/outline.rs";
-const SYMBOL: &str = "src/search/symbol.rs";
 
 /// The items that may name a language, by file and name, and the rule each
 /// holds.
@@ -29,8 +28,8 @@ const NAMED: &[(&str, &str, &str)] = &[
         "spec",
         "the one dispatch from a language to its table",
     ),
-    // Which nodes define something, and under what name, is the next step of
-    // #544: one table of definitions per language.
+    // The outline is to read what a node defines from its language's table,
+    // as symbol search and the scope of a line do (#544).
     (
         OUTLINE,
         "walk_top_level",
@@ -45,16 +44,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         OUTLINE,
         "go_declaration_entries",
         "the methods of a Go interface are its members",
-    ),
-    (
-        SYMBOL,
-        "walk_for_definitions",
-        "an Elixir call is a definition by its keyword",
-    ),
-    (
-        SYMBOL,
-        "adds_nesting",
-        "an Elixir module nests as a namespace does",
     ),
     (
         "src/diff/matching.rs",
