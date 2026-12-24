@@ -12,7 +12,6 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{compiled_query, first_line, has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
@@ -90,8 +89,9 @@ const GO_STDLIB_ROOTS: &[&str] = &[
 
 const TESTS: TestRules = TestRules {
     file_name: |stem, _| stem.ends_with("_test").then_some("*_test.go"),
-    in_source: None,
-    entries: called_tests,
+    // The go tool keeps it for the data its tests need.
+    directory: |name| (name == "testdata").then_some("testdata/"),
+    ..TestRules::BY_DIRECTORY
 };
 
 /// A `type`, `const` or `var` declaration has no name of its own: each name

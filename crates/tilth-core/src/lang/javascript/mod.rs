@@ -9,7 +9,6 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
@@ -57,8 +56,7 @@ pub(crate) const TESTS: TestRules = TestRules {
         .into_iter()
         .find_map(|(end, convention)| stem.ends_with(end).then_some(convention)),
     },
-    in_source: None,
-    entries: called_tests,
+    ..TestRules::BY_DIRECTORY
 };
 
 const DEFINES: Definitions = Definitions::by_kind(&[

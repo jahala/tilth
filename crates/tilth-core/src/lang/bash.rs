@@ -20,8 +20,8 @@ const CALLEE_QUERY: &str = "(command name: (command_name) @callee)\n";
 
 const TESTS: TestRules = TestRules {
     file_name: |_, extension| (extension == "bats").then_some("*.bats"),
-    in_source: None,
     entries: bats_cases,
+    ..TestRules::BY_DIRECTORY
 };
 
 const DEFINES: Definitions = Definitions::by_kind(&[

@@ -11,7 +11,6 @@ use crate::lang::import_rules::{
     Statements,
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
 use crate::types::OutlineKind;
 
@@ -63,8 +62,7 @@ const TESTS: TestRules = TestRules {
     file_name: |stem, extension| {
         (stem.ends_with("_test") && extension == "exs").then_some("*_test.exs")
     },
-    in_source: None,
-    entries: called_tests,
+    ..TestRules::BY_DIRECTORY
 };
 
 /// The directives that name a module, which are `call` nodes too.
