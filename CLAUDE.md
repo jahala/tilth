@@ -81,8 +81,9 @@ src/
     mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
-    matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity.
-    overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks.
+    matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity. The one home of when two bodies are the same or alike.
+    overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks. Matches moves between files by the rule in matching.rs.
+    gaps.rs            Joins a view's patch lines: a few unchanged lines left out between two of them are shown, more are counted with their range.
     untracked.rs       Files git neither tracks nor ignores, as added files of a diff against the working tree, capped at 100.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols), so more budget never shows less.

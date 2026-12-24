@@ -1,6 +1,7 @@
 mod error;
 mod fit;
 pub mod format;
+mod gaps;
 pub mod matching;
 pub mod overlay;
 pub mod parse;
@@ -24,6 +25,7 @@ use crate::git::{self, Git, GitError};
 use crate::scope::{is_denied, ScopeError};
 
 pub use self::error::{DiffError, Unread};
+use self::overlay::Unlinked;
 pub use crate::budget::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
@@ -122,10 +124,29 @@ pub enum DiffLineKind {
     Removed,
 }
 
-#[derive(Debug)]
+/// One line of a change as a reader sees it.
+#[derive(Debug, Clone)]
+pub enum ViewLine {
+    Line(DiffLine),
+    Gap(Gap),
+}
+
+/// The lines left out at one place of a view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// The first and last of them in the new file; `None` when they are all
+    /// removed.
+    pub lines: Option<Span>,
+    pub unchanged: u32,
+    /// The changed ones, each a line of a smaller symbol.
+    pub changed: u32,
+}
+
+#[derive(Debug, Clone)]
 pub struct DiffSymbol {
-    pub entry: tilth_core::types::OutlineEntry,
     pub identity: SymbolIdentity,
+    pub span: Span,
+    pub signature: Option<String>,
     /// The enclosing types and modules as shown, such as
     /// `<Foo as fmt::Display>`. Empty at top level.
     pub parent: String,
@@ -155,12 +176,15 @@ pub struct SymbolChange {
     pub kind: OutlineKind,
     pub change: ChangeType,
     pub match_confidence: MatchConfidence,
+    /// Where the symbol was in the old file and is in the new one, which are
+    /// two files for a move.
     pub old_span: Option<Span>,
     pub new_span: Option<Span>,
     pub old_sig: Option<String>,
     pub new_sig: Option<String>,
-    /// The patch lines inside this symbol and inside no smaller changed one.
-    pub lines: Vec<DiffLine>,
+    /// The patch lines inside this symbol and inside no smaller changed one,
+    /// and what lies between them.
+    pub lines: Vec<ViewLine>,
 }
 
 impl SymbolChange {
@@ -168,11 +192,7 @@ impl SymbolChange {
     /// of the same name in different types stay apart.
     #[must_use]
     pub fn qualified_name(&self) -> String {
-        if self.parent.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{}::{}", self.parent, self.name)
-        }
+        qualified(&self.parent, &self.name)
     }
 
     /// Whether `name` names this symbol: its qualified name, spelled with
@@ -182,23 +202,77 @@ impl SymbolChange {
         self.name == name || self.qualified_name() == name.replace('.', "::")
     }
 
-    /// The span to show: the new one, or the old one for a symbol that is gone.
+    /// The span to show, in the file that shows the change: the new one, or
+    /// the old one for a symbol that is gone from there.
     #[must_use]
     pub fn span(&self) -> Span {
-        self.new_span.or(self.old_span).unwrap_or((0, 0))
+        let new_span = self.new_span.filter(|_| !self.change.moved_away());
+        new_span.or(self.old_span).unwrap_or((0, 0))
     }
+}
+
+/// A symbol's name after its enclosing types and modules.
+fn qualified(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}::{name}")
+    }
+}
+
+/// What an edit of a symbol reaches: its callers, or its body alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Signature,
+    Body,
 }
 
 #[derive(Debug, Clone)]
 pub enum ChangeType {
     Added,
     Deleted,
-    BodyChanged,
-    SignatureChanged,
-    Renamed { old_name: String },
-    Moved { old_path: PathBuf },
-    RenamedAndMoved { old_name: String, old_path: PathBuf },
+    Edited(Edit),
+    Renamed {
+        old_name: String,
+        /// Its enclosing types and modules then, as in [`SymbolChange`].
+        old_parent: String,
+    },
+    /// The symbol is in another file now. Both files show the change.
+    Moved {
+        other: OtherEnd,
+        edit: Option<Edit>,
+    },
     Unchanged,
+}
+
+/// The file at the other end of a move, from the one that shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherEnd {
+    From(PathBuf),
+    To(PathBuf),
+}
+
+impl ChangeType {
+    /// What changed in the text of a symbol that is on both sides under its
+    /// name.
+    pub(crate) fn edit(&self) -> Option<Edit> {
+        match self {
+            Self::Edited(edit) => Some(*edit),
+            Self::Moved { edit, .. } => *edit,
+            _ => None,
+        }
+    }
+
+    /// Whether the file that shows this change lost the symbol to another.
+    pub(crate) fn moved_away(&self) -> bool {
+        matches!(
+            self,
+            Self::Moved {
+                other: OtherEnd::To(_),
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -218,8 +292,8 @@ pub struct FileOverlay {
     pub mode: Option<ModeChange>,
     pub symbol_changes: Vec<SymbolChange>,
     /// Patch lines outside every changed symbol: all of them for a file
-    /// with no outline.
-    pub other_lines: Vec<DiffLine>,
+    /// with no outline. What lies between them stands there too.
+    pub other_lines: Vec<ViewLine>,
     /// `None` for a binary file, and for an untracked one that was not read.
     pub lines: Option<LineCounts>,
     /// The merge conflicts in the working-tree file, read for an uncommitted
@@ -233,6 +307,11 @@ pub struct FileOverlay {
 }
 
 impl FileOverlay {
+    /// The path the old side has the file at.
+    pub(crate) fn path_before(&self) -> &Path {
+        self.old_path.as_deref().unwrap_or(&self.path)
+    }
+
     pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
         self.symbol_changes
             .iter()
@@ -576,13 +655,11 @@ fn open_side(path: &Path) -> Result<(), Error> {
 /// Parse a patch and build one overlay per file, then match moves across
 /// files.
 fn build_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
-    let mut overlays = patch_overlays(raw, sides, repo);
-    overlay::cross_file_matching(&mut overlays);
-    overlays
+    overlay::cross_file_matching(patch_overlays(raw, sides, repo))
 }
 
 /// One overlay per file of a patch, before moves are matched across files.
-fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
+fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
     let file_diffs = parse::parse_unified_diff(raw);
     // Each FileDiff is independent and `compute_overlay` builds its own
     // tree-sitter parsers, so no shared mutable state crosses workers.
@@ -622,9 +699,8 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
         files.extend(untracked.files);
         untracked_left_out = untracked.left_out;
     }
-    overlay::cross_file_matching(&mut files);
     Ok(Changes {
-        files,
+        files: overlay::cross_file_matching(files),
         untracked_left_out,
     })
 }
@@ -1006,10 +1082,11 @@ fn source_label(source: &Source) -> String {
 /// term in its lines outside symbols.
 fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
     let term = term.to_lowercase();
-    let has_term = |lines: &[DiffLine]| {
-        lines
-            .iter()
-            .any(|l| l.content.to_lowercase().contains(&term))
+    let has_term = |lines: &[ViewLine]| {
+        lines.iter().any(|line| match line {
+            ViewLine::Line(line) => line.content.to_lowercase().contains(&term),
+            ViewLine::Gap(_) => false,
+        })
     };
     overlay.symbol_changes.retain(|c| {
         !matches!(c.change, ChangeType::Unchanged)
@@ -1030,7 +1107,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     let sig_changed: HashSet<String> = overlays
         .iter()
         .flat_map(|o| o.symbol_changes.iter())
-        .filter(|c| matches!(c.change, ChangeType::SignatureChanged))
+        .filter(|c| c.change.edit() == Some(Edit::Signature))
         .map(|c| c.name.clone())
         .collect();
 
@@ -2747,6 +2824,250 @@ diff --git a/src/main.rs b/src/main.rs
         );
     }
 
+    /// `fn long() {`, then `lines` lines `let xN = 0;`, where the ones `edited`
+    /// numbers are 1, then `}`. A line's N is its number in the file.
+    fn long_fn(lines: u32, edited: &[u32]) -> String {
+        let body = (2..lines + 2).map(|n| {
+            let value = u8::from(edited.contains(&n));
+            format!("    let x{n} = {value};\n")
+        });
+        format!("fn long() {{\n{}}}\n", body.collect::<String>())
+    }
+
+    /// The function view of `long` after `edited` lines of it changed.
+    fn long_fn_view(edited: &[u32]) -> String {
+        let dir = repo_with(&[("a.rs", &long_fn(30, &[]))]);
+        write_files(dir.path(), &[("a.rs", &long_fn(30, edited))]);
+        diff_at(dir.path(), Source::Uncommitted, Some("a.rs:long")).unwrap()
+    }
+
+    /// Three lines or fewer between two hunks print in place.
+    #[test]
+    fn a_few_lines_between_two_hunks_are_printed() {
+        for (second, between) in [(11, 1), (13, 3)] {
+            let out = long_fn_view(&[3, second]);
+            assert!(!out.contains("..."), "{out}");
+            for n in 7..7 + between {
+                let line = format!("\n    {n:>3}|     let x{n} = 0;\n");
+                assert!(out.contains(&line), "{n}:\n{out}");
+            }
+        }
+    }
+
+    /// More are counted, and named so a reader can ask for them.
+    #[test]
+    fn many_lines_between_two_hunks_are_counted_in_their_place() {
+        let out = long_fn_view(&[3, 14]);
+        let gap = "      6|     let x6 = 0;\n  ... 4 unchanged lines (L7-10)\n     11|     let x11 = 0;\n";
+        assert!(out.contains(gap), "{out}");
+    }
+
+    /// A changed member's lines are not its type's, so the type's block says
+    /// where they are missing and that they changed.
+    #[test]
+    fn a_type_counts_the_lines_of_its_changed_members() {
+        let of = |n: u8| {
+            format!("class A {{\n  first = {n};\n  run() {{\n    return {n};\n  }}\n  last = {n};\n}}\n")
+        };
+        let dir = repo_with(&[("a.ts", &of(1))]);
+        write_files(dir.path(), &[("a.ts", &of(2))]);
+        let out = diff_at(dir.path(), Source::Uncommitted, Some("a.ts:A")).unwrap();
+        let gap = "\n  ... 2 unchanged lines and 2 changed lines in symbols of their own (L3-5)\n";
+        assert!(out.contains(gap), "{out}");
+    }
+
+    /// A function of `name` with an attribute, and a line for each of `steps`.
+    fn stepped(name: &str, steps: &[String]) -> Vec<String> {
+        let head = ["#[inline]".to_owned(), format!("fn {name}() -> u8 {{")];
+        let tail = ["    2", "}", ""].map(str::to_owned);
+        [&head[..], steps, &tail[..]].concat()
+    }
+
+    /// `let` lines, each of `word` and its number.
+    fn steps(word: &str, count: u32) -> Vec<String> {
+        (0..count)
+            .map(|n| format!("    let {word}{n} = 0;"))
+            .collect()
+    }
+
+    /// The parts of a file with the shapes this repository's changes have:
+    /// imports, a type, its members, two functions and nested tests.
+    fn module() -> [Vec<String>; 6] {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        [
+            lines("use std::fmt;\nuse std::io;\n\nstruct Table {\n    rows: u8,\n    cells: u8,\n}\n"),
+            lines("\nimpl Table {\n    // Rows.\n"),
+            lines("    fn row(&self) -> u8 {\n        let a = 0;\n        let b = 0;\n        a + b\n    }"),
+            lines("    // Cells.\n    fn cell(&self) -> u8 {\n        1\n    }\n}\n"),
+            [stepped("run", &steps("step", 14)), stepped("last", &steps("end", 3))].concat(),
+            lines("mod tests {\n    fn checks() {\n        let c = 0;\n        let d = 0;\n    }\n}\n"),
+        ]
+    }
+
+    /// Changes of [`module`]: two lines edited, at many distances; and whole
+    /// functions removed, moved or replaced beside an edit.
+    fn module_changes() -> Vec<Vec<String>> {
+        let edit = |line: &mut String| line.push_str(" // edited");
+        let mut changes = Vec::new();
+        let count = module().concat().len();
+        for apart in [2, 8, 9, 11, 14, 25] {
+            for first in (0..count - apart).step_by(4) {
+                let mut lines = module().concat();
+                edit(&mut lines[first]);
+                edit(&mut lines[first + apart]);
+                changes.push(lines);
+            }
+        }
+        let mut change = |alter: &dyn Fn(&mut [Vec<String>; 6])| {
+            let mut parts = module();
+            alter(&mut parts);
+            changes.push(parts.concat());
+        };
+        change(&|parts| {
+            edit(&mut parts[1][1]);
+            parts[2].clear();
+            edit(&mut parts[3][0]);
+        });
+        change(&|parts| {
+            edit(&mut parts[4][5]);
+            parts.swap(0, 4);
+        });
+        // `run` gives way to a function that keeps some of its lines, and in
+        // the second change goes on, edited, further down.
+        let mut others = steps("step", 14);
+        for at in [0, 1, 2, 3, 7, 8, 9, 10] {
+            others[at] = format!("    call_{at}(the, other, function, {at});");
+        }
+        let start = stepped("start", &others);
+        change(&|parts| parts[4] = [start.clone(), stepped("last", &steps("end", 3))].concat());
+        change(&|parts| {
+            let mut run = stepped("run", &steps("step", 14));
+            edit(&mut run[4]);
+            let last = stepped("last", &steps("end", 3));
+            parts[4] = [start.clone(), run, last].concat();
+        });
+        changes
+    }
+
+    /// Between the first and the last line a view prints, it prints or counts
+    /// every line of its symbol, and of the whole file for the lines outside
+    /// symbols. What there is to count comes from git, which prints the whole
+    /// file around a change when asked for that much context.
+    #[test]
+    fn a_view_leaves_no_line_out_without_a_word() {
+        let changes = module_changes();
+        let dir = repo();
+        let write = |text: &dyn Fn(usize) -> String| {
+            for at in 0..changes.len() {
+                // Code, and the same lines as text with no symbols.
+                for file in [format!("m{at}.rs"), format!("m{at}.txt")] {
+                    fs::write(dir.path().join(file), text(at)).unwrap();
+                }
+            }
+        };
+        write(&|_| module().concat().join("\n"));
+        commit_all(dir.path(), "base");
+        write(&|at| changes[at].join("\n"));
+
+        let whole = git(dir.path(), &["diff", "--no-renames", "-U100000"]);
+        let whole = parse::parse_unified_diff(&whole);
+        let files = uncommitted(dir.path()).files;
+        assert_eq!(files.len(), 2 * changes.len());
+        let (mut unchanged, mut changed) = (0, 0);
+        for (file, whole) in files.iter().zip(&whole) {
+            assert_eq!(file.path, whole.path);
+            let symbols = file.changed_symbols().map(|c| {
+                let name = format!("{} of {}", c.qualified_name(), file.path.display());
+                (name, [c.old_span, c.new_span], &c.lines)
+            });
+            let outside = file.path.display().to_string();
+            let everywhere = [Some((0, u32::MAX)); 2];
+            for (name, spans, view) in symbols.chain([(outside, everywhere, &file.other_lines)]) {
+                for line in view {
+                    if let ViewLine::Gap(gap) = line {
+                        unchanged += gap.unchanged;
+                        changed += gap.changed;
+                    }
+                }
+                assert_accounts_for_each_line(&name, spans, view, &whole.hunks[0].lines);
+            }
+        }
+        assert!(
+            unchanged > 0 && changed > 0,
+            "the changes reach both counts"
+        );
+    }
+
+    /// Walks `whole`, every line of a file's change in order, beside `view`,
+    /// what is shown of the symbol with `spans` in the old and the new file.
+    fn assert_accounts_for_each_line(
+        name: &str,
+        spans: [Option<Span>; 2],
+        view: &[ViewLine],
+        whole: &[DiffLine],
+    ) {
+        let holds = |span: Option<Span>, n: u32| span.is_some_and(|(a, b)| a <= n && n <= b);
+        let shown = |line: &DiffLine| {
+            view.iter().position(
+                |v| matches!(v, ViewLine::Line(l) if (l.kind, l.line) == (line.kind, line.line)),
+            )
+        };
+        let mut old = 1;
+        let mut last_shown: Option<usize> = None;
+        let mut missed: Vec<&DiffLine> = Vec::new();
+        for line in whole {
+            let is_mine = match line.kind {
+                DiffLineKind::Removed => holds(spans[0], line.line),
+                DiffLineKind::Added => holds(spans[1], line.line),
+                DiffLineKind::Context => holds(spans[1], line.line) || holds(spans[0], old),
+            };
+            old += u32::from(line.kind != DiffLineKind::Added);
+            let Some(at) = shown(line) else {
+                missed.extend(is_mine.then_some(line));
+                continue;
+            };
+            if let Some(last) = last_shown {
+                let gaps = view[last + 1..at].iter().map(|v| match v {
+                    ViewLine::Gap(gap) => gap,
+                    ViewLine::Line(l) => panic!("{name}: {l:?} is out of place: {view:#?}"),
+                });
+                let gaps: Vec<&Gap> = gaps.collect();
+                let (unchanged, changed): (Vec<&DiffLine>, Vec<&DiffLine>) =
+                    missed.iter().partition(|l| l.kind == DiffLineKind::Context);
+                let counted = (
+                    gaps.iter().map(|g| g.unchanged as usize).sum(),
+                    gaps.iter().map(|g| g.changed as usize).sum(),
+                );
+                assert_eq!(
+                    (unchanged.len(), changed.len()),
+                    counted,
+                    "{name}: {view:#?}"
+                );
+                let named = gaps.iter().filter_map(|g| g.lines);
+                let named: Vec<u32> = named.flat_map(|(first, last)| first..=last).collect();
+                let in_new = missed.iter().filter(|l| l.kind != DiffLineKind::Removed);
+                let in_new: Vec<u32> = in_new.map(|l| l.line).collect();
+                assert_eq!(named, in_new, "{name}: {view:#?}");
+            }
+            missed.clear();
+            last_shown = Some(at);
+        }
+    }
+
+    /// A patch file comes with no file to read the missing lines from.
+    #[test]
+    fn a_patch_counts_even_a_few_lines_between_its_hunks() {
+        let dir = repo();
+        let patch = "--- a/n.md\n+++ b/n.md\n@@ -1,1 +1,1 @@\n-a\n+b\n@@ -3,1 +3,1 @@\n-c\n+d\n";
+        write_files(dir.path(), &[("p.patch", patch)]);
+        let source = Source::Patch("p.patch".into());
+        let out = diff_at(dir.path(), source, Some("n.md")).unwrap();
+        assert!(
+            out.contains("+   1| b\n  ... 1 unchanged line (L2)\n"),
+            "{out}"
+        );
+    }
+
     /// A hunk's context lines inside an unchanged symbol belong to that
     /// symbol, which is not shown, so they never reach another block.
     #[test]
@@ -2767,7 +3088,7 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(!out.contains("beta"), "{out}");
         let outside = &out[out.find("## outside symbols").expect(&out)..];
         assert_eq!(
-            outside, "## outside symbols\n      4| \n  +   8| \n",
+            outside, "## outside symbols\n      4| \n  ... 3 unchanged lines (L5-7)\n  +   8| \n",
             "{out}"
         );
     }
@@ -2938,6 +3259,311 @@ diff --git a/src/main.rs b/src/main.rs
             out.contains("blast: `quiet` signature changed — 2 callers may need updating"),
             "{out}"
         );
+    }
+
+    /// The rows of an overview of the uncommitted changes that turn `before`
+    /// into `after`, as `file: row`, runs of spaces as one.
+    fn rows(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
+        let dir = repo_with(before);
+        write_files(dir.path(), after);
+        let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
+        rows_of(&out)
+    }
+
+    fn rows_of(overview: &str) -> Vec<String> {
+        let mut file = "";
+        let mut rows = Vec::new();
+        for line in overview.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                file = heading.split(' ').next().unwrap();
+            } else if line.starts_with("  [") {
+                let row: Vec<&str> = line.split_whitespace().collect();
+                rows.push(format!("{file}: {}", row.join(" ")));
+            }
+        }
+        rows
+    }
+
+    const TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for item in items {\n        sum += item;\n    }\n    sum\n}\n";
+    const OTHER_TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    db::query(\"select count(*) from orders\").rows().len() as u32\n}\n";
+
+    #[test]
+    fn a_symbol_with_the_same_body_moves_and_each_row_names_the_other_file() {
+        // Comments and layout are no part of a body.
+        let indented = TOTAL.replace("    sum\n", "    // Done.\n    sum\n");
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &indented)]
+            ),
+            [
+                "a.rs: [↦] total L1 (to b.rs)",
+                "b.rs: [↦] total L1 (from a.rs)"
+            ]
+        );
+    }
+
+    /// The old end is named by the path and the line it had then, though its
+    /// file has another path now.
+    #[test]
+    fn a_move_out_of_a_renamed_file_names_the_old_path_and_lines() {
+        let kept = "// A line that stays.\n".repeat(20);
+        let dir = repo_with(&[("a.rs", &format!("{kept}{TOTAL}")), ("b.rs", "")]);
+        git(dir.path(), &["mv", "a.rs", "z.rs"]);
+        write_files(dir.path(), &[("z.rs", &kept), ("b.rs", TOTAL)]);
+        commit_all(dir.path(), "rename one, move one");
+        let out = diff_at(dir.path(), last_commit(), None).unwrap();
+        assert_eq!(
+            rows_of(&out),
+            [
+                "b.rs: [↦] total L1 (from a.rs)",
+                "z.rs: [↦] total L21 (to b.rs)"
+            ]
+        );
+        assert!(
+            out.contains("z.rs (+0/\u{2212}7, renamed from a.rs, "),
+            "{out}"
+        );
+        assert!(out.contains("; symbols: 1 moved (~"), "{out}");
+    }
+
+    /// `A::total` of a module and of an impl read alike, and a third symbol
+    /// has their body, so which became which is not known. No file is the
+    /// other end of its own move.
+    #[test]
+    fn a_symbol_never_moves_within_its_file() {
+        let within = |head: &str| format!("{head} {{\n{TOTAL}}}\n");
+        let before = [within("mod A"), within("mod B").replace("total", "sum")].concat();
+        let rows = rows(&[("a.rs", &before)], &[("a.rs", &within("impl A"))]);
+        let functions = rows.iter().filter(|row| row.contains("::"));
+        let functions: Vec<&String> = functions.collect();
+        assert_eq!(functions.len(), 3, "{rows:#?}");
+        assert!(
+            functions.iter().all(|row| row.contains("[?→]")),
+            "{rows:#?}"
+        );
+    }
+
+    #[test]
+    fn a_symbol_with_a_similar_body_moves_with_a_change() {
+        let longer = TOTAL.replace("    sum\n", "    sum += 1;\n    sum\n");
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &longer)]
+            ),
+            [
+                "a.rs: [↦] total L1 (to b.rs; body, 7→8 lines)",
+                "b.rs: [↦] total L1 (from a.rs; body, 7→8 lines)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_with_another_signature_shows_both() {
+        let wider = TOTAL.replace("u32", "u64");
+        let signatures = "fn total(items: &[u32]) -> u32 → fn total(items: &[u64]) -> u64";
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &wider)]
+            ),
+            [
+                format!("a.rs: [↦] total — {signatures} L1 (to b.rs)"),
+                format!("b.rs: [↦] total — {signatures} L1 (from a.rs)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_symbol_with_another_body_is_a_deletion_and_an_addition() {
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", OTHER_TOTAL)]
+            ),
+            [
+                "a.rs: [-] total L1 (deleted, 7 lines)",
+                "b.rs: [+] total L1 (new, 3 lines)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_import_or_an_export_never_moves() {
+        for (line, name) in [
+            ("import { a } from './a';", "a.ts"),
+            ("export * from './a';", "a.ts"),
+        ] {
+            let kept = "function kept() {}\n";
+            let with = format!("{line}\n{kept}");
+            let rows = rows(
+                &[(name, &with), ("b.ts", kept)],
+                &[(name, kept), ("b.ts", &with)],
+            );
+            let markers: Vec<&str> = rows.iter().filter_map(|r| r.split(' ').nth(1)).collect();
+            assert_eq!(markers, ["[-]", "[+]"], "{rows:#?}");
+        }
+    }
+
+    /// Three files lose or gain a `total`. The two with one body are a move,
+    /// whichever file the third is.
+    #[test]
+    fn bodies_settle_which_of_several_symbols_moved() {
+        let moved = ["(from", "(to"];
+        for (gone, come, other_is_new) in [("a.rs", "b.rs", true), ("c.rs", "a.rs", false)] {
+            let other = if gone == "a.rs" { "c.rs" } else { "b.rs" };
+            let (before, after) = if other_is_new {
+                ("", OTHER_TOTAL)
+            } else {
+                (OTHER_TOTAL, "")
+            };
+            let rows = rows(
+                &[(gone, TOTAL), (come, ""), (other, before)],
+                &[(gone, ""), (come, TOTAL), (other, after)],
+            );
+            for row in &rows {
+                let is_other = row.starts_with(other);
+                assert_eq!(
+                    moved.iter().any(|m| row.contains(m)),
+                    !is_other,
+                    "{rows:#?}"
+                );
+                assert!(!row.contains("[?→]"), "{rows:#?}");
+            }
+            assert_eq!(rows.len(), 3, "{rows:#?}");
+        }
+    }
+
+    /// Two files gain the body one lost: neither is known to be its move,
+    /// also where both copies are edited alike.
+    #[test]
+    fn symbols_that_fit_equally_well_stay_ambiguous() {
+        let edited = TOTAL.replace("sum += item", "sum += item + 1");
+        for copy in [TOTAL, &edited] {
+            let rows = rows(
+                &[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "")],
+                &[("a.rs", ""), ("b.rs", copy), ("c.rs", copy)],
+            );
+            assert_eq!(rows.len(), 3, "{rows:#?}");
+            assert!(
+                rows.iter().all(|row| row.contains("[?→] total")),
+                "{rows:#?}"
+            );
+        }
+    }
+
+    /// A rename says what the symbol was called, with its type where that is
+    /// what changed, and that its text changed too.
+    #[test]
+    fn a_renamed_symbol_names_what_it_was() {
+        let renamed = TOTAL.replace("total", "sum_of");
+        let longer = renamed.replace("    sum\n", "    sum += 1;\n    sum\n");
+        let of = |ty: &str| format!("struct A;\nstruct B;\nimpl {ty} {{\n{TOTAL}}}\n");
+        for (before, after, row) in [
+            (TOTAL, &renamed, "a.rs: [→] sum_of L1 (from total)"),
+            (
+                TOTAL,
+                &longer,
+                "a.rs: [→] sum_of L1 (from total; text, 7→8 lines)",
+            ),
+            (&of("A"), &of("B"), "a.rs: [→] B::total L4 (from A::total)"),
+        ] {
+            let rows = rows(&[("a.rs", before)], &[("a.rs", after)]);
+            assert!(rows.iter().any(|r| r == row), "no {row:?} in {rows:#?}");
+        }
+    }
+
+    /// The views of a move and a rename name the other end as their rows do.
+    #[test]
+    fn a_view_of_a_move_or_a_rename_names_its_other_end() {
+        let dir = repo_with(&[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "fn old() {}\n")]);
+        let wider = TOTAL.replace("u32", "u64");
+        write_files(
+            dir.path(),
+            &[("a.rs", ""), ("b.rs", &wider), ("c.rs", "fn new() {}\n")],
+        );
+        let view = |scope| diff_at(dir.path(), Source::Uncommitted, Some(scope)).unwrap();
+        for (scope, label) in [
+            (
+                "a.rs:total",
+                "\n  total (moved to b.rs, signature changed)\n  BEFORE: ",
+            ),
+            (
+                "b.rs:total",
+                "\n  total (moved from a.rs, signature changed)\n  BEFORE: ",
+            ),
+            (
+                "b.rs",
+                "\n## [↦] total — moved from a.rs, signature changed (L1-7)\n",
+            ),
+            ("c.rs:new", "\n  new (renamed from old)\n"),
+        ] {
+            let out = view(scope);
+            assert!(out.contains(label), "no {label:?}:\n{out}");
+        }
+    }
+
+    /// A log line has room for a name and its other end, not for lengths.
+    #[test]
+    fn a_log_names_the_other_end_of_a_move_and_a_rename() {
+        let dir = repo_with(&[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "fn old() {}\n")]);
+        write_files(
+            dir.path(),
+            &[("a.rs", ""), ("b.rs", TOTAL), ("c.rs", "fn new() {}\n")],
+        );
+        commit_all(dir.path(), "move one, rename one");
+        let log = log_at(dir.path(), "HEAD~1..HEAD", None).unwrap();
+        for file in [
+            "a.rs (+0/\u{2212}7):  [↦] total (to b.rs)\n",
+            "b.rs (+7/\u{2212}0):  [↦] total (from a.rs)\n",
+            "c.rs (+1/\u{2212}1):  [→] new (from old)\n",
+        ] {
+            assert!(log.contains(file), "no {file:?}:\n{log}");
+        }
+    }
+
+    /// The callers of a function that moved and takes other arguments break
+    /// as those of one that stayed do. One move is one changed signature.
+    #[test]
+    fn a_move_with_another_signature_warns_about_its_callers() {
+        let dir = repo_with(&[
+            ("a.rs", TOTAL),
+            ("b.rs", ""),
+            ("c.rs", "fn call() {\n    total(&[]);\n}\n"),
+        ]);
+        let wider = TOTAL.replace("u32", "u64");
+        write_files(dir.path(), &[("a.rs", ""), ("b.rs", &wider)]);
+        let walk = Some(WalkConfig::default());
+        let out = diff_from(Source::Uncommitted, dir.path(), None, None, walk, 0, None).unwrap();
+        let blast = "⚠ blast: `total` signature changed — 1 caller may need updating";
+        assert!(out.contains(blast), "{out}");
+        assert!(!out.contains("⚠ warning"), "{out}");
+    }
+
+    /// A move is one change, though both its files show it, and it counts
+    /// when only one of them is in the answer.
+    #[test]
+    fn the_header_counts_a_move_once() {
+        let dir = repo_with(&[("one/a.rs", TOTAL), ("two/b.rs", "")]);
+        write_files(dir.path(), &[("one/a.rs", ""), ("two/b.rs", TOTAL)]);
+        commit_all(dir.path(), "move");
+        for (scope, files) in [
+            (None, "2 files"),
+            (Some("one"), "1 file"),
+            (Some("two"), "1 file"),
+        ] {
+            let out = diff_at(dir.path(), last_commit(), scope).unwrap();
+            let head = format!("— {files}; symbols: 1 moved (~");
+            assert!(out.contains(&head), "{scope:?}: {out}");
+        }
+        // Back again: two moves, one in each commit.
+        write_files(dir.path(), &[("one/a.rs", TOTAL), ("two/b.rs", "")]);
+        commit_all(dir.path(), "move back");
+        write_files(dir.path(), &[("one/a.rs", ""), ("two/b.rs", TOTAL)]);
+        commit_all(dir.path(), "and again");
+        let log = log_at(dir.path(), "HEAD~3..HEAD", None).unwrap();
+        assert!(log.contains("symbols: 3 moved\n"), "{log}");
     }
 
     /// A move keeps its owner: `A::run` gone from one file and `B::run` new
@@ -3550,7 +4176,7 @@ diff --git a/src/main.rs b/src/main.rs
         commit_all(dir.path(), "each kind");
 
         let overview = diff_at(dir.path(), last_commit(), None).unwrap();
-        let counts = "3 files; symbols: 1 changed, 1 new, 1 deleted and 2 moved";
+        let counts = "3 files; symbols: 1 changed, 1 new, 1 deleted and 1 moved";
         let head = format!("# Diff: HEAD~1..HEAD — {counts} (~");
         assert!(overview.starts_with(&head), "{overview}");
         for (marker, n) in [("[~]", 1), ("[+]", 1), ("[-]", 1), ("[↦]", 2)] {

@@ -266,6 +266,8 @@ src/
     │                    (changed symbols with confidence scores);
     │                    cross-file move detection
     ├── matching.rs      Symbol identity matching across before/after
+    ├── gaps.rs          What a view leaves out between two of its lines:
+    │                    shown if short, else counted
     ├── format.rs        Answer → human-readable output; reads nothing (a
     │                    test in it holds that)
     └── fit.rs           Cuts that output to a budget: the order its items
@@ -1649,7 +1651,12 @@ again after deleting the repository it came from, and another fails if
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
    context out of sight. Lines no symbol takes, and all lines of a
-   non-code file, stay in `other_lines`. The overlay's `+N/−M` counts
+   non-code file, stay in `other_lines`. `gaps::joined` then makes the
+   view of each symbol and of `other_lines`: up to three unchanged lines
+   missing between two of its lines are put back from the file, and more,
+   or any changed line of another symbol, become a `Gap`, printed as
+   `... 4 unchanged lines (L7-10)`. A patch has no file to take lines from,
+   so it counts them all. The overlay's `+N/−M` counts
    (`LineCounts`) come from the patch itself; a binary file has none.
    Each side reads the file by the path the patch names on that side; in
    a file pair that path starts at the side's own root. When a side
@@ -1667,7 +1674,15 @@ again after deleting the repository it came from, and another fails if
    range of revisions have none: neither side holds a file git does not
    track.
 7. **`overlay::cross_file_matching`** detects symbols moved between
-   files, untracked ones included.
+   files, untracked ones included. A deleted and an added symbol of one
+   name and kind are a move when their bodies are the same (by structural
+   hash), and a move with a change when they are alike by the rule and the
+   bound that pair symbols within a file (`matching::similar_text`); else
+   they are a deletion and an addition. Bodies choose among several
+   candidates, the same before the alike, and only those that fit equally
+   well are ambiguous (`[?→]`). An import or an export never moves. Until
+   this step a file is an `Unlinked`, which holds the bodies, so an answer
+   cannot be made before moves are matched.
 8. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
    path from the repository top. A changed file at that path (or at its
    old side's path, as after a rename) gives the file detail; a
@@ -1676,13 +1691,15 @@ again after deleting the repository it came from, and another fails if
    no changes says so; anything else is an error. A patch or a file pair
    has no repository top, so an absolute scope there is refused.
 9. **`overlay::signature_warnings`** flags a signature changed in several
-   files (`Warning::SignatureInMany`); untracked files past the cap are
+   files (`Warning::SignatureInMany`), where a symbol that moved counts in
+   the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
 10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
     matching a substring, if `--search` was passed.
-11. **Blast radius** (`compute_blast`) — for each signature-changed
-    symbol, count its callers, gated on `--blast` (`Warning::Blast`, and
-    `Warning::BlastSkipped` for files too large to search).
+11. **Blast radius** (`compute_blast`) — for each symbol whose signature
+    changed, moved or not, count its callers, gated on `--blast`
+    (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
+    search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::conflict::find`), into its
@@ -1696,9 +1713,12 @@ again after deleting the repository it came from, and another fails if
     what the counts do not say (new, renamed from, a mode, why it has no
     symbols). `tally` counts files, and symbols by kind of change, in the
     header of an overview and a log, so its numbers add up from the lines
-    below. Only `file:fn` shows a symbol that did not change, when asked for
+    below, where a move has a line in each of its two files and counts
+    once. A moved or renamed symbol names its other end
+    (`(from src/a.rs)`, `(to src/b.rs; body, 7→8 lines)`). Only `file:fn` shows a symbol that did not change, when asked for
     it by name. Marker line prefixes are
-    `[+]`/`[-]`/`[~]`/`[~:sig]`. Each builds a `fit::Doc`, a head and
+    `[+]`/`[-]`/`[~]`/`[~:sig]`/`[→]` (renamed)/`[↦]` (moved)/`[?→]`
+    (ambiguous). Each builds a `fit::Doc`, a head and
     sections, and `Doc::fit` cuts it to the budget. The steps of every
     mode have one order, that of `fit::Item`: the warnings, the headings
     that name a commit, a file, a conflict or a changed symbol, then the

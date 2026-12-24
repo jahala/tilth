@@ -1,9 +1,9 @@
-# Diff: TREE/pkg_00/use_000.rs vs TREE/pkg_00/use_001.rs — 1 file; symbols: 4 deleted and 3 renamed (~274 tokens)
+# Diff: TREE/pkg_00/use_000.rs vs TREE/pkg_00/use_001.rs — 1 file; symbols: 4 deleted and 3 renamed (~286 tokens)
 
 ## TREE/pkg_00/use_001.rs (+3/−43, 7 symbols)
-  [→]      use_1_0                                  L3
-  [→]      use_1_1                                  L8
-  [→]      use_1_2                                  L12
+  [→]      use_1_0                                  L3  (from use_0_0)
+  [→]      use_1_1                                  L8  (from use_0_1)
+  [→]      use_1_2                                  L12  (from use_0_2)
   [-]      Handler0                                 L16  (deleted, 1 line)
   [-]      impl Router for Handler0                 L18  (deleted, 5 lines)
   [-]      <Handler0 as Router>::route              L19  (deleted, 3 lines)
