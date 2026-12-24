@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use crate::format::{fmt_tokens, noun};
 use crate::types::estimate_tokens;
-use tilth_core::cache::OutlineCache;
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
-use tilth_core::search::walk::{base_walk_builder, WalkConfig};
-use tilth_core::shown;
-use tilth_core::types::{FileType, OutlineKind};
-use tilth_core::Outline;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::shown;
+use tilth_core::program::walk::base_walk_builder;
+use tilth_core::{
+    detect_file_type, detect_file_type_with_content, FileType, Outline, OutlineKind, WalkConfig,
+};
 
 /// Generate a structural codebase map.
 /// Code files show the names their outline lists (`names`).
@@ -54,7 +54,7 @@ pub fn generate(
             FileType::Code(_) => {
                 // Best-effort: an unreadable file lists no names rather than
                 // aborting the map.
-                let content = tilth_core::source::read_source(path)
+                let content = tilth_core::program::source::read_source(path)
                     .ok()
                     .flatten()
                     .unwrap_or_default();
@@ -180,7 +180,7 @@ fn format_tree(
             } else {
                 let syms = f.symbols.join(", ");
                 let truncated = if syms.len() > 80 {
-                    format!("{}...", tilth_core::types::truncate_str(&syms, 77))
+                    format!("{}...", tilth_core::program::types::truncate_str(&syms, 77))
                 } else {
                     syms
                 };
@@ -261,7 +261,7 @@ mod tests {
         ),
         (
             "main.go",
-            tilth_core::lang::go::GO_DECLARATIONS_FIXTURE,
+            tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE,
             &["StatusActive", "StatusInactive", "Version", "GlobalCounter", "Server", "NewServer"],
         ),
         (
@@ -276,7 +276,7 @@ mod tests {
         ),
         (
             "shapes.c",
-            tilth_core::lang::c::C_DEFINITIONS_FIXTURE,
+            tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE,
             &[
                 "point", "number", "color", "point_t", "compare_fn", "add", "make", "label",
                 "pick", "origin", "main",
@@ -284,7 +284,7 @@ mod tests {
         ),
         (
             "shapes.cpp",
-            tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE,
+            tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE,
             &["ref", "Shape", "sides", "geo", "biggest", "c_entry", "Size", "Mode"],
         ),
         (

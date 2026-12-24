@@ -128,10 +128,8 @@ pub(super) mod tests {
     use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;
     use crate::types::estimate_tokens;
-    use tilth_core::search::callees::ResolvedCallee;
-    use tilth_core::search::callers::CallerMatch;
-    use tilth_core::search::scope::{Caller, SymbolPath};
-    use tilth_core::types::OutlineKind;
+    use tilth_core::program::callees::ResolvedCallee;
+    use tilth_core::{Caller, CallerMatch, OutlineKind, SymbolPath};
 
     /// The answer for `f`, a function nothing is known of but its lines.
     pub(in crate::grok) fn bare() -> Answer {

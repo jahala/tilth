@@ -221,11 +221,19 @@ pub enum Binding {
     /// (`import json`, Go's `import "a/b"`, `import * as m from "m"`), or
     /// the item a path ends in (Rust's `use a::B as C` binds `C`). Python's
     /// `import a.b` binds `a`, the package the file reaches `a.b` through.
-    Source { name: String },
+    Source {
+        /// The name in the importing file.
+        name: String,
+    },
     /// `name` stands for `member`, a name the source module exports:
     /// `from m import a as b`, `import { a as b } from "m"`. A default
     /// import binds the member `default`.
-    Member { name: String, member: String },
+    Member {
+        /// The name in the importing file.
+        name: String,
+        /// Its name in the source module.
+        member: String,
+    },
     /// Every public name of what the source names: `from m import *`,
     /// `use m::*`, Go's `import . "m"`, a C `#include`.
     Glob,

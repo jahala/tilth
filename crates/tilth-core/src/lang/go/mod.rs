@@ -213,7 +213,6 @@ fn method_receiver(root: Node, text: &str) -> Option<String> {
 /// `type` and a function. Shared by the Go tests in `outline`,
 /// `search::symbol` and `search::grok` so they pin one source.
 #[cfg(any(test, feature = "test-fixtures"))]
-#[doc(hidden)]
 pub const GO_DECLARATIONS_FIXTURE: &str = "package main
 
 const (

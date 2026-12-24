@@ -6,10 +6,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use tilth_core::lang::detect_file_type;
-use tilth_core::lang::spec::StripFamily;
-use tilth_core::lang::table::spec;
-use tilth_core::types::FileType;
+use tilth_core::program::spec::StripFamily;
+use tilth_core::program::table::spec;
+use tilth_core::{detect_file_type, FileType};
 
 /// The comment syntax of the language `path`'s ending names, where stripping
 /// knows it. A file without an ending, such as `.bashrc`, is not stripped.

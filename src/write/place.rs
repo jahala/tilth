@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use tilth_core::canonical;
+use tilth_core::program::canonical;
 
 use super::{Call, Entry, Refused, WriteError};
 use crate::scope::{anchor_path, require_root, ScopeError};

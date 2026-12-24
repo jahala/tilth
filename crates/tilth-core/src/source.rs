@@ -394,6 +394,7 @@ impl Default for LineBlocks {
 }
 
 impl LineBlocks {
+    /// Blocks of an input not read yet.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -504,7 +505,7 @@ fn hand_over(
 /// mention of `new`, and `$new` none in JavaScript either. Any other byte,
 /// a non-ASCII one included, is a boundary. An empty word is in no text.
 #[must_use]
-pub fn mentions(text: &[u8], word: &str) -> bool {
+pub(crate) fn mentions(text: &[u8], word: &str) -> bool {
     find_mention(text, 0, word.as_bytes()).is_some()
 }
 

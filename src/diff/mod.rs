@@ -11,14 +11,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tilth_core::canonical;
+use tilth_core::program::source::OpenFile;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{OutlineKind, Walk, WalkConfig};
 
 use rayon::prelude::*;
-
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::shown;
-use tilth_core::source::OpenFile;
-use tilth_core::types::OutlineKind;
 
 use crate::error::{path_error, Error};
 use crate::git::{self, Git, GitError};
@@ -1115,7 +1112,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
         return Vec::new();
     }
 
-    let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+    let bloom = tilth_core::BloomFilterCache::new();
 
     // Each name stops at the same bound as a write's blast radius, so a
     // diff stays fast on a huge tree; that count then says it is a lower
@@ -3595,7 +3592,7 @@ diff --git a/src/main.rs b/src/main.rs
     /// a changed symbol, the blast says so.
     #[test]
     fn diff_blast_names_a_big_file_it_did_not_search() {
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
         let big = format!("{pad}fn b() {{\n    hello();\n}}\n");
         let dir = repo_with(&[
@@ -3925,7 +3922,7 @@ diff --git a/src/main.rs b/src/main.rs
         let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
         let filler = "// filler line\n".repeat(40_000);
         let big = format!("{filler}fn hidden() {{}}\n");
-        assert!(big.len() as u64 > tilth_core::source::MAX_FILE_SIZE);
+        assert!(big.len() as u64 > tilth_core::program::source::MAX_FILE_SIZE);
         write_files(dir.path(), &[("src/big.rs", &big)]);
 
         let changes = uncommitted(dir.path());

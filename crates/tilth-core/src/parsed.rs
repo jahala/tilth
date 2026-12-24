@@ -59,7 +59,7 @@ impl Parsed {
 /// on several threads, so the count is kept per text: each test's text is
 /// its own.
 #[cfg(any(test, feature = "test-fixtures"))]
-pub mod parses {
+pub(crate) mod parses {
     use std::collections::BTreeMap;
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     use std::sync::{Mutex, PoisonError};

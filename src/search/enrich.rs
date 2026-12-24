@@ -6,15 +6,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tilth_core::cache::OutlineCache;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::table::spec;
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
-use tilth_core::search::callees::{self, ResolvedCalleeNode};
-use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
-use tilth_core::search::walk::Walk;
-use tilth_core::types::FileType;
-use tilth_core::Parsed;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::callees;
+use tilth_core::program::callees::ResolvedCalleeNode;
+use tilth_core::program::siblings::{resolve_siblings, ResolvedSibling};
+use tilth_core::program::table::spec;
+use tilth_core::{
+    detect_file_type, detect_file_type_with_content, BloomFilterCache, FileType, Parsed, Walk,
+};
 
 use crate::read;
 use crate::strip;
@@ -217,7 +216,9 @@ impl<'r> Reader<'r> {
     /// its parent it uses. Spends a slot; `None` when the file cannot be
     /// read.
     fn source(&mut self, hit: &Hit) -> Option<Body> {
-        let content = tilth_core::source::read_source(&hit.path).ok().flatten()?;
+        let content = tilth_core::program::source::read_source(&hit.path)
+            .ok()
+            .flatten()?;
         let file_type = detect_file_type_with_content(&hit.path, &content);
         let fence = fence(hit, &content, file_type);
         let (calls, siblings) = match (hit.range(), file_type) {
@@ -292,7 +293,9 @@ fn section(hit: &Hit) -> Option<Preview> {
     else {
         return None;
     };
-    let content = tilth_core::source::read_source(&hit.path).ok().flatten()?;
+    let content = tilth_core::program::source::read_source(&hit.path)
+        .ok()
+        .flatten()?;
     let lines: Vec<&str> = content.lines().collect();
     // The section is 1-indexed and inclusive; its body starts on the line
     // after the heading.
@@ -442,7 +445,7 @@ fn named_among_hits(hits: &[Hit], query_lower: &str) -> Option<PathBuf> {
 /// down to six levels below the scope.
 fn named_in_walk(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
     // The search already ran this walk, so its glob is valid.
-    tilth_core::search::walk::walk_builder(walk)
+    tilth_core::program::walk::walk_builder(walk)
         .ok()?
         .max_depth(Some(6))
         .build()
@@ -465,7 +468,9 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
         .or_else(|| named_in_walk(walk, &query_lower))
         .filter(|path| within_parse_limit(path))?;
 
-    let content = tilth_core::source::read_source(&path).ok().flatten()?;
+    let content = tilth_core::program::source::read_source(&path)
+        .ok()
+        .flatten()?;
     let file_type = detect_file_type_with_content(&path, &content);
     let mtime = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -488,7 +493,8 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
 /// around it, or outline the file. Text search also finds hits in bigger
 /// files, and those show only their line.
 fn within_parse_limit(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.len() <= tilth_core::program::source::MAX_FILE_SIZE)
 }
 
 /// The cached outline of a code file within the parse limit.
@@ -498,7 +504,7 @@ fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
     }
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    if meta.len() > tilth_core::source::MAX_FILE_SIZE {
+    if meta.len() > tilth_core::program::source::MAX_FILE_SIZE {
         return None;
     }
     // The cache is shared with read and map, so the language comes from the
@@ -506,7 +512,7 @@ fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
     Some(cache.text_outline(path, mtime, usize::MAX, |max_lines| {
         // An unreadable file gets an empty outline, so its hits show no
         // outline around them; the hits themselves are reported either way.
-        let content = tilth_core::source::read_source(path)
+        let content = tilth_core::program::source::read_source(path)
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -544,7 +550,7 @@ fn holds(entry: &str, line: u32) -> bool {
 fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
     match detect_file_type(path) {
         FileType::Code(_) => {
-            let s = tilth_core::search::scope::enclosing_definition_at(path, line, cache)?;
+            let s = tilth_core::program::scope::enclosing_definition_at(path, line, cache)?;
             Some(format!("{} {}", s.kind, s.path))
         }
         FileType::Markdown => markdown_enclosing_scope(path, line),
@@ -560,13 +566,15 @@ fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
     if match_line == 0 || !within_parse_limit(path) {
         return None;
     }
-    let content = tilth_core::source::read_source(path).ok().flatten()?;
-    let tree = tilth_core::outline::parse_markdown(&content)?;
+    let content = tilth_core::program::source::read_source(path)
+        .ok()
+        .flatten()?;
+    let tree = tilth_core::program::outline::parse_markdown(&content)?;
     let lines: Vec<&str> = content.lines().collect();
     let mut best: Option<(tree_sitter::Node, u32)> = None;
     walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
     let (heading, _) = best?;
-    let text = tilth_core::outline::heading_text(heading, &lines);
+    let text = tilth_core::program::outline::heading_text(heading, &lines);
     if text.is_empty() {
         return None;
     }
@@ -964,8 +972,8 @@ mod tests {
         )
         .unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
-        let file_type = tilth_core::lang::detect_file_type_with_content(&path, &content);
-        assert_eq!(file_type, FileType::Code(tilth_core::types::Lang::Cpp));
+        let file_type = tilth_core::detect_file_type_with_content(&path, &content);
+        assert_eq!(file_type, FileType::Code(tilth_core::Lang::Cpp));
         let expected = read::outline::generate(&path, file_type, &content, usize::MAX);
         let cache = OutlineCache::new();
         assert_eq!(outline(&path, &cache).as_deref(), Some(expected.as_str()));

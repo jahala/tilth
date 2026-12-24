@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::json;
-use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::{canonical, shown};
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{Walk, WalkConfig};
 
 use super::{assert_pinned, tool, tool_answer, write_files, Pin};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};

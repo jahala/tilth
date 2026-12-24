@@ -16,10 +16,9 @@ use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
 use crate::search::{print, Query};
 use crate::types::FileMatches;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
-use tilth_core::search::scope::{self, Caller, SymbolPath};
-use tilth_core::search::walk::Walk;
+use tilth_core::program::callers::find_callers_and_owners;
+use tilth_core::program::scope;
+use tilth_core::{find_callers_batch, BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -121,7 +120,7 @@ fn collect_sites(
 /// direct callers" (indirect dispatch, dead code, framework registration, …)
 /// when the caller walk returned zero matches.
 fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
-    let Ok(walker) = tilth_core::search::walk::walker(walk) else {
+    let Ok(walker) = tilth_core::program::walk::walker(walk) else {
         return false;
     };
     let needle = target.as_bytes();
@@ -130,7 +129,7 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     walker.run(|| {
         let seen = &seen;
         // One finder per walker thread, its buffers reused for every file.
-        let mut finder = tilth_core::source::StreamFinder::new(needle);
+        let mut finder = tilth_core::program::source::StreamFinder::new(needle);
         Box::new(move |entry| {
             if seen.load(Ordering::Relaxed) {
                 return ignore::WalkState::Quit;
@@ -146,7 +145,8 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
             // match. The open never blocks, so a pipe swapped in for the
             // file after the walk listed it reads as empty. A file that
             // cannot be read counts as not naming the target, as before.
-            let Ok(Some(mut file)) = tilth_core::source::OpenFile::open(entry.path()) else {
+            let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(entry.path())
+            else {
                 return ignore::WalkState::Continue;
             };
             if file
@@ -191,7 +191,7 @@ pub(super) fn answer<'a>(
             // The walk lists a file that holds any of the names.
             let holding = skipped
                 .iter()
-                .filter(|file| tilth_core::source::file_mentions(file, &[name]));
+                .filter(|file| tilth_core::program::source::file_mentions(file, &[name]));
             let skipped: Vec<PathBuf> = holding.cloned().collect();
             if let Some(sites) = by_target.get(name) {
                 return part(target, sites, skipped, walk, bloom, expand);
@@ -485,8 +485,8 @@ mod tests {
     use crate::budget::DEFAULT_BUDGET;
     use crate::search::{window, Find, Names};
     use std::fmt::Write as _;
-    use tilth_core::cache::OutlineCache;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::program::cache::OutlineCache;
+    use tilth_core::WalkConfig;
 
     /// The callers answer for the targets `query` lists, over `walk`, the
     /// first `expand` sites with their source.

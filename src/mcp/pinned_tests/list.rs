@@ -2,7 +2,7 @@
 //! flat list of a glob, on the spec tree.
 
 use serde_json::json;
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use super::{assert_pinned, tool, Pin};
 use crate::search::spec_tests::{cli, Kind, Query, Tree};

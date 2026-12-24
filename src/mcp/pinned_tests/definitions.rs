@@ -11,12 +11,11 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use tilth_core::cache::OutlineCache;
-use tilth_core::lang::outline_language;
-use tilth_core::lang::table::spec;
-use tilth_core::search::scope::enclosing_definition_at;
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::{outline_entries, Lang, OutlineEntry, Parsed};
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::lang::outline_language;
+use tilth_core::program::scope::enclosing_definition_at;
+use tilth_core::program::table::spec;
+use tilth_core::{outline_entries, Lang, OutlineEntry, Parsed, Walk, WalkConfig};
 
 use super::{assert_pinned, write_files};
 use crate::search::symbol;
@@ -56,7 +55,9 @@ fn source(file: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/definitions")
         .join(file);
-    tilth_core::source::read_source(&path).unwrap().unwrap()
+    tilth_core::program::source::read_source(&path)
+        .unwrap()
+        .unwrap()
 }
 
 /// The node kind a comment line of a source names.
@@ -67,7 +68,7 @@ fn heading(line: &str) -> Option<&str> {
 /// The kind and first row of every named node of `text`; a call is of the
 /// kind of the word it starts with, too, and so is an attribute (`@type`).
 fn kinds(lang: Lang, text: &str) -> Vec<(String, usize)> {
-    let tree = tilth_core::parser::tree(&outline_language(lang).unwrap(), text).unwrap();
+    let tree = tilth_core::program::parser::tree(&outline_language(lang).unwrap(), text).unwrap();
     assert!(!tree.root_node().has_error(), "{lang:?} does not parse");
     let mut kinds = Vec::new();
     let mut nodes = vec![tree.root_node()];

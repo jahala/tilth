@@ -1,20 +1,20 @@
-pub mod definitions;
-pub mod detection;
+pub(crate) mod definitions;
+pub(crate) mod detection;
 pub(crate) mod entries;
 pub(crate) mod import_rules;
 pub(crate) mod test_calls;
-pub mod treesitter;
+pub(crate) mod treesitter;
 
-pub mod spec;
-pub mod table;
+pub(crate) mod spec;
+pub(crate) mod table;
 
 pub(crate) mod bash;
-pub mod c;
-pub mod cpp;
+pub(crate) mod c;
+pub(crate) mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod dockerfile;
 pub(crate) mod elixir;
-pub mod go;
+pub(crate) mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;
 pub(crate) mod kotlin;

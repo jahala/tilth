@@ -3,16 +3,16 @@ use std::io::{self, Read};
 use crate::source::BINARY_WINDOW;
 
 /// How many leading bytes [`is_generated_by_content`] scans for markers.
-pub const GENERATED_WINDOW: usize = 512;
+pub(crate) const GENERATED_WINDOW: usize = 512;
 
 /// How many leading bytes [`is_minified_by_content`] samples.
-pub const MINIFIED_SAMPLE: usize = 2048;
+pub(crate) const MINIFIED_SAMPLE: usize = 2048;
 
 /// The most that [`is_binary`](crate::source::is_binary) and the content
 /// checks of this module read. A caller that needs only these verdicts reads
 /// this many leading bytes ([`read_head`]) and decides without reading the
 /// rest of the file.
-pub const HEAD_WINDOW: usize = MINIFIED_SAMPLE;
+pub(crate) const HEAD_WINDOW: usize = MINIFIED_SAMPLE;
 
 const _: () = assert!(
     HEAD_WINDOW >= BINARY_WINDOW && HEAD_WINDOW >= GENERATED_WINDOW,

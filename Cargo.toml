@@ -99,8 +99,8 @@ workspace = true
 
 [dependencies]
 # The parsing substrate: language detection, outlines, imports, callers, deps.
-# Pinned exactly: the binary uses the library's hidden modules, which a patch
-# release may change.
+# Pinned exactly: the binary uses `tilth_core::program`, which a patch release
+# may change.
 tilth-core = { path = "crates/tilth-core", version = "=0.17.0" }
 
 # CLI

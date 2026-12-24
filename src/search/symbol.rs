@@ -4,14 +4,19 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
-use tilth_core::lang::definitions::{Definition, Definitions, Reader, Thing};
-use tilth_core::lang::table::spec;
-use tilth_core::lang::treesitter::{
+use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
+use tilth_core::program::lang::outline_language;
+use tilth_core::program::outline::{heading_text, parse_markdown};
+use tilth_core::program::scope::{
+    definition_owner, names_definition, names_module, split_qualified,
+};
+use tilth_core::program::table::spec;
+use tilth_core::program::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
     extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
     rebinds, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS,
 };
-use tilth_core::search::walk::Walk;
+use tilth_core::{detect_file_type_with_content, is_test_file, FileType, Lang, Walk};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
@@ -19,12 +24,6 @@ use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Sk
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::lang::{detect_file_type_with_content, is_test_file, outline_language};
-use tilth_core::outline::{heading_text, parse_markdown};
-use tilth_core::search::scope::{
-    definition_owner, names_definition, names_module, split_qualified,
-};
-use tilth_core::types::{FileType, Lang};
 
 const MAX_MATCHES: usize = 10;
 
@@ -251,7 +250,7 @@ fn walk_scope(
         other_owners: Vec::new(),
     });
 
-    let walker = tilth_core::search::walk::walker(walk)?;
+    let walker = tilth_core::program::walk::walker(walk)?;
 
     walker.run(|| {
         let found = &found;
@@ -305,8 +304,8 @@ fn walk_scope(
                 },
                 definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
                 in_code: matches!(
-                    tilth_core::lang::detect_file_type(path),
-                    tilth_core::types::FileType::Code(_)
+                    tilth_core::detect_file_type(path),
+                    tilth_core::FileType::Code(_)
                 ),
                 constructors,
                 facets: super::facets::count_file(path, walk.scope, &file_matches),
@@ -336,15 +335,15 @@ fn walk_scope(
 ///
 /// Single-read design: reads the file once, checks for the symbol via
 /// `memchr::memmem` (SIMD), then decodes it once by the text rule of
-/// `tilth_core::source::into_text` for both the tree-sitter definition pass
-/// and the word-boundary usage pass. Definitions fall back
+/// `tilth_core::program::source::into_text` for both the tree-sitter
+/// definition pass and the word-boundary usage pass. Definitions fall back
 /// to a keyword heuristic for code without a grammar.
 fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     let none = || Scan::Matches(FileDefs::default());
     // A file may define `name` without spelling the qualified text, so a
     // file skipped is named when it holds the bare name.
     let skipped = |why| {
-        if tilth_core::source::file_mentions(path, &[wanted.name]) {
+        if tilth_core::program::source::file_mentions(path, &[wanted.name]) {
             Scan::Skipped(why)
         } else {
             none()
@@ -355,7 +354,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     if path
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(tilth_core::lang::detection::is_minified_by_name)
+        .is_some_and(tilth_core::program::detection::is_minified_by_name)
     {
         return skipped(Skip::Minified);
     }
@@ -364,7 +363,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     // bundles.
     let file_size = match std::fs::metadata(path) {
         Ok(meta) => {
-            if meta.len() > tilth_core::source::MAX_FILE_SIZE {
+            if meta.len() > tilth_core::program::source::MAX_FILE_SIZE {
                 return skipped(Skip::TooLarge);
             }
             meta.len()
@@ -372,7 +371,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         Err(_) => 0,
     };
 
-    let Ok(bytes) = tilth_core::source::read(path) else {
+    let Ok(bytes) = tilth_core::program::source::read(path) else {
         return none();
     };
 
@@ -384,14 +383,14 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
 
     // A binary file has no definitions and no usages, by the rule every
     // read uses.
-    let Some(text) = tilth_core::source::into_text(bytes) else {
+    let Some(text) = tilth_core::program::source::into_text(bytes) else {
         return none();
     };
-    let content = tilth_core::source::strip_bom(&text);
+    let content = tilth_core::program::source::strip_bom(&text);
 
     // Catch unmarked minified bundles that slipped past the filename check.
-    if file_size >= tilth_core::lang::detection::MINIFIED_CHECK_THRESHOLD
-        && tilth_core::lang::detection::is_minified_by_content(content.as_bytes())
+    if file_size >= tilth_core::program::detection::MINIFIED_CHECK_THRESHOLD
+        && tilth_core::program::detection::is_minified_by_content(content.as_bytes())
     {
         return skipped(Skip::Minified);
     }
@@ -497,7 +496,7 @@ fn find_defs_treesitter(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    let Some(tree) = tilth_core::parser::tree(ts_lang, content) else {
+    let Some(tree) = tilth_core::program::parser::tree(ts_lang, content) else {
         return FileDefs::default();
     };
 
@@ -1033,7 +1032,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
     use std::time::SystemTime;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     /// The definitions of bare `name` the tree-sitter walker finds in `code`.
     fn ts_defs(
@@ -1073,13 +1072,13 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
     }
 }
 "#;
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Rust).unwrap();
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Rust).unwrap();
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
             "hello",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1092,7 +1091,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "Foo",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1103,7 +1102,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "dispatch_tool",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1120,14 +1119,14 @@ export const anotherConst = 42;
 const unexported = "hello";
 "#;
         let ts_lang =
-            tilth_core::lang::outline_language(tilth_core::types::Lang::TypeScript).unwrap();
+            tilth_core::program::lang::outline_language(tilth_core::Lang::TypeScript).unwrap();
         let lines = code.lines().count() as u32;
 
         let defs = ts_defs(
             std::path::Path::new("test.ts"),
             "UNTAGGED_REQUESTS_SQL",
             &ts_lang,
-            tilth_core::types::Lang::TypeScript,
+            tilth_core::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1144,7 +1143,7 @@ const unexported = "hello";
             std::path::Path::new("test.ts"),
             "unexported",
             &ts_lang,
-            tilth_core::types::Lang::TypeScript,
+            tilth_core::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1155,13 +1154,14 @@ const unexported = "hello";
 
     /// Helper: search for an Elixir definition by name in a code snippet.
     fn elixir_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Elixir).unwrap();
+        let ts_lang =
+            tilth_core::program::lang::outline_language(tilth_core::Lang::Elixir).unwrap();
         let lines = code.lines().count() as u32;
         ts_defs(
             std::path::Path::new("test.ex"),
             name,
             &ts_lang,
-            tilth_core::types::Lang::Elixir,
+            tilth_core::Lang::Elixir,
             code,
             lines,
             SystemTime::now(),
@@ -1905,7 +1905,7 @@ Body to end.
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("main.go"),
-            tilth_core::lang::go::GO_DECLARATIONS_FIXTURE,
+            tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE,
         )
         .expect("write fixture");
         let result = search(
@@ -1945,12 +1945,12 @@ Body to end.
 
     /// Find Go definitions of `name` in `code` with the tree-sitter walker.
     fn go_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Go).unwrap();
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Go).unwrap();
         ts_defs(
             std::path::Path::new("main.go"),
             name,
             &ts_lang,
-            tilth_core::types::Lang::Go,
+            tilth_core::Lang::Go,
             code,
             code.lines().count() as u32,
             SystemTime::now(),
@@ -1959,7 +1959,7 @@ Body to end.
 
     #[test]
     fn go_package_level_declarations_detected() {
-        let code = tilth_core::lang::go::GO_DECLARATIONS_FIXTURE;
+        let code = tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE;
         for (name, line) in [
             ("StatusInactive", 5),
             ("Version", 7),
@@ -2066,7 +2066,7 @@ func run() {
         // prototype of `add` (line 9) is not a definition, nor is the forward
         // `struct point;` (line 3) or the bodiless `struct point` return type
         // of `origin` (line 17).
-        let fixture = tilth_core::lang::c::C_DEFINITIONS_FIXTURE;
+        let fixture = tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE;
         for (query, expected) in [
             ("add", vec![11]),
             ("make", vec![14]),
@@ -2093,7 +2093,7 @@ func run() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("shapes.c"),
-            tilth_core::lang::c::C_DEFINITIONS_FIXTURE,
+            tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE,
         )
         .expect("write fixture");
         let result = search(
@@ -2125,7 +2125,7 @@ func run() {
         // The namespace-level prototype (line 14) and the forward
         // `class Forward;` (line 12) are not. A constructor defines its
         // class's name too (lines 4, 10).
-        let fixture = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
+        let fixture = tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE;
         for (query, expected) in [
             ("ref", vec![1]),
             ("Shape", vec![2, 4, 10]),
@@ -2153,14 +2153,14 @@ func run() {
     fn cpp_destructor_and_operator_definitions_keep_their_spelling() {
         // `~Shape` and `operator==` are not words the usage regex can match, so
         // check the definition walker directly.
-        let code = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Cpp).unwrap();
+        let code = tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE;
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Cpp).unwrap();
         for (name, line) in [("~Shape", 5), ("operator==", 7)] {
             let defs = ts_defs(
                 std::path::Path::new("shapes.cpp"),
                 name,
                 &ts_lang,
-                tilth_core::types::Lang::Cpp,
+                tilth_core::Lang::Cpp,
                 code,
                 code.lines().count() as u32,
                 SystemTime::now(),
@@ -2533,7 +2533,7 @@ pub trait Speak {
             false,
         )
         .expect("search");
-        let bare = tilth_core::search::scope::split_qualified(query).1;
+        let bare = tilth_core::program::scope::split_qualified(query).1;
         let mut lines: Vec<u32> = result
             .matches
             .iter()
@@ -2706,7 +2706,7 @@ int area() { return 1; }
             &[("Box", &[2]), ("get", &[4]), ("geo", &[6]), ("area", &[7])],
         );
 
-        let c = tilth_core::lang::c::C_DEFINITIONS_FIXTURE;
+        let c = tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE;
         assert_definitions(
             "shapes.h",
             c,

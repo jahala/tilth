@@ -13,8 +13,8 @@ use super::{
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
-use tilth_core::types::{OutlineEntry, OutlineKind};
-use tilth_core::{shown, Unit};
+use tilth_core::program::shown;
+use tilth_core::{OutlineEntry, OutlineKind, Unit};
 
 /// How many of a file's local imports the "Related:" hint names, in
 /// import order.
@@ -516,8 +516,8 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> T
 mod tests {
     use std::path::Path;
 
-    use tilth_core::lang::outline_language;
-    use tilth_core::types::Lang;
+    use tilth_core::program::lang::outline_language;
+    use tilth_core::Lang;
 
     /// What the printer may take from the read module: the answer's types,
     /// the fit and outline modules, and the pure rule OGATE shares with the
@@ -566,7 +566,7 @@ mod tests {
     /// under them. A glob import shows as `*`.
     fn names_from_read(code: &str) -> Vec<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parser::tree(&rust, code).unwrap();
+        let tree = tilth_core::program::parser::tree(&rust, code).unwrap();
         let text = |node: tree_sitter::Node| &code[node.byte_range()];
         let mut names = Vec::new();
         let mut nodes = vec![tree.root_node()];

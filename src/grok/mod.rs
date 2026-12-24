@@ -10,22 +10,20 @@ pub(crate) mod print;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tilth_core::canonical;
+use tilth_core::program::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
+use tilth_core::program::lang::outline_language;
+use tilth_core::program::scope::decorated_definition_line;
+use tilth_core::program::spec::OutlineWords;
+use tilth_core::program::table::spec;
+use tilth_core::program::{canonical, scope, shown};
+use tilth_core::{
+    detect_file_type, find_callers_batch, is_test_file, outline_entries, BloomFilterCache, Caller,
+    CallerMatch, FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
+};
 
 use crate::config::Config;
 use crate::error::{path_error, Error, QueryFault};
 use crate::scope::{Fallback, Scope};
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::spec::OutlineWords;
-use tilth_core::lang::table::spec;
-use tilth_core::lang::{detect_file_type, is_test_file, outline_language};
-use tilth_core::outline::outline_entries;
-use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
-use tilth_core::search::callers::{find_callers_batch, CallerMatch};
-use tilth_core::search::scope::{self, decorated_definition_line, Caller};
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::types::{FileType, Lang, OutlineEntry, OutlineKind};
-use tilth_core::{shown, Parsed};
 
 /// One question to [`grok`], as both doors ask it.
 #[derive(Debug)]
@@ -243,16 +241,16 @@ fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
             },
         });
     }
-    let bytes = tilth_core::source::read(path).map_err(|e| path_error(path, e))?;
-    let Some(mut content) = tilth_core::source::into_text(bytes) else {
+    let bytes = tilth_core::program::source::read(path).map_err(|e| path_error(path, e))?;
+    let Some(mut content) = tilth_core::program::source::into_text(bytes) else {
         return Err(Error::InvalidQuery {
             query: shown::path(path).to_string(),
             reason: QueryFault::Binary,
         });
     };
-    let bom = content.len() - tilth_core::source::strip_bom(&content).len();
+    let bom = content.len() - tilth_core::program::source::strip_bom(&content).len();
     content.drain(..bom);
-    let lang = tilth_core::lang::refine_lang(lang, path, &content);
+    let lang = tilth_core::program::lang::refine_lang(lang, path, &content);
     Ok((content, lang))
 }
 
@@ -385,7 +383,9 @@ fn read_delegate_content(
     if callee_file == target_path {
         Some(target_content.to_string())
     } else if std::fs::metadata(callee_file).is_ok_and(|m| m.len() <= cap) {
-        tilth_core::source::read_source(callee_file).ok().flatten()
+        tilth_core::program::source::read_source(callee_file)
+            .ok()
+            .flatten()
     } else {
         None
     }
@@ -737,7 +737,7 @@ fn gather(
                 &callee.file,
                 &target.path,
                 &content,
-                tilth_core::source::MAX_FILE_SIZE,
+                tilth_core::program::source::MAX_FILE_SIZE,
             );
             callee_content.map(|cc| {
                 let sliced =
@@ -781,7 +781,7 @@ fn oversized_imports_holding(path: &Path, parsed: &Parsed, names: &[String]) -> 
     let words: Vec<&str> = names.iter().map(String::as_str).collect();
     tilth_core::resolve_related_files(path, parsed)
         .into_iter()
-        .filter(|p| tilth_core::search::callers::oversized_code_holding(p, &words))
+        .filter(|p| tilth_core::program::callers::oversized_code_holding(p, &words))
         .collect()
 }
 
@@ -872,7 +872,7 @@ mod tests {
     use super::*;
     use std::fmt::Write as _;
     use std::io::Write;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     /// `answer`, found in `dir`, printed whole.
     fn whole(answer: &Answer, dir: &Path) -> String {
@@ -981,9 +981,13 @@ mod tests {
         write_fixture(tmp.path(), "engine.rs", engine);
         write_fixture(tmp.path(), "main.rs", "fn main() {\n    start();\n}\n");
         for spec in ["start", "engine.rs:4"] {
-            let before = tilth_core::parsed::parses::of(engine);
+            let before = tilth_core::program::parses::of(engine);
             assert_eq!(grok_target(tmp.path(), spec).unwrap().name, "start");
-            assert_eq!(tilth_core::parsed::parses::of(engine) - before, 2, "{spec}");
+            assert_eq!(
+                tilth_core::program::parses::of(engine) - before,
+                2,
+                "{spec}"
+            );
         }
     }
 
@@ -1183,7 +1187,7 @@ mod tests {
     #[test]
     fn grok_names_the_skipped_files_that_hold_an_undefined_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let big = "// padding\n".repeat(limit / 10) + "fn far() {}\nfn run() {}\n";
         for (name, text) in [
             ("big.rs", big.as_str()),
@@ -2015,7 +2019,7 @@ pub fn target_fn() -> u32 { 1 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     #[test]
     fn unit_calls_target() {
@@ -2366,7 +2370,7 @@ fn h() {}
             let tmp = tempfile::tempdir().unwrap();
             write_fixture(tmp.path(), file, fixture);
             let bloom = BloomFilterCache::default();
-            let cache = tilth_core::cache::OutlineCache::new();
+            let cache = tilth_core::program::cache::OutlineCache::new();
             let search = || {
                 let query = crate::search::Query {
                     find: crate::search::Find::Symbol(crate::search::Names::parse(query).unwrap()),
@@ -2825,7 +2829,7 @@ impl OutlineCache {
         write_fixture(
             tmp.path(),
             "main.go",
-            tilth_core::lang::go::GO_DECLARATIONS_FIXTURE,
+            tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE,
         );
 
         let bloom = BloomFilterCache::default();
@@ -2919,7 +2923,7 @@ impl OutlineCache {
     #[test]
     fn an_imported_file_over_the_size_limit_is_named_under_the_callees() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let filler = "// padding line to push the file over the size limit\n";
         let pad = filler.repeat(limit / filler.len() + 1);
         write_fixture(

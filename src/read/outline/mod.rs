@@ -8,8 +8,7 @@ pub mod test_file;
 use std::path::Path;
 use std::sync::Arc;
 
-use tilth_core::types::FileType;
-use tilth_core::Parsed;
+use tilth_core::{FileType, Parsed};
 
 use code::Detail;
 
@@ -276,7 +275,7 @@ mod tests {
     use super::{code, shown, with_omission_note, Outline};
     use std::fmt::Write as _;
     use std::path::Path;
-    use tilth_core::types::Lang;
+    use tilth_core::Lang;
 
     /// What `src`, the text of a file named `name`, declares.
     fn declared(name: &str, src: &str, lang: Lang) -> tilth_core::Outline {
@@ -384,7 +383,7 @@ mod tests {
     /// A capped code outline says so in its one closing line.
     #[test]
     fn a_capped_code_outline_says_so_in_its_closing_line() {
-        let file_type = tilth_core::types::FileType::Code(Lang::Rust);
+        let file_type = tilth_core::FileType::Code(Lang::Rust);
         let src = functions(150);
         let declared = declared("fake.rs", &src, Lang::Rust);
         let outline = super::FileOutline::of(

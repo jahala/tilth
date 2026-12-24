@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, BloomFilterCache};
+use tilth_core::program::canonical;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::{assert_pinned, tool_answer, write_files};
 use crate::config::Config;
@@ -77,7 +77,7 @@ fn checkout(root: &Path) {
             format!("from calc.core import compute\n\n\ndef job_{i}():\n    return compute({i})\n");
         write_files(root, &[(&format!("jobs/job_{i}.py"), job.as_bytes())]);
     }
-    let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+    let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
     let big = "flush(buffer)\n".repeat(limit / 14 + 1);
     write_files(root, &[("store/big.py", big.as_bytes())]);
     let mut settle = String::from("def opened(book):\n    return book\n\n\ndef closed(book):\n    return book\n\n\ndef settle(book):\n    total = opened(book)\n");

@@ -21,9 +21,13 @@ use crate::types::FileType;
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
 pub struct CallerMatch {
+    /// The file the call is in.
     pub path: PathBuf,
+    /// The 1-based line of the called name.
     pub line: u32,
+    /// Where the call sits.
     pub caller: Caller,
+    /// The line of the call, trimmed.
     pub call_text: String,
     /// The last name the call is written through: `Engine` in
     /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
@@ -57,12 +61,12 @@ impl CallerMatch {
     }
 }
 
-/// What a caller walk returns: one `per_file` result for each file with a
-/// call site, in path order, and the code files it skipped for size although
-/// they contain a target, sorted.
+/// What a caller walk returns.
 #[derive(Debug)]
 pub struct CallerWalk<T> {
+    /// What `per_file` made of each file with a call site, in path order.
     pub per_file: Vec<T>,
+    /// The code files skipped for size although they name a target, sorted.
     pub skipped_large: Vec<PathBuf>,
     /// The targets the walk found their limit of call sites for (see
     /// [`find_callers_batch`]). It stopped looking for them there, so counts

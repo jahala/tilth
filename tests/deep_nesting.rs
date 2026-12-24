@@ -203,9 +203,8 @@ fn a_deeply_nested_file_does_not_end_the_server() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn the_deepest_tree_a_file_gets_fits_every_walk() {
-    use tilth_core::lang::detect_file_type;
-    use tilth_core::outline;
-    use tilth_core::types::FileType;
+    use tilth_core::program::outline;
+    use tilth_core::{detect_file_type, FileType};
 
     assert_answers(|nest| {
         let has_tree = |levels: usize| {

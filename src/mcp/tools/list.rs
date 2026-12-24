@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde_json::Value;
-use tilth_core::search::walk::WalkConfig;
+use tilth_core::WalkConfig;
 
 use super::args::{refusal, Args};
 use super::walk_for_call;

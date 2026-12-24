@@ -9,11 +9,10 @@ use crate::fit::{counted, left_out, longest};
 use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use crate::types::Skip;
-use tilth_core::lang::{detect_file_type, outline_language};
-use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
-use tilth_core::search::scope::Caller;
-use tilth_core::shown;
-use tilth_core::types::FileType;
+use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
+use tilth_core::program::lang::outline_language;
+use tilth_core::program::shown;
+use tilth_core::{detect_file_type, Caller, Dependent, DepsResult, FileType, Link};
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
@@ -442,8 +441,7 @@ mod tests {
     use crate::deps::{deps, Request};
     use crate::fit::fits;
     use std::path::PathBuf;
-    use tilth_core::search::deps::{Call, LocalDep};
-    use tilth_core::search::scope::SymbolPath;
+    use tilth_core::{Call, LocalDep, SymbolPath};
 
     /// The caller of a call in the definition `name`, held by `owner`.
     fn caller(owner: Option<&str>, name: &str) -> Caller {

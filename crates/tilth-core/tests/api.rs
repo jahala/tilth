@@ -1,13 +1,12 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
 //! language samples, per-module imports in Go, Rust, Python and TypeScript
-//! with what each binds, the units imports name, a two-file callers case,
-//! a two-file deps case and the outline cache.
+//! with what each binds, the units imports name, a two-file callers case
+//! and a two-file deps case.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use tilth_core::canonical;
 
 use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
@@ -153,6 +152,21 @@ fn outlines_name_the_function_with_a_plausible_range() {
 }
 
 #[test]
+fn an_outline_holds_what_a_file_declares() {
+    let ts = &SAMPLES[0];
+    let parsed = parse(ts.source, ts.lang);
+
+    let outline = Outline::of(&parsed, Path::new("greet.ts"));
+    assert_eq!(outline.lang, Lang::TypeScript);
+    assert!(find_entry(&outline.entries, ts.function).is_some());
+    assert_eq!(outline.imports[0].source, ts.import_source);
+    assert!(outline.tests.is_empty(), "greet.ts is no test file");
+
+    let test_file = Outline::of(&parsed, Path::new("greet.test.ts"));
+    assert_eq!(test_file.tests.len(), 2, "a suite and its case");
+}
+
+#[test]
 fn a_parse_holds_its_text_and_language() {
     for s in SAMPLES {
         let parsed = Parsed::new(s.source.to_owned(), s.lang)
@@ -165,44 +179,6 @@ fn a_parse_holds_its_text_and_language() {
 #[test]
 fn a_language_without_a_grammar_does_not_parse() {
     assert!(Parsed::new("FROM rust:1\n".to_owned(), Lang::Dockerfile).is_none());
-}
-
-#[test]
-fn the_cache_parses_a_file_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.rs");
-    fs::write(&path, "pub fn greet() {}\n").unwrap();
-    let cache = tilth_core::cache::OutlineCache::new();
-
-    let first = cache.parsed(&path).unwrap();
-    assert_eq!(first.text(), "pub fn greet() {}\n");
-    assert_eq!(first.lang(), Lang::Rust);
-    assert!(std::sync::Arc::ptr_eq(
-        &first,
-        &cache.parsed(&path).unwrap()
-    ));
-}
-
-#[test]
-fn the_cache_outlines_a_text_until_it_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = tilth_core::cache::OutlineCache::new();
-    let ts = &SAMPLES[0];
-    let path = dir.path().join("greet.ts");
-    let outline = |path: &Path, text: &str| cache.outline(path, text, ts.lang).unwrap();
-
-    let first: std::sync::Arc<Outline> = outline(&path, ts.source);
-    assert_eq!(first.lang, Lang::TypeScript);
-    assert!(find_entry(&first.entries, ts.function).is_some());
-    assert_eq!(first.imports[0].source, ts.import_source);
-    assert!(first.tests.is_empty(), "greet.ts is no test file");
-    assert!(std::sync::Arc::ptr_eq(&first, &outline(&path, ts.source)));
-
-    let edited = format!("{}\n", ts.source);
-    assert!(!std::sync::Arc::ptr_eq(&first, &outline(&path, &edited)));
-
-    let test_file = outline(&dir.path().join("greet.test.ts"), ts.source);
-    assert_eq!(test_file.tests.len(), 2, "a suite and its case");
 }
 
 #[test]
@@ -504,9 +480,8 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
 
 #[test]
 fn dependency_analysis_runs_on_a_file_in_scope() {
-    // The scope is canonical, as the CLI and the MCP server pass it.
     let tmp = tempfile::tempdir().unwrap();
-    let root = canonical::path(tmp.path()).unwrap();
+    let root = tmp.path();
     fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
@@ -521,7 +496,7 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
     .unwrap();
     let bloom = BloomFilterCache::new();
     let result: DepsResult =
-        analyze_deps(&root.join("src/a.rs"), &root, &bloom, WalkConfig::default()).unwrap();
+        analyze_deps(&root.join("src/a.rs"), root, &bloom, WalkConfig::default()).unwrap();
     assert_eq!(result.exported_count, 1, "a.rs exports greet");
     let used_by: &Vec<Dependent> = &result.used_by;
     assert_eq!(used_by.len(), 1, "{used_by:?}");
@@ -543,25 +518,6 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
     assert_eq!(used_by[0].link(), Link::Imports);
     let uses: &Vec<LocalDep> = &result.uses_local;
     assert!(uses.is_empty(), "a.rs imports nothing: {uses:?}");
-}
-
-#[test]
-fn a_text_outline_is_cached_under_the_cap_it_was_rendered_at() {
-    let cache = tilth_core::cache::OutlineCache::new();
-    let path = Path::new("guide.md");
-    let mtime = std::time::SystemTime::UNIX_EPOCH;
-    let render = |max_lines: usize| format!("at most {max_lines} lines");
-
-    assert_eq!(
-        &*cache.text_outline(path, mtime, 100, render),
-        "at most 100 lines"
-    );
-    assert_eq!(
-        &*cache.text_outline(path, mtime, 5, render),
-        "at most 5 lines"
-    );
-    let hit = cache.text_outline(path, mtime, 100, |_| unreachable!("cached"));
-    assert_eq!(&*hit, "at most 100 lines");
 }
 
 #[test]

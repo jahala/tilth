@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::types::{Hit, HitKind};
-use tilth_core::lang::is_test_file;
+use tilth_core::is_test_file;
 
 const VENDOR_DIRS: &[&str] = &[
     "node_modules",
@@ -34,7 +34,7 @@ pub fn sort(
     // Pre-compute context's package root once (same for entire batch)
     let ctx_parent = context.and_then(|c| c.parent());
     let ctx_pkg_root = context
-        .and_then(tilth_core::lang::package_root)
+        .and_then(tilth_core::program::lang::package_root)
         .map(std::path::Path::to_path_buf);
 
     // Cache package roots for match paths — avoids repeated stat walks
@@ -216,7 +216,7 @@ fn context_proximity(
             None => return score,
         };
         let match_root = pkg_cache.entry(match_dir).or_insert_with_key(|dir| {
-            tilth_core::lang::package_root(dir).map(std::path::Path::to_path_buf)
+            tilth_core::program::lang::package_root(dir).map(std::path::Path::to_path_buf)
         });
         if let Some(ref mr) = match_root {
             if mr == cp_root {

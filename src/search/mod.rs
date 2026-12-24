@@ -22,9 +22,8 @@ use crate::error::{suggest_similar, Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, skipped_notes, FILES_SHOWN};
 use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
-use tilth_core::cache::OutlineCache;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::Walk;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::{BloomFilterCache, Walk};
 
 /// A definition whose body a response shows: its file and the first line of
 /// its range.
@@ -64,7 +63,7 @@ fn unsearched_note(result: &SearchResult) -> String {
             past.len(),
             format::noun(past.len(), "file", "files"),
             format::noun(past.len(), "holds", "hold"),
-            tilth_core::source::max_file_size_label(),
+            tilth_core::program::source::max_file_size_label(),
             format::capped_list(past.iter().map(|p| rel(p, &result.scope)), FILES_SHOWN),
         );
     }
@@ -75,7 +74,7 @@ fn unsearched_note(result: &SearchResult) -> String {
 /// name: where the name is defined instead. Empty when there is nothing to
 /// say.
 fn other_owners_note(result: &SearchResult) -> String {
-    let (Some(owner), name) = tilth_core::search::scope::split_qualified(&result.query) else {
+    let (Some(owner), name) = tilth_core::program::scope::split_qualified(&result.query) else {
         return String::new();
     };
     // Only free definitions of the name: the qualifier is no type that holds
@@ -104,7 +103,7 @@ pub(crate) fn owner_candidates(
     scope: &Path,
 ) -> String {
     const SHOWN: usize = 5;
-    let name = tilth_core::search::scope::split_qualified(query).1;
+    let name = tilth_core::program::scope::split_qualified(query).1;
     let sep = if query.ends_with(&format!("::{name}")) {
         "::"
     } else {
@@ -431,7 +430,7 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
 mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     /// The answer to `find` over `walk`, the first `expand` hits with their
     /// source, at `budget`, with no context and the default match cap.
@@ -479,7 +478,7 @@ mod tests {
         let walk = Walk::new(tmp.path(), WalkConfig::default());
         let answer = answer_to(symbols("start"), walk, 2, DEFAULT_BUDGET);
         assert!(answer.contains("helper"), "{answer}");
-        assert_eq!(tilth_core::parsed::parses::of(engine), 1);
+        assert_eq!(tilth_core::program::parses::of(engine), 1);
     }
 
     // ── end-to-end through search functions ──
@@ -584,7 +583,7 @@ mod tests {
     #[test]
     fn callers_search_glob_restricts_results() {
         let scope = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let single: std::collections::HashSet<String> =
             std::iter::once("walker".to_string()).collect();
         let rs_callers = tilth_core::find_callers_batch(
@@ -1101,7 +1100,7 @@ mod tests {
     #[test]
     fn a_file_over_the_size_limit_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let filler = "// padding line to push the file over the size limit\n";
         let pad = filler.repeat(limit / filler.len() + 1);
         std::fs::write(
@@ -1157,7 +1156,7 @@ mod tests {
     #[test]
     fn a_big_binary_file_is_not_named_as_holding_the_query() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let mut bytes = b"SQLite format 3\0".to_vec();
         bytes.resize(limit + 1, 0);
         bytes.extend_from_slice(b"\nneedle_target_fn\n");
@@ -1221,7 +1220,7 @@ mod tests {
         assert!(out.contains(" more matches]"), "{out}");
         assert!(out.len() < 1000, "{} bytes: {out}", out.len());
 
-        let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
+        let pad = "x".repeat(2 * tilth_core::program::source::MAX_LINE_LEN);
         std::fs::write(tmp.path().join("past.js"), format!("{pad}needle_past")).unwrap();
         let out = answer_to(Find::Text("needle_past"), walk(), 0, DEFAULT_BUDGET);
         assert!(
@@ -1240,7 +1239,7 @@ mod tests {
     #[test]
     fn a_big_log_with_a_stray_nul_is_named_when_it_holds_the_query() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let filler = "2026-11-11 12:00:00 INFO a log line\n";
         let pad = filler.repeat(limit / filler.len() + 1);
         std::fs::write(
@@ -1267,7 +1266,7 @@ mod tests {
     #[test]
     fn caller_walks_name_a_big_file_that_holds_the_target() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let filler = "// padding line to push the file over the size limit\n";
         let pad = filler.repeat(limit / filler.len() + 1);
         std::fs::write(
@@ -1338,7 +1337,7 @@ mod tests {
     #[test]
     fn a_qualified_query_notes_only_what_holds() {
         let tmp = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let filler = "// padding line to push the file over the size limit\n";
         let pad = filler.repeat(limit / filler.len() + 1);
         std::fs::write(tmp.path().join("big.rs"), format!("{pad}fn run() {{}}\n")).unwrap();
@@ -1696,7 +1695,7 @@ mod tests {
     /// `text` after enough comment lines to put the file over the parse limit.
     fn over_limit(text: &str) -> String {
         let filler = "// padding line to push the file over the size limit\n";
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         filler.repeat(limit / filler.len() + 1) + text
     }
 
@@ -1733,7 +1732,7 @@ mod tests {
                      > 1 file over 500 KB contains `f100` and was not searched: huge.rs\n\
                      > A text search reads a file of any size: `tilth_search` with query \"f100\" \
                      and kind \"content\", or `tilth '/\\bf100\\b/'` on the command line.",
-                    tilth_core::shown::path(dir.path())
+                    tilth_core::program::shown::path(dir.path())
                 )
             );
         }
@@ -1827,7 +1826,7 @@ mod tests {
     /// the query names or the definitions other owners hold.
     #[test]
     fn an_empty_answer_leads_with_what_was_not_searched() {
-        let past = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN) + " gadget";
+        let past = "x".repeat(2 * tilth_core::program::source::MAX_LINE_LEN) + " gadget";
         let dir = folder(&[
             ("gadget.rs", "fn unrelated() {}\n"),
             ("big.rs", &over_limit("fn gadget() {}\nfn run() {}\n")),
@@ -1864,7 +1863,7 @@ mod tests {
     /// text search reads.
     #[test]
     fn a_guess_names_the_file_that_holds_it_past_the_line_bound() {
-        let pad = "x".repeat(2 * tilth_core::source::MAX_LINE_LEN);
+        let pad = "x".repeat(2 * tilth_core::program::source::MAX_LINE_LEN);
         let dir = folder(&[("past.js", &format!("{pad} lib/gadget beta or alpha"))]);
         for (query, held) in [
             ("lib/gadget", "`lib/gadget`"),
@@ -1878,7 +1877,7 @@ mod tests {
 
     #[test]
     fn a_line_cut_at_the_read_bound_counts_at_least_what_it_read() {
-        let bound = tilth_core::source::MAX_LINE_LEN;
+        let bound = tilth_core::program::source::MAX_LINE_LEN;
         let whole = format!("{}{}", "hit ".repeat(3), "x".repeat(bound - 12));
         let dir = folder(&[("cut.txt", &"hit ".repeat(bound))]);
         let search = |dir: &Path| {

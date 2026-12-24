@@ -14,7 +14,8 @@ use globset::GlobMatcher;
 use ignore::{DirEntry, WalkState};
 
 use crate::error::Error;
-use tilth_core::search::walk::{walk_builder, ParallelWalk, Walk};
+use tilth_core::program::walk::{walk_builder, ParallelWalk};
+use tilth_core::Walk;
 
 /// Files the flat list shows at most; it counts the rest.
 const MAX_FILES: usize = 20;
@@ -264,9 +265,9 @@ fn preview(path: &Path) -> Option<Preview> {
 /// that rule looks at. A pipe, socket or device reads as empty, which is
 /// not binary.
 fn is_binary_file(path: &Path) -> bool {
-    use tilth_core::lang::detection::read_prefix;
-    use tilth_core::source::{is_binary, BINARY_WINDOW};
-    let Ok(Some(mut file)) = tilth_core::source::OpenFile::open(path) else {
+    use tilth_core::program::detection::read_prefix;
+    use tilth_core::program::source::{is_binary, BINARY_WINDOW};
+    let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(path) else {
         return false;
     };
     file.reader()
@@ -279,7 +280,7 @@ pub(super) mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
     use globset::Glob;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     fn matcher(pattern: &str) -> GlobMatcher {
         Glob::new(pattern).unwrap().compile_matcher()
