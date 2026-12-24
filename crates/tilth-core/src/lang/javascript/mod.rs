@@ -116,7 +116,7 @@ fn function_value_name(node: Node, lines: &[&str]) -> Option<String> {
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
-    extensions: &["js", "jsx"],
+    extensions: &["js", "jsx", "mjs", "cjs"],
     filenames: &[],
     by_content: None,
     grammar: Some(tree_sitter_javascript::LANGUAGE),

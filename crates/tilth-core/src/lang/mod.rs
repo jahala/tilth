@@ -182,8 +182,34 @@ pub(crate) fn manifest_root<'a>(path: &'a Path, langs: &[Lang]) -> Option<&'a Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{is_test_file, test_name};
+    use super::{detect_file_type, is_test_file, test_name};
+    use crate::outline::outline_entries;
+    use crate::parsed::parse;
+    use crate::types::{FileType, Lang};
     use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+
+    /// The names a language gives its files beside its usual ending, and what
+    /// the outline of one says it defines.
+    #[test]
+    fn a_file_named_as_its_language_names_files_is_outlined() {
+        let function = "export function run() {}\n";
+        for (name, lang, text, defined) in [
+            ("a.mjs", Lang::JavaScript, function, "run"),
+            ("a.cjs", Lang::JavaScript, "function run() {}\n", "run"),
+            ("a.mts", Lang::TypeScript, function, "run"),
+            ("a.cts", Lang::TypeScript, function, "run"),
+            ("a.d.mts", Lang::TypeScript, "export interface Opts {}\n", "Opts"),
+        ] {
+            assert_eq!(
+                detect_file_type(Path::new(name)),
+                FileType::Code(lang),
+                "{name}"
+            );
+            let entries = outline_entries(&parse(text, lang));
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, [defined], "{name}");
+        }
+    }
 
     /// Each language's test-file forms, one row per form, relative to a
     /// scope that itself sits under a `tests` folder.
@@ -206,6 +232,8 @@ mod tests {
             ("src/greet.spec.js", true),
             ("src/greet_test.ts", true),
             ("src/greet_spec.jsx", true),
+            ("src/greet.test.mjs", true),
+            ("src/greet.spec.cts", true),
             ("test.js", true),
             ("spec.js", true),
             ("src/__tests__/greet.tsx", true),

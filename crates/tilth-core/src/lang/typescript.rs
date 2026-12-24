@@ -37,7 +37,7 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TypeScript",
-    extensions: &["ts"],
+    extensions: &["ts", "mts", "cts"],
     filenames: &[],
     by_content: None,
     grammar: Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
