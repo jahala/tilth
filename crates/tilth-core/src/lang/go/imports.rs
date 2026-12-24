@@ -6,8 +6,9 @@ use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    declared_name, module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding,
-    Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
+    ancestors, is_under, module_by_directory, module_by_stem, one_package, source_by_shape, text,
+    unquote, Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements,
+    Target,
 };
 use crate::manifests::Manifests;
 
@@ -27,7 +28,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name,
     package: Some(Package {
-        declared: |root, src| declared_name(root, "package_clause", src),
+        around: |node, src| one_package(node, "package_clause", src),
         members: Members::Directory {
             // It takes a name that starts with `_` or `.` too, which the go
             // tool ignores and `is_package_file` leaves out.
@@ -36,10 +37,85 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
                 name.ends_with(b".go") && !name.ends_with(b"_test.go")
             },
         },
+        root: None,
+        continues: |_, _| false,
     }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// A type has a kind of its own where only a type can stand. A conversion
+/// (`T(x)`, `(*T)(nil)`, `(*p.T)(nil)`) and a method's own value (`T.Method`)
+/// name one by a word that may be a variable's too.
+fn names_type(node: Node, src: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let may_be = match (node.kind(), parent.kind()) {
+        ("type_identifier", "type_spec" | "type_alias") => return !is_under(parent, "name", node),
+        ("type_identifier", _) => return true,
+        ("identifier", "call_expression") => is_under(parent, "function", node),
+        ("identifier", "selector_expression" | "unary_expression") => {
+            is_under(parent, "operand", node)
+        }
+        ("field_identifier", "selector_expression") => {
+            let around = parent.parent();
+            return around.is_some_and(|around| around.kind() == "unary_expression");
+        }
+        _ => false,
+    };
+    may_be && !is_variable(node, src)
+}
+
+/// Whether the word at `node` is a variable's or a constant's there: a scope
+/// around it, up to its function, declares one before it.
+fn is_variable(node: Node, src: &str) -> bool {
+    let name = text(node, src);
+    let mut inner = node;
+    for outer in ancestors(node).take_while(|outer| outer.kind() != "source_file") {
+        let is_alias = |child| is_under(outer, "alias", child) && lists(child, name, src);
+        let mut cursor = outer.walk();
+        let mut before = outer
+            .named_children(&mut cursor)
+            .take_while(|child| *child != inner);
+        if before.any(|child| declares(child, name, src) || is_alias(child)) {
+            return true;
+        }
+        inner = outer;
+    }
+    false
+}
+
+/// Whether `node` declares the variable or constant `name` for the code after
+/// it.
+fn declares(node: Node, name: &str, src: &str) -> bool {
+    let mut cursor = node.walk();
+    match node.kind() {
+        "range_clause" | "receive_statement" | "short_var_declaration" => {
+            let left = node.child_by_field_name("left");
+            left.is_some_and(|left| lists(left, name, src))
+        }
+        "const_spec" | "parameter_declaration" | "var_spec" | "variadic_parameter_declaration" => {
+            let mut names = node.children_by_field_name("name", &mut cursor);
+            names.any(|declared| text(declared, src) == name)
+        }
+        "const_declaration" | "for_clause" | "parameter_list" | "var_declaration"
+        | "var_spec_list" => {
+            let mut inside = node.named_children(&mut cursor);
+            inside.any(|child| declares(child, name, src))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `name` is one of the expressions `list` holds.
+fn lists(list: Node, name: &str, src: &str) -> bool {
+    let mut cursor = list.walk();
+    let mut listed = list.named_children(&mut cursor);
+    listed.any(|one| text(one, src) == name)
+}
 
 /// `import "m"` and `import ( "a"; x "b" )`, one module per spec.
 fn specs(node: Node, statement: Node, src: &str, out: &mut Vec<Reference>) {

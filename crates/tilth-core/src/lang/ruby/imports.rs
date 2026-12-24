@@ -7,7 +7,8 @@ use tree_sitter::Node;
 
 use super::load_path::{read_bundle, read_gem};
 use crate::lang::import_rules::{
-    module_by_stem, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
+    ancestors, compact, is_under, join_path, module_by_stem, text, Binding, Import, ImportRules,
+    Members, Package, Reference, Resolver, Statements, Target,
 };
 use crate::lang::treesitter::first_line;
 use crate::manifests::Manifests;
@@ -30,10 +31,53 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         reached_by_import: |_, _| false,
     }),
     module_name: module_by_stem,
-    package: None,
+    package: Some(Package {
+        around: nesting,
+        members: Members::Program,
+        root: Some("::"),
+        continues: |_, _| true,
+    }),
+    names_type: Some(names_constant),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// The modules and classes around `node`, whose constants it can name as they
+/// stand, and the program itself: in `module A::B`, those of `A::B` and not
+/// of `A`.
+fn nesting(node: Node, src: &str) -> Vec<String> {
+    let mut names: Vec<Node> = ancestors(node)
+        .filter(|around| matches!(around.kind(), "class" | "module"))
+        .filter_map(|around| around.child_by_field_name("name"))
+        .collect();
+    names.reverse();
+    let mut around = vec![String::new()];
+    for name in names {
+        around.insert(0, join_path(&around[0], &compact(name, src), "::"));
+    }
+    around
+}
+
+/// Whether `node` is a constant that is read: every class and module is one.
+fn names_constant(node: Node, _: &str) -> bool {
+    let Some(parent) = node.parent().filter(|_| node.kind() == "constant") else {
+        return false;
+    };
+    let (name, holder) = match parent.parent() {
+        Some(around) if parent.kind() == "scope_resolution" && is_under(parent, "name", node) => {
+            (parent, around)
+        }
+        _ => (node, parent),
+    };
+    match holder.kind() {
+        "class" | "module" => !is_under(holder, "name", name),
+        "assignment" | "operator_assignment" => !is_under(holder, "left", name),
+        "call" => !is_under(holder, "method", name),
+        "left_assignment_list" => false,
+        _ => true,
+    }
+}
 
 /// Where the name of the file is among the arguments of `method`, when that is
 /// one of `Kernel`'s that load a file.

@@ -4,7 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
-    declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
+    is_under, module_by_stem, one_package, source_by_shape, ImportRules, Members, Package,
+    Statements,
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
@@ -86,9 +87,52 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     package: Some(Package {
-        declared: |root, src| declared_name(root, "package_header", src),
+        around: |node, src| one_package(node, "package_header", src),
         members: Members::Jvm,
+        root: None,
+        continues: is_in_two_source_sets,
     }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// Whether `definition` is an `expect` one, or the `actual` one it stands for.
+fn is_in_two_source_sets(definition: Node, _: &str) -> bool {
+    let mut cursor = definition.walk();
+    let modifiers = definition
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "modifiers");
+    modifiers.is_some_and(|modifiers| {
+        let mut cursor = modifiers.walk();
+        let mut kinds = modifiers.named_children(&mut cursor);
+        kinds.any(|modifier| modifier.kind() == "platform_modifier")
+    })
+}
+
+/// The grammar has one kind of name, and an `object` is a value too, so every
+/// name that declares nothing may be a type's.
+fn names_type(node: Node, _: &str) -> bool {
+    let Some(parent) = node.parent().filter(|_| node.kind() == "identifier") else {
+        return false;
+    };
+    match parent.kind() {
+        "catch_block"
+        | "class_parameter"
+        | "enum_entry"
+        | "import"
+        | "label"
+        | "parameter"
+        | "qualified_identifier"
+        | "setter"
+        | "super_expression"
+        | "this_expression"
+        | "type_parameter"
+        | "variable_declaration" => false,
+        "type_alias" => !is_under(parent, "type", node),
+        // `f(name = 1)`
+        "value_argument" => node.next_sibling().is_none_or(|next| next.kind() != "="),
+        _ => !is_under(parent, "name", node),
+    }
+}

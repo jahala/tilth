@@ -1,5 +1,5 @@
 # Deps: shop/cart.py — 2 local, 6 external, 8 dependents, 3 of them by name only
-> By name: the call is of a name the target defines, but no import of the target binds it or the name it is called through, so it may reach another definition of the name.
+> By name: the file uses a name the target defines, but no import of the target binds it or the name it is reached through, so it may be another definition of the name.
 
 ## Uses (local)
 shop/money.py                  Price, round_cents
@@ -9,4 +9,4 @@ shop/stock.py                  reserve
 
 ... truncated: 6 external imports, 10 dependent rows and 3 test rows left out (budget: 180). Pass a narrower scope or a larger budget.
 
-[~176 tokens]
+[~175 tokens]

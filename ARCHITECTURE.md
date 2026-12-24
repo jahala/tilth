@@ -77,7 +77,7 @@ crates/tilth-core/src/
 │   │                each language's ImportRules answers
 │   ├── mod.rs           extract_imports: the walk over a file's import
 │   │                    statements, one Import per module named, with
-│   │                    its bindings; import lines; declared packages
+│   │                    its bindings; import lines
 │   └── resolve.rs       From references to the files and packages
 │                        (Unit) they name
 ├── manifests.rs     Manifests: the go.mod, Cargo workspace manifests,
@@ -105,7 +105,8 @@ crates/tilth-core/src/
 │   ├── callees.rs       Resolve function calls inside a definition
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
-│   ├── deps.rs          analyze_deps → DepsResult
+│   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
+│   │                    the names in a file mean of the target
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -936,7 +937,7 @@ length and the count of further hits:
 `MAX_LINE_LEN` both are lower bounds, and each says `at least`. A line with no hit, or
 a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
-### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps.rs`, `src/blast.rs`)
+### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps/`, `src/blast.rs`)
 
 These produce derived views from the same walker + tree-sitter
 machinery:
@@ -1015,13 +1016,14 @@ machinery:
   lists the members of the expanded definition's parent that it uses
   through `self`, `this` or its Go receiver, methods first. Drives the
   `-- siblings --` footer.
-- **Deps** (`search/deps.rs` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
+- **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
   of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
   interface only declares, then by length; the rest are named in the
-  result), or imports the file: a walk resolves the imports of
+  result; where uses of types are read, the types come before all),
+  uses one of its types, or imports the file: a walk resolves the imports of
   every file whose text names the file's module, or the file up to its
   first dot (`./types.js` is `types.d.ts`), then follows the
   files that re-export it (`index.ts`, `__init__.py`, `export … from`,
@@ -1072,12 +1074,29 @@ machinery:
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`
-  per call reads each manifest once. Java, Kotlin and
-  Scala imports do not resolve to files, but a file in the target's
-  package reaches its names without one: `same_package` marks a Go file
-  of the target's directory with the same `package` clause, and a
-  Java, Kotlin or Scala file that declares the same package, each read
-  from the syntax tree. The target can be a file of any kind, as the walk
+  per call reads each manifest once. The imports of Java, Kotlin, Scala,
+  C#, PHP `use` and Elixir do not resolve to files: they name a type, a
+  member or a package. `deps/names.rs` ties them, and the uses of the
+  target's types, by name. `Exports` holds what the target defines at its
+  top level, each with its package. For each file the caller walk parses,
+  `Exports::read` finds each mention of a type's name (or of a name an
+  import binds to one) in the text, keeps those the tree has where the
+  language's `names_type` says a type can stand, and asks what each means:
+  its own definition or type parameter, then the import that binds its
+  first part, then the name written out from the root, then the packages
+  around it (`Package::around`, the nearest first), then a wildcard
+  import. The result is a tie to the target, another thing, which drops
+  the call or the use, or nothing said, which leaves a call by name. A use
+  is a `Call` of the type's name, once for each scope, and only where no
+  call of it is found. The same meanings tie the calls written through a
+  type (`Till.open()`), and a bare call an import binds. A C# name that
+  nothing in its file ties is by name when any file of the walk has a
+  `global using` of the target's namespace, since only a build says which
+  files that holds for. In Swift and Ruby every use is by name
+  (`Members::Program`), in Ruby but for a file that requires the target.
+  `same_package` marks a Go file of the target's directory with the same
+  `package` clause, a Java, Kotlin or Scala file that declares the same
+  package, and a C# or PHP file in the same namespace. The target can be a file of any kind, as the walk
   needs only its path: one in no language is not read, and has no imports,
   names or package of its own. `importable` says whether what uses the
   target imports it, by an import tilth resolves: not in Java, Kotlin or
@@ -1086,7 +1105,7 @@ machinery:
   C or C++ source file, whose header is what others include (an include
   of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
-  an import or the package confirms first, then those found by a call
+  an import or the package confirms first, then those found by a name
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when
   an import of the target, or of a file that re-exports it, binds the
   first name the call is written with (`CallerMatch::head`: `json` in
@@ -1114,8 +1133,8 @@ machinery:
   warning, the header and the notes on names and files not searched
   print under any budget, and the last line counts what was left out.
   Where the target is not `importable`, it
-  lists every dependent found by name, since nothing tells them from
-  real ones. The header counts the dependents found by a call alone; the
+  lists every dependent found by name, since real ones are among
+  them. The header counts the dependents found by a name alone; the
   note that explains them shows only with that count and stays with it
   under any budget. For a target without a grammar and without an
   importer, a note says that only imports were searched. The
@@ -1434,7 +1453,11 @@ So a new language is its own file and the lines that point at it:
   the table in `imports/mod.rs` that asks both; `resolver` finds the
   files or the package an import names, and says which files an import can
   name; `module_name` is the name an import gives a file; `package` reads
-  the package a file declares and says where the files that share it are;
+  the packages whose names the code at a node can use as they stand, and
+  says where the files that share one are; `names_type` says whether an
+  identifier stands where a type's name can, for a language that names
+  another file's types without a path to it; `program_wide` is the word
+  before an import that holds for every file;
   `reexports` says how a file passes on names it takes; `private_names`
   are those no other build package can name. A part the language lacks is
   `None`, and `ImportRules::NONE` is a language whose imports tilth does

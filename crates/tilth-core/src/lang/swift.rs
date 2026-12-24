@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
-    Statements,
+    compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Members,
+    Package, Reference, Statements,
 };
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
@@ -115,10 +115,46 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
-    package: None,
+    // A module's files share its names, and only the build says which they are.
+    package: Some(Package {
+        around: |_, _| vec![String::new()],
+        members: Members::Program,
+        root: None,
+        continues: |_, _| false,
+    }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// A type has a kind of its own where only a type can stand, and a
+/// declaration's own name has it too. A name that is called, or stands before
+/// a member or in brackets (`[T]()`), may be a type's.
+fn names_type(node: Node, src: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match node.kind() {
+        "type_identifier" => matches!(
+            parent.kind(),
+            "bracket_qualified_type"
+                | "key_path_expression"
+                | "suppressed_constraint"
+                | "user_type"
+        ),
+        "simple_identifier" => {
+            matches!(
+                parent.kind(),
+                "array_literal"
+                    | "dictionary_literal"
+                    | "navigation_expression"
+                    | "navigation_suffix"
+            ) || callee_is_call(&node, src.as_bytes())
+        }
+        _ => false,
+    }
+}
 
 /// Whether `line` opens an import, after its attributes and access level:
 /// `@testable import A`, `public import A`.
