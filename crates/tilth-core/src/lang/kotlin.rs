@@ -66,7 +66,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
     is_callee_keyword: |_| false,
-    tests: TestRules::BY_DIRECTORY,
+    tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords {
         function: "fun",
         module: "object",

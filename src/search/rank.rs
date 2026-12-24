@@ -1,29 +1,131 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::types::{Hit, HitKind};
-use tilth_core::lang::is_test_file;
+use tilth_core::lang::{is_test_file, spec::words};
 
-const VENDOR_DIRS: &[&str] = &[
-    "node_modules",
-    "vendor",
-    "dist",
-    "build",
-    ".git",
-    "target",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "pkg",
-    "out",
+/// Folders of other people's code that the walk enters: the rest are in its
+/// `SKIP_DIRS`.
+const VENDORED_DIRS: &[&str] = &["venv"];
+const DOCS_DIRS: &[&str] = &["doc", "docs"];
+/// Folders of code that shows how to use the project, or stands in for it in
+/// a test.
+const EXAMPLE_DIRS: &[&str] = &[
+    "example",
+    "examples",
+    "sample",
+    "samples",
+    "fixture",
+    "fixtures",
+    "testdata",
+    "mock",
+    "mocks",
+    "__mocks__",
+    "stub",
+    "stubs",
+    "fake",
+    "fakes",
 ];
 
-/// Sort matches by score (highest first), ties by path then line. Each match
-/// is scored once. Deterministic: same inputs, same order. `now` is the
-/// clock the recency boost reads; a search passes one value to every call so
-/// that its per-file bound and its final sort rank by the same scores. When
-/// `context` is provided, matches near the context file are boosted.
+/// What a file is by its path below a search's scope. The order is the one a
+/// search lists the definitions of a name in: the tests come last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    in_tests: bool,
+    holds: Holds,
+}
+
+/// What a file holds, the project's own code first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Holds {
+    Code,
+    Generated,
+    Example,
+    Docs,
+    Vendored,
+}
+
+impl Place {
+    fn of(path: &Path, scope: &Path) -> Self {
+        let below = below(scope, path);
+        let within = |names: &[&str]| {
+            below.parent().is_some_and(|dirs| {
+                dirs.iter()
+                    .any(|dir| names.iter().any(|name| dir.eq_ignore_ascii_case(name)))
+            })
+        };
+        let is_prose = below.extension().is_some_and(|ext| {
+            ["md", "mdx", "rst", "txt"]
+                .iter()
+                .any(|prose| ext == *prose)
+        });
+        let text = below.as_os_str().as_encoded_bytes();
+
+        let holds = if within(VENDORED_DIRS) {
+            Holds::Vendored
+        } else if is_prose || within(DOCS_DIRS) {
+            Holds::Docs
+        } else if within(EXAMPLE_DIRS) {
+            Holds::Example
+        } else if memchr::memmem::find(text, b"generated").is_some() {
+            Holds::Generated
+        } else {
+            Holds::Code
+        };
+        Self {
+            in_tests: is_test_file(path, scope),
+            holds,
+        }
+    }
+
+    /// What a hit in the file loses. A query that asks for tests takes
+    /// nothing from them.
+    fn penalty(self, tests_wanted: bool) -> i32 {
+        let test = if self.in_tests && !tests_wanted {
+            120
+        } else {
+            0
+        };
+        let holds = match self.holds {
+            Holds::Code => 0,
+            Holds::Example => 90,
+            Holds::Generated => 150,
+            Holds::Vendored => 200,
+            Holds::Docs => 250,
+        };
+        test + holds
+    }
+}
+
+/// What a search lists first, whatever the scores: a body in a test or an
+/// example outranks by its weight what the code only declares, and enough
+/// headings would fill the cap on matches.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Stratum {
+    Definition(Place),
+    Heading,
+    Usage,
+}
+
+impl Stratum {
+    fn of(m: &Hit, place: Place) -> Self {
+        match m.kind {
+            HitKind::Definition { .. } | HitKind::Impl { .. } => Self::Definition(place),
+            HitKind::Heading { .. } => Self::Heading,
+            HitKind::Usage => Self::Usage,
+        }
+    }
+}
+
+/// Sort matches by [`Stratum`], then by score (highest first), ties by path
+/// then line. Each match is scored once. Deterministic: same inputs, same
+/// order. The order is total, so a match among the first `k` of a search is
+/// among the first `k` of its own file. `now` is the clock the recency boost
+/// reads; a search passes one value to every call so that its per-file bound
+/// and its final sort rank by the same scores. When `context` is provided,
+/// matches near the context file are boosted.
 pub fn sort(
     matches: &mut Vec<Hit>,
     query: &str,
@@ -37,12 +139,15 @@ pub fn sort(
         .and_then(tilth_core::lang::package_root)
         .map(std::path::Path::to_path_buf);
 
+    let tests_wanted = asks_for_tests(query);
+
     // Cache package roots for match paths — avoids repeated stat walks
     let mut pkg_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
 
-    let mut scored: Vec<(i32, Hit)> = std::mem::take(matches)
+    let mut scored: Vec<((Stratum, Reverse<i32>), Hit)> = std::mem::take(matches)
         .into_iter()
         .map(|m| {
+            let place = Place::of(&m.path, scope);
             let s = score(
                 &m,
                 query,
@@ -51,13 +156,13 @@ pub fn sort(
                 ctx_pkg_root.as_ref(),
                 &mut pkg_cache,
                 now,
-            );
-            (s, m)
+            ) - place.penalty(tests_wanted);
+            ((Stratum::of(&m, place), Reverse(s)), m)
         })
         .collect();
     // Stable, so matches equal on every key keep their input order.
-    scored.sort_by(|(sa, a), (sb, b)| {
-        sb.cmp(sa)
+    scored.sort_by(|(ka, a), (kb, b)| {
+        ka.cmp(kb)
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.line.cmp(&b.line))
     });
@@ -81,8 +186,9 @@ pub(crate) fn retain_top_k(
     matches.truncate(k);
 }
 
-/// Ranking function. Each match gets a score — no floating point, no randomness.
-/// All boosts are positive (added), all penalties are positive (subtracted).
+/// Ranking function, but for what a hit loses by its [`Place`]. Each match gets
+/// a score — no floating point, no randomness. All boosts are positive (added),
+/// all penalties are positive (subtracted).
 fn score(
     m: &Hit,
     query: &str,
@@ -117,18 +223,7 @@ fn score(
 
     s += basename_boost(path, query);
     s += exported_api_boost(m);
-    s -= non_code_penalty(path);
     s -= incidental_text_penalty(m, query);
-
-    if is_test_file(&m.path, scope) && !looks_like_test_query(query) {
-        s -= 120;
-    }
-    s -= fixture_penalty(path);
-
-    // Vendor penalty (always active)
-    if is_vendor_path(path) {
-        s -= 200;
-    }
 
     s
 }
@@ -309,37 +404,6 @@ fn exported_api_boost(m: &Hit) -> i32 {
     }
 }
 
-/// Penalize matches in test fixtures, mocks, stubs, etc. Returns 90 for a path
-/// with a fixture component, else 0.
-fn fixture_penalty(path: &Path) -> i32 {
-    // Anchor path matching to a PATH COMPONENT to avoid false positives like
-    // `examples_parser.rs` being penalized because "examples" is a substring.
-    let has_fixture_component = path.components().any(|c| {
-        c.as_os_str().to_str().is_some_and(|s| {
-            let s = s.to_ascii_lowercase();
-            matches!(
-                s.as_str(),
-                "mock"
-                    | "mocks"
-                    | "fixture"
-                    | "fixtures"
-                    | "stub"
-                    | "stubs"
-                    | "fake"
-                    | "fakes"
-                    | "example"
-                    | "examples"
-            )
-        })
-    });
-
-    if has_fixture_component {
-        90
-    } else {
-        0
-    }
-}
-
 /// Penalize matches that appear only in comments (not code).
 fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
     if m.is_definition() {
@@ -429,50 +493,13 @@ fn multi_word_boost(m: &Hit, path: &Path, query: &str) -> i32 {
     }
 }
 
-/// Penalize non-code files: docs, config examples, generated output.
-/// Returns positive value (subtracted from score by caller).
-/// Note: `dist/`, `build/` are NOT penalized here — they are already covered by `VENDOR_DIRS`.
-fn non_code_penalty(path: &Path) -> i32 {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-
-    // Match on path components to avoid false positives (redoc/, javadoc/, pydoc/)
-    let has_docs_component = path.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| s == "docs" || s == "doc")
-    });
-
-    let is_docs = ext == "md" || ext == "mdx" || ext == "txt" || ext == "rst" || has_docs_component;
-
-    let has_example_component = path.components().any(|c| {
-        c.as_os_str().to_str().is_some_and(|s| {
-            matches!(
-                s,
-                "example" | "examples" | "sample" | "samples" | "template" | "templates"
-            )
-        })
-    });
-    let is_config_example = has_example_component && (ext == "md" || ext == "txt" || ext == "rst");
-
-    let is_generated =
-        memchr::memmem::find(path.as_os_str().as_encoded_bytes(), b"generated").is_some();
-
-    let mut penalty = 0;
-    if is_docs {
-        penalty += 250;
-    }
-    if is_config_example {
-        penalty += 80;
-    }
-    if is_generated {
-        penalty += 150;
-    }
-    penalty
-}
-
-fn looks_like_test_query(query: &str) -> bool {
-    let q = query.to_ascii_lowercase();
-    q.contains("test") || q.contains("spec") || q.starts_with("should")
+/// Whether a query asks for tests: a word of it is about tests (`test_parse`,
+/// `testing`, `UserSpec`), or it is the text of a case (`should close`).
+fn asks_for_tests(query: &str) -> bool {
+    words(query)
+        .map(str::to_ascii_lowercase)
+        .any(|word| word.starts_with("test") || word == "spec" || word == "specs")
+        || query.to_ascii_lowercase().starts_with("should ")
 }
 
 fn shared_prefix_depth(a: &Path, b: &Path) -> usize {
@@ -482,15 +509,6 @@ fn shared_prefix_depth(a: &Path, b: &Path) -> usize {
         .take_while(|(l, r)| l == r)
         .count()
 }
-/// Check if path contains a vendor directory component.
-fn is_vendor_path(path: &Path) -> bool {
-    path.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| VENDOR_DIRS.contains(&s))
-    })
-}
-
 /// 0-100, newer = higher. Files modified within the last hour get max score.
 fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
     let age = now.duration_since(mtime).unwrap_or_default().as_secs();
@@ -506,12 +524,15 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{retain_top_k, sort};
+    use super::{
+        asks_for_tests, retain_top_k, sort, Holds, Place, DOCS_DIRS, EXAMPLE_DIRS, VENDORED_DIRS,
+    };
     use crate::types::{Hit, HitKind};
     use std::collections::HashMap;
     use std::path::Path;
     use std::path::PathBuf;
     use std::time::SystemTime;
+    use tilth_core::search::walk::SKIP_DIRS;
 
     /// A definition of `name` at weight 80, or a usage when it is `None`.
     fn make_match(path: &str, text: &str, name: Option<&str>) -> Hit {
@@ -681,61 +702,188 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_path_says_what_its_file_is() {
+        for (path, in_tests, holds) in [
+            ("src/auth.rs", false, Holds::Code),
+            ("pkg/server/auth.go", false, Holds::Code),
+            ("src/examples_parser.rs", false, Holds::Code),
+            ("tests/auth.rs", true, Holds::Code),
+            ("src/generated/types.ts", false, Holds::Generated),
+            ("examples/demo.rs", false, Holds::Example),
+            ("Samples/Demo.cs", false, Holds::Example),
+            ("src/fixtures/mock_stub_fake.ts", false, Holds::Example),
+            ("src/api/__mocks__/client.ts", false, Holds::Example),
+            ("testdata/proto/a.pb.go", false, Holds::Example),
+            ("tests/fixtures/auth.js", true, Holds::Example),
+            ("docs/guide.md", false, Holds::Docs),
+            ("docs/conf.py", false, Holds::Docs),
+            ("examples/guide.md", false, Holds::Docs),
+            ("tests/README.md", true, Holds::Docs),
+            ("venv/lib/site.py", false, Holds::Vendored),
+            // The name of a folder says nothing as the name of a file.
+            ("tools/build", false, Holds::Code),
+            ("tools/mock", false, Holds::Code),
+            ("tools/docs", false, Holds::Code),
+            ("tools/venv", false, Holds::Code),
+        ] {
+            let place = Place::of(Path::new(path), Path::new(""));
+            assert!(place == Place { in_tests, holds }, "{path}");
+        }
+    }
+
+    /// A folder the walk skips holds no hit, so its name in a list here would
+    /// rank nothing.
+    #[test]
+    fn the_walk_skips_built_and_foreign_folders_and_ranks_the_rest() {
+        let skips = |name: &&str| SKIP_DIRS.contains(name);
+        for name in ["node_modules", "vendor", "dist", "build", "target", "out"] {
+            assert!(skips(&name), "{name}");
+        }
+        for dirs in [EXAMPLE_DIRS, DOCS_DIRS, VENDORED_DIRS] {
+            assert_eq!(dirs.iter().find(|name| skips(name)), None);
+        }
+    }
+
+    #[test]
+    fn a_query_asks_for_tests_by_a_word_and_not_by_letters() {
+        for query in [
+            "test_parse",
+            "ParseTest",
+            "UserSpec",
+            "HTTPTests",
+            "testing",
+            "parse spec",
+            "should close",
+            "Should close",
+        ] {
+            assert!(asks_for_tests(query), "{query}");
+        }
+        for query in [
+            "inspect",
+            "createStream",
+            "WriteString",
+            "specific",
+            "shortest_match",
+            "shouldRetry",
+            "should",
+            "",
+        ] {
+            assert!(!asks_for_tests(query), "{query}");
+        }
+    }
+
+    /// Each of these files uses the name on the same line, at the same depth.
+    #[test]
+    fn a_usage_comes_after_the_code_s_by_what_its_file_is() {
+        let order_for = |query: &str| {
+            let mut matches: Vec<Hit> = [
+                "a/docs/x.rs",
+                "tests/fixtures/x.rs",
+                "a/venv/x.rs",
+                "a/generated/x.rs",
+                "a/tests/x.rs",
+                "a/examples/x.rs",
+                "a/pkg/x.rs",
+            ]
+            .iter()
+            .map(|path| make_match(path, "run()", None))
+            .collect();
+            sort(&mut matches, query, Path::new(""), None, SystemTime::now());
+            matches
+                .iter()
+                .map(|m| m.path.to_str().unwrap().replace('\\', "/"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order_for("run"),
+            [
+                "a/pkg/x.rs",
+                "a/examples/x.rs",
+                "a/tests/x.rs",
+                "a/generated/x.rs",
+                "a/venv/x.rs",
+                "tests/fixtures/x.rs",
+                "a/docs/x.rs",
+            ]
+        );
+        assert_eq!(
+            order_for("test_run"),
+            [
+                "a/pkg/x.rs",
+                "a/tests/x.rs",
+                "a/examples/x.rs",
+                "tests/fixtures/x.rs",
+                "a/generated/x.rs",
+                "a/venv/x.rs",
+                "a/docs/x.rs",
+            ]
+        );
+    }
+
+    /// A cap on the matches drops usages first, then headings, then the
+    /// definitions outside the project's code, however well each scores.
+    #[test]
+    fn every_definition_in_code_comes_before_the_others_a_heading_and_a_usage() {
+        let hit = |path: &str, line, kind| {
+            let now = SystemTime::now();
+            Hit::new(Path::new(path), line, "", false, 100, now, kind)
+        };
+        let definition = |weight| HitKind::Definition {
+            name: String::new(),
+            range: None,
+            weight,
+        };
+        let heading = || HitKind::Heading {
+            name: String::new(),
+            section: (1, 1),
+        };
+        let mut matches = vec![
+            hit("run.md", 1, heading()),
+            hit("tests/fixtures/run.rs", 2, definition(100)),
+            hit("tests/run.rs", 3, definition(100)),
+            hit("docs/run.rs", 4, definition(100)),
+            hit("examples/run.rs", 5, definition(100)),
+            hit("a.js", 6, definition(40)),
+            hit("run.md", 7, heading()),
+            hit("a.rs", 8, definition(70)),
+            hit("run.rs", 9, HitKind::Usage),
+        ];
+        sort(&mut matches, "run", Path::new(""), None, SystemTime::now());
+        let lines: Vec<u32> = matches.iter().map(|m| m.line).collect();
+        assert_eq!(lines, [8, 6, 5, 4, 3, 2, 1, 7, 9]);
+    }
+
     /// Where a project is checked out says nothing about its files. Each
     /// rule that reads a path has the folder names it reads here, as the
     /// scope's own name and as a folder above it.
     #[test]
     fn a_folder_above_the_scope_changes_no_score() {
-        let score_in = |scope: &str, file: &str, query: &str| {
-            let hit = make_match(&format!("{scope}/{file}"), "run()", None);
+        let score_in = |scope: &str, query: &str| {
+            let hit = make_match(&format!("{scope}/a.rs"), "run()", None);
             let now = SystemTime::now();
-            super::score(
-                &hit,
-                query,
-                Path::new(scope),
-                None,
-                None,
-                &mut HashMap::new(),
-                now,
-            )
+            let scope = Path::new(scope);
+            super::score(&hit, query, scope, None, None, &mut HashMap::new(), now)
+                - Place::of(&hit.path, scope).penalty(false)
         };
         let mut changed = Vec::new();
-        for (rule, file, query, folders) in [
-            (
-                "fixture_penalty",
-                "a.rs",
-                "go",
-                &[
-                    "mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes",
-                    "example", "examples",
-                ][..],
-            ),
-            (
-                "non_code_penalty",
-                "a.rs",
-                "go",
-                &["docs", "doc", "generated"],
-            ),
-            (
-                "non_code_penalty",
-                "a.md",
-                "go",
-                &["sample", "samples", "template", "templates"],
-            ),
-            ("is_vendor_path", "a.rs", "go", super::VENDOR_DIRS),
+        for (rule, query, folders) in [
+            ("Place::of", "go", EXAMPLE_DIRS),
+            ("Place::of", "go", DOCS_DIRS),
+            ("Place::of", "go", VENDORED_DIRS),
+            ("Place::of", "go", &["generated"]),
             (
                 "is_test_file",
-                "a.rs",
                 "go",
                 &["test", "tests", "spec", "__tests__"],
             ),
-            ("basename_boost", "a.rs", "go", &["go"]),
-            ("multi_word_boost", "a.rs", "go there", &["go", "there"]),
+            ("basename_boost", "go", &["go"]),
+            ("multi_word_boost", "go there", &["go", "there"]),
         ] {
-            let elsewhere = score_in("/work/project", file, query);
+            let elsewhere = score_in("/work/project", query);
             for folder in folders {
                 for scope in [format!("/work/{folder}"), format!("/work/{folder}/project")] {
-                    if score_in(&scope, file, query) != elsewhere {
+                    if score_in(&scope, query) != elsewhere {
                         changed.push((rule, scope));
                     }
                 }
@@ -774,68 +922,6 @@ mod tests {
     }
 
     // --- Unit tests for individual penalty/boost functions ---
-
-    #[test]
-    fn non_code_penalty_docs_positive() {
-        // Docs get penalized (positive return value, subtracted by caller)
-        let path = PathBuf::from("/repo/docs/guide.md");
-        assert!(super::non_code_penalty(&path) > 0);
-    }
-
-    #[test]
-    fn non_code_penalty_no_double_penalty_for_dist() {
-        // dist/ should NOT be penalized here — VENDOR_DIRS handles it
-        let path = PathBuf::from("/repo/dist/bundle.js");
-        assert_eq!(super::non_code_penalty(&path), 0);
-    }
-
-    #[test]
-    fn non_code_penalty_no_double_penalty_for_build() {
-        let path = PathBuf::from("/repo/build/output.js");
-        assert_eq!(super::non_code_penalty(&path), 0);
-    }
-
-    #[test]
-    fn non_code_penalty_generated_without_dist() {
-        let path = PathBuf::from("/repo/src/generated/types.ts");
-        assert!(super::non_code_penalty(&path) > 0);
-    }
-
-    #[test]
-    fn non_code_penalty_normal_code_zero() {
-        let path = PathBuf::from("/repo/src/auth.rs");
-        assert_eq!(super::non_code_penalty(&path), 0);
-    }
-
-    #[test]
-    fn fixture_penalty_flags_fixture_component() {
-        // A path with one or more fixture components returns the flat 90 penalty
-        // (there is no longer a 200 cap — the max contributor is a single 90).
-        let penalty = super::fixture_penalty(Path::new("src/fixtures/mock_stub_fake.ts"));
-        assert_eq!(
-            penalty, 90,
-            "a fixture-component path must return the flat 90 penalty, got {penalty}"
-        );
-    }
-
-    #[test]
-    fn fixture_penalty_zero_for_normal_code() {
-        assert_eq!(super::fixture_penalty(Path::new("src/auth.ts")), 0);
-    }
-
-    #[test]
-    fn fixture_penalty_examples_component_penalized() {
-        // `examples/` as a path COMPONENT should be penalized.
-        assert!(super::fixture_penalty(Path::new("examples/demo.rs")) > 0);
-    }
-
-    #[test]
-    fn fixture_penalty_examples_substring_not_penalized() {
-        // `examples_parser.rs` contains "examples" as a substring but NOT as a
-        // standalone path component — must NOT be penalized.
-        let path = Path::new("src/examples_parser.rs");
-        assert_eq!(super::fixture_penalty(path), 0);
-    }
 
     #[test]
     fn incidental_text_penalty_comment_line() {
@@ -910,44 +996,6 @@ mod tests {
             None,
         );
         assert_eq!(super::incidental_text_penalty(&m, "auth"), 0);
-    }
-
-    #[test]
-    fn sign_convention_all_penalties_positive() {
-        // All penalty functions should return >= 0 (positive values, subtracted by score())
-        let doc_path = PathBuf::from("/repo/docs/guide.md");
-        assert!(super::non_code_penalty(&doc_path) >= 0);
-
-        assert!(super::fixture_penalty(Path::new("fixtures/mock.ts")) >= 0);
-
-        let comment = make_match("/repo/src/lib.rs", "// TODO fix auth", None);
-        assert!(super::incidental_text_penalty(&comment, "auth") >= 0);
-    }
-
-    #[test]
-    fn vendor_path_detects_dist_and_build() {
-        // dist/ and build/ are in VENDOR_DIRS — this is where the penalty comes from
-        assert!(super::is_vendor_path(&PathBuf::from(
-            "/repo/dist/bundle.js"
-        )));
-        assert!(super::is_vendor_path(&PathBuf::from(
-            "/repo/build/output.js"
-        )));
-        assert!(!super::is_vendor_path(&PathBuf::from("/repo/src/auth.rs")));
-    }
-    #[test]
-    fn non_code_penalty_example_substring_not_penalized() {
-        // `examples_parser.rs` contains "example" as a substring but NOT as a
-        // standalone path component — must not be penalized (mirrors fixture_penalty fix).
-        let path = PathBuf::from("/repo/src/examples_parser.rs");
-        assert_eq!(super::non_code_penalty(&path), 0);
-    }
-
-    #[test]
-    fn non_code_penalty_example_component_penalized() {
-        // `examples/guide.md` has "examples" as a path component AND a doc ext.
-        let path = PathBuf::from("/repo/examples/guide.md");
-        assert!(super::non_code_penalty(&path) > 0);
     }
 
     /// `retain_top_k` is the per-file collection bound in content search, and
