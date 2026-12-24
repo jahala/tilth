@@ -4,7 +4,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,26 +14,9 @@ use crate::error::TilthError;
 use crate::lang::treesitter::compiled_query;
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
 use crate::parsed::Parsed;
-use crate::search::scope::SymbolPath;
+use crate::search::scope::Caller;
 use crate::search::walk::Walk;
 use crate::types::FileType;
-
-/// Where a call sits: in a definition, by its path, or at the top level.
-/// It prints as the path, or as `<top-level>`, and pads like a string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Caller {
-    Definition(SymbolPath),
-    TopLevel,
-}
-
-impl fmt::Display for Caller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Definition(path) => path.fmt(f),
-            Self::TopLevel => f.pad("<top-level>"),
-        }
-    }
-}
 
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
@@ -509,6 +491,7 @@ fn find_enclosing_function(
 mod tests {
     use super::*;
     use crate::canonical;
+    use crate::search::scope::SymbolPath;
     use crate::search::walk::WalkConfig;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 

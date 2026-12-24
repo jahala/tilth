@@ -17,10 +17,8 @@ use crate::search::symbol::word_matcher;
 use crate::search::{print, Query};
 use crate::types::FileMatches;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::callers::{
-    find_callers_and_owners, find_callers_batch, Caller, CallerMatch,
-};
-use tilth_core::search::scope::{self, SymbolPath};
+use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
+use tilth_core::search::scope::{self, Caller, SymbolPath};
 use tilth_core::search::walk::Walk;
 
 const MAX_MATCHES: usize = 10;

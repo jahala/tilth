@@ -11,10 +11,9 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    extract_definition_name, node_text_simple, NodeTextMode, TYPE_KINDS,
+    extract_definition_name, node_text_simple, NodeTextMode, DECORATOR_KINDS, TYPE_KINDS,
 };
 use crate::parsed::Parsed;
-use crate::search::callers::Caller;
 use crate::types::Lang;
 
 /// Resolved enclosing-definition context for a (file, line). Used by the
@@ -41,6 +40,23 @@ impl fmt::Display for SymbolPath {
         match &self.owner {
             Some(owner) => f.pad(&format!("{owner}.{}", self.name)),
             None => f.pad(&self.name),
+        }
+    }
+}
+
+/// Where a call sits: in a definition, by its path, or at the top level.
+/// It prints as the path, or as `<top-level>`, and pads like a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Caller {
+    Definition(SymbolPath),
+    TopLevel,
+}
+
+impl fmt::Display for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Definition(path) => path.fmt(f),
+            Self::TopLevel => f.pad("<top-level>"),
         }
     }
 }
@@ -375,6 +391,34 @@ fn definition_at<'t>(
             }
         }
     }
+}
+
+/// When `line` (1-based) of `parsed` holds a decorator or attribute, the
+/// line the definition it decorates starts on. A decorator line belongs to
+/// its definition, though the definition's own node may start below it.
+/// `None` when the line holds no decorator.
+#[must_use]
+pub fn decorated_definition_line(parsed: &Parsed, line: u32) -> Option<u32> {
+    let row = (line as usize).checked_sub(1)?;
+    let text = parsed.text().lines().nth(row)?;
+    let column = text.len() - text.trim_start().len();
+    let point = tree_sitter::Point { row, column };
+    let mut node = parsed.root().descendant_for_point_range(point, point);
+    while let Some(n) = node {
+        if DECORATOR_KINDS.contains(&n.kind()) {
+            let mut next = n.next_named_sibling();
+            while let Some(sibling) = next {
+                if DECORATOR_KINDS.contains(&sibling.kind()) || sibling.kind().contains("comment") {
+                    next = sibling.next_named_sibling();
+                } else {
+                    break;
+                }
+            }
+            return next.map(|d| d.start_position().row as u32 + 1);
+        }
+        node = n.parent();
+    }
+    None
 }
 
 /// The owner of the definition named `name` around `line` of `parsed`, as
