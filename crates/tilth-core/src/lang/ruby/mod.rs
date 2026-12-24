@@ -8,7 +8,6 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::assigned_name;
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -162,8 +161,7 @@ const TESTS: TestRules = TestRules {
             stem.ends_with("_test").then_some("*_test.rb")
         }
     },
-    in_source: None,
-    entries: called_tests,
+    ..TestRules::BY_DIRECTORY
 };
 
 /// A constant is bound by assignment, at its first binding in a file, a

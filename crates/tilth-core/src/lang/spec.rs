@@ -160,6 +160,31 @@ impl NameRule {
     }
 }
 
+/// The words of a name or a phrase, whatever its case style: `parse_test`,
+/// `parseTest` and `parse test` have the same two, and `HTTPTest2` has `HTTP`
+/// and `Test`.
+pub fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphabetic()).flat_map(|run| {
+        let mut rest = run;
+        std::iter::from_fn(move || {
+            let mut chars = rest.char_indices().peekable();
+            let (_, mut before) = chars.next()?;
+            let mut end = rest.len();
+            while let Some((at, c)) = chars.next() {
+                let ends_capitals = chars.peek().is_some_and(|(_, next)| next.is_lowercase());
+                if c.is_uppercase() && (before.is_lowercase() || ends_capitals) {
+                    end = at;
+                    break;
+                }
+                before = c;
+            }
+            let (word, after) = rest.split_at(end);
+            rest = after;
+            Some(word)
+        })
+    })
+}
+
 /// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
 /// Deliberately *not* a 1:1 sibling of `Lang` (many languages share a family).
 #[derive(Debug, Clone, Copy)]
@@ -226,9 +251,11 @@ impl EntryRules {
 /// Where a language's tests are, and how a test file lists them.
 pub struct TestRules {
     /// The test convention a file follows by the stem and the extension of
-    /// its name, as a pattern: `*_test.go`. A test directory is read apart
-    /// (`lang::test_dir`).
+    /// its name, as a pattern: `*_test.go`.
     pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
+    /// The test convention a directory of this name follows for its files,
+    /// besides those `lang::test_dir` knows in every language.
+    pub(crate) directory: fn(&str) -> Option<&'static str>,
     /// How a file that is no test file holds tests. `None` for a language
     /// that keeps them in test files.
     pub in_source: Option<InSourceTests>,
@@ -241,8 +268,29 @@ impl TestRules {
     /// The rules of a language whose tooling finds tests by directory alone.
     pub(crate) const BY_DIRECTORY: Self = Self {
         file_name: |_, _| None,
+        directory: |_| None,
         in_source: None,
         entries: called_tests,
+    };
+
+    /// The rules of a language built from source sets, whose camelCase names
+    /// say `test` as a word: `commonTest`, `androidTestDebug`, `testFixtures`.
+    /// A module (`orders-test`) or a package (`test_utils`) may be code the
+    /// project ships.
+    pub(crate) const BY_SOURCE_SET: Self = Self {
+        directory: |name| {
+            let camel_case = name.chars().all(char::is_alphanumeric);
+            let is_test = |word: &str| matches!(word, "test" | "tests" | "Test" | "Tests");
+            (camel_case && words(name).any(is_test)).then_some("*Test*/")
+        },
+        ..Self::BY_DIRECTORY
+    };
+
+    /// The rules of a language whose build keeps the tests of a target in a
+    /// folder of their own, named after it: `AppTests`.
+    pub(crate) const BY_TARGET: Self = Self {
+        directory: |name| name.ends_with("Tests").then_some("*Tests/"),
+        ..Self::BY_DIRECTORY
     };
 }
 
@@ -367,6 +415,24 @@ mod tests {
         assert!(!rule.matches(""));
         // A root that merely shares a prefix with a stdlib root must not match.
         assert!(!rule.matches("fmtlib"));
+    }
+
+    #[test]
+    fn a_name_has_the_same_words_in_every_case_style() {
+        for (text, expected) in [
+            ("parse_test", &["parse", "test"][..]),
+            ("parse test", &["parse", "test"]),
+            ("--parse-test", &["parse", "test"]),
+            ("parseTest", &["parse", "Test"]),
+            ("PARSE_TEST", &["PARSE", "TEST"]),
+            ("parseHTTPTest2", &["parse", "HTTP", "Test"]),
+            ("größeÄndern", &["größe", "Ändern"]),
+            ("inspect", &["inspect"]),
+            ("createStream", &["create", "Stream"]),
+            ("_1", &[]),
+        ] {
+            assert_eq!(words(text).collect::<Vec<_>>(), expected, "{text}");
+        }
     }
 
     #[test]
