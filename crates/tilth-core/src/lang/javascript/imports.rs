@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding, CommonJsExport,
-    Import, ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
+    module_by_directory, source_by_shape, text, unquote, Binding, CommonJsExport, Import,
+    ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
 };
 use crate::manifests::Manifests;
 
@@ -376,13 +376,22 @@ fn required_bindings(call: Node, src: &str) -> Vec<Binding> {
     }
 }
 
-/// The file a local import in `file` names.
+/// What a local import in `file` names: a file, and where that is JavaScript,
+/// the declarations beside it too, which the compiler reads in its place.
 fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
     let source = &reference.import()?.source;
     if is_external(source) {
         return None;
     }
-    module_file(file.parent()?, source).map(Target::from)
+    let mut files = vec![module_file(file.parent()?, source)?];
+    if files[0]
+        .extension()
+        .is_some_and(|e| e == "js" || e == "jsx")
+    {
+        let declarations = files[0].with_extension("d.ts");
+        files.extend(declarations.is_file().then_some(declarations));
+    }
+    Some(Target::Files(files))
 }
 
 /// The file `source` names from a file in `dir`: with an extension added, as
@@ -390,7 +399,7 @@ fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
 fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
     let base = dir.join(source);
     // Try with extensions
-    for ext in &[".ts", ".tsx", ".js", ".jsx"] {
+    for ext in &[".ts", ".tsx", ".js", ".jsx", ".d.ts"] {
         let mut candidate = base.clone().into_os_string();
         candidate.push(ext);
         let candidate = PathBuf::from(candidate);
@@ -406,7 +415,13 @@ fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
         return Some(source);
     }
     // Index files
-    for name in &["index.ts", "index.tsx", "index.js", "index.jsx"] {
+    for name in &[
+        "index.ts",
+        "index.tsx",
+        "index.js",
+        "index.jsx",
+        "index.d.ts",
+    ] {
         let candidate = base.join(name);
         if candidate.exists() {
             return Some(candidate);
@@ -435,20 +450,25 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Whether `file` is its directory's index, which an import of the
-/// directory names.
+/// Whether `file` is its directory's index, or the declarations of one, which
+/// an import of the directory names.
 fn is_index(file: &Path) -> bool {
-    file.file_stem().is_some_and(|stem| stem == "index")
+    module_stem(file) == Some("index")
 }
 
-/// The name an import gives `file`'s module: `types` for the declarations
-/// `types.d.ts` too, which `./types.js` names.
-fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
+/// The name an import gives `file`'s module.
+fn module_name(file: &Path, _: &Manifests) -> Option<String> {
     if is_index(file) {
         return module_by_directory(file);
     }
-    let stem = module_by_stem(file, manifests)?;
-    Some(stem.strip_suffix(".d").unwrap_or(&stem).to_string())
+    module_stem(file).map(str::to_string)
+}
+
+/// `file`'s name without its extension: `types` for the declarations
+/// `types.d.ts` too, which `./types.js` names.
+fn module_stem(file: &Path) -> Option<&str> {
+    let stem = file.file_stem()?.to_str()?;
+    Some(stem.strip_suffix(".d").unwrap_or(stem))
 }
 
 /// `export … from "m"` passes on what it names, and `export *` and
@@ -487,6 +507,37 @@ mod tests {
             &parse(content, Lang::TypeScript),
         );
         assert_eq!(related, [tmp.path().join("util.ts")]);
+    }
+
+    /// The compiler reads the declarations, and the program the JavaScript
+    /// they describe: one specifier names both.
+    #[test]
+    fn a_specifier_names_the_declarations_of_what_it_names() {
+        for (specifier, files, named) in [
+            ("./a", &["a.d.ts"][..], &["a.d.ts"][..]),
+            ("./a", &["a.d.ts", "a.ts"], &["a.ts"]),
+            ("./a", &["a.d.ts", "a.js"], &["a.js", "a.d.ts"]),
+            ("./a.js", &["a.d.ts", "a.js"], &["a.js", "a.d.ts"]),
+            ("./a", &["a/index.d.ts"], &["a/index.d.ts"]),
+            ("./a", &["a/index.d.ts", "a.d.ts"], &["a.d.ts"]),
+            (
+                "./a",
+                &["a/index.d.ts", "a/index.js"],
+                &["a/index.js", "a/index.d.ts"],
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let import = format!("import type {{ A }} from \"{specifier}\";\n");
+            write_tree(tmp.path(), &[("main.ts", &import)]);
+            for file in files {
+                write_tree(tmp.path(), &[(file, "")]);
+            }
+            assert_eq!(
+                related(tmp.path(), "main.ts"),
+                named,
+                "{specifier} {files:?}"
+            );
+        }
     }
 
     /// A re-export imports the module it names. Matching only `import`, a

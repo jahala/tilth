@@ -54,7 +54,7 @@ pub struct DepsResult {
     pub unsearched: Vec<String>,
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it
-    /// does not (Java, a Go test file, a C source file, whose header is what
+    /// does not (Java, Ruby, a Go test file, a C source file, whose header is what
     /// others include), nothing tells a dependent found by name from a real
     /// one.
     pub importable: bool,
@@ -1114,6 +1114,17 @@ mod tests {
         assert_eq!(
             externals_of("m.ex", content),
             ["Ecto.Query", "Foo.Bar", "Foo.Baz"]
+        );
+    }
+
+    #[test]
+    fn a_ruby_file_uses_the_gems_it_requires_and_no_standard_library() {
+        let content =
+            "require 'json'\nrequire 'net/http'\nrequire 'net/ssh'\nrequire 'rack/test'\n\
+                       require './gone'\nrequire 'set'\nrequire 'settings'\n";
+        assert_eq!(
+            externals_of("a.rb", content),
+            ["net/ssh", "rack/test", "settings"]
         );
     }
 
@@ -2442,6 +2453,20 @@ mod tests {
             ("esm.mts", "", "use.ts", "import \"./esm.mjs\";"),
             ("types.d.ts", "", "use.ts", "import \"./types.js\";"),
             ("types.d.mts", "", "use.ts", "import \"./types.mjs\";"),
+            (
+                "types.d.ts",
+                "",
+                "use.ts",
+                "import type { A } from \"./types\";",
+            ),
+            ("lib/index.d.ts", "", "use.ts", "export * from \"./lib\";"),
+            (
+                "base.rb",
+                "class Base; end",
+                "use.rb",
+                "require_relative \"base\"",
+            ),
+            ("u.php", "<?php", "use.php", "<?php require 'u.php';"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             write(tmp.path(), target, content);
@@ -2531,6 +2556,10 @@ mod tests {
             Lang::C => by_path("main.c", |path| format!("#include \"{path}\"\n")),
             Lang::Cpp => by_path("main.cpp", |path| format!("#include \"{path}\"\n")),
             Lang::Bash => by_path("main.sh", |path| format!(". ./{path}\n")),
+            Lang::Ruby => by_path("main.rb", |path| format!("load \"./{path}\"\n")),
+            Lang::Php => by_path("main.php", |path| {
+                format!("<?php include __DIR__ . '/{path}'; ?>\n")
+            }),
             Lang::Rust => by_path("main.rs", |path| format!("#[path = \"{path}\"]\nmod m;\n")),
             Lang::Python => Some((
                 "main.py",

@@ -80,9 +80,9 @@ crates/tilth-core/src/
 │   │                    its bindings; import lines; declared packages
 │   └── resolve.rs       From references to the files and packages
 │                        (Unit) they name
-├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
-│                    import resolution reads, each found and read once
-│                    per value
+├── manifests.rs     Manifests: the go.mod, Cargo workspace manifests,
+│                    gemspecs and Gemfile import resolution reads, each
+│                    found and read once per value
 ├── test_structure.rs test_entries: the suites and cases of a test file
 ├── source.rs        OpenFile, the one way tilth opens a file to read
 │                    it; into_text, the one rule for text and binary
@@ -1033,7 +1033,19 @@ machinery:
   import of `m` like an ES `import`, unless the file declares a
   function `require` in a scope around it. A specifier naming a
   JavaScript file that is not there names its TypeScript source, by the
-  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`). Rust
+  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`). A
+  declaration file is found last, and beside a JavaScript file of the same
+  name the import names both: the program runs one, the compiler reads the
+  other. A Ruby `require`, `load` or `autoload` resolves on the load path
+  of the importer's gem (its gemspec's `require_paths`), then on that of
+  the nearest `Gemfile` (its `lib` and those of the gems it takes by
+  path), then in the `spec` and `test` directories above the importer,
+  which test runners add. `require_relative`, and a path with a leading
+  dot, start at the importer's directory. A name of the standard library
+  is one only when no file of the project has it. A PHP `include` or
+  `require` resolves when the statement spells its path out, from
+  `__DIR__`, `dirname(…)` or beside the file; a `use` resolves to no file.
+  Rust
   imports resolve by the module tree: a bodiless `mod foo;` imports
   `foo.rs` or `foo/mod.rs` (or its `#[path]` file), beside a crate root
   or `mod.rs` and under `x/` for any other `x.rs`, and `self::` and
@@ -1051,7 +1063,7 @@ machinery:
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`
-  per call reads each `go.mod` and `Cargo.toml` once. Java, Kotlin and
+  per call reads each manifest once. Java, Kotlin and
   Scala imports do not resolve to files, but a file in the target's
   package reaches its names without one: `same_package` marks a Go file
   of the target's directory with the same `package` clause, and a
@@ -1060,7 +1072,8 @@ machinery:
   needs only its path: one in no language is not read, and has no imports,
   names or package of its own. `importable` says whether what uses the
   target imports it, by an import tilth resolves: not in Java, Kotlin or
-  Scala, nor for a Go test file or a Go file outside a module, nor for a
+  Scala, nor in Ruby and PHP, where a loaded file's names reach every other
+  file, nor for a Go test file or a Go file outside a module, nor for a
   C or C++ source file, whose header is what others include (an include
   of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
@@ -1478,10 +1491,11 @@ the outline's, or the language's where languages differ (`EntryRules`): a
 Go group is a list of entries, as is the statement around an assignment
 or a TypeScript `namespace`, and an Elixir `@doc` is a doc comment. Python and
 Ruby define a name by its first assignment, so a later one is no entry. An
-import defines nothing. Its node kinds stand in the language's
-`ImportRules`, since the query there also matches what no outline lists as
-an import: a Rust `mod`, a JavaScript `require`. The word before an entry's name is the
-language's (`OutlineWords::of`), and grok's sibling list prints the same one.
+import defines nothing. Its node kinds, or in Elixir and Ruby the words it
+starts with, stand in the language's `ImportRules`, since the query there also
+matches what no outline lists as an import: a Rust `mod`, a JavaScript
+`require`. The word before an entry's name is the language's
+(`OutlineWords::of`), and grok's sibling list prints the same one.
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in
