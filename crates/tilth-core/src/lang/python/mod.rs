@@ -3,6 +3,7 @@
 
 mod imports;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     DefinitionOps, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
@@ -73,6 +74,22 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+/// A name is bound by assignment, at its first binding in a module or a
+/// class.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("class_definition", Thing::Class),
+    Row::new("assignment", Thing::Variable)
+        .named(assigned)
+        .differs(&[Difference::NotInScope]),
+]);
+
+/// The plain name an assignment binds: `self.x = 1` sets an attribute, and
+/// `a, b = pair` unpacks.
+fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    assigned_name(node, lines, "identifier")
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Python",
     extensions: &["py", "pyi"],
@@ -88,6 +105,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["pyproject.toml", "setup.py"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: PYTHON_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Python),

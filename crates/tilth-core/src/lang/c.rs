@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::lang::cpp::has_cpp_syntax;
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
 };
@@ -35,6 +36,19 @@ const C_DEFINITION_KINDS: &[&str] = &[
 /// C declarations: a field of a struct or union (`int y, z;` declares two).
 const C_DECLARATION_KINDS: &[&str] = &["field_declaration"];
 
+/// A prototype is a `declaration`, so it defines nothing; neither does a
+/// `struct point` with no body.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("struct_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
+    Row::new("union_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
+    Row::new("enum_specifier", Thing::Enum).differs(&[Difference::NotInScope]),
+    Row::new("type_definition", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("preproc_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Field),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C",
     extensions: &["c", "h"],
@@ -47,6 +61,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: C_DEFINITION_KINDS,
     declaration_kinds: C_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

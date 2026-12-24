@@ -12,6 +12,7 @@ use std::path::Path;
 
 use tree_sitter_language::LanguageFn;
 
+use crate::lang::definitions::Definitions;
 use crate::lang::import_rules::ImportRules;
 use crate::lang::treesitter::{
     definition_weight as default_definition_weight,
@@ -58,6 +59,8 @@ pub struct LangSpec {
     /// apply. An enclosing-scope label never names one, so a usage in a
     /// field's initializer stays in its class.
     pub declaration_kinds: &'static [&'static str],
+    /// What its nodes define, read by symbol search and by the scope of a line.
+    pub defines: Definitions,
     /// How its files name other modules (`imports`).
     pub(crate) imports: ImportRules,
     /// What a name is made of (`Lang::names`).

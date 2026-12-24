@@ -5,6 +5,7 @@ mod imports;
 
 use streaming_iterator::StreamingIterator;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::outline::outline_language;
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
@@ -113,6 +114,20 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+/// A `type`, `const` or `var` declaration has no name of its own: each name
+/// sits on a spec inside it, and a grouped block (`const ( ... )`) holds one
+/// spec per member.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("method_declaration", Thing::Function),
+    Row::new("method_elem", Thing::Signature).differs(&[Difference::NotInScope]),
+    Row::new("type_spec", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("type_alias", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("const_spec", Thing::Constant).differs(&[Difference::NotInScope]),
+    Row::new("var_spec", Thing::Variable).differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Field),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Go",
     extensions: &["go"],
@@ -128,6 +143,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["go.mod"],
     definition_kinds: GO_DEFINITION_KINDS,
     declaration_kinds: GO_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Go),

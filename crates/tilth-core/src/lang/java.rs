@@ -2,6 +2,7 @@
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, declared_name, last_name, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Members, Package, Reference, Statements,
@@ -22,6 +23,17 @@ const SIBLING_QUERY: &str = concat!(
 /// declares two), and a constant of an interface.
 const JAVA_DECLARATION_KINDS: &[&str] = &["field_declaration", "constant_declaration"];
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method_declaration", Thing::Function),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("record_declaration", Thing::Class),
+    Row::new("annotation_type_declaration", Thing::Class),
+    Row::new("interface_declaration", Thing::Interface),
+    Row::new("enum_declaration", Thing::Enum),
+    Row::new("constant_declaration", Thing::Constant).differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Field),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Java",
     extensions: &["java"],
@@ -37,6 +49,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["pom.xml", "build.gradle"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: JAVA_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule {
         letters: &['$'],

@@ -1,3 +1,4 @@
+pub mod definitions;
 pub mod detection;
 pub(crate) mod import_rules;
 pub mod outline;

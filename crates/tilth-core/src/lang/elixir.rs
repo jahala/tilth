@@ -6,13 +6,14 @@
 //! shape makes a function's head look like a call, which `callee_is_call`
 //! rejects.
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
 use crate::lang::spec::{DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::{
-    elixir_arguments, elixir_extract_func_head_name, node_text_simple, NodeTextMode,
+    elixir_arguments, elixir_extract_func_head_name, first_line, node_text_simple, NodeTextMode,
 };
 use crate::test_structure::called_tests;
 
@@ -107,6 +108,83 @@ fn is_keyword(name: &str) -> bool {
         || name == "defoverridable"
 }
 
+/// Every definition is a `call`, told apart by the word it starts with.
+const DEFINES: Definitions = Definitions::keyed(
+    word,
+    &[
+        Row::new("defmodule", Thing::Module)
+            .named(module_name)
+            .differs(&[Difference::Owns, Difference::Weight(100)]),
+        Row::new("defprotocol", Thing::Protocol)
+            .named(module_name)
+            .differs(MODULE),
+        Row::new("defimpl", Thing::Impl)
+            .named(module_name)
+            .differs(MODULE),
+        function("def"),
+        function("defp"),
+        function("defmacro"),
+        function("defmacrop"),
+        function("defguard"),
+        function("defguardp"),
+        function("defdelegate"),
+        structure("defstruct"),
+        structure("defexception"),
+    ],
+);
+
+/// A function owns the definitions in it: a `def` that a macro injects is the
+/// macro's.
+const fn function(word: &'static str) -> Row {
+    Row::new(word, Thing::Function)
+        .named(head_name)
+        .differs(&[Difference::Owns, Difference::FreeAtTop])
+}
+
+/// A struct is the module around it (`%MyModule{}`) and has no name of its
+/// own, so it goes by the word that defines it.
+const fn structure(word: &'static str) -> Row {
+    Row::new(word, Thing::Struct).named(keyword).differs(&[
+        Difference::Owns,
+        Difference::FreeAtTop,
+        Difference::Weight(80),
+    ])
+}
+
+/// A protocol and an implementation are modules too.
+const MODULE: &[Difference] = &[Difference::Owns, Difference::NestsAsModule];
+
+/// The word a call starts with, and any other node's kind.
+fn word<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> &'a str {
+    if node.kind() == "call" {
+        if let Some(target) = node.child_by_field_name("target") {
+            return first_line(target, lines);
+        }
+    }
+    node.kind()
+}
+
+/// The first argument of the call `node`.
+fn first_argument(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    elixir_arguments(node)?.named_child(0)
+}
+
+/// The name of a module. For `defimpl Printable, for: User` that is the
+/// protocol's, so a search for it finds the protocol and each `defimpl`.
+fn module_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    first_argument(node).map(|name| first_line(name, lines).to_owned())
+}
+
+/// The name a function's head gives it.
+fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    first_argument(node).and_then(|head| elixir_extract_func_head_name(head, lines))
+}
+
+/// The word of a call that has arguments.
+fn keyword(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    elixir_arguments(node).map(|_| word(node, lines).to_owned())
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -119,6 +197,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["mix.exs"],
     definition_kinds: ELIXIR_DEFINITION_TARGETS,
     declaration_kinds: &[],
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule {
         letters: &[],

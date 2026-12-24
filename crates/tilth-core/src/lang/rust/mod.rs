@@ -3,6 +3,7 @@
 
 mod imports;
 
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::spec::{
     InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules, DEFAULT_DEFS, DEFAULT_DEF_KINDS,
@@ -104,6 +105,22 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_item", Thing::Function),
+    Row::new("function_signature_item", Thing::Signature),
+    Row::new("struct_item", Thing::Struct),
+    Row::new("union_item", Thing::Struct),
+    Row::new("enum_item", Thing::Enum),
+    Row::new("trait_item", Thing::Trait),
+    Row::new("type_item", Thing::Type),
+    Row::new("impl_item", Thing::Impl),
+    Row::new("mod_item", Thing::Module),
+    Row::new("const_item", Thing::Constant),
+    Row::new("static_item", Thing::Static),
+    Row::new("macro_definition", Thing::Macro),
+    Row::new("field_declaration", Thing::Field),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Rust",
     extensions: &["rs"],
@@ -119,6 +136,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["Cargo.toml"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: RUST_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Rust),

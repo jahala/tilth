@@ -1,5 +1,6 @@
 //! Kotlin language spec.
 
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
 };
@@ -14,6 +15,13 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression (navigation_expression (identifier) @callee .))\n",
 );
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("object_declaration", Thing::Object),
+    Row::new("property_declaration", Thing::Property),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Kotlin",
     extensions: &["kt", "kts"],
@@ -26,6 +34,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),

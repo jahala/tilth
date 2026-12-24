@@ -8,10 +8,10 @@ use std::fmt;
 use std::path::Path;
 
 use crate::cache::OutlineCache;
-use crate::lang::elixir::{extract_elixir_definition_name, is_elixir_definition};
+use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::spec::spec;
 use crate::lang::treesitter::{
-    binds_in_function, extract_definition_name, node_text_simple, NodeTextMode, DEFINITION_KINDS,
-    TYPE_KINDS,
+    extract_definition_name, node_text_simple, NodeTextMode, TYPE_KINDS,
 };
 use crate::parsed::Parsed;
 use crate::search::callers::Caller;
@@ -45,111 +45,56 @@ impl fmt::Display for SymbolPath {
     }
 }
 
-/// Walk up the AST from `node` to the nearest definition. Returns the AST
-/// node so the caller can read its kind, plus its path and line range.
+/// Walk up the AST from `node` to the nearest definition. Returns its node,
+/// the thing it is and its path.
 ///
-/// A variable declared in a function is not a definition here (see
-/// [`binds_in_function`]), so a node in its initializer belongs to the
-/// function: `const result = target()` inside `outer` is in `outer`. A
-/// JavaScript function value is a definition when it has a name of its own
-/// or is bound to one (see [`function_value_name`]); an anonymous callback is
-/// part of the function around it.
+/// A variable declared in a function is not a definition here, so a node in
+/// its initializer belongs to the function: `const result = target()` inside
+/// `outer` is in `outer`.
 pub(super) fn walk_to_enclosing_definition<'a>(
     node: tree_sitter::Node<'a>,
     lines: &[&str],
     lang: Lang,
-) -> Option<(tree_sitter::Node<'a>, SymbolPath, (u32, u32))> {
+) -> Option<(tree_sitter::Node<'a>, Thing, SymbolPath)> {
     let mut current = Some(node);
     while let Some(n) = current {
-        if let Some(name) = definition_name(n, lines, lang) {
-            let range = (
-                n.start_position().row as u32 + 1,
-                n.end_position().row as u32 + 1,
-            );
+        if let Some(definition) = definition(n, lines, lang) {
+            let thing = definition.thing();
             let path = SymbolPath {
                 owner: definition_owner(n, lines, lang),
-                name,
+                name: definition.name,
             };
-            return Some((n, path, range));
+            return Some((n, thing, path));
         }
         current = n.parent();
     }
     None
 }
 
-/// The name `node` defines, if it is a definition a [`SymbolPath`] can
-/// name: a definition that is not a local binding, a named or bound
-/// JavaScript function value, or an Elixir `def`.
-pub(super) fn definition_name(
-    node: tree_sitter::Node,
+/// What `node` defines, if it is a definition a [`SymbolPath`] can name.
+pub(super) fn definition<'t>(
+    node: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
-) -> Option<String> {
-    if matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx)
-        && FUNCTION_VALUE_KINDS.contains(&node.kind())
-    {
-        function_value_name(node, lines)
-    } else if DEFINITION_KINDS.contains(&node.kind()) && !binds_in_function(node) {
-        extract_definition_name(node, lines)
-    } else if lang == Lang::Elixir && is_elixir_definition(node, lines) {
-        extract_elixir_definition_name(node, lines)
-    } else {
-        None
-    }
-}
-
-/// JavaScript and TypeScript functions written as values.
-const FUNCTION_VALUE_KINDS: &[&str] = &[
-    "function_expression",
-    "function",
-    "arrow_function",
-    "generator_function",
-];
-
-/// The name a function value goes by: its own (`function send() {}`), or
-/// the name it is bound to (`const send = () => {}`, `res.send = function
-/// () {}`, `{ send() {} }`'s key, a class field). `None` for an anonymous
-/// callback.
-fn function_value_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let text = |n: tree_sitter::Node| Some(node_text_simple(n, lines, NodeTextMode::Full));
-    if let Some(name) = node.child_by_field_name("name") {
-        return text(name);
-    }
-    let parent = node.parent()?;
-    let bound = match parent.kind() {
-        "variable_declarator" => parent.child_by_field_name("name"),
-        "assignment_expression" => parent.child_by_field_name("left").and_then(|left| {
-            if left.kind() == "member_expression" {
-                left.child_by_field_name("property")
-            } else {
-                Some(left)
-            }
-        }),
-        "pair" => parent.child_by_field_name("key"),
-        "public_field_definition" | "field_definition" => parent
-            .child_by_field_name("name")
-            .or_else(|| parent.child_by_field_name("property")),
-        _ => None,
-    }?;
-    matches!(
-        bound.kind(),
-        "identifier" | "property_identifier" | "private_property_identifier"
-    )
-    .then(|| text(bound))
-    .flatten()
+) -> Option<Definition<'t>> {
+    spec(lang)
+        .defines
+        .read(node, lines, Reader::Scope)
+        .filter(|definition| !definition.is_local())
 }
 
 /// The name of the type or module that owns definition `node`, if any: the
 /// nearest enclosing class, struct, trait, interface, module or Rust `impl`
-/// (by its type), a Go method's receiver type, or the class a C++ member
-/// defined outside it names (`int B::run()`). Elixir's `defmodule` is a
-/// `call`, so it is checked apart. This is the owner a qualified name such as
-/// `B::run` or `Context.reset` names.
+/// (by its type), a Go method's receiver type, the class a C++ member
+/// defined outside it names (`int B::run()`), or a definition whose row says
+/// it owns what it holds. This is the owner a qualified name such as `B::run`
+/// or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
     if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {
         return Some(owner);
     }
+    let defines = &spec(lang).defines;
     let mut parent = node.parent();
     while let Some(p) = parent {
         if TYPE_KINDS.contains(&p.kind()) {
@@ -163,10 +108,8 @@ pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> 
                 return name;
             }
         }
-        if lang == Lang::Elixir && is_elixir_definition(p, lines) {
-            if let Some(name) = extract_elixir_definition_name(p, lines) {
-                return Some(name);
-            }
+        if let Some(name) = defines.owner(p, lines) {
+            return Some(name);
         }
         parent = p.parent();
     }
@@ -415,9 +358,9 @@ fn definition_at<'t>(
     loop {
         let node = cursor.node();
         if node.start_position().row == row {
-            if let Some((def, _, _)) = walk_to_enclosing_definition(node, lines, lang) {
-                if definition_name(def, lines, lang).as_deref() == Some(name) {
-                    return Some(def);
+            if let Some((definition, _, path)) = walk_to_enclosing_definition(node, lines, lang) {
+                if path.name == name {
+                    return Some(definition);
                 }
             }
         }
@@ -597,84 +540,11 @@ pub fn enclosing_definition_at(
     let point = tree_sitter::Point { row, column: 0 };
     let target = parsed.root().descendant_for_point_range(point, point)?;
 
-    let (def_node, path, _range) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
+    let (_, thing, path) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
     Some(EnclosingScope {
-        kind: kind_label(def_node, &lines, parsed.lang()),
+        kind: thing.label(),
         path,
     })
-}
-
-/// Map a tree-sitter definition node to a short user-facing label. Every kind
-/// we handle is enumerated here, so adding a new language grammar is "add the
-/// node kind to this match" with no string heuristics elsewhere.
-fn kind_label(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> &'static str {
-    match node.kind() {
-        "function_declaration"
-        | "function_definition"
-        | "function_item"
-        | "generator_function_declaration"
-        | "method_definition"
-        | "method_declaration"
-        | "method"
-        | "singleton_method"
-        | "function_signature_item"
-        | "method_signature"
-        | "abstract_method_signature"
-        | "function_signature"
-        | "protocol_function_declaration"
-        | "decorated_definition"
-        | "function_expression"
-        | "function"
-        | "arrow_function"
-        | "generator_function" => "function",
-        "class_declaration"
-        | "class_definition"
-        | "abstract_class_declaration"
-        | "class"
-        | "record_declaration"
-        | "annotation_type_declaration" => "class",
-        "struct_item" | "struct_declaration" | "union_item" => "struct",
-        "interface_declaration" => "interface",
-        "trait_declaration" | "trait_item" | "trait_definition" => "trait",
-        "protocol_declaration" => "protocol",
-        "type_alias_declaration" | "type_item" | "type_declaration" => "type",
-        "enum_item" | "enum_declaration" => "enum",
-        "lexical_declaration" | "variable_declaration" | "var_definition" => "variable",
-        "const_item" | "const_declaration" | "val_definition" => "const",
-        "static_item" => "static",
-        "property_declaration" => "property",
-        "mod_item"
-        | "namespace_definition"
-        | "namespace_declaration"
-        | "file_scoped_namespace_declaration"
-        | "internal_module"
-        | "module" => "module",
-        "macro_definition" => "macro",
-        "object_declaration" | "object_definition" => "object",
-        "impl_item" => "impl",
-        "export_statement" => "export",
-        "call" if lang == Lang::Elixir => elixir_kind_label(node, lines),
-        _ => "definition",
-    }
-}
-
-/// Elixir definitions are all `call` nodes; the keyword (`def`, `defmodule`,
-/// …) lives in the call's `target` field. Map it to the same vocabulary
-/// `kind_label` produces for other languages.
-fn elixir_kind_label(node: tree_sitter::Node, lines: &[&str]) -> &'static str {
-    let Some(target) = node.child_by_field_name("target") else {
-        return "definition";
-    };
-    match node_text_simple(target, lines, NodeTextMode::Full).as_str() {
-        "defmodule" => "module",
-        "defprotocol" => "protocol",
-        "defimpl" => "impl",
-        "def" | "defp" | "defmacro" | "defmacrop" | "defguard" | "defguardp" | "defdelegate" => {
-            "function"
-        }
-        "defstruct" | "defexception" => "struct",
-        _ => "definition",
-    }
 }
 
 #[cfg(test)]

@@ -18,7 +18,6 @@ const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/li
 const LANG: &str = "crates/tilth-core/src/lang";
 const SPEC: &str = "crates/tilth-core/src/lang/spec.rs";
 const OUTLINE: &str = "crates/tilth-core/src/lang/outline.rs";
-const SCOPE: &str = "crates/tilth-core/src/search/scope.rs";
 const SYMBOL: &str = "src/search/symbol.rs";
 
 /// The items that may name a language, by file and name, and the rule each
@@ -46,21 +45,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         OUTLINE,
         "go_declaration_entries",
         "the methods of a Go interface are its members",
-    ),
-    (
-        SCOPE,
-        "definition_name",
-        "JavaScript's function values and Elixir's calls define names",
-    ),
-    (
-        SCOPE,
-        "definition_owner",
-        "an Elixir module owns what it holds",
-    ),
-    (
-        SCOPE,
-        "kind_label",
-        "an Elixir call is labelled by its keyword",
     ),
     (
         SYMBOL,

@@ -2,6 +2,7 @@
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Statements,
@@ -19,6 +20,18 @@ const CALLEE_QUERY: &str = concat!(
     "(scoped_call_expression name: (name) @callee)\n",
 );
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("method_declaration", Thing::Function),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("interface_declaration", Thing::Interface),
+    Row::new("trait_declaration", Thing::Trait),
+    Row::new("enum_declaration", Thing::Enum),
+    Row::new("namespace_definition", Thing::Module),
+    Row::new("const_declaration", Thing::Constant).differs(&[Difference::NeverLocal]),
+    Row::new("property_declaration", Thing::Property),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "PHP",
     extensions: &["php", "phtml"],
@@ -31,6 +44,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &["composer.json"],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: &[],
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,

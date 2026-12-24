@@ -215,7 +215,7 @@ pub const FUNCTION_KINDS: &[&str] = &[
 /// property or field. Declared inside a function body they are locals: a
 /// Python assignment, or a property of a type written in a TypeScript
 /// function's signature.
-const BINDING_KINDS: &[&str] = &[
+pub(crate) const BINDING_KINDS: &[&str] = &[
     "lexical_declaration",
     "variable_declaration",
     "variable_assignment",
@@ -249,9 +249,11 @@ pub fn is_local_binding(node: tree_sitter::Node, lines: &[&str]) -> bool {
 /// binding outlives it.
 #[must_use]
 pub fn binds_in_function(node: tree_sitter::Node) -> bool {
-    if !BINDING_KINDS.contains(&node.kind()) {
-        return false;
-    }
+    BINDING_KINDS.contains(&node.kind()) && in_function(node)
+}
+
+/// Whether the nearest function or type around `node` is a function.
+pub(crate) fn in_function(node: tree_sitter::Node) -> bool {
     let mut parent = node.parent();
     while let Some(p) = parent {
         if FUNCTION_KINDS.contains(&p.kind()) {
@@ -630,6 +632,20 @@ pub enum NodeTextMode {
     Truncated,
 }
 
+/// The text of `node` on the line it starts on, from pre-split source lines:
+/// all of a single-line node.
+pub(crate) fn first_line<'a>(node: tree_sitter::Node, lines: &[&'a str]) -> &'a str {
+    let (start, end) = (node.start_position(), node.end_position());
+    let Some(line) = lines.get(start.row) else {
+        return "";
+    };
+    if start.row == end.row {
+        &line[start.column..end.column.min(line.len())]
+    } else {
+        &line[start.column..]
+    }
+}
+
 /// Returns a node's text from pre-split source lines.
 ///
 /// For a single-line node, returns its exact slice. For a multi-line node,
@@ -638,26 +654,17 @@ pub enum NodeTextMode {
 /// full or truncated.
 #[must_use]
 pub fn node_text_simple(node: tree_sitter::Node, lines: &[&str], mode: NodeTextMode) -> String {
-    let row = node.start_position().row;
-    let col_start = node.start_position().column;
-    let end_row = node.end_position().row;
-    if row < lines.len() && row == end_row {
-        let col_end = node.end_position().column.min(lines[row].len());
-        lines[row][col_start..col_end].to_string()
-    } else if row < lines.len() {
-        let text = &lines[row][col_start..];
-        match mode {
-            NodeTextMode::Full => text.to_string(),
-            NodeTextMode::Truncated => {
-                if text.len() > 80 {
-                    format!("{}...", crate::types::truncate_str(text, 77))
-                } else {
-                    text.to_string()
-                }
-            }
+    let text = first_line(node, lines);
+    let cut = match mode {
+        NodeTextMode::Full => false,
+        NodeTextMode::Truncated => {
+            text.len() > 80 && node.start_position().row != node.end_position().row
         }
+    };
+    if cut {
+        format!("{}...", crate::types::truncate_str(text, 77))
     } else {
-        String::new()
+        text.to_owned()
     }
 }
 

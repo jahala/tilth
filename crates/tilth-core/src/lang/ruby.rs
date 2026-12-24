@@ -3,6 +3,7 @@
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{
     DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules, DEFAULT_DEFS,
@@ -183,6 +184,30 @@ const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+/// A constant is bound by assignment, at its first binding in a file, a
+/// class or a module.
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method", Thing::Function),
+    Row::new("singleton_method", Thing::Function),
+    Row::new("class", Thing::Class),
+    Row::new("module", Thing::Module),
+    Row::new("assignment", Thing::Constant)
+        .named(assigned)
+        .differs(&[
+            Difference::NotInScope,
+            Difference::Weight(40),
+            Difference::FreeAtTop,
+        ]),
+]);
+
+/// The plain constant an assignment binds: a lowercase name is a local of the
+/// scope it is in, even at the top of a file or in a class body, and
+/// `@@count = 0` and `Foo::BAR = 1` set a variable or constant of a class held
+/// elsewhere.
+fn assigned(node: Node, lines: &[&str]) -> Option<String> {
+    assigned_name(node, lines, "constant")
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
     extensions: &["rb"],
@@ -195,6 +220,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: RUBY_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: ImportRules::NONE,
     names: NameRule {
         letters: &[],

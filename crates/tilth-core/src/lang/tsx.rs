@@ -17,6 +17,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: crate::lang::typescript::TS_DECLARATION_KINDS,
+    defines: crate::lang::typescript::DEFINES,
     imports: crate::lang::javascript::imports::IMPORTS,
     names: crate::lang::javascript::NAMES,
     strip_family: Some(StripFamily::JsTs),

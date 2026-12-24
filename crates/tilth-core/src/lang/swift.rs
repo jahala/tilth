@@ -1,5 +1,6 @@
 //! Swift language spec.
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
     Statements,
@@ -44,6 +45,15 @@ const SIBLING_QUERY: &str =
 /// or a file is a `property_declaration`, which is a definition kind.
 const SWIFT_DECLARATION_KINDS: &[&str] = &["protocol_property_declaration"];
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("protocol_function_declaration", Thing::Signature),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("protocol_declaration", Thing::Protocol),
+    Row::new("property_declaration", Thing::Property),
+    Row::new("protocol_property_declaration", Thing::Property).differs(&[Difference::NotInScope]),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
     extensions: &["swift"],
@@ -59,6 +69,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     definition_kinds: DEFAULT_DEF_KINDS,
     declaration_kinds: SWIFT_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
