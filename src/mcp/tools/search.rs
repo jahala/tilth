@@ -3,9 +3,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use tilth_core::cache::OutlineCache;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::WalkConfig;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
 use super::walk_for_call;
@@ -116,10 +115,9 @@ pub(in crate::mcp) fn tool_search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tilth_core::cache::OutlineCache;
-    use tilth_core::canonical;
-    use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::shown;
+    use tilth_core::program::cache::OutlineCache;
+    use tilth_core::program::{canonical, shown};
+    use tilth_core::BloomFilterCache;
 
     use crate::search::spec_tests::{assert_floor, cli, Kind, Query, Tree, QUERIES};
 

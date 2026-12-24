@@ -14,9 +14,8 @@ use crate::write::edit::Edit;
 use crate::write::place::Boundary;
 use crate::write::print::print;
 use crate::write::{self, Call, Entry, Op, Refused};
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::shown;
+use tilth_core::program::shown;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// The arguments of a `tilth_write` call. Each entry of `files` is read
 /// after them, so a bad entry fails its own file alone.
@@ -222,7 +221,7 @@ fn read_edit(edit: &Value) -> Result<Edit, String> {
 mod tests {
     use super::*;
     use std::fmt::Write as _;
-    use tilth_core::canonical;
+    use tilth_core::program::canonical;
 
     /// A time limit no blast walk in these tests comes near.
     fn no_limit() -> TimeLimit {

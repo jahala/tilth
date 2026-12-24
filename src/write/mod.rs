@@ -11,9 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::shown;
+use tilth_core::program::shown;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 use crate::error::Error;
 

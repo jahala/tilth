@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tilth_core::{canonical, BloomFilterCache, WalkConfig};
+use tilth_core::program::canonical;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::{assert_pinned, tool_answer, write_files};
 use crate::deps::{self, print::print};
@@ -93,7 +94,7 @@ fn checkout(root: &Path) {
             &[(&format!("tests/test_cart_{i}.py"), test.as_bytes())],
         );
     }
-    let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+    let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
     let big = format!(
         "from shop.stock import reserve\n{}",
         "# a line that pads the file past the size limit\n".repeat(limit / 40)

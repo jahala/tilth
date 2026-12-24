@@ -19,9 +19,8 @@ use crate::error::Error;
 use crate::format;
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::shown;
+use tilth_core::program::shown;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// One write guard per file.
 ///
@@ -111,7 +110,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
         clippy::disallowed_methods,
         reason = "by design: a hash edit writes the file back and must keep every byte"
     )]
-    let content = tilth_core::source::read_to_string(place.file()).map_err(|e| {
+    let content = tilth_core::program::source::read_to_string(place.file()).map_err(|e| {
         WriteError::Edit(match e.kind() {
             io::ErrorKind::InvalidData => Error::Io {
                 path: path.to_path_buf(),
@@ -331,7 +330,7 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
     }
     // The mark is invisible in the line an agent reads, so content put in
     // place of the first line rarely holds it.
-    let mark = &content[..content.len() - tilth_core::source::strip_bom(content).len()];
+    let mark = &content[..content.len() - tilth_core::program::source::strip_bom(content).len()];
     if let Some(first) = lines.first_mut() {
         if !first.text.starts_with(mark) {
             first.text = Cow::Owned(format!("{mark}{}", first.text));
@@ -424,7 +423,7 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
         return (unchanged, None);
     };
     // Callers are searched in the file's package.
-    let scope = tilth_core::lang::package_root(landed).unwrap_or_else(|| place.boundary());
+    let scope = tilth_core::program::lang::package_root(landed).unwrap_or_else(|| place.boundary());
     // Its language is told by the name the call used, as a read tells it.
     let query = blast_query(place.name(), &before, &after, scope);
     let written = Outcome::Written {
@@ -451,7 +450,7 @@ mod tests {
     use crate::write::place::Boundary;
     use crate::write::print::print;
     use crate::write::Report;
-    use tilth_core::canonical;
+    use tilth_core::program::canonical;
 
     /// [`apply_edits`] to the file at `path`, bounded by its folder.
     fn edit_file(path: &Path, edits: &[Edit]) -> Result<Edited, WriteError> {
@@ -1143,7 +1142,7 @@ mod tests {
         let path = dir.path().join("latin1.c");
         let bytes = b"/* caf\xe9 */\nint a;\nint b;\n";
         std::fs::write(&path, bytes).unwrap();
-        let cache = tilth_core::cache::OutlineCache::new();
+        let cache = tilth_core::program::cache::OutlineCache::new();
         let view = crate::read::tests::read_whole(
             &path,
             crate::read::View::Auto { anchors: true },

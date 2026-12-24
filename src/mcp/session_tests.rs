@@ -7,7 +7,7 @@
 //! it holds no outline.
 
 use std::path::{Path, PathBuf};
-use tilth_core::canonical;
+use tilth_core::program::canonical;
 
 use serde_json::{json, Value};
 

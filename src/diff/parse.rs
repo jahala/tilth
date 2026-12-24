@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk, ModeChange};
-use tilth_core::lang::detection::is_generated_by_name;
+use tilth_core::program::detection::is_generated_by_name;
 
 /// A lockfile or other file a tool writes, by its name.
 pub(crate) fn is_generated(path: &Path) -> bool {

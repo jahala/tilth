@@ -3,7 +3,7 @@ use std::{fs, io};
 
 use serde_json::{json, Value};
 use thiserror::Error;
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use crate::diag;
 use crate::exit::Exit;

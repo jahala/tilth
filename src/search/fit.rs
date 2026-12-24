@@ -338,8 +338,7 @@ mod tests {
 
     use grep_regex::RegexMatcher;
 
-    use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::search::walk::{Walk, WalkConfig};
+    use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use super::*;
     use crate::search::answer::{Capped, Fence, FenceLine, Preview, Rows};

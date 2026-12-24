@@ -42,8 +42,13 @@ pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 /// Result of a full dependency analysis for a single file.
 #[derive(Debug)]
 pub struct DepsResult {
+    /// The file analysed.
     pub target: PathBuf,
+    /// What it uses of the project, sorted by path: the units its imports
+    /// name, and the files that define what it calls.
     pub uses_local: Vec<LocalDep>,
+    /// The modules it imports from outside the project and its language's
+    /// standard library, sorted.
     pub uses_external: Vec<String>,
     /// Every file that calls one of the target's symbols, uses one of its
     /// types or imports it, same directory first, then non-tests before
@@ -52,10 +57,10 @@ pub struct DepsResult {
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
     pub skipped_large: Vec<PathBuf>,
+    /// How many names it defines that another file can use.
     pub exported_count: usize,
-    /// The names left out of the call-site search, because the file has
-    /// more than `MAX_EXPORTED_SYMBOLS` (see there for the order). Empty
-    /// when every name was searched.
+    /// The names left out of the call-site search, because the file has more
+    /// than one search takes. Empty when every name was searched.
     pub unsearched: Vec<String>,
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it
@@ -83,6 +88,7 @@ impl DepsResult {
 pub struct LocalDep {
     /// A file, or the package a Go import names.
     pub unit: Unit,
+    /// The names it calls from the unit, sorted. Empty when it only imports it.
     pub symbols: Vec<String>,
 }
 
@@ -90,9 +96,11 @@ pub struct LocalDep {
 /// uses one of its types, or imports it.
 #[derive(Debug)]
 pub struct Dependent {
+    /// The file.
     pub path: PathBuf,
     /// Its calls of the target's names and uses of its types, sorted.
     pub calls: Vec<Call>,
+    /// Whether it is a test file, by its path.
     pub is_test: bool,
     /// The first lines of this file's import statements that name the
     /// target, a thing it defines or `via`, or that give a name in the file
@@ -136,7 +144,9 @@ pub struct Call {
     pub caller: Caller,
     /// The target's name it is of.
     pub name: String,
+    /// The 1-based line of the call or the use.
     pub line: u32,
+    /// What ties it to the target.
     pub link: Link,
 }
 

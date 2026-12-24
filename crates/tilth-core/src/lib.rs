@@ -5,50 +5,34 @@
 //! analyses file-level dependencies. Everything it returns is data; the
 //! `tilth` binary turns that data into the text its CLI and MCP tools print.
 //!
-//! The documented surface is the set of items re-exported at this root. The
-//! modules behind it are shared with the `tilth` binary and carry no
-//! stability promise.
+//! The API is the set of items re-exported at this root.
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, unreachable_pub)]
 
-#[doc(hidden)]
-pub mod cache;
-#[doc(hidden)]
-pub mod canonical;
-#[doc(hidden)]
-pub mod conflict;
-#[doc(hidden)]
-pub mod error;
-#[doc(hidden)]
-pub mod imports;
-#[doc(hidden)]
-pub mod index;
-#[doc(hidden)]
-pub mod lang;
+mod cache;
+mod canonical;
+mod conflict;
+mod error;
+mod imports;
+mod index;
+mod lang;
 mod manifests;
+mod outline;
+mod parsed;
+mod parser;
 #[doc(hidden)]
-pub mod outline;
-#[doc(hidden)]
-pub mod parsed;
-#[doc(hidden)]
-pub mod parser;
-#[doc(hidden)]
-pub mod search;
-#[doc(hidden)]
-pub mod shown;
-#[doc(hidden)]
-pub mod source;
+pub mod program;
+mod search;
+mod shown;
+mod source;
 #[cfg(test)]
 mod test_imports;
 #[cfg(test)]
 mod test_paths;
 #[cfg(any(test, feature = "test-fixtures"))]
-#[doc(hidden)]
-pub mod test_readers;
-#[doc(hidden)]
-pub mod test_structure;
-#[doc(hidden)]
-pub mod types;
+mod test_readers;
+mod test_structure;
+mod types;
 
 pub use error::TilthError;
 pub use imports::{

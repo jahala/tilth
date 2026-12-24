@@ -6,10 +6,9 @@ use std::path::Path;
 
 use super::{answered, default_view, read_text, Body, FileAnswer};
 use crate::error::Error;
-use tilth_core::cache::OutlineCache;
-use tilth_core::lang::detect_file_type;
-use tilth_core::source::strip_bom;
-use tilth_core::types::FileType;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::source::strip_bom;
+use tilth_core::{detect_file_type, FileType};
 
 /// A code file's text and what it declares, for its signature view.
 pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
@@ -22,7 +21,7 @@ pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer,
     let Some((text, byte_len)) = read_text(path)? else {
         return default_view(path, cache);
     };
-    let lang = tilth_core::lang::refine_lang(lang, path, &text);
+    let lang = tilth_core::program::lang::refine_lang(lang, path, &text);
     let line_count = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
     // Parse without the byte-order mark, so a line-1 import is still one,
     // but print the file's own lines: their hash anchors must match what
@@ -79,7 +78,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn signature_and_stripped_views_show_a_pipe_as_empty() {
-        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
         let dir = tempfile::tempdir().unwrap();
         let pipe = dir.path().join("pipe.rs");
         make_pipe(&pipe);

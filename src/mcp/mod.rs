@@ -2,7 +2,9 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use tilth_core::canonical;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{BloomFilterCache, Cancel, WalkConfig};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
@@ -12,9 +14,6 @@ use serde_json::Value;
 use crate::config::Config;
 use crate::diag;
 use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
-use tilth_core::cache::OutlineCache;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::{shown, Cancel, WalkConfig};
 
 #[cfg(test)]
 mod pinned_tests;
@@ -492,7 +491,7 @@ impl RootsRequests {
 /// The root for a server launched in `dir`: the package around it, or `dir`
 /// itself outside any package.
 fn project_root(dir: PathBuf) -> PathBuf {
-    tilth_core::lang::package_root(&dir)
+    tilth_core::program::lang::package_root(&dir)
         .map(Path::to_path_buf)
         .unwrap_or(dir)
 }
@@ -885,7 +884,7 @@ mod tests {
         std::fs::create_dir_all(&subdir).unwrap();
 
         // package_root from the nested subdir should find the project root
-        let root = tilth_core::lang::package_root(&subdir);
+        let root = tilth_core::program::lang::package_root(&subdir);
         assert!(root.is_some(), "package_root should find the project");
         // Compare canonicalized paths to handle macOS /var -> /private/var symlinks
         let root_canon = canonical::path(root.unwrap()).unwrap();

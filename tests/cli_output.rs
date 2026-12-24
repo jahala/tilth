@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::io::{PipeWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use tilth_core::{canonical, shown};
+use tilth_core::program::{canonical, shown};
 
 /// A pipe whose read end is closed. A child that another test starts just as
 /// the pipe opens can take a copy of that end with it, where the system opens

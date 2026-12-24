@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tilth_core::canonical;
+use tilth_core::program::canonical;
 
 use serde_json::{json, Value};
 /// What one server run printed: its responses.

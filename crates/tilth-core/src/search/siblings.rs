@@ -14,10 +14,14 @@ use crate::types::{OutlineEntry, OutlineKind};
 /// A sibling field or method resolved from the same parent struct/class/impl.
 #[derive(Debug, Clone)]
 pub struct ResolvedSibling {
+    /// The name it is declared with.
     pub name: String,
-    pub kind: OutlineKind,
+    pub(crate) kind: OutlineKind,
+    /// Its signature, or its name when it has none.
     pub signature: String,
+    /// The 1-based line its definition starts on.
     pub start_line: u32,
+    /// The 1-based line its definition ends on, inclusive.
     pub end_line: u32,
 }
 
