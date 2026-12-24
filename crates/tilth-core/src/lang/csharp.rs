@@ -2,13 +2,13 @@
 
 use tree_sitter::Node;
 
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, module_by_stem, source_by_shape, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
@@ -26,6 +26,19 @@ const SIBLING_QUERY: &str = concat!(
     "(invocation_expression function: (member_access_expression expression: (this_expression) name: (identifier) @ref))\n",
 );
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method_declaration", Thing::Function),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("record_declaration", Thing::Class),
+    Row::new("struct_declaration", Thing::Struct),
+    Row::new("interface_declaration", Thing::Interface),
+    Row::new("enum_declaration", Thing::Enum),
+    Row::new("namespace_declaration", Thing::Module),
+    Row::new("file_scoped_namespace_declaration", Thing::Module),
+    Row::new("property_declaration", Thing::Property),
+    Row::new("variable_declaration", Thing::Variable),
+]);
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C#",
     extensions: &["cs"],
@@ -39,8 +52,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
@@ -48,7 +60,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

@@ -1,11 +1,9 @@
 //! C++ language spec.
 
-use crate::lang::spec::{
-    DefinitionOps, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS,
-};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
 use crate::lang::treesitter::{
-    extract_definition_name, is_bodiless_declaration, BODILESS_MEMBER_WEIGHT, PASS_THROUGH_KINDS,
+    extract_definition_name, is_bodiless_declaration, PASS_THROUGH_KINDS,
 };
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
@@ -40,42 +38,6 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
     false
 }
 
-/// C++ definition node kinds: the C kinds (macros included) plus classes, namespaces and
-/// `using X = ...` aliases. A method defined out of class
-/// (`int Shape::sides() { ... }`) is a `function_definition`; one declared in
-/// its class is a declaration (see [`CPP_DECLARATION_KINDS`]).
-const CPP_DEFINITION_KINDS: &[&str] = &[
-    "function_definition",
-    "struct_specifier",
-    "union_specifier",
-    "enum_specifier",
-    "type_definition",
-    "class_specifier",
-    "namespace_definition",
-    "alias_declaration",
-    "preproc_def",
-    "preproc_function_def",
-];
-
-/// C++ declarations: a member of a class, struct or union declared in its
-/// body, data (`int count, other;`, `static constexpr int N = 5;`) or a
-/// member function without a body (`int run();`, `virtual void f() = 0;`).
-/// The grammar makes a constructor, a destructor and a member template
-/// declared there a `declaration`, the kind of a prototype or a variable
-/// outside a class, so [`definition_name`] keeps only the ones a class body
-/// holds.
-const CPP_DECLARATION_KINDS: &[&str] = &["field_declaration", "declaration"];
-
-/// The name a C++ definition binds. A `declaration` binds a member only in
-/// a class body: elsewhere it is a prototype of a function defined apart, a
-/// variable, or a `friend` that names a function of another scope.
-fn definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    if node.kind() == "declaration" && !is_member(node) {
-        return None;
-    }
-    extract_definition_name(node, lines)
-}
-
 /// Whether `node` sits in a class body, through any `template <...>` or
 /// preprocessor conditional around it.
 fn is_member(node: tree_sitter::Node) -> bool {
@@ -86,14 +48,41 @@ fn is_member(node: tree_sitter::Node) -> bool {
     parent.is_some_and(|p| p.kind() == "field_declaration_list")
 }
 
-/// A member function declared in its class ranks with the other members
-/// declared without a body, below the definition that gives it one.
-fn definition_weight(node: tree_sitter::Node, lines: &[&str]) -> u16 {
-    if is_bodiless_declaration(node) {
-        BODILESS_MEMBER_WEIGHT
-    } else {
-        (DEFAULT_DEFS.weight)(node, lines)
-    }
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("class_specifier", Thing::Class).differs(&[Difference::NotInScope]),
+    Row::new("struct_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
+    Row::new("union_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
+    Row::new("enum_specifier", Thing::Enum).differs(&[Difference::NotInScope]),
+    Row::new("type_definition", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("alias_declaration", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("namespace_definition", Thing::Module),
+    Row::new("preproc_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Signature)
+        .named(member_function)
+        .differs(&[Difference::NotInScope]),
+    Row::new("field_declaration", Thing::Field),
+    Row::new("declaration", Thing::Signature)
+        .named(member)
+        .differs(&[Difference::NotInScope, Difference::FreeAtTop]),
+]);
+
+/// The name of a member function declared in its class (`int run();`), whose
+/// kind is a data member's too.
+fn member_function(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    is_bodiless_declaration(node)
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
+}
+
+/// The name of a constructor, a destructor or a member template declared in
+/// its class. Elsewhere a `declaration` is a prototype of a function defined
+/// apart, a variable, or a `friend` that names a function of another scope.
+fn member(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    is_member(node)
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -106,8 +95,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: CPP_DEFINITION_KINDS,
-    declaration_kinds: CPP_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),
@@ -115,10 +103,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DefinitionOps {
-        extract_name: definition_name,
-        weight: definition_weight,
-    },
 };
 
 /// A token of C or C++ source, as far as [`has_cpp_syntax`] needs one.

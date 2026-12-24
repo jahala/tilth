@@ -1,0 +1,31 @@
+                                            search                      scope
+# function_definition
+def post():                                 post 100                    function post
+    work()                                  -                           function post
+
+# class_definition
+class Ledger:                               Ledger 100                  class Ledger
+    def open(self):                         open 100                    class Ledger
+        work()                              -                           function Ledger.open
+
+# assignment
+LIMIT = 1                                   LIMIT 40                    -
+LIMIT = 2                                   -                           -
+a, b = pair                                 -                           -
+post.name = 1                               -                           -
+
+# assignment
+class Purse:                                Purse 100                   class Purse
+    coins: int = 1                          coins 40                    class Purse
+    size: int                               size 40                     class Purse
+
+# decorated_definition
+@wrap                                       -                           -
+def sent():                                 sent 100                    function sent
+    work()                                  -                           function sent
+
+# assignment
+def locals():                               locals 100                  function locals
+    local_name = 1                          -                           function locals
+    def nested():                           nested 100                  function locals
+        work()                              -                           function nested

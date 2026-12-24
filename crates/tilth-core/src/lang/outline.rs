@@ -1,7 +1,9 @@
+use crate::lang::definitions::Reader;
 use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
 use crate::lang::treesitter::{
-    extract_impl_type, is_bodiless_declaration, is_or_body_of, is_type_reference, node_text_simple,
-    NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS, PASS_THROUGH_KINDS,
+    extract_definition_name, extract_impl_type, is_bodiless_declaration, is_or_body_of,
+    is_type_reference, node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS,
+    PASS_THROUGH_KINDS,
 };
 use std::path::Path;
 
@@ -318,7 +320,13 @@ fn entry_name(
     lines: &[&str],
     lang: Lang,
 ) -> Option<String> {
-    let extract_name = spec(lang).definitions.extract_name;
+    let extract_name = |node| {
+        let defined = spec(lang).defines.read(node, lines, Reader::Search);
+        defined
+            .map(|definition| definition.name)
+            // Search finds no constructor and no associated type.
+            .or_else(|| extract_definition_name(node, lines))
+    };
     match node.kind() {
         _ if kind == OutlineKind::Import => Some(node_text(node, lines)),
         // The outline prints `export` before the name.
@@ -334,7 +342,7 @@ fn entry_name(
             let name = node
                 .children(&mut cursor)
                 .find_map(|child| match child.kind() {
-                    "variable_assignment" => extract_name(child, lines),
+                    "variable_assignment" => extract_name(child),
                     "variable_name" => Some(node_text(child, lines)),
                     _ => None,
                 });
@@ -346,7 +354,7 @@ fn entry_name(
                 let text = statement_on_one_line(pattern, lines).replace(", }", " }");
                 elide_middle(&text)
             })
-            .or_else(|| extract_name(node, lines))
+            .or_else(|| extract_name(node))
             // A syntax error after Kotlin's `val x` leaves `x` alone in its
             // declaration.
             .or_else(|| {

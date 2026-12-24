@@ -18,8 +18,6 @@ const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/li
 const LANG: &str = "crates/tilth-core/src/lang";
 const SPEC: &str = "crates/tilth-core/src/lang/spec.rs";
 const OUTLINE: &str = "crates/tilth-core/src/lang/outline.rs";
-const SCOPE: &str = "crates/tilth-core/src/search/scope.rs";
-const SYMBOL: &str = "src/search/symbol.rs";
 
 /// The items that may name a language, by file and name, and the rule each
 /// holds.
@@ -30,8 +28,8 @@ const NAMED: &[(&str, &str, &str)] = &[
         "spec",
         "the one dispatch from a language to its table",
     ),
-    // Which nodes define something, and under what name, is the next step of
-    // #544: one table of definitions per language.
+    // The outline is to read what a node defines from its language's table,
+    // as symbol search and the scope of a line do (#544).
     (
         OUTLINE,
         "walk_top_level",
@@ -46,31 +44,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         OUTLINE,
         "go_declaration_entries",
         "the methods of a Go interface are its members",
-    ),
-    (
-        SCOPE,
-        "definition_name",
-        "JavaScript's function values and Elixir's calls define names",
-    ),
-    (
-        SCOPE,
-        "definition_owner",
-        "an Elixir module owns what it holds",
-    ),
-    (
-        SCOPE,
-        "kind_label",
-        "an Elixir call is labelled by its keyword",
-    ),
-    (
-        SYMBOL,
-        "walk_for_definitions",
-        "an Elixir call is a definition by its keyword",
-    ),
-    (
-        SYMBOL,
-        "adds_nesting",
-        "an Elixir module nests as a namespace does",
     ),
     (
         "src/diff/matching.rs",

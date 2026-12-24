@@ -1,0 +1,56 @@
+                                            search                      scope
+<?php                                       -                           -
+
+// function_definition
+function post() {                           post 100                    function post
+work();                                     -                           function post
+}                                           -                           function post
+
+// class_declaration
+class Ledger {                              Ledger 100                  class Ledger
+}                                           -                           class Ledger
+
+// method_declaration
+class Bank {                                Bank 100                    class Bank
+function open() {                           open 100                    function Bank.open
+work();                                     -                           function Bank.open
+}                                           -                           function Bank.open
+}                                           -                           class Bank
+
+// property_declaration
+class Purse {                               Purse 100                   class Purse
+private $coins, $notes;                     coins 70, notes 70          property Purse.coins
+}                                           -                           class Purse
+
+// const_declaration
+class Limits {                              Limits 100                  class Limits
+const LEFT = 1, RIGHT = 2;                  LEFT 80, RIGHT 80           const Limits.LEFT
+}                                           -                           class Limits
+
+// const_declaration
+const LIMIT = 1;                            LIMIT 80                    const LIMIT
+
+// interface_declaration
+interface Audit {                           Audit 100                   interface Audit
+function check();                           check 100                   function Audit.check
+}                                           -                           interface Audit
+
+// trait_declaration
+trait Report {                              Report 100                  trait Report
+}                                           -                           trait Report
+
+// enum_declaration
+enum Side {                                 Side 100                    enum Side
+case Left;                                  -                           enum Side
+}                                           -                           enum Side
+
+// namespace_definition
+namespace Books {                           Books 70                    module Books
+function inside() {}                        inside 100                  function Books.inside
+}                                           -                           module Books
+
+// const_declaration
+function locals() {                         locals 100                  function locals
+const LOCAL_CONST = 1;                      LOCAL_CONST 80              const LOCAL_CONST
+function nested() {}                        nested 100                  function nested
+}                                           -                           function locals

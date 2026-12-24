@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, ImportRules, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::treesitter::{
+    extract_definition_name, in_function, node_text_simple, NodeTextMode,
 };
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
@@ -22,6 +23,40 @@ const TESTS: TestRules = TestRules {
     entries: bats_cases,
 };
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Function),
+    Row::new("variable_assignment", Thing::Global).named(assigned),
+]);
+
+/// The variable an assignment sets, unless `local`, `declare` or `typeset`
+/// declares it in a function: a plain `VAR=1` there sets a global.
+fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let local = is_local_declaration(node.parent(), lines) && in_function(node);
+    (!local)
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
+}
+
+/// Whether `node` is a `local`, `declare` or `typeset` command, without the
+/// `-g` that makes `declare` global. Flags combine in one word: `-gA`.
+fn is_local_declaration(node: Option<tree_sitter::Node>, lines: &[&str]) -> bool {
+    let Some(node) = node.filter(|n| n.kind() == "declaration_command") else {
+        return false;
+    };
+    let mut cursor = node.walk();
+    let mut children = node.children(&mut cursor);
+    let local = children
+        .next()
+        .is_some_and(|k| matches!(k.kind(), "local" | "declare" | "typeset"));
+    let global = |c: tree_sitter::Node| {
+        c.kind() == "word"
+            && node_text_simple(c, lines, NodeTextMode::Full)
+                .strip_prefix('-')
+                .is_some_and(|flags| flags.contains('g'))
+    };
+    local && !children.any(global)
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Bash",
     extensions: &["sh", "bash", "bats"],
@@ -32,8 +67,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: None,
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: &[],
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule {
         letters: &['-'],
@@ -44,7 +78,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

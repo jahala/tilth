@@ -4,13 +4,12 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
-use tilth_core::lang::elixir::{is_elixir_container, is_elixir_definition};
-use tilth_core::lang::spec::{spec, DefinitionOps, DEFAULT_DEFS, DEFAULT_DEF_KINDS};
+use tilth_core::lang::definitions::{Definition, Definitions, Reader};
+use tilth_core::lang::spec::spec;
 use tilth_core::lang::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
-    extract_impl_type, extract_implemented_interfaces, is_local_binding, is_or_body_of,
-    node_text_simple, rebinds, NodeTextMode, NAMESPACE_KINDS, PASS_THROUGH_KINDS, TYPE_KINDS,
-    WRAPPER_KINDS,
+    extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
+    rebinds, NodeTextMode, PASS_THROUGH_KINDS, TYPE_KINDS, WRAPPER_KINDS,
 };
 use tilth_core::search::walk::Walk;
 
@@ -25,7 +24,7 @@ use tilth_core::lang::outline::{heading_text, outline_language, parse_markdown};
 use tilth_core::search::scope::{
     definition_owner, names_definition, names_module, split_qualified,
 };
-use tilth_core::types::FileType;
+use tilth_core::types::{FileType, Lang};
 
 const MAX_MATCHES: usize = 10;
 
@@ -413,15 +412,10 @@ fn definitions_in(
 ) -> FileDefs {
     // Try tree-sitter structural detection
     let file_type = detect_file_type_with_content(path, content);
-    let lang = match file_type {
-        FileType::Code(l) => Some(l),
-        _ => None,
-    };
-
-    let ts_language = lang.and_then(outline_language);
-
-    if let Some(ref ts_lang) = ts_language {
-        return find_defs_treesitter(path, wanted, ts_lang, lang, content, file_lines, mtime);
+    if let FileType::Code(lang) = file_type {
+        if let Some(ts_lang) = outline_language(lang) {
+            return find_defs_treesitter(path, wanted, &ts_lang, lang, content, file_lines, mtime);
+        }
     }
 
     // Without a syntax tree no definition has a known owner, so the query is
@@ -464,7 +458,7 @@ fn find_defs_treesitter(
     path: &Path,
     wanted: Wanted,
     ts_lang: &tree_sitter::Language,
-    lang: Option<tilth_core::types::Lang>,
+    lang: Lang,
     content: &str,
     file_lines: u32,
     mtime: SystemTime,
@@ -507,7 +501,7 @@ fn walk_for_definitions(
     file_lines: u32,
     mtime: SystemTime,
     found: &mut FileDefs,
-    lang: Option<tilth_core::types::Lang>,
+    lang: Lang,
     depth: usize,
     wrapper_start: Option<usize>,
 ) {
@@ -553,30 +547,18 @@ fn walk_for_definitions(
         decorators_start(node).map_or(own, |d| d.min(own)) as u32 + 1
     };
 
-    // Definition kinds and name/weight ops come from the per-language spec. For
-    // a known language these are `spec(lang).definition_kinds` / `.definitions`
-    // (the shared defaults, except where a language such as Elixir or Go
-    // carries its own); when `lang` is unknown we fall back to the shared
-    // defaults.
-    let (def_kinds, decl_kinds, def_ops): (&[&str], &[&str], &DefinitionOps) =
-        lang.map_or((DEFAULT_DEF_KINDS, &[], &DEFAULT_DEFS), |l| {
-            let s = spec(l);
-            (s.definition_kinds, s.declaration_kinds, &s.definitions)
-        });
+    let defines = &spec(lang).defines;
     let binds = |n: tree_sitter::Node| {
-        (def_kinds.contains(&n.kind()) || decl_kinds.contains(&n.kind()))
-            .then(|| (def_ops.extract_name)(n, lines))
-            .flatten()
+        let definition = defines.read(n, lines, Reader::Search);
+        definition.map(|definition| definition.name)
     };
 
     let query = wanted.name;
-    if def_kinds.contains(&kind) || decl_kinds.contains(&kind) {
-        // Check if this node defines the queried symbol
-        if defines_name(node, lines, query, def_ops).is_some_and(|defined| {
-            !is_local_binding(node, lines)
-                && !rebinds(node, &defined, lines, binds)
-                && owned_as_wanted(node, &defined, lines, lang, wanted, path, found)
-        }) {
+    if let Some(definition) = defines_name(node, lines, query, defines) {
+        if !definition.is_local()
+            && !rebinds(node, &definition.name, lines, binds)
+            && owned_as_wanted(node, &definition.name, lines, lang, wanted, path, found)
+        {
             let row = name_row(node);
             found.matches.push(Hit::new(
                 path,
@@ -588,69 +570,21 @@ fn walk_for_definitions(
                 HitKind::Definition {
                     name: query.to_string(),
                     range: Some((start_row(), end_row)),
-                    weight: (def_ops.weight)(node, lines),
+                    weight: definition.weight(),
                 },
             ));
         }
+    }
 
-        // Impl/interface detection: surface `impl Trait for Type` and
-        // `class X implements Interface` blocks when searching for the
-        // trait/interface. A qualified query names a member, not a trait.
-        let bare = wanted.owner.is_none();
-        if bare && kind == "impl_item" {
-            if let Some(trait_name) = extract_impl_trait(node, lines) {
-                if trait_name == query {
-                    let impl_type =
-                        extract_impl_type(node, lines).unwrap_or_else(|| "<unknown>".to_string());
-                    let row = node.start_position().row;
-                    found.matches.push(Hit::new(
-                        path,
-                        row as u32 + 1,
-                        lines.get(row).unwrap_or(&""),
-                        true,
-                        file_lines,
-                        mtime,
-                        HitKind::Impl {
-                            label: format!("impl {query} for {impl_type}"),
-                            target: query.to_string(),
-                            range: (start_row(), end_row),
-                        },
-                    ));
-                }
-            }
-        } else if bare
-            && matches!(
-                kind,
-                "class_declaration" | "class_definition" | "abstract_class_declaration"
-            )
-        {
-            let interfaces = extract_implemented_interfaces(node, lines);
-            if interfaces.iter().any(|i| i == query) {
-                let class_name = extract_definition_name(node, lines)
-                    .unwrap_or_else(|| "<anonymous>".to_string());
-                let row = name_row(node);
-                found.matches.push(Hit::new(
-                    path,
-                    row as u32 + 1,
-                    lines.get(row).unwrap_or(&""),
-                    true,
-                    file_lines,
-                    mtime,
-                    HitKind::Impl {
-                        label: format!("{class_name} implements {query}"),
-                        target: query.to_string(),
-                        range: (start_row(), end_row),
-                    },
-                ));
-            }
-        }
-    } else if lang == Some(tilth_core::types::Lang::Elixir) && is_elixir_definition(node, lines) {
-        // Elixir: definitions are `call` nodes — check separately. Name and
-        // weight come from `spec(Elixir).definitions` via `def_ops`.
-        if let Some(name) = (def_ops.extract_name)(node, lines) {
-            if last_segment(&name) == query
-                && owned_as_wanted(node, &name, lines, lang, wanted, path, found)
-            {
+    // Impl/interface detection: surface `impl Trait for Type` and
+    // `class X implements Interface` blocks when searching for the
+    // trait/interface. A qualified query names a member, not a trait.
+    let bare = wanted.owner.is_none();
+    if bare && kind == "impl_item" {
+        if let Some(trait_name) = extract_impl_trait(node, lines) {
+            if trait_name == query {
+                let impl_type =
+                    extract_impl_type(node, lines).unwrap_or_else(|| "<unknown>".to_string());
                 let row = node.start_position().row;
                 found.matches.push(Hit::new(
                     path,
@@ -659,19 +593,44 @@ fn walk_for_definitions(
                     true,
                     file_lines,
                     mtime,
-                    HitKind::Definition {
-                        name: query.to_string(),
-                        range: Some((row as u32 + 1, node.end_position().row as u32 + 1)),
-                        weight: (def_ops.weight)(node, lines),
+                    HitKind::Impl {
+                        label: format!("impl {query} for {impl_type}"),
+                        target: query.to_string(),
+                        range: (start_row(), end_row),
                     },
                 ));
             }
+        }
+    } else if bare
+        && matches!(
+            kind,
+            "class_declaration" | "class_definition" | "abstract_class_declaration"
+        )
+    {
+        let interfaces = extract_implemented_interfaces(node, lines);
+        if interfaces.iter().any(|i| i == query) {
+            let class_name =
+                extract_definition_name(node, lines).unwrap_or_else(|| "<anonymous>".to_string());
+            let row = name_row(node);
+            found.matches.push(Hit::new(
+                path,
+                row as u32 + 1,
+                lines.get(row).unwrap_or(&""),
+                true,
+                file_lines,
+                mtime,
+                HitKind::Impl {
+                    label: format!("{class_name} implements {query}"),
+                    target: query.to_string(),
+                    range: (start_row(), end_row),
+                },
+            ));
         }
     }
 
     // Recurse into children (for nested definitions, class bodies, impl blocks,
     // etc.).
-    let child_depth = if adds_nesting(node, parent, def_kinds.contains(&kind), lang, lines) {
+    let child_depth = if adds_nesting(node, parent, lines, defines) {
         depth + 1
     } else {
         depth
@@ -694,32 +653,30 @@ fn walk_for_definitions(
     }
 }
 
-/// Whether the children of `node`, a definition when `defines`, sit one
-/// nesting level deeper than `node`. The file's root nests its top-level
-/// declarations. A statement at the top that defines nothing (`if`, `try`,
-/// `with`) opens no scope, so it adds no nesting. Nor do namespaces, modules,
-/// pass-through wrappers (`#ifdef`, `extern "C"`, `template <...>`) or a
-/// type's body: a method of a class in a namespace, or of a class nested in
-/// another class, is found like one in a top-level class, while a
+/// Whether the children of `node` sit one nesting level deeper than `node`,
+/// in a file whose language `defines` what it says. The file's root nests its
+/// top-level declarations. A statement at the top that defines nothing (`if`,
+/// `try`, `with`) opens no scope, so it adds no nesting. Nor do namespaces,
+/// modules, pass-through wrappers (`#ifdef`, `extern "C"`, `template <...>`)
+/// or a type's body: a method of a class in a namespace, or of a class nested
+/// in another class, is found like one in a top-level class, while a
 /// declaration in a function body stays a level deeper.
 fn adds_nesting(
     node: tree_sitter::Node,
     parent: Option<tree_sitter::Node>,
-    defines: bool,
-    lang: Option<tilth_core::types::Lang>,
     lines: &[&str],
+    defines: &Definitions,
 ) -> bool {
     let Some(parent) = parent else {
         return true;
     };
     let at_top = parent.parent().is_none();
-    let free = (at_top && !defines)
-        || is_or_body_of(node, Some(parent), NAMESPACE_KINDS)
+    let free = (at_top && !defines.nests_at_top(node, lines))
+        || defines.is_module(node, lines)
+        || (defines.is_module(parent, lines) && is_body_of(node, parent))
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
         // Python's file root is a `module`, a type kind, but a root is no type.
-        || (TYPE_KINDS.contains(&parent.kind()) && !at_top)
-        || (lang == Some(tilth_core::types::Lang::Elixir)
-            && is_elixir_container(node, Some(parent), lines));
+        || (TYPE_KINDS.contains(&parent.kind()) && !at_top);
     !free
 }
 
@@ -733,7 +690,7 @@ fn owned_as_wanted(
     node: tree_sitter::Node,
     defined: &str,
     lines: &[&str],
-    lang: Option<tilth_core::types::Lang>,
+    lang: Lang,
     wanted: Wanted,
     path: &Path,
     found: &mut FileDefs,
@@ -741,7 +698,7 @@ fn owned_as_wanted(
     let Some(want) = wanted.owner else {
         return true;
     };
-    let owner = lang.and_then(|l| definition_owner(node, lines, l));
+    let owner = definition_owner(node, lines, lang);
     if names_definition(wanted.query, defined, owner.as_deref()) {
         return true;
     }
@@ -772,20 +729,20 @@ fn name_row(node: tree_sitter::Node) -> usize {
         .map_or_else(|| node.start_position().row, |n| n.start_position().row)
 }
 
-/// Whether definition `node` binds the name `query`. Most definitions bind
-/// one name, which `extract_name` returns. A Go `const` or `var` spec can bind
+/// The definition of `query` that `node` makes, if any. Most definitions bind
+/// one name, which their table reads. A Go `const` or `var` spec can bind
 /// several (`var a, b int`), each a named child under the `name` field, so
-/// the later names are checked too. A node `extract_name` gives no name binds
+/// the later names are checked too. A node the table gives no name binds
 /// nothing: a C `struct point` without a body names a type, it defines none.
-fn defines_name(
-    node: tree_sitter::Node,
+fn defines_name<'t>(
+    node: tree_sitter::Node<'t>,
     lines: &[&str],
     query: &str,
-    ops: &DefinitionOps,
-) -> Option<String> {
-    let first = (ops.extract_name)(node, lines)?;
-    if last_segment(&first) == query {
-        return Some(first);
+    defines: &Definitions,
+) -> Option<Definition<'t>> {
+    let mut definition = defines.read(node, lines, Reader::Search)?;
+    if last_segment(&definition.name) == query {
+        return Some(definition);
     }
     // Every name a declaration binds: each `name` of Go's `var x, y` or
     // struct field `A, B string`, each `declarator` of a C, C++ or Java
@@ -806,7 +763,8 @@ fn defines_name(
             },
         };
         if name.is_some_and(|n| node_text_simple(n, lines, NodeTextMode::Full) == query) {
-            return Some(query.to_string());
+            definition.name = query.to_string();
+            return Some(definition);
         }
         more = cursor.goto_next_sibling();
     }
@@ -1043,7 +1001,7 @@ mod tests {
         path: &Path,
         name: &str,
         ts_lang: &tree_sitter::Language,
-        lang: Option<tilth_core::types::Lang>,
+        lang: Lang,
         code: &str,
         file_lines: u32,
         mtime: SystemTime,
@@ -1083,7 +1041,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "hello",
             &ts_lang,
-            Some(tilth_core::types::Lang::Rust),
+            tilth_core::types::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1096,7 +1054,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "Foo",
             &ts_lang,
-            Some(tilth_core::types::Lang::Rust),
+            tilth_core::types::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1107,7 +1065,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "dispatch_tool",
             &ts_lang,
-            Some(tilth_core::types::Lang::Rust),
+            tilth_core::types::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1132,7 +1090,7 @@ const unexported = "hello";
             std::path::Path::new("test.ts"),
             "UNTAGGED_REQUESTS_SQL",
             &ts_lang,
-            Some(tilth_core::types::Lang::TypeScript),
+            tilth_core::types::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1149,7 +1107,7 @@ const unexported = "hello";
             std::path::Path::new("test.ts"),
             "unexported",
             &ts_lang,
-            Some(tilth_core::types::Lang::TypeScript),
+            tilth_core::types::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1167,7 +1125,7 @@ const unexported = "hello";
             std::path::Path::new("test.ex"),
             name,
             &ts_lang,
-            Some(tilth_core::types::Lang::Elixir),
+            tilth_core::types::Lang::Elixir,
             code,
             lines,
             SystemTime::now(),
@@ -1911,7 +1869,7 @@ Body to end.
             std::path::Path::new("main.go"),
             name,
             &ts_lang,
-            Some(tilth_core::types::Lang::Go),
+            tilth_core::types::Lang::Go,
             code,
             code.lines().count() as u32,
             SystemTime::now(),
@@ -2122,7 +2080,7 @@ func run() {
                 std::path::Path::new("shapes.cpp"),
                 name,
                 &ts_lang,
-                Some(tilth_core::types::Lang::Cpp),
+                tilth_core::types::Lang::Cpp,
                 code,
                 code.lines().count() as u32,
                 SystemTime::now(),

@@ -1,12 +1,12 @@
 //! Swift language spec.
 
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
     Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules, DEFAULT_DEFS,
-    DEFAULT_DEF_KINDS,
+    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
 };
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
@@ -40,9 +40,14 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
 const SIBLING_QUERY: &str =
     "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
 
-/// Swift declarations: a property a protocol requires. A property of a type
-/// or a file is a `property_declaration`, which is a definition kind.
-const SWIFT_DECLARATION_KINDS: &[&str] = &["protocol_property_declaration"];
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("protocol_function_declaration", Thing::Signature),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("protocol_declaration", Thing::Protocol),
+    Row::new("property_declaration", Thing::Property),
+    Row::new("protocol_property_declaration", Thing::Property).differs(&[Difference::NotInScope]),
+]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
@@ -57,8 +62,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     }),
     stdlib: StdlibRule::None,
     manifests: &[],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: SWIFT_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
@@ -66,7 +70,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
 
 const IMPORTS: ImportRules = ImportRules {

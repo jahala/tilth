@@ -1,0 +1,50 @@
+                                            search                      scope
+// class_declaration
+class Ledger {                              Ledger 100                  class Ledger
+}                                           -                           class Ledger
+
+// method_declaration
+class Bank {                                Bank 100                    class Bank
+void open() {                               open 100                    function Bank.open
+work();                                     -                           function Bank.open
+}                                           -                           function Bank.open
+Bank() {                                    -                           class Bank
+work();                                     -                           class Bank
+}                                           -                           class Bank
+}                                           -                           class Bank
+
+// field_declaration
+class Purse {                               Purse 100                   class Purse
+int coins, notes;                           coins 70, notes 70          class Purse
+}                                           -                           class Purse
+
+// record_declaration
+record Line(int amount) {                   Line 100                    class Line
+}                                           -                           class Line
+
+// annotation_type_declaration
+@interface Audited {                        Audited 100                 class Audited
+}                                           -                           class Audited
+
+// interface_declaration
+interface Audit {                           Audit 100                   interface Audit
+void check();                               check 100                   function Audit.check
+}                                           -                           interface Audit
+
+// constant_declaration
+interface Limits {                          Limits 100                  interface Limits
+int LIMIT = 1;                              LIMIT 80                    interface Limits
+}                                           -                           interface Limits
+
+// enum_declaration
+enum Side {                                 Side 100                    enum Side
+LEFT                                        -                           enum Side
+}                                           -                           enum Side
+
+// class_declaration
+class Outer {                               Outer 100                   class Outer
+void locals() {                             locals 100                  function Outer.locals
+int localVar = 1;                           -                           function Outer.locals
+class Nested {}                             -                           class Outer.Nested
+}                                           -                           function Outer.locals
+}                                           -                           class Outer

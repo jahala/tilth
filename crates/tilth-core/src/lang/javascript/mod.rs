@@ -2,10 +2,13 @@
 
 pub(crate) mod imports;
 
+use tree_sitter::Node;
+
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
-    DEFAULT_DEFS, DEFAULT_DEF_KINDS,
 };
+use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 use crate::test_structure::called_tests;
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
@@ -26,9 +29,6 @@ pub(crate) const NAMES: NameRule = NameRule {
     marks: &[],
 };
 
-/// JavaScript declarations: a class field (`maxItems = 10`, `static count = 0`).
-const JS_DECLARATION_KINDS: &[&str] = &["field_definition"];
-
 /// Test rules shared by JavaScript, TypeScript, and TSX.
 pub(crate) const TESTS: TestRules = TestRules {
     file_name: |stem, _| match stem {
@@ -47,6 +47,72 @@ pub(crate) const TESTS: TestRules = TestRules {
     entries: called_tests,
 };
 
+const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Function),
+    Row::new("generator_function_declaration", Thing::Function),
+    Row::new("method_definition", Thing::Function),
+    Row::new("class_declaration", Thing::Class),
+    Row::new("class", Thing::Class),
+    Row::new("lexical_declaration", Thing::Variable),
+    Row::new("variable_declaration", Thing::Variable),
+    Row::new("field_definition", Thing::Field),
+    Row::new("export_statement", Thing::Export).named(exported),
+    function_value("arrow_function"),
+    function_value("function_expression"),
+    function_value("generator_function"),
+]);
+
+/// A function written as a value.
+pub(crate) const fn function_value(kind: &'static str) -> Row {
+    Row::new(kind, Thing::Function)
+        .named(function_value_name)
+        .differs(&[Difference::NotInSearch])
+}
+
+/// The name of the definition an `export` holds: a declaration, or a class
+/// given as a value.
+pub(crate) fn exported(node: Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let exported = node.child_by_field_name("declaration").or_else(|| {
+        node.children(&mut cursor)
+            .find(|child| child.kind() == "class")
+    })?;
+    extract_definition_name(exported, lines)
+}
+
+/// The name a function value goes by: its own (`function send() {}`), or
+/// the name it is bound to (`const send = () => {}`, `res.send = function
+/// () {}`, `{ send() {} }`'s key, a class field). `None` for an anonymous
+/// callback.
+fn function_value_name(node: Node, lines: &[&str]) -> Option<String> {
+    let text = |n: Node| Some(node_text_simple(n, lines, NodeTextMode::Full));
+    if let Some(name) = node.child_by_field_name("name") {
+        return text(name);
+    }
+    let parent = node.parent()?;
+    let bound = match parent.kind() {
+        "variable_declarator" => parent.child_by_field_name("name"),
+        "assignment_expression" => parent.child_by_field_name("left").and_then(|left| {
+            if left.kind() == "member_expression" {
+                left.child_by_field_name("property")
+            } else {
+                Some(left)
+            }
+        }),
+        "pair" => parent.child_by_field_name("key"),
+        "public_field_definition" | "field_definition" => parent
+            .child_by_field_name("name")
+            .or_else(|| parent.child_by_field_name("property")),
+        _ => None,
+    }?;
+    matches!(
+        bound.kind(),
+        "identifier" | "property_identifier" | "private_property_identifier"
+    )
+    .then(|| text(bound))
+    .flatten()
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
     extensions: &["js", "jsx"],
@@ -57,8 +123,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     siblings: Some(SIBLINGS),
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
-    definition_kinds: DEFAULT_DEF_KINDS,
-    declaration_kinds: JS_DECLARATION_KINDS,
+    defines: DEFINES,
     imports: imports::IMPORTS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),
@@ -66,5 +131,31 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TESTS,
     words: OutlineWords::COMMON,
-    definitions: DEFAULT_DEFS,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parsed::parse;
+    use crate::types::Lang;
+
+    /// An `export` goes by the declaration it wraps, or by the class it is
+    /// given as a value. Any other value has no name an export could go by.
+    #[test]
+    fn an_export_is_named_by_the_definition_it_holds() {
+        for (source, name) in [
+            ("export function handler() {}\n", Some("handler")),
+            ("export const total = 42;\n", Some("total")),
+            ("export default class Till {}\n", Some("Till")),
+            ("export = class Rack {};\n", Some("Rack")),
+            ("export default () => {};\n", None),
+            ("export { handler };\n", None),
+        ] {
+            let parsed = parse(source, Lang::TypeScript);
+            let export = parsed.root().named_child(0).expect("a statement");
+            assert_eq!(export.kind(), "export_statement", "{source}");
+            let lines: Vec<&str> = source.lines().collect();
+            assert_eq!(exported(export, &lines).as_deref(), name, "{source}");
+        }
+    }
+}

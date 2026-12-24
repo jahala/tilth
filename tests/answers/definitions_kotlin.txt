@@ -1,0 +1,42 @@
+                                            search                      scope
+// function_declaration
+fun post() {                                post 100                    function post
+work()                                      -                           function post
+}                                           -                           function post
+
+// class_declaration
+class Ledger {                              Ledger 100                  class Ledger
+fun open() {                                open 100                    function Ledger.open
+work()                                      -                           function Ledger.open
+}                                           -                           function Ledger.open
+}                                           -                           class Ledger
+
+// class_declaration
+interface Audit {                           Audit 100                   class Audit
+fun check()                                 check 100                   function Audit.check
+}                                           -                           class Audit
+
+// object_declaration
+object Books {                              Books 90                    object Books
+}                                           -                           object Books
+
+// companion_object
+class Bank {                                Bank 100                    class Bank
+companion object Vault {                    -                           class Bank
+fun close() {}                              close 100                   function Vault.close
+}                                           -                           class Bank
+}                                           -                           class Bank
+
+// property_declaration
+val limit = 1                               limit 70                    property limit
+
+// property_declaration
+class Purse {                               Purse 100                   class Purse
+var coins = 1                               coins 70                    property Purse.coins
+}                                           -                           class Purse
+
+// property_declaration
+fun locals() {                              locals 100                  function locals
+val localVal = 1                            -                           function locals
+fun nested() {}                             -                           function nested
+}                                           -                           function locals

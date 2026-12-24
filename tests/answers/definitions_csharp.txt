@@ -1,0 +1,57 @@
+                                            search                      scope
+// file_scoped_namespace_declaration
+namespace Shop;                             Shop 70                     module Shop
+
+// class_declaration
+class Ledger {                              Ledger 100                  class Ledger
+}                                           -                           class Ledger
+
+// method_declaration
+class Bank {                                Bank 100                    class Bank
+void Open() {                               Open 100                    function Bank.Open
+Work();                                     -                           function Bank.Open
+}                                           -                           function Bank.Open
+Bank() {                                    -                           class Bank
+Work();                                     -                           class Bank
+}                                           -                           class Bank
+}                                           -                           class Bank
+
+// struct_declaration
+struct Purse {                              Purse 100                   struct Purse
+}                                           -                           struct Purse
+
+// record_declaration
+record Line(int Amount);                    Line 100                    class Line
+
+// interface_declaration
+interface Audit {                           Audit 100                   interface Audit
+void Check();                               Check 100                   function Audit.Check
+}                                           -                           interface Audit
+
+// enum_declaration
+enum Side {                                 Side 100                    enum Side
+Left                                        -                           enum Side
+}                                           -                           enum Side
+
+// variable_declaration
+class Limits {                              Limits 100                  class Limits
+int coins, notes;                           coins 40, notes 40          variable Limits.coins
+}                                           -                           class Limits
+
+// property_declaration
+class Page {                                Page 100                    class Page
+int Width { get; set; }                     Width 70                    property Page.Width
+}                                           -                           class Page
+
+// namespace_declaration
+namespace Books {                           Books 70                    module Books
+class Inside {                              Inside 100                  class Books.Inside
+}                                           -                           class Books.Inside
+}                                           -                           module Books
+
+// variable_declaration
+class Outer {                               Outer 100                   class Outer
+void Locals() {                             Locals 100                  function Outer.Locals
+int localVar = 1;                           -                           function Outer.Locals
+}                                           -                           function Outer.Locals
+}                                           -                           class Outer
