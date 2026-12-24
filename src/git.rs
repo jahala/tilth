@@ -490,8 +490,7 @@ pub(crate) mod tests {
     }
 
     /// A revision the caller wrote is named when git does not know it, and
-    /// any other failure of its command stays git's: here two commits with
-    /// no common ancestor.
+    /// any other failure of its command stays git's.
     #[test]
     fn an_unknown_revision_is_told_from_any_other_failure() {
         let repo = repo();
@@ -520,6 +519,15 @@ pub(crate) mod tests {
                 "{range}: {err:?}"
             );
         }
+        std::fs::write(repo.path().join("there.rs"), "").unwrap();
+        git(repo.path(), &["add", "there.rs"]);
+        commit("three");
+        // It is there, and a diff takes no single file of a revision.
+        let one_file = Git::new(repo.path(), "diff").range("HEAD:there.rs").run();
+        assert!(
+            matches!(one_file, Err(GitError::Failed { .. })),
+            "{one_file:?}"
+        );
         let unrelated = merge_base(repo.path(), "main", "other").unwrap_err();
         assert!(
             matches!(unrelated, GitError::Failed { .. }),
