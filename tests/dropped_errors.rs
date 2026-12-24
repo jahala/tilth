@@ -254,10 +254,7 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
     let out = mcp(&["--mcp"], tmp.path(), &session);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
-    let kept = format!(
-        "searches keep resolving against {}.",
-        search_dir(tmp.path()).display()
-    );
+    let kept = format!("the server's root is {}.", search_dir(tmp.path()).display());
     assert!(
         stderr.contains("cannot enter the client's root"),
         "the refused root must be reported, got: {stderr}"
