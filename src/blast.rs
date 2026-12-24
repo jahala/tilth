@@ -7,7 +7,7 @@ use tilth_core::canonical;
 use rayon::prelude::*;
 
 use crate::diff::matching::{build_diff_symbols, match_symbols};
-use crate::diff::{ChangeType, BLAST_STOP_AFTER};
+use crate::diff::{ChangeType, Edit, BLAST_STOP_AFTER};
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use tilth_core::index::bloom::BloomFilterCache;
@@ -43,8 +43,8 @@ pub(crate) fn touched_symbols(before: &str, after: &str, lang: Lang) -> Vec<Touc
             continue;
         }
         let name = match change.change {
-            ChangeType::SignatureChanged | ChangeType::Deleted => change.name,
-            ChangeType::Renamed { old_name } => old_name,
+            ChangeType::Edited(Edit::Signature) | ChangeType::Deleted => change.name,
+            ChangeType::Renamed { old_name, .. } => old_name,
             _ => continue,
         };
         let Some((line, _)) = change.old_span else {
