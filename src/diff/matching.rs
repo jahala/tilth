@@ -976,6 +976,51 @@ mod tests {
         }
     }
 
+    /// The name and change of each symbol an edit of `old` into `new` changed.
+    fn changed(lang: Lang, old: &str, new: &str) -> Vec<(String, ChangeType)> {
+        changes_for(lang, old, new)
+            .into_iter()
+            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+            .map(|c| (c.qualified_name(), c.change))
+            .collect()
+    }
+
+    #[test]
+    fn a_diff_names_the_php_constant_that_changed() {
+        let old =
+            "<?php\nclass Status {\n  const OPEN = 1;\n  const HELD = 2;\n  const SHUT = 3;\n}\n";
+        let edited = changed(Lang::Php, old, &old.replace("HELD = 2", "HELD = 5"));
+        assert!(
+            matches!(
+                &edited[..],
+                [(class, ChangeType::BodyChanged), (constant, ChangeType::BodyChanged)]
+                    if class == "Status" && constant == "Status::HELD"
+            ),
+            "{edited:?}"
+        );
+        let removed = changed(Lang::Php, old, &old.replace("  const OPEN = 1;\n", ""));
+        assert!(
+            matches!(
+                &removed[..],
+                [(constant, ChangeType::Deleted), (class, ChangeType::BodyChanged)]
+                | [(class, ChangeType::BodyChanged), (constant, ChangeType::Deleted)]
+                    if class == "Status" && constant == "Status::OPEN"
+            ),
+            "{removed:?}"
+        );
+    }
+
+    /// Entries without a name share one identity, so they pair as overloads
+    /// do: the unchanged ones by their content, wherever they moved.
+    #[test]
+    fn unnamed_enums_pair_by_their_content() {
+        let old = "enum { a = 1 };\nenum { b = 2 };\n";
+        let new = "enum { c = 3 };\nenum { a = 1 };\nenum { b = 9 };\n";
+        let edited = changed(Lang::Cpp, old, new);
+        assert_eq!(edited.len(), 2, "{edited:?}");
+        assert!(edited.iter().all(|(name, _)| name == "unnamed enum"));
+    }
+
     /// A header wrapped over several lines: re-wrapping it (with a trailing
     /// comma) is no signature change, and a parameter changed on its second
     /// line is one, with the whole header in BEFORE and AFTER.

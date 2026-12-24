@@ -356,12 +356,16 @@ pub fn is_or_body_of(
 /// declarator as an unnamed child. In C++ the name can also sit behind a scope
 /// (`Shape::sides`) or template arguments (`biggest<int>`); the declared name
 /// is the last segment. JS, TS and Java `variable_declarator`s keep theirs in
-/// a `name` field.
+/// a `name` field, and so does the `subscript` of a Bash `arr[0]=x`, which
+/// binds `arr`.
 #[must_use]
 pub fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
     loop {
         let kind = node.kind();
-        let inner = if kind == "qualified_identifier" || kind == "template_function" {
+        let inner = if matches!(
+            kind,
+            "qualified_identifier" | "template_function" | "subscript"
+        ) {
             node.child_by_field_name("name")
         } else if kind == "pattern" {
             // A Swift pattern: `var size` in a protocol holds its name.
@@ -1223,7 +1227,8 @@ mod tests {
 
     /// A field names itself in its grammar's own way: a JavaScript class
     /// field in `property`, a PHP property as `$count` without its `$`, a
-    /// Swift protocol property behind its `var`.
+    /// Swift protocol property behind its `var`. A Bash element assignment
+    /// binds the array.
     #[test]
     fn extract_definition_name_reads_field_names() {
         let cases = [
@@ -1263,6 +1268,7 @@ mod tests {
                 "field_declaration",
                 "a",
             ),
+            (Lang::Bash, "arr[0]=x\n", "variable_assignment", "arr"),
         ];
         for (lang, src, kind, expected) in cases {
             let tree = parse(src, lang);

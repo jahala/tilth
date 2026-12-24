@@ -77,6 +77,9 @@ pub enum FileType {
 #[derive(Debug)]
 pub struct OutlineEntry {
     pub kind: OutlineKind,
+    /// The name symbol search finds it by (`a, b` where a Go spec binds two),
+    /// or what the source has in place of one: the statement of an import, a
+    /// destructuring pattern (`{ readFile }`), `impl Store`, `unnamed enum`.
     pub name: String,
     pub start_line: u32,
     pub end_line: u32,
