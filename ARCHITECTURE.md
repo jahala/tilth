@@ -128,7 +128,8 @@ crates/tilth-core/src/
 │   ├── spec.rs          LangSpec, what a language is to tilth, and the
 │   │                    types of its fields
 │   ├── entries.rs       signature_of and doc_comment: what most languages'
-│   │                    outline entries say of a node
+│   │                    outline entries say of a node; header_end, where a
+│   │                    definition's header stops and its code starts
 │   ├── test_calls.rs    called_tests: the describe/it/test calls most
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
@@ -1381,9 +1382,11 @@ So a new language is its own file and the lines that point at it:
   where its tests are (`TestRules`: the names of test files, tests
   inside application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
-  group definitions, the name, the doc comment and the signature), the
-  words its outline prints (`OutlineWords`), and its `ImportRules`. An
-  answer most languages share has a name, as `TestRules::BY_DIRECTORY`,
+  group definitions, the name, the doc comment, the signature, and the
+  nodes that hold a definition's code where the grammar gives them no
+  `body` field, before which a signature ends), the words its outline
+  prints (`OutlineWords`), and its `ImportRules`. An answer most
+  languages share has a name, as `TestRules::BY_DIRECTORY`,
   `EntryRules::COMMON` and `OutlineWords::COMMON` do.
 - List what its nodes define as the rows of its `Definitions`, each a
   node kind of the grammar with the `Thing` it defines ("What a
@@ -1736,9 +1739,10 @@ again after deleting the repository it came from, and another fails if
    outlines them and matches their symbols (`matching::match_symbols`:
    identity, then structural hash, then fuzzy similarity). Members are
    qualified by their type (`A::run`), so same-named methods stay apart.
-   A function's signature is its whole header from the syntax tree,
-   compared by tokens, so a re-wrapped header is not a signature change
-   and a change on its third line is one. Each changed line goes to the
+   A function's signature is its whole header from the syntax tree, which
+   ends where the outline's does (`outline::header_end`). It is compared by
+   tokens, so a re-wrapped header is not a signature change and a change on
+   its third line is one. Each changed line goes to the
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
    context out of sight. Lines no symbol takes, and all lines of a
