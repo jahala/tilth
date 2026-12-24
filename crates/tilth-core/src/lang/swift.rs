@@ -95,7 +95,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
-    tests: TestRules::BY_DIRECTORY,
+    tests: TestRules::BY_TARGET,
     words: OutlineWords {
         interface: "protocol",
         module: "extension",

@@ -9,7 +9,6 @@ use crate::lang::spec::{
     EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
     StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::extract_impl_type;
 
 const CALLEE_QUERY: &str = concat!(
@@ -95,12 +94,11 @@ fn has_test_attribute(item: tree_sitter::Node, content: &[u8]) -> bool {
 }
 
 const TESTS: TestRules = TestRules {
-    file_name: |_, _| None,
     in_source: Some(InSourceTests {
         marker: "#[cfg(test)]",
         holds: is_test_site,
     }),
-    entries: called_tests,
+    ..TestRules::BY_DIRECTORY
 };
 
 const DEFINES: Definitions = Definitions::by_kind(&[
