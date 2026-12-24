@@ -348,7 +348,11 @@ fn the_home_folder_is_searched_only_when_a_call_names_it() {
     // Beside a project, the home folder is not the root to take.
     let run = at_home(
         &[home.path(), project.path()],
-        &[call(1, "tilth_search", &json!({ "query": "in_project_zq" }))],
+        &[call(
+            1,
+            "tilth_search",
+            &json!({ "query": "in_project_zq" }),
+        )],
     );
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
     assert!(
