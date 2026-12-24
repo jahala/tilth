@@ -29,15 +29,9 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
-        can_name: |_, _| true,
+        reached_by_import: |_, _| true,
     }),
-    module_name: |file, manifests| {
-        if is_index(file) {
-            module_by_directory(file)
-        } else {
-            module_by_stem(file, manifests)
-        }
-    },
+    module_name,
     package: None,
     reexports: Some(ReExports {
         is_barrel: is_index,
@@ -445,6 +439,16 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
 /// directory names.
 fn is_index(file: &Path) -> bool {
     file.file_stem().is_some_and(|stem| stem == "index")
+}
+
+/// The name an import gives `file`'s module: `types` for the declarations
+/// `types.d.ts` too, which `./types.js` names.
+fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
+    if is_index(file) {
+        return module_by_directory(file);
+    }
+    let stem = module_by_stem(file, manifests)?;
+    Some(stem.strip_suffix(".d").unwrap_or(&stem).to_string())
 }
 
 /// `export … from "m"` passes on what it names, and `export *` and

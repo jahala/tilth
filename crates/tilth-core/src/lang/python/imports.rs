@@ -26,7 +26,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
-        can_name: |_, _| true,
+        reached_by_import: |_, _| true,
     }),
     module_name: |file, manifests| {
         if is_init(file) {

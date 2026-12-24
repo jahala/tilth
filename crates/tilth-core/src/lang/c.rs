@@ -1,5 +1,6 @@
 //! C language spec, and when a header it claims is C++.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use tree_sitter::Node;
@@ -90,8 +91,12 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: Some(Resolver {
         target: included_file,
-        // An include names a header, never a source file.
-        can_name: |file, _| file.extension().is_some_and(|e| e == "h" || e == "hpp"),
+        // What uses a source file includes its header, and seldom the file
+        // itself. The endings of source files alone start with a `c`.
+        reached_by_import: |file, _| {
+            let ending = file.extension().map(OsStr::as_encoded_bytes);
+            !ending.is_some_and(|ending| ending.starts_with(b"c") || ending.starts_with(b"C"))
+        },
     }),
     module_name: module_by_stem,
     package: None,
@@ -288,8 +293,10 @@ int main(void) { return add(1, 2); }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
-    use crate::imports::{extract_import_source, extract_imports};
+    use crate::imports::{extract_import_source, extract_imports, reached_by_import};
     use crate::lang::detect_file_type_with_content;
     use crate::parsed::parse;
     use crate::test_imports::{related, sources, write_tree};
@@ -351,6 +358,30 @@ mod tests {
             detect_file_type_with_content(Path::new("x.rs"), cpp),
             FileType::Code(Lang::Rust)
         );
+    }
+
+    /// The endings the documentation of GCC and Clang gives C++, but those of
+    /// a compiler's output (`.ii`), and whether they are a header's.
+    #[test]
+    fn a_file_the_compilers_take_for_cpp_is_cpp() {
+        let sources = "cc cp cxx cpp CPP c++ C CC C++ CXX ccm cppm cxxm c++m";
+        let headers = "hh H hp hxx hpp HPP h++ tcc";
+        for (endings, is_header) in [(sources, false), (headers, true)] {
+            for ending in endings.split(' ') {
+                let path = PathBuf::from(format!("a.{ending}"));
+                assert_eq!(
+                    detect_file_type_with_content(&path, "int f(void);\n"),
+                    FileType::Code(Lang::Cpp),
+                    "{ending}"
+                );
+                let manifests = Manifests::default();
+                assert_eq!(
+                    reached_by_import(&path, Lang::Cpp, &manifests),
+                    is_header,
+                    "{ending}"
+                );
+            }
+        }
     }
 
     #[test]
