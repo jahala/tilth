@@ -55,6 +55,11 @@ pub(crate) fn answer(
     bloom: &BloomFilterCache,
     walk: WalkConfig,
 ) -> Result<Answer, Error> {
+    if request.path.is_dir() {
+        return Err(Error::IsDirectory {
+            path: request.path.clone(),
+        });
+    }
     let result = tilth_core::analyze_deps(&request.path, &request.scope, bloom, walk)?;
     let scope = canonical::path(&request.scope).unwrap_or_else(|_| request.scope.clone());
     Ok(Answer {

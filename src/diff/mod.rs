@@ -21,6 +21,7 @@ use tilth_core::types::OutlineKind;
 
 use crate::error::{path_error, Error};
 use crate::git::{self, Git, GitError};
+use crate::scope::{is_denied, ScopeError};
 
 pub use self::error::{DiffError, Unread};
 pub use crate::budget::DEFAULT_BUDGET;
@@ -510,14 +511,18 @@ fn head_or_empty_tree(repo: &Path) -> Result<String, GitError> {
 fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, DiffError> {
     match source {
         Source::Patch(path) => {
+            let path = &repo.join(path);
+            if path.is_dir() {
+                return Err(Error::IsDirectory { path: path.clone() }.into());
+            }
             // A patch may come through a pipe, as `--patch <(git diff)`
             // hands it over, so this read waits for the writer on purpose.
             #[expect(
                 clippy::disallowed_methods,
                 reason = "by design: a patch may come through a pipe, so this read waits for its writer"
             )]
-            let content = std::fs::read_to_string(path).map_err(DiffError::UnreadPatch)?;
-            return Ok(content);
+            let content = std::fs::read_to_string(path);
+            return Ok(content.map_err(|e| path_error(path, e))?);
         }
         // `git diff --no-index` exits 1 for a file it cannot access, the
         // code it also gives for files that differ, so its patch would be
@@ -546,7 +551,7 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, D
         // working tree vs HEAD (unstaged + staged)
         (Source::Uncommitted, Side::Rev(head)) => git.revision(head),
         (Source::Staged, _) => git.args(&["--staged"]),
-        (Source::Rev(r), _) => git.revision(r),
+        (Source::Rev(r), _) => git.range(r),
         // `git diff --no-index` exits 1 when the files differ. Any other
         // failure is an error.
         (Source::Files(fa, fb), _) => git.args(&["--no-index"]).path(fa).path(fb).success_on(1),
@@ -769,9 +774,17 @@ fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), Diff
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
     let dir = full.ancestors().find(|a| a.is_dir()).unwrap_or(base);
-    let top = git::toplevel(dir).map_err(|source| DiffError::ScopeOutsideGit {
-        scope: path.to_owned(),
-        source,
+    let top = git::toplevel(dir).map_err(|source| {
+        let no_repository = matches!(source, GitError::NotARepository { .. });
+        if is_denied(&full) || (no_repository && !full.exists()) {
+            let raw = Path::new(path);
+            let why = ScopeError::nothing_at(raw, &full, base, WalkConfig::default());
+            return DiffError::Scope(why);
+        }
+        DiffError::ScopeOutsideGit {
+            scope: path.to_owned(),
+            source,
+        }
     })?;
     Ok((top.clone(), top))
 }
@@ -1151,7 +1164,7 @@ fn log(
     // subject comes last because only it may be empty or hold spaces.
     let stdout = Git::new(repo, "log")
         .args(&["--format=%H%x00%P%x00%at%x00%an%x00%s"])
-        .revision(range)
+        .range(range)
         .run()?;
     let mut summaries: Vec<CommitSummary> = Vec::new();
     let mut empty = None;
@@ -2260,8 +2273,8 @@ diff --git a/src/main.rs b/src/main.rs
         )
         .unwrap_err();
         assert!(
-            matches!(&err, DiffError::Git(GitError::Failed { command: "diff", stderr }) if stderr.contains("no-such-ref")),
-            "error must carry git's own message: {err:?}"
+            matches!(&err, DiffError::Git(GitError::UnknownRevision { revision }) if revision == "no-such-ref"),
+            "error must name the revision: {err:?}"
         );
     }
 

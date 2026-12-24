@@ -1104,10 +1104,7 @@ fn parse_range(s: &str) -> Option<(usize, usize)> {
 /// A directory's entries, sorted by name, each as its line shows it.
 fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
     let mut entries: Vec<String> = Vec::new();
-    let read_dir = fs::read_dir(path).map_err(|e| Error::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let read_dir = fs::read_dir(path).map_err(|e| path_error(path, e))?;
 
     let mut items: Vec<_> = read_dir.filter_map(std::result::Result::ok).collect();
     items.sort_by_key(std::fs::DirEntry::file_name);

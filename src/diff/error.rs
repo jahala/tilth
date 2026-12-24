@@ -7,7 +7,9 @@ use thiserror::Error;
 use tilth_core::{shown, source};
 
 use crate::error::Error;
+use crate::exit::Exit;
 use crate::git::GitError;
+use crate::scope::ScopeError;
 
 /// Why a diff has no answer. A `scope` is its path as the caller wrote it.
 #[derive(Debug, Error)]
@@ -25,8 +27,6 @@ pub enum DiffError {
         "'{commit}^@' names every parent of a commit; use {commit}^! to see what the commit changed"
     )]
     EveryParent { commit: String },
-    #[error("failed to read patch file: {0}")]
-    UnreadPatch(#[source] io::Error),
     #[error(
         "{} names no file: a unified diff has a `--- ` and a `+++ ` line before each file's hunks",
         shown::path(patch)
@@ -35,6 +35,9 @@ pub enum DiffError {
     /// Git found no repository for the scope.
     #[error("scope '{scope}': {source}")]
     ScopeOutsideGit { scope: String, source: GitError },
+    /// The scope is not on disk, and nothing around it is in a repository.
+    #[error(transparent)]
+    Scope(ScopeError),
     /// The scope is the end of more than one changed path.
     #[error(
         "'{scope}' matches {} changed files: {}. Give the path from the repository root.",
@@ -61,9 +64,28 @@ pub enum DiffError {
     FunctionInDirectory { scope: String, function: String },
     #[error(transparent)]
     Git(#[from] GitError),
-    /// A side of a file pair cannot be read.
+    /// A side of a file pair, or a patch file, cannot be read.
     #[error(transparent)]
     UnreadFile(#[from] Error),
+}
+
+impl DiffError {
+    #[must_use]
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::NotInDiff { .. } => Exit::Missing,
+            Self::OptionLike { .. }
+            | Self::HalfAPair
+            | Self::EveryParent { .. }
+            | Self::NoFileInPatch { .. }
+            | Self::AmbiguousScope { .. }
+            | Self::UnplacedScope { .. }
+            | Self::FunctionInDirectory { .. } => Exit::Refused,
+            Self::ScopeOutsideGit { source, .. } | Self::Git(source) => source.exit(),
+            Self::Scope(e) => e.exit(),
+            Self::UnreadFile(e) => e.exit(),
+        }
+    }
 }
 
 /// Why a file of a diff shows no symbols.
@@ -90,10 +112,6 @@ fn listed(paths: &[PathBuf]) -> String {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "by design: a test makes the system fail a read, to compare its words"
-)]
 mod tests {
     use std::error::Error as _;
     use std::fs;
@@ -275,28 +293,23 @@ mod tests {
         assert_eq!(error.source().map(ToString::to_string), Some(words));
 
         let gone = repo.path().join("gone.rs");
-        let system = fs::read(&gone).unwrap_err();
-        let given = Given {
-            patch: Some(&gone),
-            ..Given::default()
-        };
-        let error = failure(repo.path(), given);
-        let words = format!("failed to read patch file: {system}");
-        assert_eq!(error.to_string(), words);
-        let source = error.source().and_then(|e| e.downcast_ref::<io::Error>());
-        assert_eq!(source.map(io::Error::kind), Some(io::ErrorKind::NotFound));
-
-        let given = Given {
+        let pair = Given {
             a: Some(&gone),
             b: Some(&gone),
             ..Given::default()
         };
-        let error = failure(repo.path(), given);
-        assert!(
-            matches!(&error, DiffError::UnreadFile(Error::NotFound { path, .. }) if *path == gone),
-            "{error:?}"
-        );
-        let words = format!("not found: {}", shown::path(&gone));
-        assert_eq!(error.to_string(), words);
+        let patch = Given {
+            patch: Some(&gone),
+            ..Given::default()
+        };
+        for given in [pair, patch] {
+            let error = failure(repo.path(), given);
+            assert!(
+                matches!(&error, DiffError::UnreadFile(Error::NotFound { path, .. }) if *path == gone),
+                "{error:?}"
+            );
+            let words = format!("not found: {}", shown::path(&gone));
+            assert_eq!(error.to_string(), words);
+        }
     }
 }

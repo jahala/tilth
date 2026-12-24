@@ -6,6 +6,7 @@ use thiserror::Error;
 use tilth_core::shown;
 
 use crate::diag;
+use crate::exit::Exit;
 
 // Supported MCP hosts and their config locations.
 //
@@ -90,6 +91,19 @@ pub enum InstallError {
 }
 
 impl InstallError {
+    #[must_use]
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::UnknownHost { .. } => Exit::Refused,
+            Self::NoHome
+            | Self::NoAppData
+            | Self::UnknownPlace { .. }
+            | Self::Io { .. }
+            | Self::InvalidJson { .. }
+            | Self::NotAnObject { .. } => Exit::Failed,
+        }
+    }
+
     /// The failure of `action` on `path`, once the system says why.
     fn io(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Self {
         let path = path.to_path_buf();

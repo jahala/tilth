@@ -20,6 +20,7 @@ use std::time::SystemTime;
 
 use crate::error::{suggest_similar, Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, FILES_SHOWN};
+use crate::scope::is_denied;
 use crate::types::SearchResult;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -241,9 +242,14 @@ fn guessed(
             if text.total_found > 0 {
                 return show(&text);
             }
-            Err(Error::NotFound {
-                path: walk.scope.join(path),
-                suggestion: suggest_similar(&walk.scope.join(path)),
+            let missing = walk.scope.join(path);
+            Err(if is_denied(&missing) {
+                Error::PermissionDenied { path: missing }
+            } else {
+                Error::NotFound {
+                    suggestion: suggest_similar(&missing),
+                    path: missing,
+                }
             })
         }
         Guess::Phrase(phrase) => {

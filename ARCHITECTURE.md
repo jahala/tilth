@@ -136,8 +136,10 @@ src/
 ├── main.rs          CLI binary (clap parser → lib calls or mcp::run)
 ├── scope.rs         Scope (a directory or one file) and the rule each
 │                    door resolves it by: scope::cli, scope::mcp
+├── exit.rs          Exit: the exit codes and what each tells a script
 ├── error.rs         Error: why a read, a search, --deps or grok has no
-│                    answer, and its exit code
+│                    answer; path_error, the words for a path that is
+│                    missing or may not be read
 ├── config.rs        Config: built once from the environment and the
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
@@ -360,18 +362,18 @@ function per command or mode. Each returns its text or a `Failure`, and
 stdout as it is, or nowhere. Then `print` writes it, and `main` alone
 reports a failure and returns the exit code. `Failure` holds the error
 of the part that failed, as a type (see [Errors](#errors)), and gives
-the words for stderr (its `Display`) and the code (`Failure::code`):
+the words for stderr (its `Display`) and the code (`Failure::exit`).
 
-| Failure | Code |
-|---|---|
-| `install`, `overview`, `diff` or `--mcp` failed, or stdout did not take the output | 1 |
-| a query, `--deps` or `grok` failed | `Error::exit_code`: 2 for a missing file, 3 for a bad query or section, 4 for a file a query may not read (2 from `--deps` and `grok`) |
-| no query, or a `--scope` or `--glob` that cannot be used, outside `diff` | 3 |
+A code has one meaning, whichever command gives it. `Exit` in `src/exit.rs`
+holds the codes and those meanings, and the end of `tilth --help` prints
+them; a test compares the README's table with it. Each error type says which
+code a failure of it is, in an `exit` method whose `match` has no catch-all
+arm: a new variant does not compile until it has one. clap words its own
+refusals, and `main` ends them with `Exit::Refused`.
 
 A reader that closes the pipe early ends a run with 0, except for the MCP
-server, which exits 1. clap words and codes its own refusals (2). The
-tables in `tests/cli_output.rs` hold how each kind of run ends, and
-`clippy.toml` forbids `std::process::exit`.
+server, which exits 1. The tables in `tests/cli_output.rs` hold how each
+kind of run ends, and `clippy.toml` forbids `std::process::exit`.
 
 `main.rs` also handles two operational concerns the MCP path doesn't
 touch: it detects terminal height via `TIOCGWINSZ` (so paging respects
@@ -1940,10 +1942,10 @@ the exception: it never leaves `write/`, whose `print.rs` words it.
 | Type | Holds |
 |---|---|
 | `TilthError` (`tilth-core`) | What the library raises: `InvalidQuery`, `IoError`. |
-| `error::Error` | Why a read, a search, `--deps` or `grok` has no answer. Takes in `TilthError` with `From`. `Error::from_io` maps the system's error to not found, not permitted or `Io`, and `Error::exit_code` gives the CLI's code. |
+| `error::Error` | Why a read, a search, `--deps` or `grok` has no answer. Takes in `TilthError` with `From`. `Error::from_io` maps the system's error to not found, not permitted or `Io`. |
 | `scope::ScopeError` | Why a `scope`, or a path placed the same way, cannot be used. |
-| `git::GitError` | Why git gave no answer. |
-| `diff::DiffError` | Why a diff has no answer. Takes in `GitError` and `Error` whole. |
+| `git::GitError` | Why git gave no answer. After a command over a revision the caller wrote fails, the runner asks git for each end of it, and names one git does not know. |
+| `diff::DiffError` | Why a diff has no answer. Takes in `GitError`, `ScopeError` and `Error` whole. |
 | `diff::Unread` | Why one file of a diff shows no symbols; the diff still has an answer. |
 | `write::WriteError` | Why one file of a write batch was not written. |
 | `install::InstallError` | Why a host's config was not written. |
