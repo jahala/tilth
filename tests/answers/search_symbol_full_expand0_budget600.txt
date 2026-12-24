@@ -1,4 +1,4 @@
-# Search: "Context" in TREE — 8 of 1496 matches (2 definitions, 1494 usages)
+# Search: "Context" in TREE — 7 of 1496 matches (2 definitions, 1494 usages)
 
 ## Definitions (2)
 
@@ -6,6 +6,7 @@
 -> [1]   pub struct Context {
 
 ### docs/guide.md:3-64 [definition]
+-> [3]   ## Context
 
 Line 0 of the section on the context.
 Line 1 of the section on the context.
@@ -48,14 +49,13 @@ Line 37 of the section on the context.
 Line 38 of the section on the context.
 … (21 more lines — pass --expand to see the full section)
 
-## Tests (6/40)
+## Tests (5/40)
   tests/context_00.rs:3 — let ctx = Context::new();
   tests/context_01.rs:3 — let ctx = Context::new();
   tests/context_02.rs:3 — let ctx = Context::new();
   tests/context_03.rs:3 — let ctx = Context::new();
   tests/context_04.rs:3 — let ctx = Context::new();
-  tests/context_05.rs:3 — let ctx = Context::new();
 
-... truncated: 92 matches, 176 location rows and 1 section left out (budget: 600). Raise it.
+... truncated: 93 matches, 176 location rows and 1 section left out (budget: 600). Raise it.
 
-(~592 tokens)
+(~584 tokens)

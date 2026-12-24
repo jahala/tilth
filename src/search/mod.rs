@@ -428,6 +428,7 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
     reason = "by design: tests read the files they check directly"
 )]
 mod tests {
+    use super::spec_tests::lines;
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
     use tilth_core::WalkConfig;
@@ -829,8 +830,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for name in NAMES {
             let mut code = format!("pub fn {name}() {{}}\n");
-            for i in 0..60 {
-                let _ = write!(code, "\nfn {name}_user_{i}() {{\n    {name}();\n");
+            for i in 0..100 {
+                let _ = write!(code, "\nfn {name}_user_{i}() {{\n    {name}(); // Why this caller makes the call, in a line that is not short.\n");
                 for j in 0..30 {
                     let _ = writeln!(code, "    let {name}_user_{i}_line_{j}_of_a_long_caller_body = {j} + {i} * 1_000;");
                 }
@@ -899,8 +900,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let x = "x".repeat(3000);
         std::fs::write(
-            tmp.path().join("long.txt"),
-            format!("short needle_qq here\n{x} needle_qq {x}\n"),
+            tmp.path().join("long.md"),
+            format!("# A\nshort needle_qq here\n# B\n{x} needle_qq {x}\n"),
         )
         .unwrap();
 
@@ -921,7 +922,7 @@ mod tests {
             assert!(line.chars().count() < 2 * window::LINE_WIDTH, "{line}");
         }
         assert_eq!(
-            out.matches("   1 | short needle_qq here\n").count(),
+            out.matches("   2 | short needle_qq here\n").count(),
             2,
             "a short line prints whole: {out}"
         );
@@ -1085,7 +1086,7 @@ mod tests {
         );
         assert!(
             out.contains(&format!(
-                "### needle_target.md:{line} [usage]\n-> [{line}]   needle_target here"
+                "### needle_target.md:{line} [match]\n-> [{line}]   needle_target here"
             )),
             "{out}"
         );
@@ -1718,6 +1719,170 @@ mod tests {
     fn callers_in(names: &str, dir: &Path, budget: u64) -> String {
         let find = Find::Callers(Names::parse(names).unwrap());
         answer_to(find, Walk::new(dir, WalkConfig::default()), 0, budget)
+    }
+
+    /// A module of 60 lines and more: `helper` calls `probe` twice, and each
+    /// of two test functions once.
+    fn probe_module() -> tempfile::TempDir {
+        let filler = lines(50, |i| format!("    let filler_{i} = {i};\n"));
+        folder(&[(
+            "a.rs",
+            &format!(
+                "mod tests {{\n    fn helper() {{\n        probe(1);\n        probe(2);\n    {filler}    }}\n\n    \
+                 fn first() {{\n        probe(3);\n    }}\n\n    fn second() {{\n        probe(4);\n    }}\n}}\n"
+            ),
+        )])
+    }
+
+    /// Hits joined into one entry each print their line, with no slot for
+    /// source.
+    #[test]
+    fn a_group_shows_the_line_of_each_hit() {
+        let dir = probe_module();
+        for find in [Find::Text("probe("), symbols("probe")] {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = answer_to(find, walk, 0, DEFAULT_BUDGET);
+            for line in [
+                "-> [3]           probe(1);",
+                "-> [4]           probe(2);",
+                "-> [58]           probe(3);",
+                "-> [62]           probe(4);",
+            ] {
+                assert!(out.contains(line), "{line} is missing: {out}");
+            }
+        }
+    }
+
+    /// Usages share an entry only in the same innermost scope: not in two
+    /// functions of a module, and not in two functions of one name.
+    #[test]
+    fn usages_are_grouped_by_their_innermost_scope() {
+        let dir = probe_module();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = answer_to(symbols("probe"), walk, 0, DEFAULT_BUDGET);
+        for heading in [
+            "### a.rs:3,4 [2 usages in function tests.helper]",
+            "### a.rs:58 [usage in function tests.first]",
+            "### a.rs:62 [usage in function tests.second]",
+        ] {
+            assert!(out.contains(heading), "{heading} is missing: {out}");
+        }
+
+        let dir = folder(&[
+            (
+                "A.java",
+                "class A {\n    void run(int a) {\n        probe(a);\n    }\n    void run(long a) {\n        probe(a);\n    }\n}\n",
+            ),
+            (
+                "a.md",
+                "# Use\n\n## Notes\n\nCall probe.\n\n## Notes\n\nCall probe.\n",
+            ),
+        ]);
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = answer_to(symbols("probe"), walk, 0, DEFAULT_BUDGET);
+        assert_eq!(out.matches("[usage in function A.run]").count(), 2, "{out}");
+        assert_eq!(out.matches("[usage in §Notes]").count(), 2, "{out}");
+    }
+
+    /// A definition's heading names the type or module that holds it, which
+    /// its own lines do not show.
+    #[test]
+    fn a_definition_names_its_owner() {
+        let dir = folder(&[
+            ("a.rs", "impl<T> Store<T> {\n    fn probe(&self) {}\n}\n"),
+            ("b.py", "class Shop:\n    def probe(self):\n        pass\n"),
+            ("c.ex", "defmodule My.App do\n  def probe(x), do: x\nend\n"),
+            ("d.go", "package d\n\nfunc (s *Server) probe() {}\n"),
+            ("e.js", "function probe() {}\n"),
+        ]);
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = answer_to(symbols("probe"), walk, 0, DEFAULT_BUDGET);
+        for heading in [
+            "### a.rs:2-2 [definition in Store]",
+            "### b.py:2-3 [definition in Shop]",
+            "### c.ex:2-2 [definition in My.App]",
+            "### d.go:3-3 [definition in Server]",
+            "### e.js:1-1 [definition]",
+        ] {
+            assert!(out.contains(heading), "{heading} is missing: {out}");
+        }
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = answer_to(symbols("Store::probe"), walk, 0, DEFAULT_BUDGET);
+        assert!(out.contains("[definition in Store]"), "{out}");
+    }
+
+    /// A line a text or regex search finds may define the function it is in,
+    /// so it is no usage of it: the answer calls it a match.
+    #[test]
+    fn a_text_hit_on_a_definition_is_a_match_and_no_usage() {
+        let dir = folder(&[("a.rs", "fn probe() {\n    probe();\n}\n")]);
+        for find in [Find::Text("probe("), Find::Regex(r"probe\(".into())] {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = answer_to(find, walk, 0, DEFAULT_BUDGET);
+            assert!(
+                out.contains("### a.rs:1,2 [2 matches in function probe]"),
+                "{out}"
+            );
+        }
+    }
+
+    /// A group shows ten lines either side of its hits, as single hits do: a
+    /// slot for each hit that the lines around an earlier one do not hold.
+    #[test]
+    fn a_group_shows_source_while_slots_are_left() {
+        let far = lines(100, |i| format!("    let far_{i} = {i};\n"));
+        let text = format!(
+            "fn f() {{\n    probe(1);\n    probe(2);\n{far}    probe(3);\n{far}    probe(4);\n}}\n"
+        );
+        let dir = folder(&[("a.rs", &text)]);
+        let at = |expand| {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            answer_to(Find::Text("probe("), walk, expand, DEFAULT_BUDGET)
+        };
+        let one = at(1);
+        assert!(one.contains("```a.rs:1-13\n"), "{one}");
+        assert!(one.contains("   3 |     probe(2);"), "{one}");
+        assert!(one.contains("-> [104]       probe(3);"), "{one}");
+        let two = at(2);
+        assert!(two.contains("```a.rs:1-114\n"), "{two}");
+        assert!(two.contains("lines omitted)"), "{two}");
+        assert!(two.contains(" 104 |     probe(3);"), "{two}");
+        assert!(two.contains("-> [205]       probe(4);"), "{two}");
+        for out in [one, two] {
+            let shown = |line: &str| out.matches(line).count();
+            for call in ["probe(1);", "probe(2);", "probe(3);", "probe(4);"] {
+                assert_eq!(shown(call), 1, "{call} prints once: {out}");
+            }
+        }
+    }
+
+    /// A match in a code file of one long line shows the window around it,
+    /// not the start of the line.
+    #[test]
+    fn a_hit_in_a_long_line_of_code_shows_the_window_around_it() {
+        let line = lines(3000, |i| format!("let v{i}=probe{i}();"));
+        let dir = folder(&[("a.js", &line)]);
+        for expand in [0, 2] {
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = answer_to(Find::Text("probe2000("), walk, expand, DEFAULT_BUDGET);
+            assert!(out.contains("let v2000=probe2000();"), "{out}");
+        }
+    }
+
+    /// Two names called in one function: its body prints under the first,
+    /// and the second points up at it.
+    #[test]
+    fn a_caller_search_prints_a_body_once_across_its_names() {
+        let dir = folder(&[(
+            "a.rs",
+            "fn both() {\n    alpha();\n    beta();\n    beta();\n}\n\nfn other() {\n    beta();\n}\n",
+        )]);
+        let find = Find::Callers(Names::parse("alpha,beta").unwrap());
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = answer_to(find, walk, 2, DEFAULT_BUDGET);
+        assert_eq!(out.matches("fn both()").count(), 1, "{out}");
+        assert_eq!(out.matches("[shown above] a.rs:1-5").count(), 2, "{out}");
+        assert!(out.contains(">    8 |     beta();"), "{out}");
     }
 
     #[test]

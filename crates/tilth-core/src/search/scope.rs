@@ -18,8 +18,11 @@ use crate::types::Lang;
 
 /// Resolved enclosing-definition context for a (file, line). Used by the
 /// search formatter to annotate usages with their containing scope.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct EnclosingScope {
+    /// The first line of the definition, which tells it from another of its
+    /// path: an overload, or a second `impl` of a type.
+    pub line: u32,
     /// Normalized kind label (e.g. `"function"`, `"class"`, `"struct"`).
     pub kind: &'static str,
     /// The definition's owner and name.
@@ -606,8 +609,9 @@ pub fn enclosing_definition_at(
         .and_then(|wrapper| wrapped_on(row, wrapper, &lines, lang))
         .unwrap_or(target);
 
-    let (_, thing, path) = walk_to_enclosing_definition(node, &lines, lang)?;
+    let (definition, thing, path) = walk_to_enclosing_definition(node, &lines, lang)?;
     Some(EnclosingScope {
+        line: definition.start_position().row as u32 + 1,
         kind: thing.label(),
         path,
     })

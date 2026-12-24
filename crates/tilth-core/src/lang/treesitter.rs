@@ -113,9 +113,11 @@ pub(crate) fn is_type_reference(node: tree_sitter::Node) -> bool {
 
 /// Nodes that group definitions without adding a scope of their own: C
 /// preprocessor conditionals (an include guard wraps a whole header), C++
-/// `extern "C" { ... }` blocks and `template <...>` prefixes. The definitions
-/// inside count as if the wrapper were not there.
+/// `extern "C" { ... }` blocks and `template <...>` prefixes, and an error,
+/// which holds a whole header where one `#if` in it opens a brace twice. The
+/// definitions inside count as if the wrapper were not there.
 pub const PASS_THROUGH_KINDS: &[&str] = &[
+    "ERROR",
     "preproc_if",
     "preproc_ifdef",
     "preproc_elif",
