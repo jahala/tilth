@@ -111,7 +111,7 @@ impl Thing {
 
     /// Whether it binds a value to a name, which a function's body can do
     /// for itself alone.
-    const fn is_binding(self) -> bool {
+    pub(crate) const fn is_binding(self) -> bool {
         match self {
             Self::Constant
             | Self::Static

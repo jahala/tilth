@@ -13,7 +13,7 @@ use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
 use crate::lang::outline::outline_language;
-use crate::lang::treesitter::compiled_query;
+use crate::lang::treesitter::{compiled_query, FUNCTION_KINDS};
 use crate::lang::{detect_file_type, detect_file_type_with_content};
 use crate::parsed::Parsed;
 use crate::search::scope::SymbolPath;
@@ -54,6 +54,10 @@ pub struct CallerMatch {
     pub head: Option<String>,
     /// Line range of the calling function (for expand).
     pub caller_range: Option<(u32, u32)>,
+    /// Code may call the caller in turn: it is a function or a type, or a
+    /// variable that holds the function this call is in. False at the top
+    /// level and for a variable whose value makes the call.
+    pub caller_is_callable: bool,
     /// The call sits in test code inside a file that need not be a test
     /// file: a Rust `#[test]` function or `#[cfg(test)]` module. Whether the
     /// file is a test file is `is_test_file`'s answer.
@@ -465,7 +469,8 @@ fn find_callers_treesitter_batch(
                 .map_or_else(|| matched_target.clone(), |l| l.trim().to_string());
 
             // Walk up the tree to find the enclosing function
-            let (caller, caller_range) = find_enclosing_function(cap.node, &lines, lang);
+            let (caller, caller_range, caller_is_callable) =
+                find_enclosing_function(cap.node, &lines, lang);
 
             callers.push((
                 matched_target,
@@ -477,6 +482,7 @@ fn find_callers_treesitter_batch(
                     qualifier: super::scope::call_qualifier(cap.node, content),
                     head: super::scope::call_head(cap.node, content),
                     caller_range,
+                    caller_is_callable,
                     in_test: in_source.is_some_and(|tests| (tests.holds)(&cap.node, content_bytes)),
                     content: Arc::clone(&shared_content),
                 },
@@ -488,21 +494,28 @@ fn find_callers_treesitter_batch(
 }
 
 /// Walk up the AST from a node to the definition it sits in. Returns the
-/// caller and the definition's line range.
+/// caller, the definition's line range and whether code may call it (see
+/// [`CallerMatch::caller_is_callable`]).
 fn find_enclosing_function(
     node: tree_sitter::Node,
     lines: &[&str],
     lang: crate::types::Lang,
-) -> (Caller, Option<(u32, u32)>) {
+) -> (Caller, Option<(u32, u32)>, bool) {
     match super::scope::walk_to_enclosing_definition(node, lines, lang) {
-        Some((definition, _, path)) => {
+        Some((definition, thing, path)) => {
             let range = (
                 definition.start_position().row as u32 + 1,
                 definition.end_position().row as u32 + 1,
             );
-            (Caller::Definition(path), Some(range))
+            let holds_function = || {
+                std::iter::successors(node.parent(), tree_sitter::Node::parent)
+                    .take_while(|around| *around != definition)
+                    .any(|around| FUNCTION_KINDS.contains(&around.kind()))
+            };
+            let is_callable = !thing.is_binding() || holds_function();
+            (Caller::Definition(path), Some(range), is_callable)
         }
-        None => (Caller::TopLevel, None),
+        None => (Caller::TopLevel, None, false),
     }
 }
 
