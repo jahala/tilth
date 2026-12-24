@@ -1,4 +1,4 @@
-# Search: "Router" in TREE — 7 of 9 matches (7 definitions, 2 usages)
+# Search: "Router" in TREE — 9 matches (7 definitions, 2 usages)
 
 ### core/router.rs:3-5 [definition]
 -> [3]   pub trait Router {
@@ -21,10 +21,14 @@
 ### pkg_10/use_200.rs:18-22 [impl]
 -> [18]   impl Router for Handler200 {
 
-... truncated: 2 matches left out (budget: 600). Raise budget, or narrow with scope.
+### core/engine.rs:5 [usage in struct Engine]
+-> [5]       pub router: Box<dyn Router>,
+
+### core/engine.rs:2 [usage]
+-> [2]   use crate::core::router::Router;
 
 ---
-# Search: "Context" in TREE — 6 of 1496 matches (2 definitions, 1494 usages)
+# Search: "Context" in TREE — 9 of 1496 matches (2 definitions, 1494 usages)
 
 ### core/context.rs:1-3 [definition]
 -> [1]   pub struct Context {
@@ -44,20 +48,22 @@
 ### tests/context_03.rs:3 [usage in function context_03]
 -> [3]       let ctx = Context::new();
 
-... truncated: 4 matches and 176 location rows left out (budget: 600). Raise it.
+### tests/context_04.rs:3 [usage in function context_04]
+-> [3]       let ctx = Context::new();
+
+### tests/context_05.rs:3 [usage in function context_05]
+-> [3]       let ctx = Context::new();
+
+### tests/context_06.rs:3 [usage in function context_06]
+-> [3]       let ctx = Context::new();
+
+... truncated: 1 match and 176 location rows left out (budget: 600). Raise it.
 
 ---
 # Search: "Engine" in TREE — 2 matches (1 definition, 1 usage)
 
 ### core/engine.rs:4-6 [definition]
-  [1-]   imports: crate::core::context::Context, crate::core::router::Router
--> [4-6]        struct Engine
-  [8-131]      impl Engine
-    [10-130]     fn run
+-> [4]   pub struct Engine {
 
 ### core/engine.rs:8 [usage]
-  [1-]   imports: crate::core::context::Context, crate::core::router::Router
-  [4-6]        struct Engine
--> [8-131]      impl Engine
-    [10-130]     fn run
-               pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+-> [8]   impl Engine {

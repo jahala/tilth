@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::answer::{
-    CallSites, CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed,
-    Uncalled,
+    CallSites, CallerBody, CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site,
+    Unattributed, Uncalled,
 };
 use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
-use crate::search::{print, Query};
+use crate::search::{print, Query, ShownBody};
 use crate::types::FileMatches;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::search::callers::{find_callers_and_owners, find_callers_batch, CallerMatch};
@@ -164,8 +164,9 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     seen.load(Ordering::Relaxed)
 }
 
-/// The call sites of each of `targets`, ranked, the first `query.expand`
-/// of each with their caller's source, and each target's second hop. One
+/// The call sites of each of `targets`, ranked, `query.expand` of each with
+/// their caller's source, which shows once in the whole answer, and each
+/// target's second hop. One
 /// walk finds them all and counts each target on its own, so a hit-rich
 /// target cannot starve a rarer one.
 pub(super) fn answer<'a>(
@@ -183,6 +184,7 @@ pub(super) fn answer<'a>(
     let keep = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
     let names: HashSet<String> = targets.iter().map(|t| called_name(t).to_string()).collect();
     let (by_target, skipped) = collect_sites(&names, walk, bloom, context, keep)?;
+    let mut shown = HashSet::new();
     // Two targets can share a name (`A.run,B.run`), so each reads its sites.
     let mut parts: Vec<CallerPart<'a>> = targets
         .iter()
@@ -194,7 +196,8 @@ pub(super) fn answer<'a>(
                 .filter(|file| tilth_core::source::file_mentions(file, &[name]));
             let skipped: Vec<PathBuf> = holding.cloned().collect();
             if let Some(sites) = by_target.get(name) {
-                return part(target, sites, skipped, walk, bloom, expand);
+                let bodies = bodies(&sites.kept, expand, &mut shown);
+                return part(target, sites, bodies, skipped, walk, bloom);
             }
             let name = if !skipped.is_empty() {
                 Uncalled::Unsearched(skipped)
@@ -228,26 +231,26 @@ pub(super) fn answer<'a>(
     })
 }
 
-/// `target`'s part: its kept sites, the first `expand` with their caller's
-/// source, the second hop, and the `skipped` files that hold its name.
+/// `target`'s part: its kept sites, each with what `bodies` holds of its
+/// caller, the second hop, and the `skipped` files that hold its name.
 fn part<'a>(
     target: &'a str,
     found: &TargetSites,
+    bodies: Vec<Option<CallerBody>>,
     skipped: Vec<PathBuf>,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
-    expand: usize,
 ) -> Result<CallerPart<'a>, Error> {
     let sites = found
         .kept
         .iter()
-        .enumerate()
-        .map(|(i, call)| Site {
+        .zip(bodies)
+        .map(|(call, body)| Site {
             path: call.path.clone(),
             line: call.line,
             caller: call.caller.clone(),
             text: call.call_text.clone(),
-            fence: if i < expand { fence(call) } else { None },
+            body,
         })
         .collect();
     Ok(CallerPart::Sites(CallSites {
@@ -263,10 +266,29 @@ fn part<'a>(
     }))
 }
 
-/// The lines of the function that makes `call`, from the file text the
-/// walk read. `None` when the call sits in no function.
-fn fence(call: &CallerMatch) -> Option<Vec<FenceLine>> {
-    let (start, end) = call.caller_range?;
+/// What each of `calls` shows of the function that makes it, while the
+/// `left` slots last: its source, which spends one, or for a function among
+/// the `shown`, whose source is higher up in the answer, a pointer at it. A
+/// call in no function shows neither.
+fn bodies(
+    calls: &[CallerMatch],
+    mut left: usize,
+    shown: &mut HashSet<ShownBody>,
+) -> Vec<Option<CallerBody>> {
+    let body = |call: &CallerMatch| {
+        let range = call.caller_range.filter(|_| left > 0)?;
+        if !shown.insert((call.path.clone(), range.0)) {
+            return Some(CallerBody::Above(range));
+        }
+        left -= 1;
+        Some(CallerBody::Source(fence(call, range)))
+    };
+    calls.iter().map(body).collect()
+}
+
+/// The lines `start` to `end` of the file `call` is in, from the text the
+/// walk read.
+fn fence(call: &CallerMatch, (start, end): (u32, u32)) -> Fence {
     let lines = call
         .content
         .lines()
@@ -275,7 +297,10 @@ fn fence(call: &CallerMatch) -> Option<Vec<FenceLine>> {
         .skip(start.saturating_sub(1) as usize)
         .map(|(text, n)| FenceLine::Code(n, text.to_string()))
         .collect();
-    Some(lines)
+    Fence {
+        range: (start, end),
+        lines,
+    }
 }
 
 /// The name a call site of `target` is written with. A caller label names
@@ -542,8 +567,11 @@ mod tests {
         assert_eq!((*total, sites.len()), (1, 1));
         let site = &sites[0];
         assert_eq!((site.line, site.caller.to_string()), (3, "mid".to_string()));
-        let fence = site.fence.as_ref().unwrap();
+        let Some(CallerBody::Source(fence)) = &site.body else {
+            panic!("the first site shows its caller's source");
+        };
         let lines: Vec<u32> = fence
+            .lines
             .iter()
             .map(|line| match line {
                 FenceLine::Code(n, _) => *n,

@@ -6,19 +6,21 @@
 //! prints only to measure.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use super::answer::{
-    Body, CallSites, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations, Part,
+    Body, CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations,
+    Part, Site,
 };
-use super::print;
+use super::{print, ShownBody};
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    /// The `n`th entry's heading and preview, a test line, or a call site.
+    /// The `n`th hit's line, under a heading of its own or its group's, a
+    /// test line, or a call site.
     Head(usize),
-    /// The source under the `n`th entry, or its pointer to a body above.
+    /// The source under the entry whose first hit is the `n`th, or its
+    /// pointer to a body above.
     Body(usize),
     /// The `n`th row of the location list.
     Row(usize),
@@ -26,14 +28,24 @@ enum Step {
     Section,
 }
 
+/// What an answer shows below a hit.
+#[derive(Clone, PartialEq, Eq)]
+enum Below {
+    Nothing,
+    /// The lines around usages, which nothing points at.
+    Around,
+    /// The body of a definition or a caller.
+    Source(ShownBody),
+    /// A pointer at that body higher up. It is taken only after the body.
+    Above(ShownBody),
+}
+
 /// What a part holds that a fit can leave out.
 #[derive(Default)]
 struct Shape {
-    /// Whether each entry, or each call site, has a body.
-    bodies: Vec<bool>,
-    /// For each entry that points up at a body, the part and entry that show
-    /// it. The pointer is taken only after that body.
-    waits: Vec<Option<(usize, usize)>>,
+    /// What each hit, or each call site, has below it. A group's source is
+    /// its first hit's.
+    below: Vec<Below>,
     /// How many rows the location list has.
     rows: usize,
     section: bool,
@@ -42,17 +54,17 @@ struct Shape {
     lead: bool,
 }
 
-/// The steps of a part, from the bytes each entry's head adds (`heads`),
-/// whether each entry has a body (`bodies`), the bytes the first body adds
+/// The steps of a part, from the bytes each hit's head adds (`heads`),
+/// whether each hit has a body (`bodies`), the bytes the first body adds
 /// when it may lead (`first_body`), and how many rows the location list has
-/// and the bytes they add (`list`). The first entry comes first, then its
-/// body, the other entries in print order and the list, then the section
+/// and the bytes they add (`list`). The first hit comes first, then its
+/// body, the other hits in print order and the list, then the section
 /// when there is one and the other bodies in print order. A head that adds
 /// more than all the other heads together goes after them; a first body
 /// that adds more than all the heads after the first goes after them, and
 /// one that adds more than the list too goes after the list: one long step
 /// does not hold back every shorter one. A pointer to a body above points
-/// at an earlier entry, so it follows that body.
+/// at an earlier hit, so it follows that body.
 fn order(
     heads: &[usize],
     bodies: &[bool],
@@ -85,16 +97,17 @@ fn order(
 /// with a set of them.
 fn steps(shape: &Shape, printed: impl Fn(&[Step]) -> usize) -> Vec<Step> {
     let floor = printed(&[]);
-    let heads: Vec<usize> = (0..shape.bodies.len())
+    let bodies: Vec<bool> = shape.below.iter().map(|b| *b != Below::Nothing).collect();
+    let heads: Vec<usize> = (0..bodies.len())
         .map(|i| printed(&[Step::Head(i)]).saturating_sub(floor))
         .collect();
-    let first_body = (shape.lead && shape.bodies.first() == Some(&true)).then(|| {
+    let first_body = (shape.lead && bodies.first() == Some(&true)).then(|| {
         let first = printed(&[Step::Head(0)]);
         printed(&[Step::Head(0), Step::Body(0)]).saturating_sub(first)
     });
     let rows: Vec<Step> = (0..shape.rows).map(Step::Row).collect();
     let list = (shape.rows, printed(&rows).saturating_sub(floor));
-    order(&heads, &shape.bodies, first_body, list, shape.section)
+    order(&heads, &bodies, first_body, list, shape.section)
 }
 
 /// `parts` whole when their printed lengths, by `len`, add up to `room`
@@ -118,6 +131,14 @@ fn cut<A>(
     if parts.iter().map(&len).sum::<usize>() <= room {
         return parts;
     }
+    let mut sources = HashMap::new();
+    for (p, shape) in shapes.iter().enumerate() {
+        for (i, below) in shape.below.iter().enumerate() {
+            if let Below::Source(at) = below {
+                sources.entry(at).or_insert((p, i));
+            }
+        }
+    }
     let printed = |i: usize, steps: &[Step]| len(&keep(&parts[i], steps));
     let orders: Vec<Vec<Step>> = (0..parts.len())
         .map(|i| steps(&shapes[i], |s| printed(i, s)))
@@ -126,10 +147,13 @@ fn cut<A>(
     let next = |i: usize, kept: &[Vec<Step>]| {
         let ready = |step: &&Step| {
             let waits = match **step {
-                Step::Body(entry) => shapes[i].waits.get(entry).copied().flatten(),
+                Step::Body(hit) => match &shapes[i].below[hit] {
+                    Below::Above(at) => sources.get(at),
+                    _ => None,
+                },
                 _ => None,
             };
-            !kept[i].contains(step) && waits.is_none_or(|(p, e)| kept[p].contains(&Step::Body(e)))
+            !kept[i].contains(step) && waits.is_none_or(|&(p, h)| kept[p].contains(&Step::Body(h)))
         };
         let step = *orders[i].iter().find(ready)?;
         Some((step, printed(i, &[&kept[i][..], &[step]].concat())))
@@ -168,26 +192,10 @@ pub(super) fn parts<'a>(
     budget: u64,
     len: impl Fn(&Part<'a>) -> usize,
 ) -> Vec<Part<'a>> {
-    let mut sources = HashMap::new();
-    for (p, part) in parts.iter().enumerate() {
-        for (i, entry) in part.layout.entries().enumerate() {
-            if let Some((at, true)) = body_of(entry) {
-                sources.entry(at).or_insert((p, i));
-            }
-        }
-    }
     let shapes: Vec<Shape> = parts
         .iter()
         .map(|part| Shape {
-            bodies: part.layout.entries().map(Entry::has_body).collect(),
-            waits: part
-                .layout
-                .entries()
-                .map(|entry| match body_of(entry) {
-                    Some((at, false)) => sources.get(&at).copied(),
-                    _ => None,
-                })
-                .collect(),
+            below: part.layout.entries().flat_map(below).collect(),
             rows: part.locations.as_ref().map_or(0, |list| list.kept),
             section: part.overview.is_some(),
             lead: true,
@@ -202,39 +210,42 @@ pub(super) fn parts<'a>(
     )
 }
 
-/// Where the definition an entry's body shows, or points up at, starts, and
-/// whether the entry shows it.
-fn body_of<'a>(entry: &Entry<'a>) -> Option<((&'a Path, u32), bool)> {
-    match *entry {
-        Entry::One {
-            hit,
-            body: Some(ref body),
-            ..
-        } => Some((
-            (&hit.path, hit.range()?.0),
-            matches!(body, Body::Source { .. }),
-        )),
-        _ => None,
-    }
+/// What `entry` shows below each of its hits.
+fn below(entry: &Entry<'_>) -> Vec<Below> {
+    let first = match entry {
+        Entry::Definition { hit, body, .. } => {
+            let at = || {
+                (
+                    hit.path.clone(),
+                    hit.range().map_or(hit.line, |(start, _)| start),
+                )
+            };
+            match body {
+                Some(Body::Source { .. }) => Below::Source(at()),
+                Some(Body::Above) => Below::Above(at()),
+                None => Below::Nothing,
+            }
+        }
+        Entry::Usages {
+            around: Some(_), ..
+        } => Below::Around,
+        Entry::Usages { around: None, .. } | Entry::Test(_) => Below::Nothing,
+    };
+    let mut hits = vec![Below::Nothing; entry.hits()];
+    hits[0] = first;
+    hits
 }
 
-/// `part` with the entries whose head `steps` holds, each with its body
+/// `part` with the hits whose head `steps` holds, each entry with its body
 /// only when `steps` holds it, and its overview only when `steps` holds
 /// the section.
 fn keep_entries<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
-    let mut index = 0;
+    let mut hits = 0;
     let mut entries = |entries: &[Entry<'a>]| -> Vec<Entry<'a>> {
         let mut kept = Vec::new();
         for entry in entries {
-            let (head, body) = (Step::Head(index), Step::Body(index));
-            index += 1;
-            if steps.contains(&head) {
-                let mut entry = entry.clone();
-                if let Entry::One { body: source, .. } = &mut entry {
-                    source.take_if(|_| !steps.contains(&body));
-                }
-                kept.push(entry);
-            }
+            kept.extend(keep_entry(entry, hits, steps));
+            hits += entry.hits();
         }
         kept
     };
@@ -255,6 +266,27 @@ fn keep_entries<'a>(part: &Part<'a>, steps: &[Step], budget: u64) -> Part<'a> {
     };
     kept.left_out = LeftOut::of(part.counts(), kept.counts(), budget);
     kept
+}
+
+/// `entry`, whose first hit is the `first`th of its part, with the hits and
+/// the body `steps` holds; `None` when it holds no hit.
+fn keep_entry<'a>(entry: &Entry<'a>, first: usize, steps: &[Step]) -> Option<Entry<'a>> {
+    let mut entry = entry.clone();
+    let head = |hit| steps.contains(&Step::Head(first + hit));
+    let bare = !steps.contains(&Step::Body(first));
+    match &mut entry {
+        Entry::Definition { body, .. } => {
+            body.take_if(|_| bare);
+        }
+        Entry::Usages { hits, around, .. } => {
+            let mut index = 0..;
+            hits.retain(|_| index.next().is_some_and(head));
+            around.take_if(|_| bare);
+            return (!hits.is_empty()).then_some(entry);
+        }
+        Entry::Test(_) => {}
+    }
+    head(0).then_some(entry)
 }
 
 /// `list` with the rows `steps` holds, which are its first.
@@ -282,7 +314,7 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         .iter()
         .map(|part| match part {
             CallerPart::Sites(sites) => Shape {
-                bodies: sites.sites.iter().map(|s| s.fence.is_some()).collect(),
+                below: sites.sites.iter().map(below_site).collect(),
                 rows: sites.locations.as_ref().map_or(0, |list| list.kept),
                 section: sites.impact.is_some(),
                 ..Shape::default()
@@ -301,6 +333,16 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
     answer
 }
 
+/// What `site` shows below its line.
+fn below_site(site: &Site) -> Below {
+    let at = |start| (site.path.clone(), start);
+    match &site.body {
+        Some(CallerBody::Source(fence)) => Below::Source(at(fence.range.0)),
+        Some(CallerBody::Above((start, _))) => Below::Above(at(*start)),
+        None => Below::Nothing,
+    }
+}
+
 /// `part` with the sites `steps` holds, each with its caller's source only
 /// when `steps` holds it, and its second hop only when `steps` holds the
 /// section.
@@ -312,7 +354,7 @@ fn keep_sites<'a>(part: &CallSites<'a>, steps: &[Step], budget: u64) -> CallSite
         .filter(|&(i, _)| steps.contains(&Step::Head(i)))
         .map(|(i, site)| {
             let mut site = site.clone();
-            site.fence = site.fence.filter(|_| steps.contains(&Step::Body(i)));
+            site.body.take_if(|_| !steps.contains(&Step::Body(i)));
             site
         })
         .collect();
@@ -342,9 +384,9 @@ mod tests {
     use tilth_core::search::walk::{Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Capped, Fence, FenceLine, Preview, Rows};
+    use crate::search::answer::{Capped, Fence, FenceLine, Rows};
     use crate::search::callers;
-    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped};
+    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
@@ -422,7 +464,7 @@ mod tests {
             definitions: shapes.len(),
             candidates: shapes.len(),
             usages: 7,
-            usages_by_qualified_text: false,
+            usages_are: UsagesAre::Name,
             facet_totals: [shapes.len() + 7, 0, 0, 0, 0],
             matches,
             places: [].into(),
@@ -448,10 +490,10 @@ mod tests {
             calls: Capped::default(),
             siblings: Capped::default(),
         };
-        let one = |body| Entry::One {
+        let one = |body| Entry::Definition {
             hit,
-            scope: None,
-            preview: Preview::Line,
+            owner: None,
+            section: None,
             body,
         };
         match shapes[i] {
@@ -460,10 +502,10 @@ mod tests {
             Shape::Above(_) => one(Some(Body::Above)),
             Shape::Group => {
                 let usages = shapes.len() + 2 * i;
-                Entry::Group {
+                Entry::Usages {
                     hits: vec![hit, &facts.matches[usages], &facts.matches[usages + 1]],
                     scope: Some("function caller".to_owned()),
-                    outline: None,
+                    around: None,
                 }
             }
             Shape::Test => Entry::Test(hit),
@@ -558,8 +600,8 @@ mod tests {
         let (mut heads, mut bodies) = (HashSet::new(), HashSet::new());
         for entry in part.layout.entries() {
             let (hit, body) = match entry {
-                Entry::One { hit, body, .. } => (*hit, body.is_some()),
-                Entry::Group { hits, .. } => (hits[0], false),
+                Entry::Definition { hit, body, .. } => (*hit, body.is_some()),
+                Entry::Usages { hits, around, .. } => (hits[0], around.is_some()),
                 Entry::Test(hit) => (*hit, false),
             };
             if body {
@@ -690,7 +732,7 @@ mod tests {
                 let (CallerPart::Sites(part), CallerPart::Sites(whole)) = (part, whole) else {
                     continue;
                 };
-                let sources = part.sites.iter().filter(|s| s.fence.is_some()).count();
+                let sources = part.sites.iter().filter(|s| s.body.is_some()).count();
                 assert!(
                     sources == 0 || part.sites.len() == whole.sites.len(),
                     "`{}` at {budget}: {sources} sources over {} of {} sites",
@@ -759,7 +801,7 @@ mod tests {
         each_fit(|_, _, fitted| {
             let mut sources = HashSet::new();
             for entry in fitted.layout.entries() {
-                let Entry::One {
+                let Entry::Definition {
                     hit,
                     body: Some(body),
                     ..
@@ -898,14 +940,14 @@ mod tests {
             let mut sources = HashSet::new();
             for entry in fitted.iter().flat_map(|part| part.layout.entries()) {
                 match entry {
-                    Entry::One {
+                    Entry::Definition {
                         hit,
                         body: Some(Body::Source { .. }),
                         ..
                     } => {
                         sources.insert(&hit.path);
                     }
-                    Entry::One {
+                    Entry::Definition {
                         hit,
                         body: Some(Body::Above),
                         ..
@@ -955,7 +997,7 @@ mod tests {
                     .layout
                     .entries()
                     .filter_map(|entry| match entry {
-                        Entry::One {
+                        Entry::Definition {
                             hit,
                             body: Some(Body::Above),
                             ..

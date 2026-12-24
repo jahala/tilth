@@ -1,4 +1,4 @@
-//! What a search answer must be at every budget (#553), as seven properties
+//! What a search answer must be at every budget (#553), as nine properties
 //! of the printed text. Each is read from the answer alone, so it holds
 //! whatever builds the answer.
 
@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use tilth_core::canonical;
 
 use tilth_core::cache::OutlineCache;
+use tilth_core::search::scope::enclosing_definition_at;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::shown;
 
@@ -149,7 +150,7 @@ impl Tree {
     }
 }
 
-fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
+pub(crate) fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
     (0..n).map(line).collect()
 }
 
@@ -285,6 +286,24 @@ struct Entry<'a> {
     /// collapsed into one entry, one per line each run of `lines` spans.
     hits: usize,
     fenced: bool,
+    /// What the heading says in brackets, or a test's line.
+    label: &'a str,
+    /// The source lines under the heading, each with its number.
+    source: Vec<(u32, &'a str)>,
+}
+
+impl Entry<'_> {
+    /// Where each hit of the entry is: each line of a group, or the range of
+    /// a definition.
+    fn places(&self) -> Vec<String> {
+        let runs = self.lines.iter().filter_map(|run| span_of(run));
+        if self.lines.len() == self.hits {
+            return self.lines.iter().map(ToString::to_string).collect();
+        }
+        runs.flat_map(|(from, to)| from..=to)
+            .map(|n| n.to_string())
+            .collect()
+    }
 }
 
 enum Body<'a> {
@@ -306,7 +325,7 @@ impl Answer<'_> {
         let (mut shown, mut fenced) = (HashSet::new(), HashSet::new());
         for part in &self.parts {
             for entry in &part.entries {
-                for line in &entry.lines {
+                for line in entry.places() {
                     let hit = format!("`{}` {}:{line}", part.name, entry.path);
                     if entry.fenced {
                         fenced.insert(hit.clone());
@@ -337,6 +356,9 @@ fn read(answer: &str) -> Answer<'_> {
             }
             in_fence = !in_fence;
             continue;
+        }
+        if let Some(entry) = read.parts.last_mut().and_then(|p| p.entries.last_mut()) {
+            entry.source.extend(source_line(line, in_fence, entry));
         }
         if in_fence {
             continue;
@@ -393,6 +415,23 @@ fn read(answer: &str) -> Answer<'_> {
         }
     }
     read
+}
+
+/// The source line `line` shows of `entry`, with its number: `  12 | text` in
+/// a fence, where `>` marks a call's, `-> [12]   text` under a search hit's
+/// heading, and `-> text` under a call site's, whose heading numbers it.
+fn source_line<'a>(line: &'a str, in_fence: bool, entry: &Entry<'_>) -> Option<(u32, &'a str)> {
+    if in_fence {
+        let line = line.strip_prefix("> ").unwrap_or(line);
+        let (n, text) = line.split_once(" | ")?;
+        return Some((n.trim().parse().ok()?, text));
+    }
+    let line = line.strip_prefix("-> ")?;
+    if entry.label.starts_with("[caller: ") {
+        return Some((entry.lines.first()?.parse().ok()?, line));
+    }
+    let (n, text) = line.strip_prefix('[')?.split_once("]   ")?;
+    Some((n.parse().ok()?, text))
 }
 
 /// A part's header, `# Search: "q" in … — k of T matches …` or
@@ -461,11 +500,15 @@ fn entry(line: &str) -> Option<Entry<'_>> {
     } else {
         lines.len()
     };
+    let test = rest.strip_prefix("— ");
+    let source = test.and_then(|text| Some((lines.first()?.parse().ok()?, text)));
     Some(Entry {
         path,
         lines,
         hits,
         fenced: false,
+        label: rest,
+        source: source.into_iter().collect(),
     })
 }
 
@@ -737,6 +780,144 @@ fn count(row: &str) -> Option<usize> {
     row.strip_suffix(')')?.rsplit_once(" (")?.1.parse().ok()
 }
 
+/// P8: each hit's line is in the answer, under the heading that gives its
+/// place, as the file has it. A definition's heading gives its range, so
+/// there the line is one of the range that holds a word of the query.
+fn p8_matched_lines(query: Query, answer: &str, scope: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut check = |entry: &Entry<'_>| {
+        let text = std::fs::read_to_string(scope.join(entry.path)).unwrap();
+        let file: Vec<&str> = text.lines().collect();
+        for (n, line) in &entry.source {
+            if file[*n as usize - 1].trim() != line.trim() {
+                found.push(format!("{}:{n} is not `{line}`", entry.path));
+            }
+        }
+        let defines = ["[definition", "[impl"]
+            .iter()
+            .any(|kind| entry.label.starts_with(kind));
+        for (from, to) in entry.lines.iter().filter_map(|run| span_of(run)) {
+            let shows = |n: u32| entry.source.iter().any(|(at, _)| *at == n);
+            let names = |line: &str| {
+                let mut words = query.text.split([',', ':']).filter(|w| !w.is_empty());
+                words.any(|word| line.contains(word))
+            };
+            let held = if defines {
+                (from..=to).any(|n| shows(n) && names(file[n as usize - 1]))
+            } else {
+                (from..=to).all(shows)
+            };
+            if !held {
+                found.push(format!("{}:{from}-{to} has no line", entry.path));
+            }
+        }
+    };
+    let parts = read(answer).parts;
+    parts.iter().flat_map(|p| &p.entries).for_each(&mut check);
+    found
+}
+
+/// P9: the scope a heading names is the innermost one of each of its hits,
+/// and hits that share a heading are in one scope, not in two of one name.
+fn p9_labels(answer: &str, scope: &Path) -> Vec<String> {
+    let cache = OutlineCache::new();
+    let mut found = Vec::new();
+    for entry in read(answer).parts.iter().flat_map(|p| &p.entries) {
+        let Some((_, label)) = entry
+            .label
+            .strip_prefix('[')
+            .and_then(|label| label.strip_suffix(']'))
+            .filter(|label| label.contains("usage") || label.contains("match"))
+            .map(|label| label.split_once(" in ").unwrap_or((label, "")))
+        else {
+            continue;
+        };
+        let runs = entry.lines.iter().filter_map(|run| span_of(run));
+        let scopes: Vec<_> = runs
+            .flat_map(|(from, to)| from..=to)
+            .map(|n| enclosing_definition_at(&scope.join(entry.path), n, &cache))
+            .collect();
+        for around in &scopes {
+            let holds = around
+                .as_ref()
+                .map_or(String::new(), |s| format!("{} {}", s.kind, s.path));
+            if holds != label || *around != scopes[0] {
+                found.push(format!("{} {:?}: {holds}", entry.path, entry.lines));
+            }
+        }
+    }
+    found
+}
+
+/// The queries P8 and P9 read: the specification's, and some whose hits
+/// stand several to a function and to a file, in long files.
+fn placed_queries() -> impl Iterator<Item = Query> {
+    QUERIES.into_iter().chain([
+        Query::new("let step_1", Kind::Text),
+        Query::new("submit", Kind::Symbol),
+        Query::new("submit(", Kind::Text),
+        Query::new(r"part_\d+ = submit", Kind::Regex),
+        Query::new("ctx.id", Kind::Text),
+        Query::new("submit,enqueue", Kind::Callers),
+        Query {
+            full: true,
+            ..Query::new("submit", Kind::Symbol)
+        },
+        Query::new("print", Kind::Regex),
+        Query::new("nested", Kind::Symbol),
+        Query::new("nested(", Kind::Text),
+        Query::new("nested,submit", Kind::Callers),
+    ])
+}
+
+/// The tree, and in it files whose hits stand in several functions of one
+/// module or class, in two functions of one name, and at the top level.
+fn placed_tree() -> Tree {
+    let tree = Tree::new();
+    let calls = |f: &str| format!("{f} {{\n    nested(1);\n    nested(2);\n}}\n\n");
+    let filler = lines(60, |i| format!("// Line {i} of a long file.\n"));
+    let functions: String = ["fn a()", "fn b()", "fn c()"].map(calls).concat();
+    tree.write(
+        "core/nested.rs",
+        &format!("mod inner {{\n{functions}}}\n{filler}"),
+    );
+    let overloads: String = ["void run(int a)", "void run(long a)"].map(calls).concat();
+    tree.write(
+        "core/Nested.java",
+        &format!("class Nested {{\n{overloads}}}\n{filler}"),
+    );
+    tree.write(
+        "core/nested.js",
+        &format!("nested(1);\n{filler}nested(2);\n"),
+    );
+    tree
+}
+
+/// Checks `check` on every one of `placed_queries`, whole, at each `expand`.
+fn each_placed(property: &str, check: impl Fn(Query, &str, &Path) -> Vec<String>) {
+    static PLACED: OnceLock<(Tree, Vec<(Query, usize, String)>)> = OnceLock::new();
+    let (tree, answers) = PLACED.get_or_init(|| {
+        let tree = placed_tree();
+        let runs = placed_queries().flat_map(|query| [0, 2, 50].map(|expand| (query, expand)));
+        let answers = runs
+            .map(|(query, expand)| {
+                let answer = cli(query, &tree.scope, expand, Some(1_000_000));
+                (query, expand, answer)
+            })
+            .collect();
+        (tree, answers)
+    });
+    let faults: Vec<_> = answers
+        .iter()
+        .map(|(query, expand, answer)| {
+            assert!(!answer.contains("... truncated"), "{answer}");
+            let at = format!("`{}` at expand {expand}", query.text);
+            (at, check(*query, answer, &tree.scope))
+        })
+        .collect();
+    verdict(property, faults.len(), &faults);
+}
+
 /// The sweep's `expand`: the MCP default, which the reproductions of #553 used.
 const EXPAND: usize = 2;
 
@@ -887,6 +1068,16 @@ fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
 #[test]
 fn p7_a_part_that_does_not_show_every_hit_says_where_they_are() {
     each_run("P7", |run| p7_lists(&run.answer));
+}
+
+#[test]
+fn p8_every_hit_shows_its_line_where_its_heading_says() {
+    each_placed("P8", p8_matched_lines);
+}
+
+#[test]
+fn p9_a_heading_names_the_innermost_scope_of_each_of_its_hits() {
+    each_placed("P9", |_, answer, scope| p9_labels(answer, scope));
 }
 
 /// Below its floor, a CLI answer is each name's header and the fit's line

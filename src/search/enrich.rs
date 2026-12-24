@@ -1,16 +1,17 @@
-//! Reads what a search's hits show: outlines, bodies, callees, siblings,
+//! Reads what a search's hits show: scopes, bodies, callees, siblings,
 //! Markdown sections and the file overview. Every read a search answer
 //! needs past `find` happens here; `print` reads nothing.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::table::spec;
 use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
 use tilth_core::search::callees::{self, ResolvedCalleeNode};
+use tilth_core::search::scope::{definition_owner_at, enclosing_definition_at, split_qualified};
 use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
 use tilth_core::search::walk::Walk;
 use tilth_core::types::FileType;
@@ -21,7 +22,7 @@ use crate::strip;
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
 
 use super::answer::{
-    Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Outline, Overview, Part, Preview,
+    Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section,
 };
 use super::{facets, truncate, Query, ShownBody};
 
@@ -38,9 +39,6 @@ pub(super) const SIBLINGS_SHOWN: usize = 6;
 /// How many lines of a Markdown heading's section show under it. A longer
 /// section counts the rest.
 const MARKDOWN_PREVIEW_MAX_LINES: usize = 40;
-/// Below this many lines a file shows a hit's own line, not the outline
-/// around it.
-const OUTLINE_MIN_LINES: u32 = 50;
 
 /// The answer to one search: the overview of a file its query names, then
 /// its hits, faceted when there are more than five.
@@ -83,8 +81,7 @@ pub(super) struct Reader<'r> {
     bloom: &'r BloomFilterCache,
     /// How many more hits may show their source.
     left: usize,
-    /// The files a hit has shown the source of. When an entry list spans
-    /// several files, a file shows the source of one hit only.
+    /// The files a hit has shown the source of.
     files: HashSet<PathBuf>,
     /// The definitions whose body the answer shows above the next entry. A
     /// later hit of one points up at it instead of repeating it.
@@ -116,110 +113,103 @@ impl<'r> Reader<'r> {
     }
 
     /// The entries of `hits`, in their order: each definition alone, and
-    /// consecutive usages in one outline entry of a file as one group.
+    /// consecutive usages of a file as one while they are in the same
+    /// innermost scope.
     pub(super) fn entries<'a>(&mut self, hits: &[&'a Hit]) -> Vec<Entry<'a>> {
         let several_files = hits
             .first()
             .is_some_and(|first| hits.iter().any(|h| h.path != first.path));
-        self.groups(hits)
-            .into_iter()
-            .map(|group| match group[..] {
-                [hit] => self.one(hit, several_files),
-                _ => self.group(group),
+        let placed: Vec<(&Hit, Option<Scope>)> = hits
+            .iter()
+            .map(|&hit| (hit, scope(hit, self.cache)))
+            .collect();
+        placed
+            .chunk_by(|(a, around_a), (b, around_b)| {
+                !a.is_definition() && !b.is_definition() && a.path == b.path && around_a == around_b
+            })
+            .map(|group| match group {
+                [(hit, _)] if hit.is_definition() => self.definition(hit, several_files),
+                _ => {
+                    let hits: Vec<&Hit> = group.iter().map(|&(hit, _)| hit).collect();
+                    Entry::Usages {
+                        around: self.around(&hits, several_files),
+                        scope: group[0].1.as_ref().map(|scope| scope.label.clone()),
+                        hits,
+                    }
+                }
             })
             .collect()
     }
 
-    /// `hits` in groups: consecutive usages by (path, enclosing outline
-    /// entry), and each definition on its own.
-    fn groups<'a>(&self, hits: &[&'a Hit]) -> Vec<Vec<&'a Hit>> {
-        let mut groups: Vec<Vec<&Hit>> = Vec::new();
-        for &hit in hits {
-            if hit.is_definition() {
-                groups.push(vec![hit]);
-                continue;
-            }
-            if let Some(last) = groups.last_mut() {
-                let prev = last[0];
-                if !prev.is_definition()
-                    && prev.path == hit.path
-                    && hit.file_lines >= OUTLINE_MIN_LINES
-                {
-                    let prev_idx = enclosing_outline_idx(&prev.path, prev.line, self.cache);
-                    if prev_idx.is_some()
-                        && prev_idx == enclosing_outline_idx(&hit.path, hit.line, self.cache)
-                    {
-                        last.push(hit);
-                        continue;
-                    }
-                }
-            }
-            groups.push(vec![hit]);
-        }
-        groups
-    }
-
-    /// Usages collapsed into one entry, under the scope and outline of the
-    /// first.
-    fn group<'a>(&self, hits: Vec<&'a Hit>) -> Entry<'a> {
-        let first = hits[0];
-        Entry::Group {
-            scope: scope_label(&first.path, first.line, self.cache),
-            outline: outline_around(&first.path, first.line, self.cache),
-            hits,
+    /// How many more hits in the file at `path` may show their source. When
+    /// an entry list spans several files, a file shows that of one hit only.
+    fn slots(&self, path: &Path, several_files: bool) -> usize {
+        if !within_parse_limit(path) {
+            0
+        } else if several_files {
+            self.left.min(usize::from(!self.files.contains(path)))
+        } else {
+            self.left
         }
     }
 
-    /// One hit: its scope, its preview and, while slots are left, its source.
-    fn one<'a>(&mut self, hit: &'a Hit, several_files: bool) -> Entry<'a> {
-        let scope = match hit.kind {
-            HitKind::Usage => scope_label(&hit.path, hit.line, self.cache),
-            _ => None,
-        };
-        // A heading's line is just the query, so its section shows instead,
-        // at a fixed cost that spends no slot.
-        if let Some(section) = section(hit) {
-            return Entry::One {
-                hit,
-                scope,
-                preview: section,
-                body: None,
-            };
-        }
-
+    /// One definition: a heading's section, or while slots are left the
+    /// source.
+    fn definition<'a>(&mut self, hit: &'a Hit, several_files: bool) -> Entry<'a> {
+        // A section shows at a fixed cost that spends no slot.
+        let section = section(hit);
         let above = hit.range().is_some_and(|(start, _)| {
             self.left > 0 && self.shown.contains(&(hit.path.clone(), start))
         });
-        let read_whole = within_parse_limit(&hit.path);
-        let file_shown = several_files && self.files.contains(&hit.path);
-        let source = self.left > 0 && read_whole && !file_shown;
-        let preview = if hit.file_lines < OUTLINE_MIN_LINES {
-            Preview::Line
-        } else {
-            outline_around(&hit.path, hit.line, self.cache).map_or(Preview::Line, Preview::Outline)
-        };
-        let body = if above {
+        let body = if section.is_some() {
+            None
+        } else if above {
             Some(Body::Above)
-        } else if source {
+        } else if self.slots(&hit.path, several_files) > 0 {
             self.source(hit)
         } else {
             None
         };
-        Entry::One {
+        Entry::Definition {
             hit,
-            scope,
-            preview,
+            owner: owner(hit, self.cache),
+            section,
             body,
         }
     }
 
-    /// The source of `hit`, with what a definition calls and the members of
-    /// its parent it uses. Spends a slot; `None` when the file cannot be
+    /// The lines around `hits`, usages in one file, while slots are left. A
+    /// hit that the lines around an earlier one hold adds its own to them;
+    /// one further away spends a slot of its own.
+    fn around(&mut self, hits: &[&Hit], several_files: bool) -> Option<Fence> {
+        let path = &hits[0].path;
+        let slots = self.slots(path, several_files);
+        if slots == 0 {
+            return None;
+        }
+        let content = tilth_core::source::read_source(path).ok().flatten()?;
+        let mut windows: Vec<RangeInclusive<u32>> = Vec::new();
+        for hit in hits {
+            let own = shown_range(hit, &content);
+            if let Some(near) = windows.iter_mut().find(|w| w.contains(&hit.line)) {
+                *near = *own.start().min(near.start())..=*own.end().max(near.end());
+            } else if windows.len() < slots {
+                windows.push(own);
+            }
+        }
+        self.left -= windows.len();
+        self.files.insert(path.clone());
+        fence(&content, &windows, &HashSet::new())
+    }
+
+    /// The source of the definition `hit`, with what it calls and the members
+    /// of its parent it uses. Spends a slot; `None` when the file cannot be
     /// read.
     fn source(&mut self, hit: &Hit) -> Option<Body> {
         let content = tilth_core::source::read_source(&hit.path).ok().flatten()?;
         let file_type = detect_file_type_with_content(&hit.path, &content);
-        let fence = fence(hit, &content, file_type);
+        let hidden = hidden(hit, &content, file_type);
+        let fence = fence(&content, &[shown_range(hit, &content)], &hidden)?;
         let (calls, siblings) = match (hit.range(), file_type) {
             (Some(range), FileType::Code(lang)) => Parsed::new(content, lang)
                 .map_or_else(Default::default, |parsed| {
@@ -284,7 +274,7 @@ fn siblings(hit: &Hit, parsed: &Parsed, range: (u32, u32)) -> Capped<ResolvedSib
 
 /// The first lines of the section a Markdown heading `hit` opens. `None`
 /// for any other hit, or when the section has no body or cannot be read.
-fn section(hit: &Hit) -> Option<Preview> {
+fn section(hit: &Hit) -> Option<Section> {
     let HitKind::Heading {
         section: (heading, end),
         ..
@@ -302,46 +292,35 @@ fn section(hit: &Hit) -> Option<Preview> {
     }
     let body = &lines[start..end];
     let shown = body.len().min(MARKDOWN_PREVIEW_MAX_LINES);
-    Some(Preview::Section {
+    Some(Section {
         lines: body[..shown].iter().map(|&line| line.to_owned()).collect(),
         more: body.len() - shown,
     })
 }
 
-/// The fence of `hit` in `content`: the whole file when it is small, else
-/// the definition's range or ten lines either side of a usage. A definition
-/// near the top skips its file's imports. Repeated blank lines collapse to
-/// one, and noise (comments, debug lines, the less telling lines of a long
-/// definition) is left out, a run of more than three as a gap.
-fn fence(hit: &Hit, content: &str, file_type: FileType) -> Fence {
-    let lines: Vec<&str> = content.lines().collect();
-    let (start, end) = shown_range(hit, content, &lines);
-
-    let range = hit.range();
-    let mut noise = strip::strip_noise(content, &hit.path, range);
-    if let (Some((def_start, def_end)), FileType::Code(_)) = (range, file_type) {
-        if let Some(keep) =
-            truncate::select_diverse_lines(content, def_start, def_end, boost_query(hit))
-        {
-            let keep: HashSet<u32> = keep.into_iter().collect();
-            noise.extend((def_start..=def_end).filter(|n| !keep.contains(n)));
-        }
-    }
-
+/// The lines of `content` that `windows` hold and `hidden` does not, from
+/// the first window's start to the last one's end. Repeated blank lines
+/// collapse to one, and a run of more than three left out is a gap. `None`
+/// without a window.
+fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) -> Option<Fence> {
+    let start = *windows.iter().map(RangeInclusive::start).min()?;
+    let end = *windows.iter().map(RangeInclusive::end).max()?;
     let gap = |skipped: u32| (skipped > 3).then_some(FenceLine::Gap(skipped));
     let mut shown = Vec::new();
     let mut skipped = 0;
     let mut prev_blank = false;
-    for n in start..=end {
-        let Some(&line) = lines.get((n - 1) as usize) else {
+    let from = start.saturating_sub(1) as usize;
+    for (n, line) in (start..=end).zip(content.lines().skip(from)) {
+        if !windows.iter().any(|window| window.contains(&n)) {
+            skipped += 1;
             continue;
-        };
+        }
         let blank = line.trim().is_empty();
         if blank && prev_blank {
             continue;
         }
         prev_blank = blank;
-        if noise.contains(&n) {
+        if hidden.contains(&n) {
             skipped += 1;
             continue;
         }
@@ -349,14 +328,31 @@ fn fence(hit: &Hit, content: &str, file_type: FileType) -> Fence {
         shown.push(FenceLine::Code(n, line.to_owned()));
     }
     shown.extend(gap(skipped));
-    Fence {
+    Some(Fence {
         range: (start, end),
         lines: shown,
-    }
+    })
 }
 
-/// The lines a fence of `hit` spans, before any is left out.
-fn shown_range(hit: &Hit, content: &str, lines: &[&str]) -> (u32, u32) {
+/// The lines of the definition `hit` its fence leaves out: noise (comments
+/// and debug lines), and the less telling lines of a long definition.
+fn hidden(hit: &Hit, content: &str, file_type: FileType) -> HashSet<u32> {
+    let range = hit.range();
+    let mut hidden = strip::strip_noise(content, &hit.path, range);
+    if let (Some((start, end)), FileType::Code(_)) = (range, file_type) {
+        if let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit)) {
+            let keep: HashSet<u32> = keep.into_iter().collect();
+            hidden.extend((start..=end).filter(|n| !keep.contains(n)));
+        }
+    }
+    hidden
+}
+
+/// The lines a fence shows for `hit`, before any is left out: the whole of a
+/// small file, else the definition or ten lines either side of the hit. A
+/// definition near the top skips its file's imports.
+fn shown_range(hit: &Hit, content: &str) -> RangeInclusive<u32> {
+    let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
     let (start, end) = if estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD {
         (1, total)
@@ -367,17 +363,14 @@ fn shown_range(hit: &Hit, content: &str, lines: &[&str]) -> (u32, u32) {
         (s.max(1), e.min(total))
     };
     if !hit.is_definition() || start > 5 {
-        return (start, end);
+        return start..=end;
     }
     let first_code = (start..=end)
         .map_while(|n| lines.get((n - 1) as usize).map(|line| (n, line.trim())))
         .find(|(_, line)| !line.is_empty() && !is_import(line))
         .map(|(n, _)| n);
-    match first_code {
-        // Skip only when a line past the imports is left to show.
-        Some(n) if n > start => (n, end),
-        _ => (start, end),
-    }
+    // Skip only when a line past the imports is left to show.
+    first_code.unwrap_or(start)..=end
 }
 
 /// Whether a trimmed line imports a module, in any language a fence shows.
@@ -491,72 +484,51 @@ fn within_parse_limit(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
 }
 
-/// The cached outline of a code file within the parse limit.
-fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
-    if !matches!(detect_file_type(path), FileType::Code(_)) {
+/// The innermost scope around a usage: a definition in code, a section in
+/// Markdown.
+#[derive(Debug, PartialEq, Eq)]
+struct Scope {
+    /// Its first line, which tells it from another with the same label.
+    start: u32,
+    /// `function foo` or `class Bar`, or `§Heading`.
+    label: String,
+}
+
+/// The scope around `hit`, a usage. `None` for a definition, at the top
+/// level and in other files.
+fn scope(hit: &Hit, cache: &OutlineCache) -> Option<Scope> {
+    if hit.is_definition() {
         return None;
     }
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    if meta.len() > tilth_core::source::MAX_FILE_SIZE {
-        return None;
-    }
-    // The cache is shared with read and map, so the language comes from the
-    // content as theirs does: a `.h` holding C++ is C++.
-    Some(cache.text_outline(path, mtime, usize::MAX, |max_lines| {
-        // An unreadable file gets an empty outline, so its hits show no
-        // outline around them; the hits themselves are reported either way.
-        let content = tilth_core::source::read_source(path)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let file_type = detect_file_type_with_content(path, &content);
-        read::outline::generate(path, file_type, &content, max_lines)
-    }))
-}
-
-/// The index of the outline line whose range holds `line`.
-fn enclosing_outline_idx(path: &Path, line: u32, cache: &OutlineCache) -> Option<usize> {
-    let outline = outline(path, cache)?;
-    outline.lines().position(|entry| holds(entry, line))
-}
-
-/// The outline entry that holds `line`, with two entries either side.
-fn outline_around(path: &Path, line: u32, cache: &OutlineCache) -> Option<Outline> {
-    let outline = outline(path, cache)?;
-    let lines: Vec<&str> = outline.lines().collect();
-    let at = lines.iter().position(|entry| holds(entry, line))?;
-    let start = at.saturating_sub(2);
-    let end = (at + 3).min(lines.len());
-    Some(Outline {
-        lines: lines[start..end].iter().map(|&l| l.to_owned()).collect(),
-        at: at - start,
-    })
-}
-
-/// Whether the outline line `entry`, as `[20-115] fn run`, spans `line`.
-fn holds(entry: &str, line: u32) -> bool {
-    extract_line_range(entry).is_some_and(|(s, e)| (s..=e).contains(&line))
-}
-
-/// The scope around a usage: `"function foo"` or `"class Bar"` in code,
-/// `"§Heading"` in Markdown. `None` at the top level and in other files.
-fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
-    match detect_file_type(path) {
+    match detect_file_type(&hit.path) {
         FileType::Code(_) => {
-            let s = tilth_core::search::scope::enclosing_definition_at(path, line, cache)?;
-            Some(format!("{} {}", s.kind, s.path))
+            let s = enclosing_definition_at(&hit.path, hit.line, cache)?;
+            Some(Scope {
+                start: s.line,
+                label: format!("{} {}", s.kind, s.path),
+            })
         }
-        FileType::Markdown => markdown_enclosing_scope(path, line),
+        FileType::Markdown => markdown_enclosing_scope(&hit.path, hit.line),
         _ => None,
     }
 }
 
-/// Find the deepest ATX-heading section that encloses `match_line`. Returns
-/// the heading text prefixed with `§`. A `# foo` line inside a fenced or
+/// The type or module that holds the definition `hit`: `Engine` for a method
+/// in `impl Engine`. `None` when none does. An impl's own line names its
+/// type.
+fn owner(hit: &Hit, cache: &OutlineCache) -> Option<String> {
+    let HitKind::Definition { name, .. } = &hit.kind else {
+        return None;
+    };
+    let parsed = cache.parsed(&hit.path)?;
+    definition_owner_at(&parsed, hit.line, split_qualified(name).1)
+}
+
+/// The deepest ATX-heading section that encloses `match_line`, its heading's
+/// text prefixed with `§`. A `# foo` line inside a fenced or
 /// indented code block is NOT a heading — the tree-sitter-md block grammar
 /// owns that distinction, so we don't need our own fence pre-pass.
-fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
+fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<Scope> {
     if match_line == 0 || !within_parse_limit(path) {
         return None;
     }
@@ -565,7 +537,7 @@ fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
     let lines: Vec<&str> = content.lines().collect();
     let mut best: Option<(tree_sitter::Node, u32)> = None;
     walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
-    let (heading, _) = best?;
+    let (heading, start) = best?;
     let text = tilth_core::outline::heading_text(heading, &lines);
     if text.is_empty() {
         return None;
@@ -577,7 +549,10 @@ fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
     } else {
         text
     };
-    Some(format!("§{display}"))
+    Some(Scope {
+        start,
+        label: format!("§{display}"),
+    })
 }
 
 fn walk_md_for_enclosing<'a>(
@@ -617,29 +592,6 @@ fn walk_md_for_enclosing<'a>(
     }
 }
 
-/// Extract (`start_line`, `end_line`) from an outline entry like "[20-115]" or "[16]".
-fn extract_line_range(line: &str) -> Option<(u32, u32)> {
-    let trimmed = line.trim();
-    if !trimmed.starts_with('[') {
-        return None;
-    }
-    let end = trimmed.find(']')?;
-    let range_str = &trimmed[1..end];
-    if let Some((a, b)) = range_str.split_once('-') {
-        let start: u32 = a.trim().parse().ok()?;
-        // Handle import ranges like "[1-]"
-        let end: u32 = if b.trim().is_empty() {
-            start
-        } else {
-            b.trim().parse().ok()?
-        };
-        Some((start, end))
-    } else {
-        let n: u32 = range_str.trim().parse().ok()?;
-        Some((n, n))
-    }
-}
-
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
@@ -659,6 +611,11 @@ mod tests {
         let mut entries = reader.entries(&[hit]);
         assert_eq!(entries.len(), 1);
         (entries.remove(0), reader.left)
+    }
+
+    /// A usage on `line` of `path`.
+    fn usage(path: &Path, line: u32) -> Hit {
+        Hit::new(path, line, "", false, 5, SystemTime::now(), HitKind::Usage)
     }
 
     /// The heading hit of a section spanning `section` in `path`.
@@ -694,25 +651,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.ts");
         std::fs::write(&p, "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n").unwrap();
-        let hit = Hit::new(
-            &p,
-            3,
-            "    const x = 1;",
-            false,
-            5,
-            SystemTime::now(),
-            HitKind::Usage,
-        );
+        let hit = usage(&p, 3);
 
         let (entry, _) = read_one(&hit, 0);
-        let Entry::One { scope, .. } = entry else {
-            panic!("one hit reads as one entry");
+        let Entry::Usages { scope, .. } = entry else {
+            panic!("a usage reads as usages");
         };
         assert_eq!(scope.as_deref(), Some("function Foo.bar"));
     }
 
-    /// A small file's fence holds the hit's line once; the line is its
-    /// preview, which the printer leaves out over the fence.
+    /// A small file's fence holds the hit's line once, and the printer leaves
+    /// the line out over it.
     #[test]
     fn a_hit_with_a_fence_shows_its_line_only_in_the_fence() {
         let tmp = tempfile::tempdir().unwrap();
@@ -728,8 +677,8 @@ mod tests {
         let hit = Hit::new(&p, 4, line, true, 7, SystemTime::now(), kind);
 
         let (entry, left) = read_one(&hit, 1);
-        let Entry::One {
-            preview: Preview::Line,
+        let Entry::Definition {
+            section: None,
             body: Some(Body::Source { fence, .. }),
             ..
         } = entry
@@ -742,6 +691,7 @@ mod tests {
             .filter(|l| matches!(l, FenceLine::Code(_, text) if text == line))
             .count();
         assert_eq!((shown, left), (1, 0));
+        assert!(fence.shows(4));
     }
 
     #[test]
@@ -756,8 +706,8 @@ mod tests {
 
         let hit = heading(&p, "Session 50", (3, 7));
         let (entry, _) = read_one(&hit, 0);
-        let Entry::One {
-            preview: Preview::Section { lines, more },
+        let Entry::Definition {
+            section: Some(Section { lines, more }),
             ..
         } = entry
         else {
@@ -776,8 +726,8 @@ mod tests {
         for expand in [0, 5] {
             let hit = heading(&p, "Big Section", (1, 61));
             let (entry, left) = read_one(&hit, expand);
-            let Entry::One {
-                preview: Preview::Section { lines, more },
+            let Entry::Definition {
+                section: Some(Section { lines, more }),
                 body: None,
                 ..
             } = entry
@@ -794,17 +744,20 @@ mod tests {
     }
 
     #[test]
-    fn scope_label_code_combines_kind_and_name() {
+    fn a_scope_in_code_is_its_kind_and_name() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.ts");
         std::fs::write(&p, "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n").unwrap();
         let cache = OutlineCache::new();
-        let label = scope_label(&p, 3, &cache).unwrap();
-        assert_eq!(label, "function Foo.bar");
+        let around = scope(&usage(&p, 3), &cache).unwrap();
+        assert_eq!(
+            (around.start, around.label.as_str()),
+            (2, "function Foo.bar")
+        );
     }
 
     #[test]
-    fn scope_label_markdown_returns_section() {
+    fn a_scope_in_markdown_is_its_section() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.md");
         std::fs::write(
@@ -813,8 +766,11 @@ mod tests {
         )
         .unwrap();
         let cache = OutlineCache::new();
-        let label = scope_label(&p, 7, &cache).unwrap();
-        assert_eq!(label, "§Cost Accounting");
+        let around = scope(&usage(&p, 7), &cache).unwrap();
+        assert_eq!(
+            (around.start, around.label.as_str()),
+            (3, "§Cost Accounting")
+        );
     }
 
     #[test]
@@ -823,7 +779,7 @@ mod tests {
         let p = tmp.path().join("a.md");
         let long = "x".repeat(80);
         std::fs::write(&p, format!("## {long}\n\nbody\n")).unwrap();
-        let label = markdown_enclosing_scope(&p, 3).unwrap();
+        let label = markdown_enclosing_scope(&p, 3).unwrap().label;
         // 60-char window means 57 chars + "..." (display starts after the "§").
         assert!(label.starts_with("§"));
         assert!(label.ends_with("..."));
@@ -852,7 +808,7 @@ mod tests {
         )
         .unwrap();
         // Line 7 (`x = 1`) is inside the fence; the only real heading is `## Outer`.
-        let label = markdown_enclosing_scope(&p, 7).unwrap();
+        let label = markdown_enclosing_scope(&p, 7).unwrap().label;
         assert_eq!(label, "§Outer");
     }
 
@@ -872,12 +828,12 @@ mod tests {
         // Line 5 is the 7-hash line; line 7 is the line after.
         // Both should resolve to the only real heading, "Real Heading".
         assert_eq!(
-            markdown_enclosing_scope(&p, 5),
-            Some("§Real Heading".to_string())
+            markdown_enclosing_scope(&p, 5).unwrap().label,
+            "§Real Heading"
         );
         assert_eq!(
-            markdown_enclosing_scope(&p, 7),
-            Some("§Real Heading".to_string())
+            markdown_enclosing_scope(&p, 7).unwrap().label,
+            "§Real Heading"
         );
     }
 
@@ -892,12 +848,12 @@ mod tests {
         // Line 3 is the no-space candidate; both line 3 and line 5 must
         // resolve to the only real heading.
         assert_eq!(
-            markdown_enclosing_scope(&p, 3),
-            Some("§Real Heading".to_string())
+            markdown_enclosing_scope(&p, 3).unwrap().label,
+            "§Real Heading"
         );
         assert_eq!(
-            markdown_enclosing_scope(&p, 5),
-            Some("§Real Heading".to_string())
+            markdown_enclosing_scope(&p, 5).unwrap().label,
+            "§Real Heading"
         );
     }
 
@@ -941,7 +897,7 @@ mod tests {
         // Pin both constants — if either changes, this assertion fails and
         // the test author has to consider the worst-case product (currently
         // 10 * 40 = 400 lines extra in default preview, on top of the
-        // outline context per match).
+        // matched line per match).
         assert_eq!(
             MARKDOWN_PREVIEW_MAX_LINES, 40,
             "if you change MARKDOWN_PREVIEW_MAX_LINES, also re-evaluate the \
@@ -950,24 +906,18 @@ mod tests {
         );
     }
 
-    /// The outline cache is shared by read, search and map, keyed by path
-    /// and mtime. Search's outline context read a `.h` by its path alone,
-    /// as C, so the outline cached for a C++ header depended on which tool
-    /// reached it first.
+    /// A `.h` that holds C++ is C++ by its text, not C by its ending, so a
+    /// usage in it is in the C++ method around it.
     #[test]
-    fn search_outline_context_reads_a_cpp_header_as_cpp() {
+    fn the_scope_of_a_usage_in_a_cpp_header_is_read_as_cpp() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("shape.h");
         std::fs::write(
             &path,
-            "#pragma once\nclass Shape {\n public:\n  int area() const { return 0; }\n  int sides() { return 4; }\n};\n",
+            "#pragma once\nclass Shape {\n public:\n  int area() const {\n    return sides();\n  }\n  int sides() { return 4; }\n};\n",
         )
         .unwrap();
-        let content = std::fs::read_to_string(&path).unwrap();
-        let file_type = tilth_core::lang::detect_file_type_with_content(&path, &content);
-        assert_eq!(file_type, FileType::Code(tilth_core::types::Lang::Cpp));
-        let expected = read::outline::generate(&path, file_type, &content, usize::MAX);
-        let cache = OutlineCache::new();
-        assert_eq!(outline(&path, &cache).as_deref(), Some(expected.as_str()));
+        let around = scope(&usage(&path, 5), &OutlineCache::new()).unwrap();
+        assert_eq!(around.label, "function Shape.area");
     }
 }

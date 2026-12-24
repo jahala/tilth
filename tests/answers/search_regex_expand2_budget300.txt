@@ -2,28 +2,28 @@
 
 ## Usages — other (8)
 
-### pkg_00/use_000.rs:3 [usage in function use_0_0]
+### pkg_00/use_000.rs:3 [match in function use_0_0]
 -> [3]   pub fn use_0_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_001.rs:3 [usage in function use_1_0]
+### pkg_00/use_001.rs:3 [match in function use_1_0]
 -> [3]   pub fn use_1_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_002.rs:3 [usage in function use_2_0]
+### pkg_00/use_002.rs:3 [match in function use_2_0]
 -> [3]   pub fn use_2_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_003.rs:3 [usage in function use_3_0]
+### pkg_00/use_003.rs:3 [match in function use_3_0]
 -> [3]   pub fn use_3_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_004.rs:3 [usage in function use_4_0]
+### pkg_00/use_004.rs:3 [match in function use_4_0]
 -> [3]   pub fn use_4_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_005.rs:3 [usage in function use_5_0]
+### pkg_00/use_005.rs:3 [match in function use_5_0]
 -> [3]   pub fn use_5_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_006.rs:3 [usage in function use_6_0]
+### pkg_00/use_006.rs:3 [match in function use_6_0]
 -> [3]   pub fn use_6_0(ctx: &Context) -> u32 {
 
-### pkg_00/use_007.rs:3 [usage in function use_7_0]
+### pkg_00/use_007.rs:3 [match in function use_7_0]
 -> [3]   pub fn use_7_0(ctx: &Context) -> u32 {
 
 ... truncated: 2 matches, 176 location rows and 2 expansions left out (budget: 300). Raise it.
