@@ -1376,8 +1376,9 @@ definition it wraps is found by itself. The scope of a line, which labels
 usages and callers, skips a field, since code in its initializer is in
 the type. An answer that does not follow from the thing is a `Difference`
 in the row it holds for: `NotInScope` on a C struct, `Weight(50)` on a
-TypeScript `type`. The outline still has its own list, in
-`outline::node_to_entry` (#544).
+TypeScript `type`. The outline takes its names from the table too, so an
+entry has the name search finds it by, but which nodes are entries is
+still a list of its own, in `outline::entry_kind` (#544).
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in

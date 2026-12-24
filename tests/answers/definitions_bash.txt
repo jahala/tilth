@@ -8,7 +8,7 @@ work                                        -                           function
 LIMIT=1                                     LIMIT 60                    definition LIMIT
 
 # variable_assignment
-ROWS[0]=1                                   -                           definition ROWS[0]
+ROWS[0]=1                                   ROWS 60                     definition ROWS
 
 # declaration_command
 export RATE="                               RATE 60                     -
