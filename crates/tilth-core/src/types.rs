@@ -1,5 +1,5 @@
-//! The type alphabet shared by every layer: languages, file types and
-//! outline entries.
+//! The type alphabet shared by every layer: languages, file types, outline
+//! entries and test entries.
 
 /// Programming language, carried through the type system so downstream
 /// code never re-detects. Adding a language means adding an arm here
@@ -102,6 +102,32 @@ pub enum OutlineKind {
     Export,
     Property,
     Module,
+}
+
+/// The kind of a test-structure entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestKind {
+    /// A grouping call: `describe(...)` or `context(...)`.
+    Suite,
+    /// A single test: `it(...)`, `test(...)`, or `specify(...)`.
+    Case,
+}
+
+/// One suite or case found in a test file, in source order with its nesting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestEntry {
+    /// The test's title: the call's first string argument, quotes stripped.
+    pub name: String,
+    /// The function called (`describe`, `context`, `it`, `test`, or `specify`), or Bats `@test`.
+    pub callee: String,
+    /// Suite or case.
+    pub kind: TestKind,
+    /// 1-based line of the call.
+    pub start_line: u32,
+    /// 1-based line where the call expression or Bats body ends.
+    pub end_line: u32,
+    /// Nesting depth: 0 at the top level, one more per enclosing suite.
+    pub depth: u8,
 }
 
 /// UTF-8 safe string truncation. Never panics on multi-byte characters.

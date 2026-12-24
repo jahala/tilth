@@ -13,9 +13,8 @@ use crate::lang::treesitter::{
     extract_definition_name, in_function, node_text_simple, NodeTextMode,
 };
 use crate::manifests::Manifests;
-use crate::parsed::Parsed;
-use crate::test_structure::{TestEntry, TestKind};
-use crate::types::Lang;
+use crate::parser;
+use crate::types::{TestEntry, TestKind};
 
 const CALLEE_QUERY: &str = "(command name: (command_name) @callee)\n";
 
@@ -135,8 +134,7 @@ fn sourced_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Tar
 /// Bash parses `@test "title" {` as a command, without pairing the braces.
 /// Rewrite only those headers as functions in a scratch copy so Bash can
 /// find each body's closing brace. Preserve line breaks for the result ranges.
-fn bats_cases(parsed: &Parsed) -> Vec<TestEntry> {
-    let (root, content) = (parsed.root(), parsed.text());
+fn bats_cases(root: tree_sitter::Node, content: &str) -> Vec<TestEntry> {
     let mut titles = std::collections::BTreeMap::new();
     let mut normalized = String::new();
     let mut copied_until = 0;
@@ -198,10 +196,10 @@ fn bats_cases(parsed: &Parsed) -> Vec<TestEntry> {
         return Vec::new();
     }
     normalized.push_str(&content[copied_until..]);
-    let Some(normalized) = Parsed::new(normalized, Lang::Bash) else {
+    let Some(normalized) = parser::tree(&tree_sitter_bash::LANGUAGE.into(), &normalized) else {
         return Vec::new();
     };
-    let root = normalized.root();
+    let root = normalized.root_node();
     let mut cursor = root.walk();
     root.named_children(&mut cursor)
         .filter_map(|node| {
@@ -345,6 +343,7 @@ mod bats_tests {
     use super::*;
     use crate::parsed::parse;
     use crate::test_structure::test_entries;
+    use crate::types::Lang;
 
     #[test]
     fn bats_names_cases_and_their_brace_ranges() {

@@ -11,8 +11,8 @@ use crate::lang::import_rules::{
     Statements,
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{first_line, node_text_simple, NodeTextMode};
-use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",

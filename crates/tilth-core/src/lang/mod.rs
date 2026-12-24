@@ -2,6 +2,7 @@ pub mod definitions;
 pub mod detection;
 pub(crate) mod entries;
 pub(crate) mod import_rules;
+pub(crate) mod test_calls;
 pub mod treesitter;
 
 pub mod spec;

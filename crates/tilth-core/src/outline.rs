@@ -10,8 +10,8 @@ use crate::lang::treesitter::{
     is_or_body_of, is_type_reference, node_text_simple, NodeTextMode, PASS_THROUGH_KINDS,
 };
 use crate::parsed::Parsed;
-use crate::test_structure::{test_entries, TestEntry};
-use crate::types::{Lang, OutlineEntry, OutlineKind};
+use crate::test_structure::test_entries;
+use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
 
 /// Parse markdown content into a tree-sitter block tree.
 ///

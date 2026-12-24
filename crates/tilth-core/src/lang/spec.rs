@@ -14,9 +14,8 @@ use tree_sitter_language::LanguageFn;
 use crate::lang::definitions::Definitions;
 use crate::lang::entries::{doc_comment, signature_of};
 use crate::lang::import_rules::ImportRules;
-use crate::parsed::Parsed;
-use crate::test_structure::{called_tests, TestEntry};
-use crate::types::{Lang, OutlineKind};
+use crate::lang::test_calls::called_tests;
+use crate::types::{Lang, OutlineKind, TestEntry};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -183,9 +182,9 @@ pub(crate) enum OwnObject {
     InQuery,
     /// By a name the grammar reads as any other: Python's `self`.
     Named(&'static str),
-    /// By the name a method of the file gives it, `None` in a file without a
-    /// method.
-    Receiver(fn(&Parsed) -> Option<String>),
+    /// By the name a method of the file gives it, read from the file's root
+    /// and its text. `None` in a file without a method.
+    Receiver(fn(Node, &str) -> Option<String>),
 }
 
 /// How a language's definitions read as the entries of an outline.
@@ -221,8 +220,9 @@ pub struct TestRules {
     /// How a file that is no test file holds tests. `None` for a language
     /// that keeps them in test files.
     pub in_source: Option<InSourceTests>,
-    /// The suites and cases of a test file (`test_structure::test_entries`).
-    pub(crate) entries: fn(&Parsed) -> Vec<TestEntry>,
+    /// The suites and cases of a test file, given its root and its text
+    /// (`test_structure::test_entries`).
+    pub(crate) entries: fn(Node, &str) -> Vec<TestEntry>,
 }
 
 impl TestRules {

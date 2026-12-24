@@ -54,7 +54,7 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
     let own = match rules.own {
         OwnObject::InQuery => None,
         OwnObject::Named(name) => Some(name.to_owned()),
-        OwnObject::Receiver(name) => match name(parsed) {
+        OwnObject::Receiver(name) => match name(parsed.root(), parsed.text()) {
             // A file with no method has no receiver to reach a member through.
             None => return Vec::new(),
             receiver => receiver,
