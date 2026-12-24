@@ -936,7 +936,7 @@ fn collect_symbol_names(entry: &crate::types::OutlineEntry, out: &mut Vec<String
 /// a destructuring pattern, an operator (`<<`) or an `impl` block's. A name of
 /// one character (`T`, `f`) is too generic to search for.
 fn is_noise_name(name: &str) -> bool {
-    name.starts_with(['<', '{', '('])
+    name.starts_with(['<', '{', '[', '('])
         || name.starts_with(UNNAMED)
         || name.starts_with("impl ")
         || name.chars().count() == 1
@@ -1542,7 +1542,7 @@ mod tests {
         let cases = [
             (
                 "a.js",
-                "export const { x, y } = value;\nexport default class {}\nexport function run() {}\n",
+                "export const { x, y } = value;\nexport const [z, w] = value;\nexport default class {}\nexport function run() {}\n",
             ),
             (
                 "a.cpp",
