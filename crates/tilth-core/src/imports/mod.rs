@@ -109,7 +109,7 @@ fn line_imports(content: &str, lang: Lang) -> impl Iterator<Item = Reference> + 
         .filter(move |(line, _)| is_import_line(line, lang))
         .map(move |(text, line)| {
             Reference::from(Import {
-                source: crate::lang::outline::extract_import_source(text, Some(lang)),
+                source: crate::outline::extract_import_source(text, Some(lang)),
                 line,
                 start_line: line,
                 end_line: line,

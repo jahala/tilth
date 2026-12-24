@@ -27,6 +27,8 @@ pub mod index;
 pub mod lang;
 mod manifests;
 #[doc(hidden)]
+pub mod outline;
+#[doc(hidden)]
 pub mod parsed;
 #[doc(hidden)]
 pub mod parser;
@@ -55,8 +57,8 @@ pub use imports::{
 };
 pub use index::bloom::BloomFilterCache;
 pub use lang::import_rules::{Binding, Import, ModDecl};
-pub use lang::outline::{extract_import_source, outline_entries, Outline};
 pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
+pub use outline::{extract_import_source, outline_entries, Outline};
 pub use parsed::Parsed;
 pub use search::callers::{find_callers_batch, Caller, CallerMatch, CallerWalk};
 pub use search::deps::{analyze_deps, Call, Dependent, DepsResult, Link, LocalDep};

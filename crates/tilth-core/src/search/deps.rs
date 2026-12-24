@@ -13,10 +13,10 @@ use crate::imports::{
     can_be_imported, declared_package, is_external, references, resolves_imports, Unit,
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
-use crate::lang::outline::{outline_entries, UNNAMED};
 use crate::lang::table::spec;
 use crate::lang::{detect_file_type, detect_file_type_with_content, is_test_file, manifest_root};
 use crate::manifests::Manifests;
+use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::{find_callers_batch, Caller, CallerMatch};

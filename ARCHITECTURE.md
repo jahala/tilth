@@ -795,7 +795,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
 
 Both markdown paths (`read/outline/markdown.rs` for outlines and
 `find_defs_markdown_buf` for search defs) share the same parser and
-heading helpers via `lang/outline.rs::{parse_markdown, heading_level,
+heading helpers via `outline.rs::{parse_markdown, heading_level,
 heading_text}`. Each walks `section` nodes from the same tree, so the
 fence-state tracking that used to live in two places now lives at the
 parser level — adding a markdown edge case (lazy continuations, info

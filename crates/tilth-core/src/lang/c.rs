@@ -94,7 +94,7 @@ fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Ta
 /// `struct point;` (line 3), a prototype (line 9) and a bodiless
 /// `struct point` used as a return type (line 17). The include guard wraps the
 /// type definitions, as it does in a header. Shared by the C tests in
-/// `lang::outline`, `search::symbol` and `search::scope`.
+/// `outline`, `search::symbol` and `search::scope`.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub const C_DEFINITIONS_FIXTURE: &str = "#ifndef SHAPES_H

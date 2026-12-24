@@ -7,13 +7,13 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::outline::doc_comment;
 use crate::lang::outline_language;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
 use crate::lang::treesitter::{compiled_query, extract_definition_name, first_line};
+use crate::outline::doc_comment;
 use crate::parsed::Parsed;
 use crate::test_structure::called_tests;
 
@@ -222,7 +222,7 @@ fn method_receiver(parsed: &Parsed) -> Option<String> {
 
 /// Package-level Go declarations of every kind the outline, symbol search and
 /// grok must see: a grouped `const` block, a single `const`, a `var`, a struct
-/// `type` and a function. Shared by the Go tests in `lang::outline`,
+/// `type` and a function. Shared by the Go tests in `outline`,
 /// `search::symbol` and `search::grok` so they pin one source.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]

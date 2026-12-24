@@ -3,11 +3,11 @@
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::outline::outline_entries;
 use crate::lang::outline_language;
 use crate::lang::spec::OwnObject;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::types::{OutlineEntry, OutlineKind};
 

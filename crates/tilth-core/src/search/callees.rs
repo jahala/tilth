@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::import_rules::Members;
-use crate::lang::outline::outline_entries;
 use crate::lang::outline_language;
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::types::{Lang, OutlineEntry};
 

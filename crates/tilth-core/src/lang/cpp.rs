@@ -231,7 +231,7 @@ pub(crate) fn has_cpp_syntax(src: &str) -> bool {
 /// block, a type alias and a scoped enum. The in-class declarations (lines 4
 /// and 8), the namespace-level prototype (line 14) and the forward
 /// `class Forward;` (line 12) must not count as definitions. Shared by the
-/// C++ tests in `lang::outline`, `search::symbol` and `search::scope`.
+/// C++ tests in `outline`, `search::symbol` and `search::scope`.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub const CPP_DEFINITIONS_FIXTURE: &str = "int &ref(int &x) { return x; }

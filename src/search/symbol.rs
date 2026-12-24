@@ -19,8 +19,8 @@ use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Sk
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::lang::outline::{heading_text, parse_markdown};
 use tilth_core::lang::{detect_file_type_with_content, outline_language};
+use tilth_core::outline::{heading_text, parse_markdown};
 use tilth_core::search::scope::{
     definition_owner, names_definition, names_module, split_qualified,
 };

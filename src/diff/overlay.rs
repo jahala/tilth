@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::outline_entries;
+use tilth_core::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
 use tilth_core::{conflict, Parsed};
 

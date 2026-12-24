@@ -255,7 +255,7 @@ fn sourced_path(statement: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use crate::imports::is_import_line;
-    use crate::lang::outline::extract_import_source;
+    use crate::outline::extract_import_source;
     use crate::test_imports::{related, write_tree};
     use crate::types::Lang;
 

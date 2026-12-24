@@ -13,7 +13,7 @@ use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
 use crate::lang::import_rules::ImportRules;
-use crate::lang::outline::{doc_comment, signature_of};
+use crate::outline::{doc_comment, signature_of};
 use crate::parsed::Parsed;
 use crate::test_structure::{called_tests, TestEntry};
 use crate::types::{Lang, OutlineKind};
