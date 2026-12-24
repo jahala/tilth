@@ -37,7 +37,7 @@ crates/tilth-core/src/
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
     mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_import_line(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
-  manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
+  manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
   outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.

@@ -1,7 +1,8 @@
 //! The project manifests that name a project's own modules: a Go module's
 //! `go.mod`, the `Cargo.toml` files of a Cargo workspace, and the gemspecs
 //! and `Gemfile` of Ruby gems. Import resolution reads them to tell an import
-//! of the project's own code from an import of another project's.
+//! of the project's own code from an import of another project's. A
+//! workspace's list of members, Cargo's or npm's, is read here too.
 
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +11,9 @@ use std::sync::Arc;
 use dashmap::DashMap;
 
 use crate::canonical::normalize_path;
+
+const CARGO_MANIFEST: &str = "Cargo.toml";
+const NPM_MANIFEST: &str = "package.json";
 
 /// A Go module: the directory holding its `go.mod`, and the module path
 /// that file declares.
@@ -179,18 +183,46 @@ fn read_workspace(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
     let Some(manifest) = read_manifest(dir) else {
         return ControlFlow::Continue(());
     };
-    let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) else {
+    let Some(members) = cargo_members(dir, &manifest) else {
         return ControlFlow::Continue(());
     };
-    let excluded: Vec<PathBuf> = strings(workspace, "exclude")
-        .map(|path| normalize_path(&dir.join(path)))
-        .collect();
-    let mut libraries: Vec<RustLibrary> = strings(workspace, "members")
-        .flat_map(|pattern| members(dir, pattern, &excluded))
-        .filter_map(|member| library(&member, &read_manifest(&member)?))
+    let mut libraries: Vec<RustLibrary> = members
+        .iter()
+        .filter_map(|member| library(member, &read_manifest(member)?))
         .collect();
     libraries.extend(library(dir, &manifest));
     ControlFlow::Break(Some(libraries.into()))
+}
+
+/// The directories of the packages `manifest`, the `Cargo.toml` in `dir`,
+/// lists as its workspace's members. `None` without a `[workspace]` table.
+#[must_use]
+pub fn cargo_members(dir: &Path, manifest: &toml::Table) -> Option<Vec<PathBuf>> {
+    let workspace = manifest.get("workspace")?.as_table()?;
+    let excluded: Vec<PathBuf> = strings(workspace, "exclude")
+        .map(|path| normalize_path(&dir.join(path)))
+        .collect();
+    let listed = strings(workspace, "members")
+        .flat_map(|pattern| members(dir, pattern, CARGO_MANIFEST, &excluded))
+        .collect();
+    Some(listed)
+}
+
+/// The directories of the packages that `patterns`, the `workspaces` of the
+/// `package.json` in `dir`, list. One that starts with `!` takes a package
+/// out of what the globs list, wherever it stands among them.
+#[must_use]
+pub fn npm_members(dir: &Path, patterns: &[&str]) -> Vec<PathBuf> {
+    let excluded: Vec<PathBuf> = patterns
+        .iter()
+        .filter_map(|pattern| pattern.strip_prefix('!'))
+        .flat_map(|pattern| members(dir, pattern, NPM_MANIFEST, &[]))
+        .collect();
+    patterns
+        .iter()
+        .filter(|pattern| !pattern.starts_with('!'))
+        .flat_map(|pattern| members(dir, pattern, NPM_MANIFEST, &excluded))
+        .collect()
 }
 
 /// The library of the package `dir/Cargo.toml` describes, when it has a
@@ -206,7 +238,7 @@ fn read_package(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
 
 /// `dir/Cargo.toml`, parsed. `None` when there is none or it is no TOML.
 fn read_manifest(dir: &Path) -> Option<toml::Table> {
-    let path = dir.join("Cargo.toml");
+    let path = dir.join(CARGO_MANIFEST);
     if !path.is_file() {
         return None;
     }
@@ -225,8 +257,8 @@ fn strings<'a>(table: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a st
 
 /// The package directories a workspace at `root` lists as members by
 /// `pattern`: the directory it names, or each directory its glob matches
-/// that holds a `Cargo.toml` and lies in none of `excluded`.
-fn members(root: &Path, pattern: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
+/// that lies in none of `excluded`, when it holds a `manifest`.
+fn members(root: &Path, pattern: &str, manifest: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
     let mut globbed = false;
     for component in Path::new(pattern).components() {
@@ -250,11 +282,11 @@ fn members(root: &Path, pattern: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
             .filter(|dir| dir.file_name().is_some_and(|name| matcher.is_match(name)))
             .collect();
     }
-    // Cargo excludes a member only when a glob found it.
+    // Only a member a glob found is excluded: one listed by name is meant.
     dirs.into_iter()
         .map(|dir| normalize_path(&dir))
         .filter(|dir| !globbed || !excluded.iter().any(|ex| dir.starts_with(ex)))
-        .filter(|dir| dir.join("Cargo.toml").is_file())
+        .filter(|dir| dir.join(manifest).is_file())
         .collect()
 }
 

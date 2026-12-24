@@ -129,8 +129,8 @@ mod tests {
     use super::*;
     use crate::test_imports::{related, write_tree};
 
-    /// Hot-file counting aggregates the importers of one file by its path, so
-    /// each spelling of it must resolve to the same one, with no `..` left.
+    /// A file is known by its path, so each spelling of it must resolve to the
+    /// same one, with no `..` left.
     #[test]
     fn two_spellings_of_one_file_resolve_to_one_path() {
         let tmp = tempfile::tempdir().unwrap();

@@ -34,6 +34,9 @@ pub mod detection {
 pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }
+pub mod manifests {
+    pub use crate::manifests::{cargo_members, npm_members};
+}
 pub mod outline {
     pub use crate::outline::{
         header_end, heading_level, heading_text, parse_markdown, walk_top_level,
@@ -78,7 +81,7 @@ pub mod types {
     pub use crate::types::truncate_str;
 }
 pub mod walk {
-    pub use crate::search::walk::{base_walk_builder, walk_builder, walker, ParallelWalk};
+    pub use crate::search::walk::{base_walk_builder, narrow, walk_builder, walker, ParallelWalk};
 }
 
 /// Source and readers the tests of both crates share.

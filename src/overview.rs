@@ -1,32 +1,32 @@
 //! Project fingerprint for MCP initialization.
 //! Gives agents instant orientation without a tool call.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::format::{self, noun};
 use crate::git::{Git, GitError};
 use tilth_core::program::lang::{test_convention, test_dir};
+use tilth_core::program::manifests::{cargo_members, npm_members};
 use tilth_core::program::shown;
 use tilth_core::program::table::spec;
-use tilth_core::program::walk::base_walk_builder;
-use tilth_core::{detect_file_type, FileType, Lang, Unit, WalkConfig};
+use tilth_core::program::walk::{base_walk_builder, narrow};
+use tilth_core::{detect_file_type, FileType, Lang, WalkConfig};
 
 /// How many directories the `dirs:` line lists before it counts the rest.
 const DIRS_SHOWN: usize = 10;
 /// How many dependencies the `deps:` line lists before it counts the rest.
 const DEPS_SHOWN: usize = 10;
-/// How many hot files the `hot` line lists before it counts the rest.
-const HOT_SHOWN: usize = 5;
 /// How many walk entries the file count looks at before it stops and
 /// shows its count as a lower bound ("N+ source files"), so a huge tree
 /// stays within the overview's time limit.
 const COUNT_CAP: usize = 10_000;
-/// The walk depth of the deepest file the `dirs`, `hot` and `tests` lines
-/// look at: one two directories below the root.
+/// The depth of the deepest file the `dirs` and `tests` lines look at, below
+/// the root or the workspace member it is in: one two directories down.
 const SAMPLE_DEPTH: usize = 3;
 
 /// How long the overview may take, all its parts together. The MCP server
@@ -51,8 +51,6 @@ pub enum Part {
     Dirs,
     /// The `deps:` and `manifest:` lines.
     Manifest,
-    /// The `hot` line.
-    Hot,
     /// The `git:` line.
     Git,
     /// The `tests:` line.
@@ -61,11 +59,10 @@ pub enum Part {
 
 impl Part {
     /// Every part, in the order the overview shows them.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::SourceFiles,
         Self::Dirs,
         Self::Manifest,
-        Self::Hot,
         Self::Git,
         Self::Tests,
     ];
@@ -77,7 +74,6 @@ impl Part {
             Self::SourceFiles => "source files",
             Self::Dirs => "dirs",
             Self::Manifest => "manifest",
-            Self::Hot => "hot",
             Self::Git => "git",
             Self::Tests => "tests",
         }
@@ -163,13 +159,9 @@ pub fn fingerprint(root: &Path, walk: WalkConfig, deadline: Instant) -> Overview
     .unwrap_or_default()
 }
 
-/// The line a part gives, or `None`; a part cut short is added to `cut`.
-fn kept(
-    cut: &mut Vec<Part>,
-    part: Part,
-    line: Result<Option<String>, OutOfTime>,
-) -> Option<String> {
-    line.unwrap_or_else(|OutOfTime| {
+/// What a part gives, or `None`; a part cut short is added to `cut`.
+fn kept<T>(cut: &mut Vec<Part>, part: Part, given: Result<Option<T>, OutOfTime>) -> Option<T> {
+    given.unwrap_or_else(|OutOfTime| {
         cut.push(part);
         None
     })
@@ -189,9 +181,20 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
     if count.end == WalkEnd::Deadline {
         cut.push(Part::SourceFiles);
     }
-    // The `dirs`, `hot` and `tests` lines and the header's directory count
-    // describe this sample, so each is left out when it is cut short.
-    let sampled = sample_files(root, walk, deadline);
+    // The manifest lists the members of a workspace, which say where to
+    // sample.
+    let manifest = if deadline.passed() {
+        Err(OutOfTime)
+    } else {
+        Ok(find_manifest(root).map(|manifest| (manifest, parse_manifest(root, manifest))))
+    };
+    let members = match &manifest {
+        Ok(Some((_, Ok(info)))) => &info.members[..],
+        _ => &[],
+    };
+    // The `dirs` and `tests` lines and the header's directory count describe
+    // this sample, so each is left out when it is cut short.
+    let sampled = sample_files(root, members, walk, deadline);
     let sample = sampled.as_ref().map_err(|&out| out);
     if sample.is_err() {
         cut.push(Part::Dirs);
@@ -221,12 +224,6 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
     };
 
     let modules = sample.ok().map(|sample| modules(sample, primary_lang));
-    // A count the deadline cut short may have stopped before the first
-    // source file, so a missing language there does not mean no `hot` line.
-    let hot_lang = match primary_lang {
-        None if count.end == WalkEnd::Deadline => Err(OutOfTime),
-        lang => Ok(lang),
-    };
 
     // Header line. It names the directory it describes, since a reader may
     // work in another one: a worktree, or a client root elsewhere.
@@ -257,12 +254,7 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
     }
 
     // The manifest: the file found, and what it holds when it can be read.
-    let manifest = if deadline.passed() {
-        cut.push(Part::Manifest);
-        None
-    } else {
-        find_manifest(root).map(|manifest| (manifest, parse_manifest(root, manifest)))
-    };
+    let manifest = kept(&mut cut, Part::Manifest, manifest);
     if let Some((_, Ok(info))) = &manifest {
         if !info.deps.is_empty() {
             let dep_str = format::capped_list(info.deps.iter(), DEPS_SHOWN);
@@ -270,15 +262,11 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
         }
     }
 
-    // The hot files, git context and test style, in that order.
-    let hot = hot_files(root, sample, hot_lang, deadline);
-    if let Some(hot) = kept(&mut cut, Part::Hot, hot) {
-        lines.push(format!("  hot (× = importers): {hot}"));
-    }
+    // Git context and test style, in that order.
     if let Some(git) = kept(&mut cut, Part::Git, git_context(root, deadline)) {
         lines.push(format!("  git: {git}"));
     }
-    let tests = test_style(root, sample, primary_lang, deadline);
+    let tests = test_style(sample, primary_lang, deadline);
     if let Some(tests) = kept(&mut cut, Part::Tests, tests) {
         lines.push(format!("  tests: {tests}"));
     }
@@ -297,21 +285,20 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
 // Modules
 // ---------------------------------------------------------------------------
 
-/// The directories the `dirs` line lists, most files first: those with two
-/// or more files of the primary language, with their common prefix
-/// stripped. Keys in `module_lang_counts` may be "dir" or "dir/subdir" (for
-/// deeply nested projects).
+/// The directories the `dirs` line lists, most files first: the workspace's
+/// members, and the others with two or more files of the primary language,
+/// with their common prefix stripped.
 fn modules(sample: &Sample, primary_lang: Option<Lang>) -> Vec<String> {
-    // Collect dirs with >=2 primary-language files
     let mut mods: Vec<(String, usize)> = sample
-        .module_lang_counts
+        .modules
         .iter()
-        .filter_map(|(name, lang_map)| {
+        .filter_map(|(name, module)| {
             let count = primary_lang
-                .and_then(|l| lang_map.get(&l))
+                .and_then(|l| module.by_lang.get(&l))
                 .copied()
                 .unwrap_or(0);
-            if count >= 2 {
+            let least = if module.is_member { 1 } else { 2 };
+            if count >= least {
                 Some((name.clone(), count))
             } else {
                 None
@@ -486,26 +473,96 @@ fn count_sources(
 
 #[derive(Default)]
 struct Sample {
-    /// Top-level dirs → per-language file counts
-    module_lang_counts: HashMap<String, HashMap<Lang, usize>>,
-    /// Code files found: (path relative to root, size in bytes)
-    code_files: Vec<(PathBuf, u64)>,
+    /// The directories that hold code files, by their path below the root:
+    /// a workspace member, or one at most two levels down.
+    modules: HashMap<String, Module>,
+    /// The code files found.
+    code_files: Vec<PathBuf>,
     /// The names of the directories found.
     dir_names: BTreeSet<OsString>,
     /// The test conventions of the code files found.
     test_conventions: BTreeSet<&'static str>,
 }
 
-/// The top of the tree the `dirs`, `hot` and `tests` lines describe: files
-/// up to two directories below the root, and directories down to that depth.
-/// `Err` when `deadline` passes before the walk is done.
-fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sample, OutOfTime> {
+#[derive(Default)]
+struct Module {
+    is_member: bool,
+    /// Its code files per language.
+    by_lang: HashMap<Lang, usize>,
+}
+
+/// What the sample shows the top of: the project, and each member of its
+/// workspace.
+struct Units {
+    root: PathBuf,
+    members: HashSet<PathBuf>,
+    /// The members and every directory between the root and one of them.
+    leading: HashSet<PathBuf>,
+}
+
+impl Units {
+    fn new(root: &Path, members: &[PathBuf]) -> Self {
+        let members: HashSet<PathBuf> = members
+            .iter()
+            .filter(|member| *member != root && member.starts_with(root))
+            .cloned()
+            .collect();
+        let leading = members
+            .iter()
+            .flat_map(|member| member.ancestors().take_while(|dir| *dir != root))
+            .map(Path::to_path_buf)
+            .collect();
+        Self {
+            root: root.to_path_buf(),
+            members,
+            leading,
+        }
+    }
+
+    /// The innermost member that `path` is, or is in.
+    fn member<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.ancestors().find(|dir| self.members.contains(*dir))
+    }
+
+    /// Whether the sample holds `path`: it is near the top of its unit, or
+    /// on the way to a member.
+    fn sampled(&self, path: &Path) -> bool {
+        self.leading.contains(path)
+            || path
+                .strip_prefix(self.member(path).unwrap_or(&self.root))
+                .is_ok_and(|below| below.components().count() <= SAMPLE_DEPTH)
+    }
+
+    /// The depth below the root of the deepest entry the sample can hold.
+    fn depth(&self) -> usize {
+        let below_root = |member: &PathBuf| {
+            member
+                .strip_prefix(&self.root)
+                .map_or(0, |below| below.components().count())
+        };
+        SAMPLE_DEPTH + self.members.iter().map(below_root).max().unwrap_or(0)
+    }
+}
+
+/// The top of the tree the `dirs` and `tests` lines describe: files up to
+/// two directories below the root, or below the workspace member in
+/// `members` they are in, and directories down to that depth. `Err` when
+/// `deadline` passes before the walk is done.
+fn sample_files(
+    root: &Path,
+    members: &[PathBuf],
+    walk: WalkConfig,
+    deadline: Deadline,
+) -> Result<Sample, OutOfTime> {
     let mut sample = Sample::default();
-    let entries = base_walk_builder(root, walk)
-        .max_depth(Some(SAMPLE_DEPTH))
-        .build()
-        .flatten();
-    for entry in entries {
+    let units = Arc::new(Units::new(root, members));
+    let mut builder = base_walk_builder(root, walk);
+    builder.max_depth(Some(units.depth()));
+    let of_walk = Arc::clone(&units);
+    narrow(&mut builder, walk, move |entry| {
+        of_walk.sampled(entry.path())
+    });
+    for entry in builder.build().flatten() {
         if deadline.passed() {
             return Err(OutOfTime);
         }
@@ -524,34 +581,31 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
                 continue;
             };
             sample.test_conventions.extend(test_convention(path, root));
-            let Ok(rel) = path.strip_prefix(root) else {
+            sample.code_files.push(path.to_path_buf());
+
+            // A file at the root is in no module.
+            let member = units.member(path);
+            let (module, levels) = match (member, path.parent()) {
+                (Some(member), _) => (member, usize::MAX),
+                (None, Some(dir)) => (dir, 2),
+                (None, None) => continue,
+            };
+            let Ok(module) = module.strip_prefix(root) else {
                 continue;
             };
-            // Track size for hot files
-            let size = entry.metadata().map_or(0, |m| m.len());
-            sample.code_files.push((rel.to_path_buf(), size));
-
-            // Track module — use up to 2 path components as the key,
-            // but only for files nested at least one level deep.
-            // e.g. src/diff/mod.rs → key "src/diff", lib.rs → skipped
             #[expect(
                 clippy::disallowed_methods,
                 reason = "by design: a module's name, printed through `shown::path`"
             )]
-            let dirs: Vec<_> = rel
-                .parent()
-                .into_iter()
-                .flat_map(Path::components)
-                .take(2)
+            let dirs: Vec<_> = module
+                .components()
+                .take(levels)
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect();
             if !dirs.is_empty() {
-                *sample
-                    .module_lang_counts
-                    .entry(dirs.join("/"))
-                    .or_default()
-                    .entry(lang)
-                    .or_insert(0) += 1;
+                let module = sample.modules.entry(dirs.join("/")).or_default();
+                module.is_member = member.is_some();
+                *module.by_lang.entry(lang).or_insert(0) += 1;
             }
         }
     }
@@ -619,11 +673,14 @@ fn manifest_line(manifest: Manifest, info: Result<&ManifestInfo, Unreadable>) ->
     line
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ManifestInfo {
     name: Option<String>,
     version: Option<String>,
     deps: Vec<String>,
+    /// The directories of the workspace's members, for a manifest that lists
+    /// them.
+    members: Vec<PathBuf>,
 }
 
 /// What `manifest` in `root` holds.
@@ -633,8 +690,8 @@ fn parse_manifest(root: &Path, manifest: Manifest) -> Result<ManifestInfo, Unrea
         .flatten()
         .ok_or(Unreadable)?;
     match manifest {
-        Manifest::Cargo => parse_cargo_toml(&content),
-        Manifest::PackageJson => parse_package_json(&content),
+        Manifest::Cargo => parse_cargo_toml(root, &content),
+        Manifest::PackageJson => parse_package_json(root, &content),
         Manifest::GoMod => Ok(parse_go_mod(&content)),
         Manifest::PyProject => parse_pyproject_toml(&content),
     }
@@ -648,7 +705,7 @@ fn toml_str(table: Option<&toml::Table>, field: &str) -> Option<String> {
 
 /// A manifest's text is unreadable only when it is not its format. A field
 /// of another shape than the overview uses is left out, and the rest read.
-fn parse_cargo_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
+fn parse_cargo_toml(root: &Path, content: &str) -> Result<ManifestInfo, Unreadable> {
     let manifest: toml::Table = toml::from_str(content).map_err(|_| Unreadable)?;
     let package = manifest.get("package").and_then(toml::Value::as_table);
     let mut deps: Vec<String> = manifest
@@ -661,10 +718,11 @@ fn parse_cargo_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
         name: toml_str(package, "name"),
         version: toml_str(package, "version"),
         deps,
+        members: cargo_members(root, &manifest).unwrap_or_default(),
     })
 }
 
-fn parse_package_json(content: &str) -> Result<ManifestInfo, Unreadable> {
+fn parse_package_json(root: &Path, content: &str) -> Result<ManifestInfo, Unreadable> {
     type Object = serde_json::Map<String, serde_json::Value>;
     let manifest: Object = serde_json::from_str(content).map_err(|_| Unreadable)?;
     let field = |name: &str| {
@@ -679,10 +737,20 @@ fn parse_package_json(content: &str) -> Result<ManifestInfo, Unreadable> {
         .map(|deps| deps.keys().cloned().collect())
         .unwrap_or_default();
     deps.sort();
+    // A list of patterns, or an object that holds it as `packages`.
+    let workspaces: Vec<&str> = manifest
+        .get("workspaces")
+        .map(|listed| listed.get("packages").unwrap_or(listed))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
     Ok(ManifestInfo {
         name: field("name"),
         version: field("version"),
         deps,
+        members: npm_members(root, &workspaces),
     })
 }
 
@@ -721,8 +789,8 @@ fn parse_go_mod(content: &str) -> ManifestInfo {
 
     ManifestInfo {
         name,
-        version: None,
         deps,
+        ..ManifestInfo::default()
     }
 }
 
@@ -749,6 +817,7 @@ fn parse_pyproject_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
         name: toml_str(project, "name"),
         version: toml_str(project, "version"),
         deps,
+        members: Vec::new(),
     })
 }
 
@@ -818,7 +887,6 @@ fn git_context(root: &Path, deadline: Deadline) -> Result<Option<String>, OutOfT
 /// The test conventions the sample shows, `None` when there are none.
 /// `Err` when `deadline` passes first, or passed before the sample was done.
 fn test_style(
-    root: &Path,
     sample: Result<&Sample, OutOfTime>,
     primary_lang: Option<Lang>,
     deadline: Deadline,
@@ -839,13 +907,13 @@ fn test_style(
         let files = sample
             .code_files
             .iter()
-            .filter(|(path, _)| detect_file_type(path) == FileType::Code(lang))
+            .filter(|path| detect_file_type(path) == FileType::Code(lang))
             .take(5);
-        for (path, _) in files {
+        for path in files {
             if deadline.passed() {
                 return Err(OutOfTime);
             }
-            if tilth_core::program::source::read_source(&root.join(path))
+            if tilth_core::program::source::read_source(path)
                 .is_ok_and(|content| content.is_some_and(|c| c.contains(tests.marker)))
             {
                 styles.push(format!("in-source {}", tests.marker));
@@ -855,135 +923,6 @@ fn test_style(
     }
 
     Ok((!styles.is_empty()).then(|| styles.join(", ")))
-}
-
-// ---------------------------------------------------------------------------
-// Hot files — most imported local files
-// ---------------------------------------------------------------------------
-
-/// The most imported local files and packages, from the imports of the 100
-/// smallest code files, `None` when none is hot or the project has no
-/// primary language. A package (what a Go import names) counts once per
-/// importer and shows as its directory. The file limit is a count, so a
-/// loaded machine reads the same files as an idle one (#281); a `deadline`
-/// that passes before they are all read gives `Err` rather than a partial
-/// count.
-fn hot_files(
-    root: &Path,
-    sample: Result<&Sample, OutOfTime>,
-    primary_lang: Result<Option<Lang>, OutOfTime>,
-    deadline: Deadline,
-) -> Result<Option<String>, OutOfTime> {
-    if primary_lang?.is_none() {
-        return Ok(None);
-    }
-    let sample = sample?;
-
-    // Sort by size (smallest first) and take first 100
-    let mut files: Vec<&(PathBuf, u64)> = sample.code_files.iter().collect();
-    files.sort_by_key(|(_, size)| *size);
-    files.truncate(100);
-
-    // Count how many files import each unit an import names: a file, or a
-    // package.
-    let mut unit_counts: HashMap<Unit, usize> = HashMap::new();
-    // Also collect every local import source for symbol extraction later
-    let mut all_import_sources: Vec<String> = Vec::new();
-
-    for (rel_path, _) in &files {
-        if deadline.passed() {
-            return Err(OutOfTime);
-        }
-        let full = root.join(rel_path);
-        let Ok(Some(content)) = tilth_core::program::source::read_source(&full) else {
-            continue;
-        };
-
-        // Each file is read in its own language, as the resolver always did.
-        let FileType::Code(file_lang) = tilth_core::detect_file_type_with_content(&full, &content)
-        else {
-            continue;
-        };
-
-        let Some(parsed) = tilth_core::Parsed::new(content, file_lang) else {
-            continue;
-        };
-
-        // Resolve imports to what they name using the proven import
-        // resolver, which counts a Rust `mod` declaration as an import too.
-        for unit in tilth_core::resolve_units(&full, &parsed) {
-            *unit_counts.entry(unit).or_insert(0) += 1;
-        }
-
-        // Collect import source strings for symbol extraction
-        for import in tilth_core::extract_imports(&parsed) {
-            if !tilth_core::is_external(&import.source, file_lang) {
-                all_import_sources.push(import.source);
-            }
-        }
-    }
-
-    // A unit is hot when two or more files import it. Most importers first,
-    // ties by path.
-    let mut sorted: Vec<(Unit, usize)> = unit_counts
-        .into_iter()
-        .filter(|(_, count)| *count >= 2)
-        .collect();
-    if sorted.is_empty() {
-        return Ok(None);
-    }
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.path().cmp(b.0.path())));
-
-    // For each hot unit shown, find the most commonly imported symbol by
-    // scanning import sources that reference its module name.
-    let parts = sorted.iter().map(|(unit, count)| {
-        let shown = format::rel_unit(unit, root);
-
-        // The module name: the package directory's name, the file's stem,
-        // or for a package entry file its directory's name.
-        // src/types.rs → "types", src/lang/mod.rs → "lang", codec/json/ → "json"
-        let module_name = match unit {
-            Unit::Package(dir) => dir.file_name(),
-            Unit::File(file) => match file.file_stem() {
-                Some(stem) if stem == "mod" || stem == "index" || stem == "__init__" => {
-                    file.parent().and_then(Path::file_name).or(Some(stem))
-                }
-                stem => stem,
-            },
-        }
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("");
-
-        // Count symbols imported from this module across all import sources
-        let mut symbol_counts: HashMap<String, usize> = HashMap::new();
-        for source in &all_import_sources {
-            // Match imports that reference this module
-            // e.g., for module "types": "crate::types::OutlineEntry" matches
-            let segments: Vec<&str> = source.split("::").collect();
-            if let Some(mod_pos) = segments.iter().position(|s| *s == module_name) {
-                // Everything after the module name is a symbol path
-                for &sym in segments.iter().skip(mod_pos + 1) {
-                    if !sym.is_empty() && !sym.contains('*') && !sym.contains('{') && sym != "self"
-                    {
-                        *symbol_counts.entry(sym.to_string()).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-
-        // Pick the most frequently imported symbol (break ties alphabetically for determinism)
-        let top_sym = symbol_counts
-            .into_iter()
-            .max_by(|(a_sym, a_c), (b_sym, b_c)| a_c.cmp(b_c).then(b_sym.cmp(a_sym)))
-            .map(|(sym, _)| sym);
-
-        top_sym.map_or_else(
-            || format!("{shown} ×{count}"),
-            |sym| format!("{shown}({sym}) ×{count}"),
-        )
-    });
-
-    Ok(Some(format::capped_list(parts, HOT_SHOWN)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1016,62 +955,6 @@ mod tests {
             estimated_tokens < 300,
             "fingerprint should be <300 tokens, got {estimated_tokens}"
         );
-    }
-
-    /// A file imported only through `use` groups is still hot, and the
-    /// symbol named most inside the groups is the one shown. Read as one
-    /// source per line, each group was `crate` and named no file.
-    #[test]
-    fn hot_files_count_imports_inside_use_groups() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("types.rs"), "pub struct Outline;\n").unwrap();
-        fs::write(src.join("other.rs"), "").unwrap();
-        for user in ["a.rs", "b.rs"] {
-            fs::write(
-                src.join(user),
-                "use crate::{other, types::Outline};\nfn f(_: Outline) {}\n",
-            )
-            .unwrap();
-        }
-        let deadline = Deadline::new(far_off());
-        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
-        let hot = hot_files(tmp.path(), Ok(&sample), Ok(Some(Lang::Rust)), deadline);
-        assert_eq!(
-            hot,
-            Ok(Some(
-                "src/other.rs ×2, src/types.rs(Outline) ×2".to_string()
-            ))
-        );
-    }
-
-    /// #314: a Go import names a package, so the package is what is hot,
-    /// counted once per importer and named by its directory. Counted per
-    /// file, each file of `codec/json/` was hot with the same count.
-    #[test]
-    fn hot_files_count_a_go_package_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let write = |rel: &str, content: &str| {
-            let path = root.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        };
-        write("go.mod", "module example.com/web\n\ngo 1.22\n");
-        for file in ["api.go", "std.go", "fast.go"] {
-            write(&format!("codec/json/{file}"), "package json\n");
-        }
-        for user in ["context.go", "render.go"] {
-            write(
-                user,
-                "package web\n\nimport \"example.com/web/codec/json\"\n\nvar _ = json.API\n",
-            );
-        }
-        let deadline = Deadline::new(far_off());
-        let sample = sample_files(root, WalkConfig::default(), deadline).unwrap();
-        let hot = hot_files(root, Ok(&sample), Ok(Some(Lang::Go)), deadline);
-        assert_eq!(hot, Ok(Some("codec/json/ ×2".to_string())));
     }
 
     /// The header line of the overview of the Python project in `dir`: it
@@ -1148,16 +1031,122 @@ mod tests {
         );
     }
 
-    /// A tree holding each of `files`, a path relative to its root, with
-    /// one line of Python in it.
-    fn tree_of_files(files: &[&str]) -> tempfile::TempDir {
+    /// A tree holding each of `files`: a path relative to its root, and its
+    /// text.
+    fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
-        for file in files {
+        for (file, text) in files {
             let path = tmp.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "x = 1\n").unwrap();
+            fs::write(path, text).unwrap();
         }
         tmp
+    }
+
+    /// A tree holding each of `files`, with one line of Python in it.
+    fn tree_of_files(files: &[&str]) -> tempfile::TempDir {
+        let files: Vec<_> = files.iter().map(|file| (*file, "x = 1\n")).collect();
+        tree_of(&files)
+    }
+
+    /// The `dirs:` line of the overview of `root`.
+    fn dirs_line(root: &Path) -> Option<String> {
+        let text = fingerprint(root, WalkConfig::default(), far_off()).text;
+        text.lines()
+            .find(|line| line.starts_with("  dirs: "))
+            .map(str::to_string)
+    }
+
+    /// The sources of a member lie deeper than those of its project, so a
+    /// workspace showed none of them (#532).
+    #[test]
+    fn a_workspace_is_sampled_by_its_members() {
+        for (manifest, text, source) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"parts/*\"]\nexclude = [\"parts/apart\"]\n",
+                "rs",
+            ),
+            (
+                "package.json",
+                "{\"workspaces\": [\"parts/*\", \"!parts/apart\"]}",
+                "ts",
+            ),
+            (
+                "package.json",
+                "{\"workspaces\": {\"packages\": [\"parts/engine\", \"parts/s*\"]}}",
+                "ts",
+            ),
+        ] {
+            let tmp = tree_of(&[(manifest, text)]);
+            for (dir, files) in [
+                ("src", &["a", "b"][..]),
+                ("parts/engine", &["src/a", "src/b", "src/deep/c"]),
+                ("parts/small", &["src/a"]),
+                ("parts/apart", &["src/a", "src/b"]),
+                ("parts/no_package", &["src/a", "src/b"]),
+            ] {
+                let dir = tmp.path().join(dir);
+                for file in files {
+                    let path = dir.join(file).with_extension(source);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, "").unwrap();
+                }
+                if dir.parent().unwrap().ends_with("parts") && !dir.ends_with("no_package") {
+                    fs::write(dir.join(manifest), "{}").unwrap();
+                }
+            }
+            assert_eq!(
+                dirs_line(tmp.path()).as_deref(),
+                Some("  dirs: parts/engine/ src/ parts/small/"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_tilthignore_hides_is_not_sampled() {
+        let tmp = tree_of(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n",
+            ),
+            (".tilthignore", "crates/b/\n"),
+            ("crates/a/Cargo.toml", ""),
+            ("crates/a/src/lib.rs", ""),
+            ("crates/b/Cargo.toml", ""),
+            ("crates/b/src/lib.rs", ""),
+        ]);
+        assert_eq!(dirs_line(tmp.path()).as_deref(), Some("  dirs: crates/a/"));
+    }
+
+    /// The overview counted the importers of a file among the 100 smallest,
+    /// and labelled `types.rs` of one crate with a name of the other's
+    /// (#532). Every importer cannot be counted within the limit, so it
+    /// counts none.
+    #[test]
+    fn the_overview_makes_no_claim_about_importers() {
+        let user = "use crate::types::Match;\nuse engine::types::Lang;\n";
+        let tmp = tree_of(&[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"engine\"]\n",
+            ),
+            ("src/main.rs", user),
+            ("src/cli.rs", user),
+            ("src/types.rs", "pub struct Match;\n"),
+            ("engine/Cargo.toml", "[package]\nname = \"engine\"\n"),
+            ("engine/src/lib.rs", "pub mod types;\n"),
+            ("engine/src/types.rs", "pub struct Lang;\n"),
+        ]);
+        assert_eq!(
+            fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
+            format!(
+                "[tilth] Rust project in {} — 5 source files, 2 directories\n  \
+                 dirs: src/ engine/\n  manifest: Cargo.toml (app)",
+                shown::path(tmp.path())
+            )
+        );
     }
 
     /// The header counted the files of the top two directory levels and
@@ -1190,8 +1179,8 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(file), "x = 1\n").unwrap();
             let deadline = Deadline::new(far_off());
-            let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
-            test_style(tmp.path(), Ok(&sample), Some(Lang::Python), deadline)
+            let sample = sample_files(tmp.path(), &[], WalkConfig::default(), deadline).unwrap();
+            test_style(Ok(&sample), Some(Lang::Python), deadline)
         };
         assert_eq!(style_of("test_a.py"), Ok(Some("test_*.py".to_string())));
         assert_eq!(style_of("contest_a.py"), Ok(None));
@@ -1207,8 +1196,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join("src/commonTest/kotlin")).unwrap();
         let deadline = Deadline::new(far_off());
-        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
-        let style = |lang| test_style(tmp.path(), Ok(&sample), Some(lang), deadline);
+        let sample = sample_files(tmp.path(), &[], WalkConfig::default(), deadline).unwrap();
+        let style = |lang| test_style(Ok(&sample), Some(lang), deadline);
         assert_eq!(style(Lang::Kotlin), Ok(Some("*Test*/".to_string())));
         assert_eq!(style(Lang::Go), Ok(None));
     }
@@ -1221,8 +1210,8 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             fs::write(tmp.path().join("lib.rs"), source).unwrap();
             let deadline = Deadline::new(far_off());
-            let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
-            test_style(tmp.path(), Ok(&sample), Some(Lang::Rust), deadline)
+            let sample = sample_files(tmp.path(), &[], WalkConfig::default(), deadline).unwrap();
+            test_style(Ok(&sample), Some(Lang::Rust), deadline)
         };
         assert_eq!(
             style_of("fn f() {}\n\n#[cfg(test)]\nmod tests {}\n"),
@@ -1338,44 +1327,6 @@ mod tests {
         );
     }
 
-    /// The hot files of a Rust tree where two files import each of `n`
-    /// modules.
-    fn hot_of(n: usize) -> Option<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        let modules: Vec<String> = (0..n).map(|i| format!("h{i}")).collect();
-        for module in &modules {
-            fs::write(src.join(format!("{module}.rs")), "").unwrap();
-        }
-        for user in ["a.rs", "b.rs"] {
-            fs::write(
-                src.join(user),
-                format!("use crate::{{{}}};\n", modules.join(", ")),
-            )
-            .unwrap();
-        }
-        let deadline = Deadline::new(far_off());
-        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
-        hot_files(tmp.path(), Ok(&sample), Ok(Some(Lang::Rust)), deadline).unwrap()
-    }
-
-    /// The summary listed five hot files and said nothing of the rest
-    /// (#343).
-    #[test]
-    fn the_startup_summary_counts_the_hot_files_it_leaves_out() {
-        assert_eq!(
-            hot_of(HOT_SHOWN + 1).as_deref(),
-            Some(
-                "src/h0.rs ×2, src/h1.rs ×2, src/h2.rs ×2, src/h3.rs ×2, src/h4.rs ×2, and 1 more"
-            )
-        );
-        assert_eq!(
-            hot_of(HOT_SHOWN).as_deref(),
-            Some("src/h0.rs ×2, src/h1.rs ×2, src/h2.rs ×2, src/h3.rs ×2, src/h4.rs ×2")
-        );
-    }
-
     /// Editors on Windows save `package.json` with a byte-order mark, and
     /// `serde_json` refuses one, so the manifest vanished from the fingerprint.
     #[test]
@@ -1395,11 +1346,7 @@ mod tests {
     /// is unreadable (#484).
     #[test]
     fn only_a_manifest_that_does_not_parse_is_unreadable() {
-        let nothing = ManifestInfo {
-            name: None,
-            version: None,
-            deps: Vec::new(),
-        };
+        let nothing = ManifestInfo::default();
         for (manifest, holds_nothing, broken) in [
             (Manifest::Cargo, "", "[package"),
             (Manifest::PackageJson, "{}", "{broken"),
@@ -1423,8 +1370,8 @@ mod tests {
     fn a_field_of_another_shape_is_left_out_and_the_rest_is_read() {
         let info = |name: &str, deps: &[&str]| ManifestInfo {
             name: Some(name.to_string()),
-            version: None,
             deps: deps.iter().map(|dep| (*dep).to_string()).collect(),
+            ..ManifestInfo::default()
         };
         for (manifest, content, expected) in [
             (
@@ -1468,10 +1415,10 @@ mod tests {
             );
         }
         // JSON that is no object is not a `package.json`.
-        assert_eq!(parse_package_json("[]"), Err(Unreadable));
+        assert_eq!(parse_package_json(Path::new(""), "[]"), Err(Unreadable));
     }
 
-    /// A manifest the overview could not read took the `hot`, `git:` and
+    /// A manifest the overview could not read took the `git:` and
     /// `tests:` lines with it: they were written for a manifest that parsed
     /// and for none at all, and a manifest found but not parsed took
     /// neither branch (#484). Each kind of manifest, broken, keeps every
@@ -1504,7 +1451,7 @@ mod tests {
                 fs::write(path, text).unwrap();
             }
             let without = fingerprint(root, WalkConfig::default(), far_off()).text;
-            for line in ["\n  hot ", "\n  git: ", "\n  tests: "] {
+            for line in ["\n  git: ", "\n  tests: "] {
                 assert!(without.contains(line), "{without}");
             }
 
@@ -1596,19 +1543,17 @@ mod tests {
         assert!(count_sources(root, walk, COUNT_CAP, ahead).is_ok());
         assert!(count_sources(root, walk, COUNT_CAP, past).is_err());
 
-        let sample = sample_files(root, walk, ahead).unwrap();
-        assert!(sample_files(root, walk, past).is_err());
+        let sample = sample_files(root, &[], walk, ahead).unwrap();
+        assert!(sample_files(root, &[], walk, past).is_err());
 
         let rust = Some(Lang::Rust);
-        assert!(hot_files(root, Ok(&sample), Ok(rust), ahead).is_ok_and(|hot| hot.is_some()));
-        assert_eq!(hot_files(root, Ok(&sample), Ok(rust), past), Err(OutOfTime));
-        let tests = test_style(root, Ok(&sample), rust, ahead);
+        let tests = test_style(Ok(&sample), rust, ahead);
         assert!(tests.is_ok_and(|tests| tests.is_some()));
-        assert_eq!(test_style(root, Ok(&sample), rust, past), Err(OutOfTime));
+        assert_eq!(test_style(Ok(&sample), rust, past), Err(OutOfTime));
         // Without Rust the line reads no files, and still starts no later.
-        let tests = test_style(root, Ok(&sample), None, ahead);
+        let tests = test_style(Ok(&sample), None, ahead);
         assert!(tests.is_ok_and(|tests| tests.is_some()));
-        assert_eq!(test_style(root, Ok(&sample), None, past), Err(OutOfTime));
+        assert_eq!(test_style(Ok(&sample), None, past), Err(OutOfTime));
 
         assert_eq!(
             fingerprint(root, walk, past.at),
@@ -1653,11 +1598,7 @@ mod tests {
 
     /// A Python project whose overview has a line of every kind but `git:`.
     fn project_of_every_line() -> tempfile::TempDir {
-        let tmp = tree_of_files(&["app/a.py", "app/b.py", "app/c.py", "tests/test_a.py"]);
-        // Two files import app/a.py, so the `hot` line has a file to show.
-        for user in ["app/b.py", "app/c.py"] {
-            fs::write(tmp.path().join(user), "from . import a\n").unwrap();
-        }
+        let tmp = tree_of_files(&["app/a.py", "app/b.py", "tests/test_a.py"]);
         fs::write(
             tmp.path().join("pyproject.toml"),
             "[project]\nname = \"app\"\ndependencies = [\"requests\"]\n",
@@ -1678,13 +1619,7 @@ mod tests {
         let at = far_off();
         let (whole, reads) = overview_by(tmp.path(), at, usize::MAX);
         assert_eq!(whole.cut, []);
-        for line in [
-            "  dirs: ",
-            "  deps: ",
-            "  hot ",
-            "  tests: ",
-            "  manifest: ",
-        ] {
+        for line in ["  dirs: ", "  deps: ", "  tests: ", "  manifest: "] {
             assert!(whole.text.contains(line), "{}", whole.text);
         }
 
