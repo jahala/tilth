@@ -58,7 +58,7 @@ width: number;                              width 70                    property
 }                                           -                           interface Page                  -
 
 // type_alias_declaration
-type Money = number;                        Money 50                    type Money                      Interface Money
+type Money = number;                        Money 100                   type Money                      TypeAlias Money
 
 // enum_declaration
 enum Side { Left }                          Side 100                    enum Side                       Enum Side

@@ -171,7 +171,7 @@ impl Reader {
             Self::Search => row.thing != Thing::Export && !row.has(Difference::NotInSearch),
             // Code in a field's initializer is in the type.
             Self::Scope => row.thing != Thing::Field && !row.has(Difference::NotInScope),
-            Self::Outline => row.outlined().is_some() && !row.has(Difference::NotInOutline),
+            Self::Outline => row.thing.outlined().is_some() && !row.has(Difference::NotInOutline),
         }
     }
 
@@ -199,8 +199,6 @@ pub enum Difference {
     /// With the fields of its classes, a Python file of data models went from
     /// 48 entries to 264.
     FieldInType,
-    /// The outline lists it as an entry of this kind.
-    OutlinedAs(OutlineKind),
     /// The outline lists the types in it without their members, as it does
     /// those in a type.
     ListsAsType,
@@ -269,14 +267,6 @@ impl Row {
         self.name.unwrap_or(extract_definition_name)(node, lines)
     }
 
-    fn outlined(&self) -> Option<OutlineKind> {
-        let own = self.differs.iter().find_map(|difference| match difference {
-            Difference::OutlinedAs(kind) => Some(*kind),
-            _ => None,
-        });
-        own.or_else(|| self.thing.outlined())
-    }
-
     fn weight(&self) -> u16 {
         let own = self.differs.iter().find_map(|difference| match difference {
             Difference::Weight(weight) => Some(*weight),
@@ -316,7 +306,7 @@ impl Definition<'_> {
 
     /// The kind of its outline entry.
     pub(crate) fn outlined(&self) -> Option<OutlineKind> {
-        self.row.outlined()
+        self.row.thing.outlined()
     }
 
     /// Whether it is a field when a type holds it.
@@ -487,6 +477,7 @@ mod tests {
                     (Lang::TypeScript, "class_declaration"),
                     (Lang::TypeScript, "interface_declaration"),
                     (Lang::TypeScript, "abstract_class_declaration"),
+                    (Lang::TypeScript, "type_alias_declaration"),
                     (Lang::JavaScript, "generator_function_declaration"),
                     (Lang::Ruby, "method"),
                     (Lang::Ruby, "singleton_method"),
