@@ -37,8 +37,9 @@ struct Word<'t> {
 /// The names some files define.
 #[derive(Default)]
 struct Defined {
-    /// Those that stand by themselves, or after a module.
-    top: HashSet<String>,
+    /// Those that stand by themselves, each with the modules that hold it, by
+    /// their last names.
+    top: HashMap<String, HashSet<String>>,
     /// Those of a type.
     members: HashSet<String>,
     modules: HashSet<String>,
@@ -122,7 +123,8 @@ impl<'t> User<'t> {
             } else {
                 // The module is used by itself, as what
                 // `module.exports = View` makes of it.
-                names.extend(defined.top.get(inner.last().unwrap_or(head)).cloned());
+                let own = inner.last().unwrap_or(head);
+                names.extend(defined.top.contains_key(own).then(|| own.clone()));
             }
         }
         names
@@ -134,13 +136,19 @@ impl<'t> User<'t> {
         for (&head, words) in &self.words {
             let is_own = self.own().names(head);
             for word in words {
-                let path = std::iter::once(head).chain(word.after.iter().copied());
-                let is_module = |name: &&str| defined.modules.contains(*name);
-                let modules = path.clone().take_while(is_module).count();
-                let mut path = path.skip(modules).peekable();
-                let is_taken = path.peek().is_some_and(|name| defined.top.contains(*name));
-                if is_taken && (modules > 0 || !is_own) {
-                    names.extend(defined.along(path));
+                let path: Vec<&str> = std::iter::once(head)
+                    .chain(word.after.iter().copied())
+                    .collect();
+                let is_module = |name: &&&str| defined.modules.contains(**name);
+                let (modules, path) = path.split_at(path.iter().take_while(is_module).count());
+                let holders = path.first().and_then(|name| defined.top.get(*name));
+                let is_taken = holders.is_some_and(|holders| {
+                    modules
+                        .last()
+                        .map_or(!is_own, |module| holders.contains(*module))
+                });
+                if is_taken {
+                    names.extend(defined.along(path.iter().copied()));
                 }
             }
         }
@@ -232,7 +240,7 @@ impl<'t> User<'t> {
             let parsed = read_code(&file.path())?;
             let is_beside = (package.around)(parsed.root(), parsed.text()) == own;
             let names = is_beside.then(|| Defined::of([&parsed]).top)?;
-            Some((file.path(), names.into_iter().filter(is_used).collect()))
+            Some((file.path(), names.into_keys().filter(is_used).collect()))
         });
         beside.collect()
     }
@@ -263,12 +271,13 @@ impl Defined {
                                 let is_member = in_type
                                     || definition.thing() == Thing::Field
                                     || owner.as_deref() != module.as_deref();
-                                let names = if is_member {
-                                    &mut defined.members
+                                if is_member {
+                                    defined.members.insert(definition.name);
                                 } else {
-                                    &mut defined.top
-                                };
-                                names.insert(definition.name);
+                                    let module = module.as_deref();
+                                    let holders = defined.top.entry(definition.name).or_default();
+                                    holders.extend(module.and_then(|name| parts(name).pop()));
+                                }
                             }
                             // One without a name, as C's can be, has fields.
                             in_type |= defines.is_type(child, &lines);
@@ -285,11 +294,11 @@ impl Defined {
 
     /// Whether `name` stands by itself for something of the files.
     fn names(&self, name: &str) -> bool {
-        self.top.contains(name) || self.modules.contains(name)
+        self.top.contains_key(name) || self.modules.contains(name)
     }
 
     fn has(&self, name: &str) -> bool {
-        self.top.contains(name) || self.members.contains(name)
+        self.top.contains_key(name) || self.members.contains(name)
     }
 
     /// The names `path` goes through, up to the first that is another
@@ -612,8 +621,9 @@ mod tests {
         );
     }
 
-    /// A name a namespace holds is reached through it. `detail::size` and
-    /// `Limits<int>::size` are two, and a method is its value's.
+    /// A name a namespace holds is reached through it: `string` of `tax.hpp`,
+    /// which adds to `std`, is not `std::string`, and `rate` is not what
+    /// `Limits<int>` holds. A method is its value's.
     #[test]
     fn cpp_names_are_those_the_included_file_defines() {
         let files = [
@@ -627,7 +637,7 @@ mod tests {
             ),
             (
                 "tax.hpp",
-                "inline int rate() { return 2; }\ninline void ring() {}\ninline void string() {}\n",
+                "inline int rate() { return 2; }\ninline void ring() {}\ninline void string() {}\nnamespace std { struct tax_hash {}; }\n",
             ),
         ];
         assert_eq!(
