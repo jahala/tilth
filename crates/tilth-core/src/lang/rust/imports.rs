@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
-    text, unquote, Binding, Import, ImportRules, ModDecl, Reference, Resolver, Statements, Target,
+    after_use, compact, join_path, last_name, line_of, module_by_directory, module_by_stem,
+    source_by_shape, text, unquote, Binding, Import, ImportRules, ModDecl, Reference, Resolver,
+    Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -18,7 +19,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read,
     },
-    is_line: |line| line.starts_with("use "),
+    is_line: |line| after_use(line).is_some(),
     is_external: |source| {
         !(source.starts_with("crate::")
             || source.starts_with("self::")

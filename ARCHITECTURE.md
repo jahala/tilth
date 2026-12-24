@@ -1384,7 +1384,9 @@ So a new language is its own file and the lines that point at it:
   finds an import statement, the function that reads one into
   `Reference`s, and the node kinds an outline lists as imports; `is_line`
   and `is_external` judge a line and a source by their text, and
-  `source_in` finds the module in a statement's text; `resolver` finds the
+  `source_in` finds the module in a statement's text. `is_line` is a second
+  rule for what `statements` finds, so each form of a statement stands in
+  the table in `imports/mod.rs` that asks both; `resolver` finds the
   files or the package an import names, and says which files an import can
   name; `module_name` is the name an import gives a file; `package` reads
   the package a file declares and says where the files that share it are;

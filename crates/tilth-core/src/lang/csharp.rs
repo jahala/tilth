@@ -72,7 +72,7 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_using,
     },
-    is_line: |_| false,
+    is_line,
     is_external: |_| true,
     source_in: source_by_shape,
     resolver: None,
@@ -81,6 +81,17 @@ const IMPORTS: ImportRules = ImportRules {
     reexports: None,
     private_names: None,
 };
+
+/// Whether `line` opens a using directive. A `using` statement disposes of a
+/// value: it opens with a parenthesis or declares a variable after its type.
+fn is_line(line: &str) -> bool {
+    let line = line.strip_prefix("global ").unwrap_or(line);
+    line.strip_prefix("using ").is_some_and(|rest| {
+        let rest = rest.strip_prefix("static ").unwrap_or(rest);
+        let name = rest.split(['=', ';']).next().unwrap_or_default().trim();
+        !name.contains(['(', ' '])
+    })
+}
 
 /// `using A.B;`, `using static A.B;` and the alias `using X = A.B;` name the
 /// namespace or type `A.B`. The alias binds `X`; the others make every type,
