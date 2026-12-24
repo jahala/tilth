@@ -58,7 +58,7 @@ fn is_member(node: Node) -> bool {
 
 /// The name of a constructor, a destructor or a member template declared in
 /// its class. With no type and a plain name it is a constructor if the name
-/// is the class's, and else a macro call: `MOCK_METHOD(int, run, ());`.
+/// is the class's, and else a macro call: `DECLARE_CALL(run, int());`.
 fn member_name(node: Node, lines: &[&str]) -> Option<String> {
     let name = extract_definition_name(node, lines)?;
     let is_plain = declared_name(node.child_by_field_name("declarator")?).kind() == "identifier";

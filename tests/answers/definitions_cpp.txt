@@ -36,7 +36,7 @@ template <> struct Shelf<int> {             -                           struct S
 Shelf();                                    Shelf 50                    function Shelf<int>.Shelf       Function Shelf, bodiless
 ~Shelf();                                   -                           function Shelf<int>.~Shelf      Function ~Shelf, bodiless
 explicit operator bool() const;             -                           function Shelf<int>.operator boolFunction operator bool, bodiless
-MOCK_METHOD1(find, int(int));               -                           struct Shelf<int>               -
+DECLARE_CALL(find, int(int));               -                           struct Shelf<int>               -
 };                                          -                           struct Shelf<int>               -
 
 // union_specifier

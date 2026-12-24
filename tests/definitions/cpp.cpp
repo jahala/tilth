@@ -35,7 +35,7 @@ template <> struct Shelf<int> {
 Shelf();
 ~Shelf();
 explicit operator bool() const;
-MOCK_METHOD1(find, int(int));
+DECLARE_CALL(find, int(int));
 };
 
 // union_specifier
