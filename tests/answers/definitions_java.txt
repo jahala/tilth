@@ -19,11 +19,11 @@ int coins, notes;                           coins 70, notes 70          class Pu
 }                                           -                           class Purse                     -
 
 // record_declaration
-record Line(int amount) {                   Line 100                    class Line                      -
+record Line(int amount) {                   Line 100                    class Line                      Class Line
 }                                           -                           class Line                      -
 
 // annotation_type_declaration
-@interface Audited {                        Audited 100                 class Audited                   -
+@interface Audited {                        Audited 100                 class Audited                   Class Audited
 }                                           -                           class Audited                   -
 
 // interface_declaration

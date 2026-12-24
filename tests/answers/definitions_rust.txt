@@ -54,7 +54,7 @@ fn open() {}                                open 100                    function
 }                                           -                           module books                    -
 
 // macro_definition
-macro_rules! entry {                        entry 80                    macro entry                     -
+macro_rules! entry {                        entry 80                    macro entry                     Function entry
 () => {};                                   -                           macro entry                     -
 }                                           -                           macro entry                     -
 

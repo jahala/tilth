@@ -1,9 +1,7 @@
 //! C++ language spec.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
-};
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
 use crate::lang::treesitter::{
     declared_name, declares_function, extract_definition_name, PASS_THROUGH_KINDS,
 };
@@ -60,7 +58,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("type_definition", Thing::Type),
     Row::new("alias_declaration", Thing::Type),
     Row::new("namespace_definition", Thing::Module),
-    Row::new("preproc_def", Thing::Macro),
+    Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Signature)
         .named(member_function)
@@ -116,7 +114,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: crate::lang::c::ENTRIES,
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

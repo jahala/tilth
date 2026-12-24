@@ -231,12 +231,23 @@ fn entry_of(
         kind,
         name,
         start_line: node.start_position().row as u32 + 1,
-        end_line: node.end_position().row as u32 + 1,
+        end_line: last_row(node) as u32 + 1,
         signature: (rules.signature)(node, kind, lines),
         children: Vec::new(),
         doc: (rules.doc)(node, lines),
         bodiless: false,
         local_name: None,
+    }
+}
+
+/// The last row `node` holds text on. A Rust line comment and a C `#define`
+/// end after their newline, at column 0 of the next row.
+fn last_row(node: tree_sitter::Node) -> usize {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
     }
 }
 
@@ -441,7 +452,7 @@ fn header_comments<'t>(
 
 /// The node a function's body starts at: its `body` field, or the child
 /// that holds the body in grammars without one (Kotlin's `function_body`,
-/// Elixir's `do_block`).
+/// Elixir's `do_block`, the first rule of Rust's `macro_rules!`).
 fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     if let Some(body) = node.child_by_field_name("body") {
         return Some(body);
@@ -449,7 +460,7 @@ fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     let mut cursor = node.walk();
     let found = node
         .named_children(&mut cursor)
-        .find(|c| matches!(c.kind(), "function_body" | "do_block"));
+        .find(|c| matches!(c.kind(), "function_body" | "do_block" | "macro_rule"));
     found
 }
 
@@ -542,16 +553,9 @@ pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<Str
             .and_then(|line| line.get(..start.column))
             .is_some_and(|before| before.trim().is_empty())
     };
-    // `above` ends on the line before `below` starts. A Rust line comment
-    // ends after its newline, at column 0 of the next line.
+    // `above` ends on the line before `below` starts.
     let touches = |above: tree_sitter::Node, below: tree_sitter::Node| {
-        let end = above.end_position();
-        let last_row = if end.column == 0 && end.row > above.start_position().row {
-            end.row - 1
-        } else {
-            end.row
-        };
-        last_row + 1 == below.start_position().row
+        last_row(above) + 1 == below.start_position().row
     };
     let nearest = node
         .prev_sibling()
@@ -844,6 +848,52 @@ mod markdown_helper_tests {
         let lines: Vec<&str> = src.lines().collect();
         let headings = collect_headings(&tree);
         assert_eq!(heading_text(headings[0], &lines), "Foo");
+    }
+}
+
+#[cfg(test)]
+mod macro_outline_tests {
+    use super::entries_of;
+    use crate::types::{Lang, OutlineKind};
+
+    /// A macro that takes arguments reads as a function, by the line that
+    /// opens it. C's plain `#define` is a guard or a switch more often than a
+    /// constant, and is left out.
+    #[test]
+    fn a_macro_with_arguments_is_listed_as_a_function() {
+        let c = "#ifndef A_H\n#define A_H\n#define SUM(a, b) \\\n  ((a) + \\\n   (b))\n#define ONE(a) do { a; } while (0)\n#endif\n";
+        let rust =
+            "macro_rules! entry {\n    () => {};\n    ($a:expr) => {\n        $a\n    };\n}\n";
+        for (lang, source, expected) in [
+            (
+                Lang::C,
+                c,
+                &[
+                    ("SUM", "#define SUM(a, b)", 3, 5),
+                    ("ONE", "#define ONE(a)", 6, 6),
+                ][..],
+            ),
+            (
+                Lang::Cpp,
+                c,
+                &[
+                    ("SUM", "#define SUM(a, b)", 3, 5),
+                    ("ONE", "#define ONE(a)", 6, 6),
+                ],
+            ),
+            (Lang::Rust, rust, &[("entry", "macro_rules! entry", 1, 6)]),
+        ] {
+            let entries = entries_of(source, lang);
+            assert!(entries.iter().all(|e| e.kind == OutlineKind::Function));
+            let listed: Vec<_> = entries
+                .iter()
+                .map(|e| {
+                    let signature = e.signature.as_deref().unwrap_or_default();
+                    (e.name.as_str(), signature, e.start_line, e.end_line)
+                })
+                .collect();
+            assert_eq!(listed, expected, "{lang:?}");
+        }
     }
 }
 

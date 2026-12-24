@@ -57,7 +57,7 @@ void inside() {                             inside 100                  function
 #define LIMIT 1                             LIMIT 80                    macro LIMIT                     -
 
 // preproc_function_def
-#define SUM(a, b) a + b                     SUM 80                      macro SUM                       -
+#define SUM(a, b) a + b                     SUM 80                      macro SUM                       Function SUM
 
 // declaration
 int prototype(int a);                       -                           -                               -

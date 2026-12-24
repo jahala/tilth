@@ -39,7 +39,13 @@ pub enum Thing {
     Global,
     Property,
     Field,
+    /// A macro that takes arguments.
     Macro,
+    /// A name a preprocessor replaces with its text: C's `#define LIMIT 1`.
+    /// It is a constant, a header's guard or a switch between compilers, and
+    /// in a C++ header of 3,000 lines the switches filled 79 of an outline's
+    /// first 100 rows. So an outline leaves it out.
+    Define,
     /// An `export` around a definition.
     Export,
 }
@@ -66,7 +72,7 @@ impl Thing {
             Self::Global => "definition",
             Self::Property => "property",
             Self::Field => "field",
-            Self::Macro => "macro",
+            Self::Macro | Self::Define => "macro",
             Self::Export => "export",
         }
     }
@@ -83,7 +89,7 @@ impl Thing {
             | Self::Protocol
             | Self::Type => 100,
             Self::Impl | Self::Object => 90,
-            Self::Constant | Self::Static | Self::Macro => 80,
+            Self::Constant | Self::Static | Self::Macro | Self::Define => 80,
             Self::Module | Self::Value | Self::Property | Self::Field => 70,
             // Well below the type it shares a name with, which can be in
             // another file, and above its own declaration.
@@ -98,7 +104,9 @@ impl Thing {
     /// leaves out.
     const fn outlined(self) -> Option<OutlineKind> {
         Some(match self {
-            Self::Function | Self::Signature | Self::Constructor => OutlineKind::Function,
+            Self::Function | Self::Signature | Self::Constructor | Self::Macro => {
+                OutlineKind::Function
+            }
             Self::Class => OutlineKind::Class,
             Self::Struct => OutlineKind::Struct,
             Self::Enum => OutlineKind::Enum,
@@ -110,7 +118,7 @@ impl Thing {
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
             // The entry of an `export` is the definition it wraps.
-            Self::Field | Self::Macro | Self::Export => return None,
+            Self::Field | Self::Define | Self::Export => return None,
         })
     }
 
@@ -139,6 +147,7 @@ impl Thing {
             | Self::Module
             | Self::Field
             | Self::Macro
+            | Self::Define
             | Self::Export => false,
         }
     }

@@ -21,7 +21,7 @@ struct Purse {                              Purse 100                   struct P
 }                                           -                           struct Purse                    -
 
 // record_declaration
-record Line(int Amount);                    Line 100                    class Line                      -
+record Line(int Amount);                    Line 100                    class Line                      Class Line
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit
