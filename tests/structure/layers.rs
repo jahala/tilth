@@ -17,7 +17,9 @@ type Order = &'static [&'static [&'static str]];
 /// of tools its uses allow.
 const PROGRAM: Order = &[
     // They use nothing of the program.
-    &["types", "diag", "util", "config", "git", "scope", "strip"],
+    &["exit", "types", "diag", "util", "config", "strip"],
+    // Each has an error, which gives its exit code.
+    &["git", "scope"],
     &["timeout", "format"],
     // The cut of an answer to its budget.
     &["fit"],

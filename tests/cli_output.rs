@@ -14,22 +14,36 @@
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::io::{PipeWriter, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use tilth_core::canonical;
+use tilth_core::{canonical, shown};
+
+/// A pipe whose read end is closed. A child that another test starts just as
+/// the pipe opens can take a copy of that end with it, where the system opens
+/// a pipe and keeps it from children in two steps, so this writes until the
+/// last copy is gone.
+#[expect(
+    clippy::expect_used,
+    reason = "by design: a test helper, where a panic is the test failure"
+)]
+fn closed_pipe() -> PipeWriter {
+    let (reader, mut writer) = std::io::pipe().expect("create pipe");
+    drop(reader);
+    while writer.write_all(&[0; 1024]).is_ok() {}
+    writer
+}
 
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn run_into_closed_pipe(args: &[&str], cwd: &Path) -> Output {
-    let (reader, writer) = std::io::pipe().expect("create pipe");
-    drop(reader);
     Command::new(env!("CARGO_BIN_EXE_tilth"))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(writer)
+        .stdout(closed_pipe())
         .stderr(Stdio::piped())
         .output()
         .expect("run tilth")
@@ -170,7 +184,7 @@ fn a_missing_scope_is_refused_on_every_path() {
             .output()
             .expect("run tilth");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(3), "{args:?}: {stderr}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(
             stderr.contains("scope \"scr\" is not a valid directory. Did you mean \"src\"?"),
             "{args:?}: {stderr}"
@@ -247,7 +261,7 @@ fn an_argument_before_a_command_is_refused_unless_it_applies() {
         (&["shared_helper", "overview"], "[QUERY]"),
     ] {
         let (code, stdout, stderr) = run(args, dir.path());
-        assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}: {stderr}");
+        assert_eq!((code, stdout.as_str()), (Some(3), ""), "{args:?}: {stderr}");
         assert!(stderr.contains(named), "{args:?}: {stderr}");
     }
     let (code, stdout, stderr) = run(&["--respect-gitignore", "overview"], dir.path());
@@ -359,21 +373,21 @@ fn diff_has_the_default_budget_of_the_mcp_tool() {
 /// `ROOT` in stderr is the folder they run in.
 type Ending<'a> = (i32, bool, &'a str, &'a [&'a str]);
 
-/// Run each command line in `cwd` and compare how it ends. Every one that
-/// differs is reported, so one run shows the whole change.
+/// Run each command line in `cwd`, resolved, and compare how it ends. Every
+/// one that differs is reported, so one run shows the whole change.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 fn assert_endings(cwd: &Path, endings: &[Ending]) {
-    let root = canonical::path(cwd).expect("resolve the folder");
-    let root = root.to_str().expect("UTF-8 path").replace('\\', "/");
+    let cwd = canonical::path(cwd).expect("resolve the folder");
+    let root = cwd.to_str().expect("UTF-8 path").replace('\\', "/");
     let mut wrong = String::new();
     for &(code, prints, says, lines) in endings {
         let says = says.replace("ROOT", &root);
         for line in lines {
             let args: Vec<&str> = line.split_whitespace().collect();
-            let (got, stdout, stderr) = run(&args, cwd);
+            let (got, stdout, stderr) = run(&args, &cwd);
             let stderr = without_deadline_note(&stderr);
             let as_said = stderr.starts_with(&says) && stderr.is_empty() == says.is_empty();
             if got != Some(code) || stdout.is_empty() == prints || !as_said {
@@ -473,35 +487,134 @@ fn a_command_that_did_its_work_exits_0() {
     );
 }
 
-// The codes are what a script sees, so these tables hold them as they are,
-// also where two commands give one fault different codes.
+// The codes are what a script sees. Each has one meaning, whichever command
+// gives it: `tilth --help` lists them.
 
 #[test]
-fn a_command_line_tilth_cannot_run_is_refused() {
+fn a_command_that_failed_on_the_way_exits_1() {
     let dir = project();
+    std::fs::create_dir(dir.path().join(".gemini")).expect("create folder");
+    std::fs::write(dir.path().join(".gemini/settings.json"), "{").expect("write file");
+    std::fs::write(dir.path().join("latin1.patch"), b"\xe9").expect("write file");
+    assert_endings(
+        dir.path(),
+        &[
+            (
+                1,
+                false,
+                "diff error: ROOT/latin1.patch: ",
+                &["diff --patch latin1.patch"],
+            ),
+            (
+                1,
+                false,
+                "install error: invalid JSON in ",
+                &["install gemini"],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn outside_a_repository_a_diff_fails_and_an_overview_does_not() {
+    let dir = project();
+    let git_says = "diff error: git rev-parse failed: ";
+    let git_says_of_the_scope = "diff error: scope 'src': git rev-parse failed: ";
+    assert_endings(
+        dir.path(),
+        &[
+            (0, true, "", &["overview"]),
+            (
+                1,
+                false,
+                git_says,
+                &["diff", "diff HEAD", "diff --log HEAD"],
+            ),
+            (1, false, git_says_of_the_scope, &["diff --scope src"]),
+        ],
+    );
+}
+
+#[test]
+fn what_a_command_names_and_is_not_there_exits_2() {
+    let dir = committed_project();
+    let no_hash = "1111111111111111111111111111111111111111";
+    let (a_hash, its_words) = (
+        format!("diff {no_hash}"),
+        format!("diff error: git knows no revision '{no_hash}'"),
+    );
+    let a_revision = [
+        "diff nosuch",
+        "diff nosuch..HEAD",
+        "diff HEAD..nosuch",
+        "diff HEAD...nosuch",
+        "diff nosuch^!",
+        "diff --log nosuch",
+        "diff --log HEAD..nosuch",
+    ];
+    assert_endings(
+        dir.path(),
+        &[
+            (2, false, "grok error: not found: zzqq", &["grok zzqq"]),
+            (
+                2,
+                false,
+                "grok error: no definition encloses line 99 of ROOT/src/main.rs",
+                &["grok src/main.rs:99"],
+            ),
+            (
+                2,
+                false,
+                "invalid section ",
+                &["src/lib.rs --section 9999", "src/lib.rs --section ##None"],
+            ),
+            (
+                2,
+                false,
+                "diff error: git knows no revision 'nosuch",
+                &a_revision,
+            ),
+            (2, false, &its_words, &[&a_hash]),
+            (
+                2,
+                false,
+                "diff error: git knows no revision 'HEAD:none.rs'",
+                &["diff HEAD:none.rs"],
+            ),
+            (
+                2,
+                false,
+                "diff error: 'none' not found in diff",
+                &["diff HEAD~1 --scope none"],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_command_line_tilth_cannot_take_exits_3() {
+    let dir = project();
+    std::fs::create_dir(dir.path().join("docker")).expect("create folder");
+    std::fs::write(
+        dir.path().join("docker/Dockerfile"),
+        "FROM scratch\nfunction build() {\n",
+    )
+    .expect("write file");
     let clap_refuses = [
         "--nonsense",
         "main --budget many",
+        "main --expand 2",
         "main --callers --deps",
         "--map --full",
         "--completions nosuch",
         "grok",
         "--full diff",
     ];
-    let a_missing_scope = [
-        "main --scope none",
-        "main --callers --scope none",
-        "src/lib.rs --deps --scope none",
-        "--map --scope none",
-        "--mcp --scope none",
-        "grok main --scope none",
-    ];
     let a_file_for_a_folder = [
         "src/lib.rs --deps --scope src/main.rs",
         "--map --scope src/main.rs",
         "--mcp --scope src/main.rs",
     ];
-    let a_glob_in_one_file = ["main --glob *.rs --scope src/main.rs"];
     let a_bad_query = [
         "*.{rs",
         "main --glob *.{rs",
@@ -509,114 +622,223 @@ fn a_command_line_tilth_cannot_run_is_refused() {
         "a,b,c,d,e,f",
         "a,b,c,d,e,f --callers",
     ];
-    let a_bad_section = [
-        "src/lib.rs --section 9999",
-        "src/lib.rs --section 9-1",
-        "src/lib.rs --section ##None",
+    let a_bad_diff = [
+        "diff HEAD^@",
+        "diff --log=-x",
+        "diff --a src/lib.rs",
+        "diff --patch src/lib.rs",
     ];
-    let one_file = "scope \"ROOT/src/main.rs\" is one file";
     assert_endings(
         dir.path(),
         &[
-            (2, false, "error: ", &clap_refuses),
+            (3, false, "error: ", &clap_refuses),
             (3, false, "usage: tilth <query>", &["", "--json", "--deps"]),
-            (3, false, "scope \"none\" is not a valid", &a_missing_scope),
             (
                 3,
                 false,
                 "scope \"src/main.rs\" is a file",
                 &a_file_for_a_folder,
             ),
-            (3, false, one_file, &a_glob_in_one_file),
+            (
+                3,
+                false,
+                "scope \"ROOT/src/main.rs\" is one file",
+                &["main --glob *.rs --scope src/main.rs"],
+            ),
+            (3, false, "ROOT/src is a directory", &["src --deps"]),
+            (
+                3,
+                false,
+                "diff error: ROOT/src is a directory",
+                &["diff --patch src"],
+            ),
             (3, false, "invalid query ", &a_bad_query),
-            (3, false, "invalid section ", &a_bad_section),
+            (
+                3,
+                false,
+                "grok error: invalid query ",
+                &["grok change.patch:1", "grok ./src:1"],
+            ),
+            (
+                3,
+                false,
+                "grok error: tilth has no grammar for the language of ROOT/docker/Dockerfile",
+                &["grok build", "grok docker/Dockerfile:2"],
+            ),
+            (
+                3,
+                false,
+                "invalid section ",
+                &["src/lib.rs --section 9-1", "src/lib.rs --section None"],
+            ),
+            (3, false, "diff error: ", &a_bad_diff),
+            (
+                3,
+                false,
+                "install error: unknown host: nohost",
+                &["install nohost"],
+            ),
         ],
     );
 }
 
+/// Every line of `lines` ends with `code` and says `words`, after the name
+/// of the command that failed.
+fn assert_one_ending(root: &Path, code: i32, words: &str, lines: &[&str]) {
+    for line in lines {
+        let args: Vec<&str> = line.split_whitespace().collect();
+        let (got, stdout, stderr) = run(&args, root);
+        let said = ["grok error: ", "diff error: "]
+            .iter()
+            .find_map(|command| stderr.strip_prefix(command))
+            .unwrap_or(&stderr);
+        assert_eq!(
+            (got, stdout.as_str(), said.trim_end()),
+            (Some(code), "", words),
+            "`tilth {line}`"
+        );
+    }
+}
+
 #[test]
-fn a_command_that_failed_exits_with_the_code_of_its_fault() {
-    let dir = committed_project();
-    std::fs::create_dir(dir.path().join(".gemini")).expect("create folder");
-    std::fs::write(dir.path().join(".gemini/settings.json"), "{").expect("write file");
-    let a_missing_file = ["src/none.rs", "src/none.rs --json"];
-    let a_missing_symbol = ["grok zzqq", "grok src/main.rs:99"];
-    let a_bad_diff = [
-        "diff nosuchrev",
-        "diff HEAD^@",
-        "diff --log=-x",
-        "diff --log nosuchrev",
-        "diff --a src/lib.rs",
-        "diff --a none.rs --b src/lib.rs",
-        "diff --patch none.patch",
-        "diff HEAD~1 --scope none",
-    ];
-    let grok_no_file = "grok error: ROOT/src/none.rs: ";
-    let unknown_host = "install error: unknown host: nohost";
-    let broken_settings = "install error: invalid JSON in ";
-    assert_endings(
-        dir.path(),
+fn a_missing_file_or_folder_is_one_fault_in_every_command() {
+    let dir = project();
+    let root = canonical::path(dir.path()).unwrap();
+    let at = |path: &str| shown::path(&root.join(path)).to_string();
+    // The second path runs through a file.
+    for (path, hint) in [
+        ("src/mian.rs", " — did you mean: main.rs"),
+        ("src/main.rs/none.rs", ""),
+    ] {
+        let lines = [
+            path.to_owned(),
+            format!("{path} --json"),
+            format!("{path} --section 1"),
+            format!("{path} --deps"),
+            format!("grok {path}:1"),
+            format!("diff --a {path} --b src/lib.rs"),
+            format!("diff --a src/lib.rs --b {path}"),
+            format!("diff --patch {path}"),
+        ];
+        let words = format!("not found: {}{hint}", at(path));
+        assert_one_ending(&root, 2, &words, &lines.each_ref().map(String::as_str));
+    }
+    assert_one_ending(
+        &root,
+        2,
+        "scope \"scr\" is not a valid directory. The nearest existing directory is \".\".",
         &[
-            (2, false, "not found: ", &a_missing_file),
-            (2, false, "ROOT/src/none.rs: ", &["src/none.rs --deps"]),
-            (2, false, "ROOT/src: ", &["src --deps"]),
-            (2, false, "grok error: not found: ", &a_missing_symbol),
-            (2, false, grok_no_file, &["grok src/none.rs:1"]),
-            (1, false, "diff error: ", &a_bad_diff),
-            (1, false, unknown_host, &["install nohost"]),
-            (1, false, broken_settings, &["install gemini"]),
+            "main --scope scr",
+            "main --callers --scope scr",
+            "src/lib.rs --deps --scope scr",
+            "--map --scope scr",
+            "--mcp --scope scr",
+            "grok main --scope scr",
+            "diff --scope scr",
+            "diff --log HEAD --scope scr",
         ],
     );
 }
 
-#[test]
-fn outside_a_repository_a_diff_fails_and_an_overview_does_not() {
-    let dir = tempfile::tempdir().expect("create tempdir");
-    assert_endings(
-        dir.path(),
-        &[
-            (0, true, "", &["overview"]),
-            (1, false, "diff error: git rev-parse failed: ", &["diff"]),
-        ],
-    );
+/// A folder nobody may look into, until this is dropped: a temporary folder
+/// is removed only when its folders open.
+#[cfg(unix)]
+struct Shut(PathBuf);
+
+#[cfg(unix)]
+impl Shut {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    fn new(folder: PathBuf) -> Self {
+        let shut = Self(folder);
+        shut.set_mode(0o000).unwrap();
+        shut
+    }
+
+    fn set_mode(&self, mode: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(mode))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Shut {
+    fn drop(&mut self) {
+        let _ = self.set_mode(0o700);
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn a_file_nobody_may_read_is_a_failure() {
+fn what_nobody_may_read_is_one_fault_in_every_command() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = project();
-    let locked = dir.path().join("src/locked.rs");
-    std::fs::write(&locked, "fn locked() {}\n").expect("write file");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock file");
-    if std::fs::File::open(&locked).is_ok() {
+    let root = canonical::path(dir.path()).unwrap();
+    std::fs::write(root.join("src/locked.rs"), "fn locked() {}\n").unwrap();
+    std::fs::create_dir(root.join("shut")).unwrap();
+    std::fs::write(root.join("shut/in.rs"), "fn shut() {}\n").unwrap();
+    let _shut = Shut::new(root.join("shut"));
+    let nobody = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(root.join("src/locked.rs"), nobody).unwrap();
+    if std::fs::File::open(root.join("src/locked.rs")).is_ok() {
         eprintln!("skipped: permissions do not bind this user, so no file can be locked");
         return;
     }
-    assert_endings(
-        dir.path(),
+    for path in ["src/locked.rs", "shut/in.rs"] {
+        let lines = [
+            path.to_owned(),
+            format!("{path} --section 1"),
+            format!("{path} --deps"),
+            format!("grok {path}:1"),
+            format!("diff --a {path} --b src/lib.rs"),
+            format!("diff --patch {path}"),
+        ];
+        let words = format!("{} [permission denied]", shown::path(&root.join(path)));
+        assert_one_ending(&root, 4, &words, &lines.each_ref().map(String::as_str));
+    }
+    let folder = format!("{} [permission denied]", shown::path(&root.join("shut/")));
+    assert_one_ending(&root, 4, &folder, &["shut/"]);
+    assert_one_ending(
+        &root,
+        4,
+        "shut/in [permission denied]",
         &[
-            (
-                4,
-                false,
-                "ROOT/src/locked.rs [permission denied]",
-                &["src/locked.rs"],
-            ),
-            (2, false, "ROOT/src/locked.rs: ", &["src/locked.rs --deps"]),
-            (
-                2,
-                false,
-                "grok error: ROOT/src/locked.rs: ",
-                &["grok src/locked.rs:1"],
-            ),
+            "main --scope shut/in",
+            "--map --scope shut/in",
+            "grok main --scope shut/in",
+            "diff --scope shut/in",
         ],
     );
 }
 
+/// The README's table is the one `--help` prints, which `Exit` gives.
 #[test]
-fn grok_and_deps_into_a_closed_pipe_exit_quietly() {
+fn the_readme_lists_the_exit_codes_as_help_does() {
+    let (code, help, _) = run(&["--help"], Path::new("."));
+    assert_eq!(code, Some(0));
+    let (_, codes) = help.split_once("Exit codes:\n").unwrap();
+    let rows = codes.lines().fold(String::new(), |mut rows, line| {
+        let (code, meaning) = line.trim().split_once("  ").unwrap();
+        let _ = writeln!(rows, "| {code} | {meaning} |");
+        rows
+    });
+    assert_eq!(rows.lines().count(), 5);
+    let readme = include_str!("../README.md");
+    let table = format!("| Code | Meaning |\n|---|---|\n{rows}\n");
+    assert!(readme.contains(&table), "README.md lacks:\n{table}");
+}
+
+#[test]
+fn grok_deps_and_help_into_a_closed_pipe_exit_quietly() {
     let dir = project();
-    for args in [&["grok", "shared_helper"][..], &["src/lib.rs", "--deps"]] {
+    for args in [
+        &["grok", "shared_helper"][..],
+        &["src/lib.rs", "--deps"],
+        &["--help"],
+        &["--version"],
+    ] {
         assert_quiet_exit(
             &run_into_closed_pipe(args, dir.path()),
             &format!("{args:?}"),
@@ -629,7 +851,6 @@ fn grok_and_deps_into_a_closed_pipe_exit_quietly() {
 #[cfg(unix)]
 #[test]
 fn a_result_that_cannot_be_written_is_an_error() {
-    use std::io::Write as _;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     let dir = project();
@@ -643,6 +864,8 @@ fn a_result_that_cannot_be_written_is_an_error() {
         &["--map"],
         &["overview"],
         &["--completions", "bash"],
+        &["--help"],
+        &["--version"],
     ] {
         let stdout = OwnedFd::from(full.try_clone().expect("share the socket"));
         let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
@@ -669,13 +892,11 @@ fn an_mcp_server_that_cannot_answer_exits_1() {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
     )
     .expect("write file");
-    let (reader, writer) = std::io::pipe().expect("create pipe");
-    drop(reader);
     let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
         .arg("--mcp")
         .current_dir(dir.path())
         .stdin(std::fs::File::open(&session).expect("open file"))
-        .stdout(writer)
+        .stdout(closed_pipe())
         .output()
         .expect("run tilth");
     let stderr = String::from_utf8_lossy(&out.stderr);
