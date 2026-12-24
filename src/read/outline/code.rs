@@ -1,10 +1,11 @@
 use std::path::Path;
 
 use crate::format;
-use tilth_core::imports::extract_import_source;
-use tilth_core::lang::table::spec;
-use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
-use tilth_core::{Import, Outline, Parsed, TestEntry, TestKind};
+use tilth_core::program::table::spec;
+use tilth_core::{
+    extract_import_source, Import, Lang, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry,
+    TestKind,
+};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,7 +287,7 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
 
     let doc = entry.doc.as_ref().map_or_else(String::new, |d| {
         let truncated = if d.len() > 60 {
-            format!("{}...", tilth_core::types::truncate_str(d, 57))
+            format!("{}...", tilth_core::program::types::truncate_str(d, 57))
         } else {
             d.clone()
         };

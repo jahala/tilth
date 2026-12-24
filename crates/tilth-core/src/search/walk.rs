@@ -13,7 +13,7 @@ use crate::error::TilthError;
 // Directories that are always skipped — build artifacts, dependencies, VCS internals.
 // Keep this list even when ignore files are disabled; it covers common
 // high-volume directories that are rarely useful search targets.
-pub const SKIP_DIRS: &[&str] = &[
+pub(crate) const SKIP_DIRS: &[&str] = &[
     ".git",
     ".jj",
     ".hg",
@@ -60,6 +60,7 @@ impl Cancel {
         self.0.store(true, Ordering::Relaxed);
     }
 
+    /// Whether the flag is set.
     #[must_use]
     pub fn is_set(&self) -> bool {
         self.0.load(Ordering::Relaxed)

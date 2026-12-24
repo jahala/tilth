@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tilth_core::canonical;
+use tilth_core::program::{canonical, shown};
 
 use serde_json::{json, Value};
 /// What one server run printed: its responses.
@@ -74,12 +74,27 @@ impl Run {
 /// stdin. The start-up overview is on only when `overview` is set. A call
 /// held for the roots answer waits up to ten minutes, so on a loaded machine
 /// it still sees the answer the messages hold.
+fn serve(launch: &Path, flags: &[&str], overview: bool, messages: &[Value]) -> Run {
+    serve_at_home(None, launch, flags, overview, messages)
+}
+
+/// [`serve`] for a user whose home folder is `home`, when it is given.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
-fn serve(launch: &Path, flags: &[&str], overview: bool, messages: &[Value]) -> Run {
+fn serve_at_home(
+    home: Option<&Path>,
+    launch: &Path,
+    flags: &[&str],
+    overview: bool,
+    messages: &[Value],
+) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tilth"));
+    if let Some(home) = home {
+        // Unix reads the first, Windows the second.
+        command.env("HOME", home).env("USERPROFILE", home);
+    }
     command.env("TILTH_ROOTS_WAIT", "600");
     if overview {
         command.env_remove("TILTH_NO_OVERVIEW");
@@ -124,10 +139,19 @@ fn initialize(roots: bool) -> Value {
 
 /// The client's answer to the server's `request`th roots/list request.
 fn roots_answer(request: u64, root: &Path) -> Value {
+    roots_answer_of(request, &[json!({ "uri": uri(root) })])
+}
+
+/// [`roots_answer`] with every root as the client sends it.
+fn roots_answer_of(request: u64, roots: &[Value]) -> Value {
     json!({
         "jsonrpc": "2.0", "id": format!("tilth_roots_{request}"),
-        "result": { "roots": [{ "uri": format!("file://{}", root.to_string_lossy()) }] },
+        "result": { "roots": roots },
     })
+}
+
+fn uri(dir: &Path) -> String {
+    format!("file://{}", dir.to_string_lossy())
 }
 
 fn roots_changed() -> Value {
@@ -204,6 +228,182 @@ fn an_explicit_scope_outranks_the_clients_root() {
         ],
     );
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+}
+
+/// Every root the client offers and the server cannot use is named on each
+/// result, whatever kept it out: a remote address, a path that is not there,
+/// a file, an entry without an address (#530). The server's own root answers.
+#[test]
+fn every_client_root_the_server_cannot_enter_is_named_on_each_result() {
+    let launch = defining("in_launch_zq");
+    let gone = launch.path().join("gone");
+    let file = launch.path().join("lib.rs");
+    let search = json!({ "query": "in_launch_zq" });
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(true),
+            roots_answer_of(
+                1,
+                &[
+                    json!({ "uri": "remote://build-box/srv/app" }),
+                    json!({ "uri": uri(&gone) }),
+                    json!({ "uri": uri(&file) }),
+                    json!({ "name": "unaddressed" }),
+                ],
+            ),
+            call(1, "tilth_search", &search),
+            call(2, "tilth_search", &search),
+        ],
+    );
+    let (note, answer) = run.text(1).split_once("\n\n").unwrap();
+    for root in [
+        "remote://build-box/srv/app: ",
+        &format!("{}: ", shown::path(&gone)),
+        &format!("{}: ", shown::path(&file)),
+        "unaddressed",
+    ] {
+        assert!(note.contains(root), "{root} is not named: {note}");
+    }
+    assert!(answer.contains("lib.rs:1"), "{answer}");
+    assert_eq!(run.text(1), run.text(2));
+}
+
+/// A client with no folder open offers no root, which is no fault.
+#[test]
+fn a_client_with_no_roots_gets_no_note() {
+    let launch = defining("in_launch_zq");
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(true),
+            roots_answer_of(1, &[]),
+            call(1, "tilth_search", &json!({ "query": "in_launch_zq" })),
+        ],
+    );
+    assert!(run.text(1).starts_with("# Search"), "{}", run.text(1));
+}
+
+/// The first root the server can use becomes its root. Each result names the
+/// one before it that is not there (#530), and not the one after it: a second
+/// project is no fault.
+#[test]
+fn the_first_usable_root_is_taken_and_only_an_unusable_one_is_named() {
+    let launch = tempfile::tempdir().unwrap();
+    let gone = launch.path().join("gone");
+    let taken = defining("in_taken_zq");
+    let second = defining("in_second_zq");
+    let run = serve(
+        launch.path(),
+        &[],
+        false,
+        &[
+            initialize(true),
+            roots_answer_of(
+                1,
+                &[&gone, taken.path(), second.path()].map(|root| json!({ "uri": uri(root) })),
+            ),
+            call(1, "tilth_search", &json!({ "query": "in_taken_zq" })),
+        ],
+    );
+    let (note, answer) = run.text(1).split_once("\n\n").unwrap();
+    assert!(
+        note.contains(&format!("{}: ", shown::path(&gone))),
+        "{note}"
+    );
+    assert!(
+        !note.contains(&shown::path(second.path()).to_string()),
+        "{note}"
+    );
+    assert!(answer.contains("lib.rs:1"), "{answer}");
+}
+
+/// The home folder holds every project, so a server started there, or whose
+/// client offers it, looks through it only for a call that names it (#530).
+#[test]
+fn the_home_folder_is_searched_only_when_a_call_names_it() {
+    let home = defining("in_home_zq");
+    let project = defining("in_project_zq");
+    let at_home = |roots: &[&Path], calls: &[Value]| {
+        let roots: Vec<Value> = roots
+            .iter()
+            .map(|root| json!({ "uri": uri(root) }))
+            .collect();
+        let messages = [&[initialize(true), roots_answer_of(1, &roots)], calls].concat();
+        serve_at_home(Some(home.path()), home.path(), &[], false, &messages)
+    };
+    let search = json!({ "query": "in_home_zq" });
+    let named = json!({ "query": "in_home_zq", "root": home.path() });
+    for roots in [&[][..], &[home.path()]] {
+        let run = at_home(
+            roots,
+            &[
+                call(1, "tilth_search", &search),
+                call(2, "tilth_search", &named),
+            ],
+        );
+        assert_eq!(run.result(1)["isError"], true, "{}", run.text(1));
+        assert!(run.text(1).contains("the home folder"), "{}", run.text(1));
+        assert!(run.text(1).contains("\"root\""), "{}", run.text(1));
+        assert!(run.text(2).contains("lib.rs:1"), "{}", run.text(2));
+    }
+
+    // Beside a project, the home folder is not the root to take.
+    let run = at_home(
+        &[home.path(), project.path()],
+        &[call(
+            1,
+            "tilth_search",
+            &json!({ "query": "in_project_zq" }),
+        )],
+    );
+    assert!(run.text(1).starts_with("# Search"), "{}", run.text(1));
+    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+}
+
+/// `--scope` names the folder, so the home folder is searched as asked.
+#[test]
+fn an_explicit_scope_may_be_the_home_folder() {
+    let home = defining("in_home_zq");
+    let run = serve_at_home(
+        Some(home.path()),
+        home.path(),
+        &["--scope", home.path().to_str().unwrap()],
+        false,
+        &[
+            initialize(false),
+            call(1, "tilth_search", &json!({ "query": "in_home_zq" })),
+        ],
+    );
+    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+}
+
+/// A manifest in the home folder does not make the home folder the root of
+/// a server started below it.
+#[test]
+fn a_manifest_at_home_does_not_make_home_the_root() {
+    let home = defining("in_home_zq");
+    std::fs::write(home.path().join("package.json"), "{}").unwrap();
+    let launch = home.path().join("work");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::write(launch.join("work.rs"), "fn in_work_zq() {}\n").unwrap();
+    let run = serve_at_home(
+        Some(home.path()),
+        &launch,
+        &[],
+        false,
+        &[
+            initialize(false),
+            call(1, "tilth_search", &json!({ "query": "in_work_zq" })),
+            call(2, "tilth_search", &json!({ "query": "in_home_zq" })),
+        ],
+    );
+    assert!(run.text(1).contains("work.rs:1"), "{}", run.text(1));
+    assert!(run.text(2).contains("0 matches"), "{}", run.text(2));
 }
 
 // -- The start-up overview (#384, #437) ---------------------------------------

@@ -1,20 +1,20 @@
-pub mod definitions;
-pub mod detection;
+pub(crate) mod definitions;
+pub(crate) mod detection;
 pub(crate) mod entries;
 pub(crate) mod import_rules;
 pub(crate) mod test_calls;
-pub mod treesitter;
+pub(crate) mod treesitter;
 
-pub mod spec;
-pub mod table;
+pub(crate) mod spec;
+pub(crate) mod table;
 
 pub(crate) mod bash;
-pub mod c;
-pub mod cpp;
+pub(crate) mod c;
+pub(crate) mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod dockerfile;
 pub(crate) mod elixir;
-pub mod go;
+pub(crate) mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;
 pub(crate) mod kotlin;
@@ -68,8 +68,8 @@ pub fn detect_file_type(path: &Path) -> FileType {
 }
 
 /// Detect a file's type from its path and content: [`detect_file_type`],
-/// with a code language settled by [`refine_lang`]. Use this wherever the
-/// content is parsed.
+/// but for a name that languages share, which the content settles: a `.h`
+/// header that holds C++ is C++. Use this wherever the content is parsed.
 #[must_use]
 pub fn detect_file_type_with_content(path: &Path, content: &str) -> FileType {
     match detect_file_type(path) {
@@ -119,31 +119,41 @@ pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
 #[must_use]
 pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
     test_name(path).or_else(|| {
+        let lang = match detect_file_type(path) {
+            FileType::Code(lang) => Some(lang),
+            _ => None,
+        };
         let dirs = path.strip_prefix(scope).ok()?.parent()?;
-        dirs.components().find_map(|dir| test_dir(dir.as_os_str()))
+        dirs.components()
+            .find_map(|dir| test_dir(dir.as_os_str(), lang))
     })
 }
 
-/// Whether `path` is a test file: [`test_convention`] names one.
+/// Whether `path` is a test file: by its name, as its language's tools find
+/// tests (`*_test.go`, `test_*.py`), or by a test directory (`tests/`,
+/// `src/test/`) below `scope`, the directory it was found under.
 #[must_use]
 pub fn is_test_file(path: &Path, scope: &Path) -> bool {
     test_convention(path, scope).is_some()
 }
 
-/// The test convention a directory named `name` follows: `tests/` (Rust,
+/// The test convention a directory named `name` follows for a file of
+/// `lang`. In every language, and for a file in none, that is `tests/` (Rust,
 /// Python, PHP), `test/` (JavaScript, Ruby, Elixir, and the `src/test/` of
 /// Java, Kotlin and Scala), `spec/` (Ruby), `__tests__/` (JavaScript),
-/// `Tests/` (Swift) or `*.Tests/` (C#).
+/// `Tests/` (Swift) or `*.Tests/` (C#). A language adds its own
+/// (`TestRules::directory`): Kotlin's `commonTest/`.
 #[must_use]
-pub fn test_dir(name: &OsStr) -> Option<&'static str> {
-    match name.to_str()? {
+pub fn test_dir(name: &OsStr, lang: Option<Lang>) -> Option<&'static str> {
+    let name = name.to_str()?;
+    match name {
         "tests" => Some("tests/"),
         "test" => Some("test/"),
         "spec" => Some("spec/"),
         "__tests__" => Some("__tests__/"),
         "Tests" => Some("Tests/"),
-        name if name.ends_with(".Tests") => Some("*.Tests/"),
-        _ => None,
+        _ if name.ends_with(".Tests") => Some("*.Tests/"),
+        _ => (spec(lang?).tests.directory)(name),
     }
 }
 
@@ -301,6 +311,14 @@ mod tests {
             ("Tests/AppTests/AppTests.swift", true),
             ("cli.bats", true),
             ("Zend/closure_001.phpt", true),
+            ("src/commonTest/kotlin/AppTest.kt", true),
+            ("src/androidTestDebug/kotlin/AppTest.kt", true),
+            ("src/integrationTest/java/acme/AppIT.java", true),
+            ("integrationTests/java/acme/AppIT.java", true),
+            ("src/testFixtures/java/acme/Orders.java", true),
+            ("core/testSlow/src/Slow.scala", true),
+            ("NewTypesTests/PetTests.cs", true),
+            ("AppUITests/LaunchCase.swift", true),
             ("main.py", false),
             ("src/main.rs", false),
             ("src/tests.rs", false),
@@ -316,6 +334,13 @@ mod tests {
             ("lib/greeter.exs", false),
             ("app/models/user.rb", false),
             ("spec.md", false),
+            ("src/latest/kotlin/App.kt", false),
+            ("src/commonMain/kotlin/App.kt", false),
+            ("orders-test/src/main/kotlin/App.kt", false),
+            ("src/main/java/acme/test_utils/App.java", false),
+            ("src/abTest/index.ts", false),
+            ("Contests/Contest.cs", false),
+            ("testdata/proto/a.pb.go", false),
         ] {
             assert_eq!(is_test_file(&under(rel), &scope), is_test, "{rel}");
         }

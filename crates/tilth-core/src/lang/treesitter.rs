@@ -42,7 +42,7 @@ pub fn decorators_start(node: tree_sitter::Node) -> Option<usize> {
 /// Nodes whose body opens a local scope: functions, methods, constructors,
 /// closures and accessors, across every grammar. A variable declared inside
 /// one is local, so it is not a definition.
-pub const FUNCTION_KINDS: &[&str] = &[
+pub(crate) const FUNCTION_KINDS: &[&str] = &[
     "function_declaration",
     "function_definition",
     "function_item",
@@ -236,7 +236,11 @@ pub(crate) fn declares_function(node: tree_sitter::Node) -> bool {
 /// Python's `identifier`, Ruby's `constant`. `None` for any other target
 /// (an attribute, a subscript, a tuple to unpack).
 #[must_use]
-pub fn assigned_name(node: tree_sitter::Node, lines: &[&str], target: &str) -> Option<String> {
+pub(crate) fn assigned_name(
+    node: tree_sitter::Node,
+    lines: &[&str],
+    target: &str,
+) -> Option<String> {
     node.child_by_field_name("left")
         .filter(|left| left.kind() == target)
         .map(|left| node_text_simple(left, lines, NodeTextMode::Full))
@@ -498,7 +502,7 @@ fn grammar_key(ts_lang: &tree_sitter::Language) -> (usize, usize) {
 /// Each query is leaked to get the `'static` borrow that lets matching run
 /// without the lock. The leak is bounded: one query per grammar and query
 /// text, and tilth passes only the fixed query strings in its source.
-pub fn compiled_query(
+pub(crate) fn compiled_query(
     ts_lang: &tree_sitter::Language,
     query_str: &'static str,
 ) -> Option<&'static tree_sitter::Query> {

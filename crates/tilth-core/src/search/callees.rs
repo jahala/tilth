@@ -16,16 +16,22 @@ use crate::types::{Lang, OutlineEntry};
 /// A resolved callee: a function/method called from within an expanded definition.
 #[derive(Debug, Clone)]
 pub struct ResolvedCallee {
+    /// The name it is called by.
     pub name: String,
+    /// The file that defines it.
     pub file: PathBuf,
+    /// The 1-based line its definition starts on.
     pub start_line: u32,
+    /// The 1-based line its definition ends on, inclusive.
     pub end_line: u32,
+    /// Its outline entry's signature.
     pub signature: Option<String>,
 }
 
 /// A resolved callee with its own callees (2nd hop).
 #[derive(Debug, Clone)]
 pub struct ResolvedCalleeNode {
+    /// The callee.
     pub callee: ResolvedCallee,
     /// 2nd-hop callees resolved from within this callee's body, as many as
     /// the shared budget had left.

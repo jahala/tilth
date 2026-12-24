@@ -253,8 +253,8 @@ mod tests {
     use super::super::{answer, print, read, Answer, Related, Request, Show, View};
     use super::{bytes, Holds, Lines, Text};
     use crate::fit::fits;
-    use tilth_core::cache::OutlineCache;
-    use tilth_core::shown;
+    use tilth_core::program::cache::OutlineCache;
+    use tilth_core::program::shown;
 
     /// Reads of one file, of `lines` lines.
     struct File {

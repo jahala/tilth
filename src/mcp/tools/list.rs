@@ -4,13 +4,14 @@
 use std::path::Path;
 
 use serde_json::Value;
-use tilth_core::search::walk::WalkConfig;
+use tilth_core::WalkConfig;
 
 use super::args::{refusal, Args};
 use super::walk_for_call;
 use crate::budget::DEFAULT_BUDGET;
+use crate::list;
+use crate::scope::{self, ServerRoot};
 use crate::types::estimate_tokens;
-use crate::{list, scope};
 
 /// What a `tilth_list` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -42,7 +43,7 @@ impl<'a> Request<'a> {
 pub(in crate::mcp) fn tool_list(
     args: &Value,
     walk: WalkConfig,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
 ) -> Result<String, String> {
     use globset::Glob;
     let request = Request::parse(&Args::new(args)?)?;

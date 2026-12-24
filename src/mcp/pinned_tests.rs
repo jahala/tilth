@@ -13,10 +13,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
+use crate::scope::ServerRoot;
 use crate::search::spec_tests::{cli, Kind, Query, Tree};
 
 mod definitions;
@@ -201,7 +202,7 @@ impl Pin {
 /// What `tool` answers through the MCP server's dispatch on a server whose
 /// root is `root`, in edit mode or not.
 fn tool_answer(tool: &str, args: &Value, root: &Path, edit_mode: bool) -> String {
-    let services = Services::new(Config::default(), edit_mode, Some(root.to_path_buf()));
+    let services = Services::new(Config::default(), edit_mode, Some(ServerRoot::named(root)));
     pinned_text(dispatch_tool(tool, args, &services))
 }
 
@@ -263,7 +264,9 @@ fn assert_pinned(answers: impl IntoIterator<Item = (String, String)>) {
     let mut faults = Vec::new();
     for (name, now) in answers {
         let path = dir.join(format!("{name}.txt"));
-        let pinned = tilth_core::source::read_source(&path).ok().flatten();
+        let pinned = tilth_core::program::source::read_source(&path)
+            .ok()
+            .flatten();
         if pinned.as_deref() == Some(now.as_str()) {
             continue;
         }

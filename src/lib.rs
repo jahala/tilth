@@ -43,11 +43,10 @@ pub mod __fuzz {
     use crate::write::place::Boundary;
     use crate::write::print::print;
     use crate::write::{self, Call, Entry, Op};
-    use tilth_core::{BloomFilterCache, WalkConfig};
+    use tilth_core::{BloomFilterCache, FileType, WalkConfig};
 
     pub use crate::read::outline::code::outline;
-    use tilth_core::types::FileType;
-    pub use tilth_core::types::Lang;
+    pub use tilth_core::Lang;
 
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
@@ -139,8 +138,8 @@ pub mod __fuzz {
 use crate::error::{Error, QueryFault};
 use classify::{classify, Classified};
 use search::{Find, Names, Query};
-use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::Walk;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::Walk;
 
 /// Matches a callers or several-name search shows the source of when the
 /// CLI is given no `--expand`.
@@ -244,8 +243,8 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::config::Config;
-    use tilth_core::canonical;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::program::canonical;
+    use tilth_core::WalkConfig;
 
     /// 15 files, each carrying one instance of every query shape a search
     /// answers with `expand == 0`, so one fixture covers them all.

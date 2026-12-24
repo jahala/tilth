@@ -27,16 +27,23 @@ on:
   workflow_dispatch:
     inputs:
       duration_seconds:
-        description: "Per-target fuzz duration (seconds)"
+        description: "Per-target fuzz duration (seconds, at most 900)"
         required: false
         default: "300"
 
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the push before it. Any other
+# run has a group of its own, and nothing ends it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use thiserror::Error;
-use tilth_core::search::scope::split_qualified;
-use tilth_core::{shown, TilthError};
+use tilth_core::program::scope::split_qualified;
+use tilth_core::program::shown;
+use tilth_core::TilthError;
 
 use crate::exit::Exit;
 use crate::format::{names_phrase, noun, skipped_notes};
@@ -235,7 +236,7 @@ impl From<TilthError> for Error {
 mod tests {
     use std::error::Error as _;
 
-    use tilth_core::cache::OutlineCache;
+    use tilth_core::program::cache::OutlineCache;
     use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use super::*;

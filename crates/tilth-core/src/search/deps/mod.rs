@@ -3,17 +3,21 @@
 //! `tilth_deps`.
 
 mod names;
+mod taken;
 
 use crate::canonical;
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use std::sync::Mutex;
 
 use crate::error::TilthError;
-use crate::imports::{is_external, reached_by_import, references, resolves_imports, Unit};
-use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
+use crate::imports::{is_external, reached_by_import, references, resolves_imports, Taken, Unit};
+use crate::lang::import_rules::{
+    Binding, CommonJsExport, Import, ImportRules, Members, Reference, Takes,
+};
 use crate::lang::table::spec;
 use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
@@ -21,13 +25,13 @@ use crate::lang::{
 use crate::manifests::Manifests;
 use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
-use crate::search::callees::{extract_callee_names, resolve_callees};
 use crate::search::callers::{call_sites, walk_naming, CallerMatch};
 use crate::search::scope::Caller;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use names::{Exports, Meaning};
+use taken::User;
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
@@ -42,8 +46,13 @@ pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 /// Result of a full dependency analysis for a single file.
 #[derive(Debug)]
 pub struct DepsResult {
+    /// The file analysed.
     pub target: PathBuf,
+    /// What it uses of the project, sorted by path: the units its imports
+    /// name, and the files that define what it calls.
     pub uses_local: Vec<LocalDep>,
+    /// The modules it imports from outside the project and its language's
+    /// standard library, sorted.
     pub uses_external: Vec<String>,
     /// Every file that calls one of the target's symbols, uses one of its
     /// types or imports it, same directory first, then non-tests before
@@ -52,10 +61,10 @@ pub struct DepsResult {
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
     pub skipped_large: Vec<PathBuf>,
+    /// How many names it defines that another file can use.
     pub exported_count: usize,
-    /// The names left out of the call-site search, because the file has
-    /// more than `MAX_EXPORTED_SYMBOLS` (see there for the order). Empty
-    /// when every name was searched.
+    /// The names left out of the call-site search, because the file has more
+    /// than one search takes. Empty when every name was searched.
     pub unsearched: Vec<String>,
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it
@@ -83,6 +92,9 @@ impl DepsResult {
 pub struct LocalDep {
     /// A file, or the package a Go import names.
     pub unit: Unit,
+    /// The names it takes from the unit, sorted: those an import binds, those
+    /// it reaches through them, and those it uses of a file beside it in its
+    /// package. Empty when an import takes no name.
     pub symbols: Vec<String>,
 }
 
@@ -90,9 +102,11 @@ pub struct LocalDep {
 /// uses one of its types, or imports it.
 #[derive(Debug)]
 pub struct Dependent {
+    /// The file.
     pub path: PathBuf,
     /// Its calls of the target's names and uses of its types, sorted.
     pub calls: Vec<Call>,
+    /// Whether it is a test file, by its path.
     pub is_test: bool,
     /// The first lines of this file's import statements that name the
     /// target, a thing it defines or `via`, or that give a name in the file
@@ -136,7 +150,9 @@ pub struct Call {
     pub caller: Caller,
     /// The target's name it is of.
     pub name: String,
+    /// The 1-based line of the call or the use.
     pub line: u32,
+    /// What ties it to the target.
     pub link: Link,
 }
 
@@ -211,7 +227,7 @@ pub fn analyze_deps(
 
     let (uses_local, uses_external) = parsed
         .as_ref()
-        .map(|parsed| uses(path, parsed, manifests, bloom))
+        .map(|parsed| uses(path, parsed, manifests))
         .unwrap_or_default();
 
     // Files that import the target, whether or not they call it, and the
@@ -278,6 +294,14 @@ fn read_target(path: &Path, lang: Option<Lang>) -> Result<Option<Parsed>, TilthE
         let lang = refine_lang(lang, path, &text);
         Parsed::new(text, lang)
     }))
+}
+
+/// The code file at `path`, parsed. `None` when it cannot be read.
+fn read_code(path: &Path) -> Option<Parsed> {
+    let FileType::Code(lang) = detect_file_type(path) else {
+        return None;
+    };
+    read_target(path, Some(lang)).ok().flatten()
 }
 
 /// The names `entries` and their members only declare, without a body: an
@@ -532,57 +556,65 @@ fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
 }
 
 /// What the file at `path` uses: the local files and packages, by path, each
-/// with the names used from it, and the external modules, sorted.
-fn uses(
-    path: &Path,
-    parsed: &Parsed,
-    manifests: &Manifests,
-    bloom: &crate::index::bloom::BloomFilterCache,
-) -> (Vec<LocalDep>, Vec<String>) {
+/// with the names taken from it, and the external modules, sorted.
+fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, Vec<String>) {
     let lang = parsed.lang();
     // What the imports name, whether or not a name is used from it: a file,
     // or the package a Go import names.
-    let mut local: HashMap<Unit, Vec<String>> = HashMap::new();
+    let mut local: HashMap<Unit, Taken> = HashMap::new();
     let mut external_set: HashSet<String> = HashSet::new();
-    for reference in references(parsed) {
-        let units = reference.resolve_units(path, lang, manifests);
-        if !units.is_empty() {
-            for unit in units {
-                local.entry(unit).or_default();
-            }
-        } else if let Reference::Import { import, .. } = reference {
-            if is_external(&import.source, lang)
-                && !is_stdlib(&import.source, lang)
-                && is_valid_module_path(&import.source)
-            {
-                external_set.insert(import.source);
+    let mut unresolved: Vec<&Import> = Vec::new();
+    let references = references(parsed);
+    for reference in &references {
+        let taken = reference.takes(path, lang, manifests);
+        if taken.is_empty() {
+            let import = reference.import().filter(|import| {
+                is_external(&import.source, lang)
+                    && !is_stdlib(&import.source, lang)
+                    && is_valid_module_path(&import.source)
+            });
+            external_set.extend(import.map(|import| import.source.clone()));
+            unresolved.extend(reference.import());
+        }
+        for taken in taken {
+            match local.entry(taken.unit.clone()) {
+                Entry::Occupied(known) => known.into_mut().bindings.extend(taken.bindings),
+                Entry::Vacant(new) => {
+                    new.insert(taken);
+                }
             }
         }
     }
 
-    // The names used from them, by callee resolution. A name defined in a
-    // file of an imported package is used from the package; any other is
-    // used from its file, as one of the target's own package is.
-    for callee in resolve_callees(&extract_callee_names(parsed, None), path, parsed, bloom) {
-        if callee.file == *path {
-            continue;
+    // A path in the code can lead to an imported file by another way.
+    let user = User::new(path, parsed, &references);
+    for taken in user
+        .paths()
+        .flat_map(|written| written.takes(path, lang, manifests))
+    {
+        if let Some(known) = local.get_mut(&taken.unit) {
+            known.bindings.extend(taken.bindings);
         }
-        let package = callee
-            .file
-            .parent()
-            .map(|dir| Unit::Package(dir.to_path_buf()))
-            .filter(|package| local.contains_key(package));
-        let unit = package.unwrap_or(Unit::File(callee.file));
-        local.entry(unit).or_default().push(callee.name);
     }
-
-    // Sort symbols within each dep, then build the list sorted by path
-    let mut uses_local: Vec<LocalDep> = local
+    for known in local.values_mut() {
+        let through = unresolved
+            .iter()
+            .filter_map(|import| known.takes_through(import));
+        let through: Vec<Binding> = through.collect();
+        known.bindings.extend(through);
+    }
+    let imported = local
         .into_iter()
-        .map(|(unit, mut symbols)| {
-            symbols.sort();
-            symbols.dedup();
-            LocalDep { unit, symbols }
+        .map(|(unit, taken)| (unit, user.takes(&taken)));
+    let beside = user.takes_from_package(&references).into_iter();
+    let beside = beside
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(file, names)| (Unit::File(file), names));
+    let mut uses_local: Vec<LocalDep> = imported
+        .chain(beside)
+        .map(|(unit, names)| LocalDep {
+            unit,
+            symbols: names.into_iter().collect(),
         })
         .collect();
     uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
@@ -1236,7 +1268,7 @@ mod tests {
         );
     }
 
-    fn write(root: &Path, rel: &str, content: &str) {
+    pub(super) fn write(root: &Path, rel: &str, content: &str) {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
@@ -2054,7 +2086,8 @@ mod tests {
             .iter()
             .map(|d| (d.unit.path(), d.symbols.as_slice()))
             .collect();
-        let taken = ["forge", "settle", "tally"].map(String::from);
+        // `book.settle()` is a call on a value, of a type no import gives.
+        let taken = ["Ledger", "forge", "tally"].map(String::from);
         assert_eq!(local, [(root.join("ledger.js").as_path(), &taken[..])]);
         assert_eq!(app.uses_external, ["body-parser", "node:events"]);
 
@@ -2877,7 +2910,7 @@ mod tests {
 
     /// The local units `rel` uses (see `shown_unit`), each with the names
     /// it uses from the unit.
-    fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
+    pub(super) fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
         let root = &canonical::path(root).unwrap();

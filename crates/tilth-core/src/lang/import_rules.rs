@@ -161,8 +161,14 @@ pub(crate) struct Resolver {
 
 /// What a reference names on disk.
 pub(crate) enum Target {
-    /// Files, in the order the statement names them.
+    /// Files, in the order the statement names them, each for all that the
+    /// import binds.
     Files(Vec<PathBuf>),
+    /// Each name the import binds, with the file it is taken from: the
+    /// file's module, or a name in it, which the import's words leave open.
+    /// `Binding::Source` holds the names the module is reached through, with
+    /// their separators.
+    ByName(Vec<(PathBuf, Binding)>),
     /// A directory whose files the language builds as one, and those files,
     /// of which there is at least one.
     Package { dir: PathBuf, files: Vec<PathBuf> },
@@ -182,6 +188,7 @@ impl From<PathBuf> for Target {
 /// `Import`, on the line that names it, and carries the lines of the
 /// statement it sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Import {
     /// The module as the file spells it, without an alias: `example.com/m/core`,
     /// `crate::seams::git`, `json`, `./core`, `"util.h"`. A path that starts at
@@ -221,11 +228,19 @@ pub enum Binding {
     /// (`import json`, Go's `import "a/b"`, `import * as m from "m"`), or
     /// the item a path ends in (Rust's `use a::B as C` binds `C`). Python's
     /// `import a.b` binds `a`, the package the file reaches `a.b` through.
-    Source { name: String },
+    Source {
+        /// The name in the importing file.
+        name: String,
+    },
     /// `name` stands for `member`, a name the source module exports:
     /// `from m import a as b`, `import { a as b } from "m"`. A default
     /// import binds the member `default`.
-    Member { name: String, member: String },
+    Member {
+        /// The name in the importing file.
+        name: String,
+        /// Its name in the source module.
+        member: String,
+    },
     /// Every public name of what the source names: `from m import *`,
     /// `use m::*`, Go's `import . "m"`, a C `#include`.
     Glob,

@@ -18,7 +18,7 @@ use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
 use tilth::{diag, scope};
-use tilth_core::cache::OutlineCache;
+use tilth_core::program::cache::OutlineCache;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn cli_dir_takes_a_directory_and_refuses_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        let canonical = tilth_core::canonical::path(dir.path()).unwrap();
+        let canonical = tilth_core::program::canonical::path(dir.path()).unwrap();
         let file = dir.path().join("x.py");
         std::fs::write(&file, "").unwrap();
         assert_eq!(

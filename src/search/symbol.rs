@@ -4,14 +4,19 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
-use tilth_core::lang::definitions::{Definition, Definitions, Reader, Thing};
-use tilth_core::lang::table::spec;
-use tilth_core::lang::treesitter::{
+use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
+use tilth_core::program::lang::outline_language;
+use tilth_core::program::outline::{heading_text, parse_markdown};
+use tilth_core::program::scope::{
+    definition_owner, names_definition, names_module, split_qualified,
+};
+use tilth_core::program::table::spec;
+use tilth_core::program::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
     extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
     rebinds, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS,
 };
-use tilth_core::search::walk::Walk;
+use tilth_core::{detect_file_type_with_content, FileType, Lang, Walk};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
@@ -19,50 +24,12 @@ use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Sk
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::lang::{detect_file_type_with_content, is_test_file, outline_language};
-use tilth_core::outline::{heading_text, parse_markdown};
-use tilth_core::search::scope::{
-    definition_owner, names_definition, names_module, split_qualified,
-};
-use tilth_core::types::{FileType, Lang};
 
 const MAX_MATCHES: usize = 10;
 
 /// Match-count cap when `--full` is set. Generous but bounded so a `tilth
 /// foo --full` on a huge repo can't blow up output.
 const FULL_MAX_MATCHES: usize = 100;
-
-/// Display-side stratum: 0 = code def, 1 = def in a test file, 2 = doc-heading
-/// def, 3 = usage. Used as a stable sort key after `rank::sort` so the
-/// `MAX_MATCHES` cap can't drop real code defs in favor of markdown-heading
-/// defs of the same query, and a test's body can't outrank by its weight what
-/// the code only declares.
-fn stratum_for_display(m: &Hit, scope: &Path) -> u8 {
-    match m.kind {
-        HitKind::Definition { .. } | HitKind::Impl { .. } => u8::from(is_test_file(&m.path, scope)),
-        HitKind::Heading { .. } => 2,
-        HitKind::Usage => 3,
-    }
-}
-
-/// Put matches in display order: by rank, then stratified so a real code
-/// definition always comes before one in a test file, that before a
-/// markdown-heading "definition" of the same query, and all before usages.
-/// Stable within each stratum, so the relevance ordering from `rank::sort` is
-/// kept. The walk applies this to each file and keeps its first `k`, then to
-/// the union with what it kept so far. That loses nothing: the order
-/// restricted to one file is the same order, so a match in the overall first
-/// `k` is in its own file's first `k`.
-fn display_order(
-    matches: &mut Vec<Hit>,
-    query: &str,
-    scope: &Path,
-    context: Option<&Path>,
-    now: SystemTime,
-) {
-    rank::sort(matches, query, scope, context, now);
-    matches.sort_by_cached_key(|m| stratum_for_display(m, scope));
-}
 
 /// Symbol search: find definitions via tree-sitter and usages via ripgrep in
 /// one walk. The walk always runs to the end, so the totals are exact and the
@@ -158,7 +125,7 @@ fn search_capped(
         other_owners.clear();
     }
     other_owners.sort();
-    display_order(&mut merged, name, walk.scope, context, now);
+    rank::sort(&mut merged, name, walk.scope, context, now);
 
     let (file_facets, mut places): (Vec<_>, Vec<_>) = walked
         .per_file
@@ -251,7 +218,7 @@ fn walk_scope(
         other_owners: Vec::new(),
     });
 
-    let walker = tilth_core::search::walk::walker(walk)?;
+    let walker = tilth_core::program::walk::walker(walk)?;
 
     walker.run(|| {
         let found = &found;
@@ -288,7 +255,7 @@ fn walk_scope(
                 }
             };
 
-            display_order(&mut file_matches, wanted.name, walk.scope, context, now);
+            rank::sort(&mut file_matches, wanted.name, walk.scope, context, now);
             // Two grammar nodes can name one definition, as a C `typedef
             // struct` does: the first in display order is its one hit.
             let mut defined = HashSet::new();
@@ -305,8 +272,8 @@ fn walk_scope(
                 },
                 definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
                 in_code: matches!(
-                    tilth_core::lang::detect_file_type(path),
-                    tilth_core::types::FileType::Code(_)
+                    tilth_core::detect_file_type(path),
+                    tilth_core::FileType::Code(_)
                 ),
                 constructors,
                 facets: super::facets::count_file(path, walk.scope, &file_matches),
@@ -317,7 +284,7 @@ fn walk_scope(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             found.kept.extend(file_matches);
-            display_order(&mut found.kept, wanted.name, walk.scope, context, now);
+            rank::sort(&mut found.kept, wanted.name, walk.scope, context, now);
             found.kept.truncate(keep);
             found.per_file.push(count);
             found.other_owners.extend(others);
@@ -336,15 +303,15 @@ fn walk_scope(
 ///
 /// Single-read design: reads the file once, checks for the symbol via
 /// `memchr::memmem` (SIMD), then decodes it once by the text rule of
-/// `tilth_core::source::into_text` for both the tree-sitter definition pass
-/// and the word-boundary usage pass. Definitions fall back
+/// `tilth_core::program::source::into_text` for both the tree-sitter
+/// definition pass and the word-boundary usage pass. Definitions fall back
 /// to a keyword heuristic for code without a grammar.
 fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     let none = || Scan::Matches(FileDefs::default());
     // A file may define `name` without spelling the qualified text, so a
     // file skipped is named when it holds the bare name.
     let skipped = |why| {
-        if tilth_core::source::file_mentions(path, &[wanted.name]) {
+        if tilth_core::program::source::file_mentions(path, &[wanted.name]) {
             Scan::Skipped(why)
         } else {
             none()
@@ -355,7 +322,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     if path
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(tilth_core::lang::detection::is_minified_by_name)
+        .is_some_and(tilth_core::program::detection::is_minified_by_name)
     {
         return skipped(Skip::Minified);
     }
@@ -364,7 +331,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     // bundles.
     let file_size = match std::fs::metadata(path) {
         Ok(meta) => {
-            if meta.len() > tilth_core::source::MAX_FILE_SIZE {
+            if meta.len() > tilth_core::program::source::MAX_FILE_SIZE {
                 return skipped(Skip::TooLarge);
             }
             meta.len()
@@ -372,7 +339,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         Err(_) => 0,
     };
 
-    let Ok(bytes) = tilth_core::source::read(path) else {
+    let Ok(bytes) = tilth_core::program::source::read(path) else {
         return none();
     };
 
@@ -384,14 +351,14 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
 
     // A binary file has no definitions and no usages, by the rule every
     // read uses.
-    let Some(text) = tilth_core::source::into_text(bytes) else {
+    let Some(text) = tilth_core::program::source::into_text(bytes) else {
         return none();
     };
-    let content = tilth_core::source::strip_bom(&text);
+    let content = tilth_core::program::source::strip_bom(&text);
 
     // Catch unmarked minified bundles that slipped past the filename check.
-    if file_size >= tilth_core::lang::detection::MINIFIED_CHECK_THRESHOLD
-        && tilth_core::lang::detection::is_minified_by_content(content.as_bytes())
+    if file_size >= tilth_core::program::detection::MINIFIED_CHECK_THRESHOLD
+        && tilth_core::program::detection::is_minified_by_content(content.as_bytes())
     {
         return skipped(Skip::Minified);
     }
@@ -497,7 +464,7 @@ fn find_defs_treesitter(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    let Some(tree) = tilth_core::parser::tree(ts_lang, content) else {
+    let Some(tree) = tilth_core::program::parser::tree(ts_lang, content) else {
         return FileDefs::default();
     };
 
@@ -1033,7 +1000,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
     use std::time::SystemTime;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     /// The definitions of bare `name` the tree-sitter walker finds in `code`.
     fn ts_defs(
@@ -1073,13 +1040,13 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
     }
 }
 "#;
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Rust).unwrap();
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Rust).unwrap();
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
             "hello",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1092,7 +1059,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "Foo",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1103,7 +1070,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
             std::path::Path::new("test.rs"),
             "dispatch_tool",
             &ts_lang,
-            tilth_core::types::Lang::Rust,
+            tilth_core::Lang::Rust,
             code,
             15,
             SystemTime::now(),
@@ -1120,14 +1087,14 @@ export const anotherConst = 42;
 const unexported = "hello";
 "#;
         let ts_lang =
-            tilth_core::lang::outline_language(tilth_core::types::Lang::TypeScript).unwrap();
+            tilth_core::program::lang::outline_language(tilth_core::Lang::TypeScript).unwrap();
         let lines = code.lines().count() as u32;
 
         let defs = ts_defs(
             std::path::Path::new("test.ts"),
             "UNTAGGED_REQUESTS_SQL",
             &ts_lang,
-            tilth_core::types::Lang::TypeScript,
+            tilth_core::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1144,7 +1111,7 @@ const unexported = "hello";
             std::path::Path::new("test.ts"),
             "unexported",
             &ts_lang,
-            tilth_core::types::Lang::TypeScript,
+            tilth_core::Lang::TypeScript,
             code,
             lines,
             SystemTime::now(),
@@ -1155,13 +1122,14 @@ const unexported = "hello";
 
     /// Helper: search for an Elixir definition by name in a code snippet.
     fn elixir_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Elixir).unwrap();
+        let ts_lang =
+            tilth_core::program::lang::outline_language(tilth_core::Lang::Elixir).unwrap();
         let lines = code.lines().count() as u32;
         ts_defs(
             std::path::Path::new("test.ex"),
             name,
             &ts_lang,
-            tilth_core::types::Lang::Elixir,
+            tilth_core::Lang::Elixir,
             code,
             lines,
             SystemTime::now(),
@@ -1549,65 +1517,12 @@ Body to end.
             .all(|m| m.path == docs && m.is_definition()));
     }
 
+    /// What the project's code declares comes before a body in an example or
+    /// a test, which ranks higher by weight, whatever the query's name. A
+    /// definition only a test holds still comes before a use of it in the
+    /// code.
     #[test]
-    fn stratify_for_display_keeps_code_defs_above_doc_defs() {
-        // When the cap drops matches, real code defs must keep their slots
-        // and those of tests, then doc-heading defs slide below them. Rank
-        // order within each stratum is preserved by the stable sort.
-        let mk = |path: &str, line: u32, kind: HitKind| {
-            Hit::new(
-                Path::new(path),
-                line,
-                "",
-                false,
-                100,
-                SystemTime::now(),
-                kind,
-            )
-        };
-        let def = |weight| HitKind::Definition {
-            name: String::new(),
-            range: None,
-            weight,
-        };
-        let heading = || HitKind::Heading {
-            name: String::new(),
-            section: (1, 1),
-        };
-
-        // Pre-cap order (after rank::sort): doc def, test def, code def, doc
-        // def, code def, usage.
-        let mut matches = vec![
-            mk("a.md", 1, heading()),      // doc def — high relevance
-            mk("tests/a.rs", 6, def(100)), // def in a test file
-            mk("a.js", 2, def(40)),        // low-weight code def
-            mk("a.md", 3, heading()),      // doc def
-            mk("a.rs", 4, def(70)),        // code def
-            mk("a.md", 5, HitKind::Usage),
-        ];
-        matches.sort_by_key(|m| stratum_for_display(m, Path::new("")));
-
-        // Code defs first (stable order: line 2 before line 4), then the
-        // test's, then doc defs (line 1 before line 3), then the usage.
-        let lines: Vec<u32> = matches.iter().map(|m| m.line).collect();
-        assert_eq!(lines, vec![2, 4, 6, 1, 3, 5]);
-
-        // Truncate-to-2 should keep both code defs, drop both doc defs.
-        matches.truncate(2);
-        assert!(
-            matches
-                .iter()
-                .all(|m| m.path.extension().is_some_and(|e| e != "md")),
-            "displayed slice after cap must be all code defs, got {:?}",
-            matches.iter().map(Hit::weight).collect::<Vec<_>>()
-        );
-    }
-
-    /// What the project's code declares comes before a body in a test, which
-    /// ranks higher by weight, whatever the query's name. A definition only a
-    /// test holds still comes before a use of it in the code.
-    #[test]
-    fn a_definition_in_a_test_file_comes_between_the_code_s_and_the_usages() {
+    fn a_definition_in_an_example_or_a_test_comes_between_the_code_s_and_the_usages() {
         let dir = tempfile::tempdir().expect("tempdir");
         for (file, text) in [
             (
@@ -1617,6 +1532,10 @@ Body to end.
             (
                 "src/User.java",
                 "class User {\n  void go(Namer n) { n.inspect(); n.rename(); n.helper(); }\n}\n",
+            ),
+            (
+                "examples/Shouter.java",
+                "class Shouter {\n  public String inspect() { return null; }\n  public String rename() { return null; }\n}\n",
             ),
             (
                 "test/NamerCheck.java",
@@ -1631,9 +1550,12 @@ Body to end.
         for (query, expected) in [
             (
                 "inspect",
-                &["Namer.java", "NamerCheck.java", "User.java"][..],
+                &["Namer.java", "Shouter.java", "NamerCheck.java", "User.java"][..],
             ),
-            ("rename", &["Namer.java", "NamerCheck.java", "User.java"]),
+            (
+                "rename",
+                &["Namer.java", "Shouter.java", "NamerCheck.java", "User.java"],
+            ),
             ("helper", &["NamerCheck.java", "User.java"]),
         ] {
             let walk = Walk::new(dir.path(), WalkConfig::default());
@@ -1647,10 +1569,10 @@ Body to end.
         }
     }
 
-    /// The display stratum and the definition shape must agree on a line the
-    /// keyword heuristic would call a definition. In a grammarless code file
-    /// it is one (stratum 0); in Markdown the heuristic never runs, so the
-    /// same line is a usage (3) and only the heading defines (2).
+    /// The order and the definition shape must agree on a line the keyword
+    /// heuristic would call a definition. In a grammarless code file it is
+    /// one; in Markdown the heuristic never runs, so the same line is a usage
+    /// and only the heading defines.
     #[test]
     fn a_definition_shaped_line_in_markdown_is_a_usage_below_its_heading() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1670,22 +1592,27 @@ Body to end.
             false,
         )
         .expect("search");
-        let mut strata: Vec<(String, u32, u8)> = result
+        let mut hits: Vec<(&str, u32, &str)> = result
             .matches
             .iter()
             .map(|m| {
-                let name = m.path.file_name().expect("file name").to_str().unwrap();
-                (name.to_owned(), m.line, stratum_for_display(m, dir.path()))
+                let kind = match m.kind {
+                    HitKind::Definition { .. } => "definition",
+                    HitKind::Impl { .. } => "impl",
+                    HitKind::Heading { .. } => "heading",
+                    HitKind::Usage => "usage",
+                };
+                (m.path.file_name().unwrap().to_str().unwrap(), m.line, kind)
             })
             .collect();
-        strata.sort();
+        hits[..2].sort_unstable();
         assert_eq!(
-            strata,
+            hits,
             [
-                ("Makefile".to_string(), 1, 0),
-                ("lib.rs".to_string(), 1, 0),
-                ("notes.md".to_string(), 1, 2),
-                ("notes.md".to_string(), 3, 3),
+                ("Makefile", 1, "definition"),
+                ("lib.rs", 1, "definition"),
+                ("notes.md", 1, "heading"),
+                ("notes.md", 3, "usage"),
             ]
         );
     }
@@ -1905,7 +1832,7 @@ Body to end.
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("main.go"),
-            tilth_core::lang::go::GO_DECLARATIONS_FIXTURE,
+            tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE,
         )
         .expect("write fixture");
         let result = search(
@@ -1945,12 +1872,12 @@ Body to end.
 
     /// Find Go definitions of `name` in `code` with the tree-sitter walker.
     fn go_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Go).unwrap();
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Go).unwrap();
         ts_defs(
             std::path::Path::new("main.go"),
             name,
             &ts_lang,
-            tilth_core::types::Lang::Go,
+            tilth_core::Lang::Go,
             code,
             code.lines().count() as u32,
             SystemTime::now(),
@@ -1959,7 +1886,7 @@ Body to end.
 
     #[test]
     fn go_package_level_declarations_detected() {
-        let code = tilth_core::lang::go::GO_DECLARATIONS_FIXTURE;
+        let code = tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE;
         for (name, line) in [
             ("StatusInactive", 5),
             ("Version", 7),
@@ -2066,7 +1993,7 @@ func run() {
         // prototype of `add` (line 9) is not a definition, nor is the forward
         // `struct point;` (line 3) or the bodiless `struct point` return type
         // of `origin` (line 17).
-        let fixture = tilth_core::lang::c::C_DEFINITIONS_FIXTURE;
+        let fixture = tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE;
         for (query, expected) in [
             ("add", vec![11]),
             ("make", vec![14]),
@@ -2093,7 +2020,7 @@ func run() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("shapes.c"),
-            tilth_core::lang::c::C_DEFINITIONS_FIXTURE,
+            tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE,
         )
         .expect("write fixture");
         let result = search(
@@ -2125,7 +2052,7 @@ func run() {
         // The namespace-level prototype (line 14) and the forward
         // `class Forward;` (line 12) are not. A constructor defines its
         // class's name too (lines 4, 10).
-        let fixture = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
+        let fixture = tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE;
         for (query, expected) in [
             ("ref", vec![1]),
             ("Shape", vec![2, 4, 10]),
@@ -2153,14 +2080,14 @@ func run() {
     fn cpp_destructor_and_operator_definitions_keep_their_spelling() {
         // `~Shape` and `operator==` are not words the usage regex can match, so
         // check the definition walker directly.
-        let code = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
-        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Cpp).unwrap();
+        let code = tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE;
+        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Cpp).unwrap();
         for (name, line) in [("~Shape", 5), ("operator==", 7)] {
             let defs = ts_defs(
                 std::path::Path::new("shapes.cpp"),
                 name,
                 &ts_lang,
-                tilth_core::types::Lang::Cpp,
+                tilth_core::Lang::Cpp,
                 code,
                 code.lines().count() as u32,
                 SystemTime::now(),
@@ -2533,7 +2460,7 @@ pub trait Speak {
             false,
         )
         .expect("search");
-        let bare = tilth_core::search::scope::split_qualified(query).1;
+        let bare = tilth_core::program::scope::split_qualified(query).1;
         let mut lines: Vec<u32> = result
             .matches
             .iter()
@@ -2706,7 +2633,7 @@ int area() { return 1; }
             &[("Box", &[2]), ("get", &[4]), ("geo", &[6]), ("area", &[7])],
         );
 
-        let c = tilth_core::lang::c::C_DEFINITIONS_FIXTURE;
+        let c = tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE;
         assert_definitions(
             "shapes.h",
             c,

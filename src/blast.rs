@@ -2,7 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tilth_core::canonical;
+use tilth_core::program::scope::Holder;
+use tilth_core::program::{canonical, scope};
+use tilth_core::{
+    detect_file_type_with_content, find_callers_batch, is_test_file, BloomFilterCache, Caller,
+    FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
+};
 
 use rayon::prelude::*;
 
@@ -11,13 +16,6 @@ use crate::diff::{ChangeType, Edit, BLAST_STOP_AFTER};
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use crate::types::Skip;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::{detect_file_type_with_content, is_test_file};
-use tilth_core::search::callers::find_callers_batch;
-use tilth_core::search::scope::{self, Caller, Holder};
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::types::{FileType, Lang, OutlineKind};
-use tilth_core::Parsed;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TouchedSymbol {
@@ -441,13 +439,15 @@ mod tests {
         bloom: &BloomFilterCache,
         walk: WalkConfig,
     ) -> Option<String> {
-        let after = tilth_core::source::read_source(path).unwrap().unwrap();
+        let after = tilth_core::program::source::read_source(path)
+            .unwrap()
+            .unwrap();
         let before = after.replace(now, was);
         assert_ne!(
             before,
             after,
             "`{now}` is not in {}",
-            tilth_core::shown::path(path)
+            tilth_core::program::shown::path(path)
         );
         blast_query(path, &before, &after, scope)?
             .walk(bloom, walk)
@@ -528,7 +528,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("__tests__")).unwrap();
         std::fs::write(dir.path().join("__tests__/t.rs"), calls).unwrap();
 
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &lib,
@@ -586,7 +586,7 @@ mod tests {
             std::fs::write(dir.path().join(format!("c{i:02}.rs")), calls).unwrap();
         }
         std::fs::write(dir.path().join("zz.rs"), quiet_calls).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &lib,
@@ -635,14 +635,14 @@ mod tests {
             "fn caller() {\n    target(1);\n}\n",
         )
         .unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
         std::fs::write(
             dir.path().join("big.rs"),
             format!("{pad}fn b() {{ target(2); }}\n"),
         )
         .unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
@@ -684,7 +684,7 @@ mod tests {
             let lib = dir.path().join(file);
             std::fs::write(&lib, def).unwrap();
             std::fs::write(dir.path().join(caller), call).unwrap();
-            let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+            let bloom = tilth_core::BloomFilterCache::new();
             let scope = canonical::path(dir.path()).unwrap();
             let out = blast_radius(&lib, was, now, &scope, &bloom, WalkConfig::default())
                 .unwrap_or_else(|| panic!("{file}: no blast radius"));
@@ -710,7 +710,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(real.join("c.rs"), "fn caller() {\n    target(1);\n}\n").unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let lib = scope.join("lib.rs");
         let out = blast_radius(
             &lib,
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn a_big_edited_file_is_not_named_as_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(tilth_core::source::MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
         let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
         let lib = dir.path().join("lib.rs");
         std::fs::write(
@@ -744,7 +744,7 @@ mod tests {
             "fn caller() {\n    target(1);\n}\n",
         )
         .unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
@@ -776,7 +776,7 @@ mod tests {
             "fn caller() {\n    target(1);\n}\n",
         )
         .unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         let out = blast_radius(
             &lib,
@@ -801,7 +801,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.path().join("main.rs"), calls).unwrap();
-        let bloom = tilth_core::index::bloom::BloomFilterCache::new();
+        let bloom = tilth_core::BloomFilterCache::new();
         let scope = canonical::path(dir.path()).unwrap();
         blast_radius(
             &config,

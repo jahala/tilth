@@ -8,11 +8,21 @@ use thiserror::Error;
 pub enum TilthError {
     /// The query is not usable: a walk's glob that does not parse.
     #[error("invalid query \"{query}\": {reason}")]
-    InvalidQuery { query: String, reason: String },
+    InvalidQuery {
+        /// The glob as given.
+        query: String,
+        /// Why it does not parse.
+        reason: String,
+    },
     /// The file or directory at `path` could not be read. `source.kind()`
     /// tells a missing one from one the process may not read.
     #[error("{}: {source}", crate::shown::path(path))]
-    IoError { path: PathBuf, source: io::Error },
+    IoError {
+        /// The file or directory.
+        path: PathBuf,
+        /// The system's error.
+        source: io::Error,
+    },
 }
 
 #[cfg(test)]

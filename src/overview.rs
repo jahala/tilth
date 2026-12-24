@@ -2,18 +2,18 @@
 //! Gives agents instant orientation without a tool call.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::format::{self, noun};
 use crate::git::{Git, GitError};
-use tilth_core::lang::table::spec;
-use tilth_core::lang::{detect_file_type, test_convention, test_dir};
-use tilth_core::search::walk::{base_walk_builder, WalkConfig};
-use tilth_core::shown;
-use tilth_core::types::{FileType, Lang};
-use tilth_core::Unit;
+use tilth_core::program::lang::{test_convention, test_dir};
+use tilth_core::program::shown;
+use tilth_core::program::table::spec;
+use tilth_core::program::walk::base_walk_builder;
+use tilth_core::{detect_file_type, FileType, Lang, Unit, WalkConfig};
 
 /// How many directories the `dirs:` line lists before it counts the rest.
 const DIRS_SHOWN: usize = 10;
@@ -418,7 +418,7 @@ fn common_dir_prefix(mods: &[(String, usize)]) -> String {
 // ---------------------------------------------------------------------------
 
 fn lang_display_name(lang: Lang) -> &'static str {
-    tilth_core::lang::table::spec(lang).display
+    tilth_core::program::table::spec(lang).display
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +490,9 @@ struct Sample {
     module_lang_counts: HashMap<String, HashMap<Lang, usize>>,
     /// Code files found: (path relative to root, size in bytes)
     code_files: Vec<(PathBuf, u64)>,
-    /// The test conventions of the test directories and test files found.
+    /// The names of the directories found.
+    dir_names: BTreeSet<OsString>,
+    /// The test conventions of the code files found.
     test_conventions: BTreeSet<&'static str>,
 }
 
@@ -515,7 +517,7 @@ fn sample_files(root: &Path, walk: WalkConfig, deadline: Deadline) -> Result<Sam
             if entry.depth() == 0 {
                 continue;
             }
-            sample.test_conventions.extend(test_dir(entry.file_name()));
+            sample.dir_names.insert(entry.file_name().to_os_string());
         } else if ft.is_file() {
             let path = entry.path();
             let FileType::Code(lang) = detect_file_type(path) else {
@@ -626,7 +628,7 @@ struct ManifestInfo {
 
 /// What `manifest` in `root` holds.
 fn parse_manifest(root: &Path, manifest: Manifest) -> Result<ManifestInfo, Unreadable> {
-    let content = tilth_core::source::read_source(&root.join(manifest.file_name()))
+    let content = tilth_core::program::source::read_source(&root.join(manifest.file_name()))
         .ok()
         .flatten()
         .ok_or(Unreadable)?;
@@ -825,11 +827,10 @@ fn test_style(
     if deadline.passed() {
         return Err(OutOfTime);
     }
-    let mut styles: Vec<String> = sample
-        .test_conventions
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+    let mut conventions = sample.test_conventions.clone();
+    let dirs = sample.dir_names.iter();
+    conventions.extend(dirs.filter_map(|name| test_dir(name, primary_lang)));
+    let mut styles: Vec<String> = conventions.iter().map(ToString::to_string).collect();
 
     // Tests in application files, looked for in the first few.
     let in_source =
@@ -844,7 +845,7 @@ fn test_style(
             if deadline.passed() {
                 return Err(OutOfTime);
             }
-            if tilth_core::source::read_source(&root.join(path))
+            if tilth_core::program::source::read_source(&root.join(path))
                 .is_ok_and(|content| content.is_some_and(|c| c.contains(tests.marker)))
             {
                 styles.push(format!("in-source {}", tests.marker));
@@ -894,13 +895,12 @@ fn hot_files(
             return Err(OutOfTime);
         }
         let full = root.join(rel_path);
-        let Ok(Some(content)) = tilth_core::source::read_source(&full) else {
+        let Ok(Some(content)) = tilth_core::program::source::read_source(&full) else {
             continue;
         };
 
         // Each file is read in its own language, as the resolver always did.
-        let FileType::Code(file_lang) =
-            tilth_core::lang::detect_file_type_with_content(&full, &content)
+        let FileType::Code(file_lang) = tilth_core::detect_file_type_with_content(&full, &content)
         else {
             continue;
         };
@@ -917,7 +917,7 @@ fn hot_files(
 
         // Collect import source strings for symbol extraction
         for import in tilth_core::extract_imports(&parsed) {
-            if !tilth_core::imports::is_external(&import.source, file_lang) {
+            if !tilth_core::is_external(&import.source, file_lang) {
                 all_import_sources.push(import.source);
             }
         }
@@ -958,7 +958,7 @@ fn hot_files(
         let mut symbol_counts: HashMap<String, usize> = HashMap::new();
         for source in &all_import_sources {
             // Match imports that reference this module
-            // e.g., for module "types": "tilth_core::types::OutlineEntry" matches
+            // e.g., for module "types": "crate::types::OutlineEntry" matches
             let segments: Vec<&str> = source.split("::").collect();
             if let Some(mod_pos) = segments.iter().position(|s| *s == module_name) {
                 // Everything after the module name is a symbol path
@@ -1198,6 +1198,19 @@ mod tests {
         // `test_*.py` is a Python convention: a Go helper named `test_*.go`
         // does not show it.
         assert_eq!(style_of("test_helpers.go"), Ok(None));
+    }
+
+    /// The files of a source set lie deeper than the sample, so its folder
+    /// shows the style, in a project of a language that has source sets.
+    #[test]
+    fn a_source_set_of_tests_shows_its_style() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("src/commonTest/kotlin")).unwrap();
+        let deadline = Deadline::new(far_off());
+        let sample = sample_files(tmp.path(), WalkConfig::default(), deadline).unwrap();
+        let style = |lang| test_style(tmp.path(), Ok(&sample), Some(lang), deadline);
+        assert_eq!(style(Lang::Kotlin), Ok(Some("*Test*/".to_string())));
+        assert_eq!(style(Lang::Go), Ok(None));
     }
 
     /// Rust keeps tests in the application's own files, so the line says so

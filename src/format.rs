@@ -2,7 +2,8 @@ use std::fmt::{Display, Write};
 use std::path::{Path, PathBuf};
 
 use crate::types::{estimate_tokens, Skip, Skipped, ViewMode};
-use tilth_core::{shown, Unit};
+use tilth_core::program::shown;
+use tilth_core::Unit;
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
 /// `many` otherwise, as in "0 lines", "1 line", "2 lines". In "3 of 5 lines"
@@ -77,7 +78,10 @@ pub(crate) fn skipped_files_note(
     }
     let file = noun(count, "file", "files");
     let kind = match why {
-        Skip::TooLarge => format!("{file} over {}", tilth_core::source::max_file_size_label()),
+        Skip::TooLarge => format!(
+            "{file} over {}",
+            tilth_core::program::source::max_file_size_label()
+        ),
         Skip::Minified => format!("minified {file}"),
     };
     Some(format!(
@@ -216,7 +220,7 @@ pub fn search_header(
     if !by_qualified_text || defs == 0 {
         return header;
     }
-    let name = tilth_core::search::scope::split_qualified(query).1;
+    let name = tilth_core::program::scope::split_qualified(query).1;
     format!(
         "{header}\n> Usages match the text `{query}`, not calls through a receiver; \
          callers finds those by the name `{name}`."

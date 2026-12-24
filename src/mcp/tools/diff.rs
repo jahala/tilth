@@ -2,13 +2,13 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::shown;
+use tilth_core::program::shown;
+use tilth_core::WalkConfig;
 
 use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
-use crate::scope::{anchor_path, require_root, ScopeError};
+use crate::scope::{anchor_path, default_dir, ScopeError, ServerRoot};
 
 /// What a `tilth_diff` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -51,7 +51,7 @@ impl<'a> Request<'a> {
 pub(in crate::mcp) fn tool_diff(
     args: &Value,
     walk: WalkConfig,
-    server_root: Option<&Path>,
+    server_root: Option<&ServerRoot>,
     now: SystemTime,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
@@ -94,15 +94,35 @@ pub(in crate::mcp) fn tool_diff(
     if let Ask::Changes { from, .. } = &mut ask {
         anchor(from, root).map_err(|e| e.to_string())?;
     }
-    let base = root
-        .map_or_else(|| require_root(server_root), Ok)
-        .map_err(|e| e.to_string())?;
+    let base = match (root, server_root) {
+        (Some(root), _) => Ok(root),
+        (None, Some(server_root)) if names_its_folder(&ask) => Ok(server_root.dir()),
+        (None, server_root) => default_dir(server_root),
+    }
+    .map_err(|e| e.to_string())?;
     diff::diff(&diff::Request {
         base: base.to_path_buf(),
         budget: Some(request.budget),
         ask,
     })
     .map_err(|e| e.to_string())
+}
+
+/// Whether `ask`, its files placed, says itself where to look, so that the
+/// folder it starts from is not looked through. A file pair or a patch does,
+/// but for the callers a blast looks for; other changes do by an absolute
+/// scope.
+fn names_its_folder(ask: &Ask) -> bool {
+    match ask {
+        Ask::Changes {
+            from: Source::Files(..) | Source::Patch(_),
+            blast,
+            ..
+        } => blast.is_none(),
+        Ask::Changes { scope, .. } | Ask::Log { scope, .. } => scope
+            .as_deref()
+            .is_some_and(|scope| Path::new(scope).is_absolute()),
+    }
 }
 
 /// Place the files `from` names under the call's `root`.
@@ -151,7 +171,7 @@ mod tests {
         tool_diff(
             args,
             WalkConfig::default(),
-            Some(server_root),
+            Some(&ServerRoot::named(server_root)),
             SystemTime::UNIX_EPOCH,
         )
     }
@@ -284,7 +304,7 @@ mod tests {
         let capped = tool_diff(
             &args,
             WalkConfig::default(),
-            Some(dir.path()),
+            Some(&ServerRoot::named(dir.path())),
             SystemTime::UNIX_EPOCH,
         )
         .unwrap();

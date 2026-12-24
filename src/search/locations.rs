@@ -107,9 +107,8 @@ fn by_count(places: &[FileMatches], fits: impl Fn(&Locations) -> bool) -> Option
 
 #[cfg(test)]
 mod tests {
-    use tilth_core::cache::OutlineCache;
-    use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::search::walk::{Walk, WalkConfig};
+    use tilth_core::program::cache::OutlineCache;
+    use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use crate::budget::DEFAULT_BUDGET;
     use crate::search::{answer, Find, Names, Query};

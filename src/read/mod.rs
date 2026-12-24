@@ -17,15 +17,16 @@ use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use ends::EndsCollector;
 use outline::FileOutline;
-use tilth_core::cache::OutlineCache;
-use tilth_core::lang::detection;
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content, refine_lang};
-use tilth_core::outline::{heading_level, heading_text, parse_markdown};
-use tilth_core::shown;
-use tilth_core::source::{is_binary, read_chunks, OpenFile, STREAM_CHUNK};
-use tilth_core::source::{strip_bom, strip_bom_bytes};
-use tilth_core::types::FileType;
-use tilth_core::{resolve_units, Parsed, Unit};
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::lang::refine_lang;
+use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
+use tilth_core::program::source::{
+    is_binary, read_chunks, strip_bom, strip_bom_bytes, OpenFile, STREAM_CHUNK,
+};
+use tilth_core::program::{detection, shown};
+use tilth_core::{
+    detect_file_type, detect_file_type_with_content, resolve_units, FileType, Parsed, Unit,
+};
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
 /// Minimum compression ratio required to prefer the outline over full content.
@@ -398,13 +399,13 @@ fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnsw
 /// device, which [`default_view`] shows. It opens and fails the way
 /// [`answer_file`] does.
 ///
-/// [`into_text`]: tilth_core::source::into_text
+/// [`into_text`]: tilth_core::program::source::into_text
 fn read_text(path: &Path) -> Result<Option<(String, u64)>, Error> {
     let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
         return Ok(None);
     };
     let bytes = file.read_all().map_err(|e| path_error(path, e))?;
-    Ok(tilth_core::source::into_text(bytes).map(|text| (text, file.len())))
+    Ok(tilth_core::program::source::into_text(bytes).map(|text| (text, file.len())))
 }
 
 /// The default view of `path`, for the signature and stripped views of a
@@ -520,7 +521,7 @@ fn answer_file(
                 // The mark holds no line break, and this file has more lines
                 // than the view shows, so the count without it is the file's.
                 let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
-                let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
+                let capped = full || byte_len > tilth_core::program::source::MAX_FILE_SIZE;
                 let outline = view.generate(&ends, capped);
                 if let Some(cap) = full_cap {
                     let outline = FileOutline::Text(outline.into());
@@ -553,7 +554,7 @@ fn answer_file(
     let tokens = estimate_tokens(byte_len);
     // The head was not binary, so the bytes are text, unless the file was
     // rewritten since the head was read.
-    let Some(content) = tilth_core::source::into_text(bytes) else {
+    let Some(content) = tilth_core::program::source::into_text(bytes) else {
         let mime = format::mime_from_ext(path);
         return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     };
@@ -585,7 +586,7 @@ fn answer_file(
 
         // A full read over its cap, and a file over the size limit search and the
         // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
-        let capped = full || byte_len > tilth_core::source::MAX_FILE_SIZE;
+        let capped = full || byte_len > tilth_core::program::source::MAX_FILE_SIZE;
 
         // The outline parses the file without its byte-order mark, as search
         // does; the full view prints the bytes as they are, because its hash
@@ -654,7 +655,7 @@ fn resolve_related_units(file_path: &Path, cache: &OutlineCache) -> Vec<Unit> {
     }
     // The cache holds no tree for this file (no grammar, or over its size
     // cap): read it and parse here.
-    let Ok(Some(content)) = tilth_core::source::read_source(file_path) else {
+    let Ok(Some(content)) = tilth_core::program::source::read_source(file_path) else {
         return Vec::new();
     };
     let lang = refine_lang(lang, file_path, &content);
@@ -1150,7 +1151,7 @@ pub(crate) mod tests {
     use super::*;
     use print::empty_view;
     use std::fmt::Write as _;
-    use tilth_core::lang::table::spec;
+    use tilth_core::program::table::spec;
     use tilth_core::Lang;
 
     /// `path` read whole in `view` within `budget`, through the request
@@ -2004,7 +2005,7 @@ pub(crate) mod tests {
     /// time count the same.
     #[test]
     fn a_range_read_counts_the_lines_after_the_last_requested_line() {
-        use tilth_core::test_readers::OneByte;
+        use tilth_core::program::test_readers::OneByte;
         let text = b"a\nb\nc\nd\ne";
         let (selected, total) = select(&text[..], &[Ok((2, 3))]);
         assert_eq!(selected[0], b"b\nc\n");
@@ -2017,7 +2018,7 @@ pub(crate) mod tests {
     /// again after its one chunk, so a result at all proves it was not.
     #[test]
     fn a_range_read_with_no_valid_range_stops_at_once() {
-        use tilth_core::test_readers::ThenFail;
+        use tilth_core::program::test_readers::ThenFail;
         let invalid = Error::InvalidSection {
             section: "x".into(),
             reason: SectionFault::Malformed,
@@ -2032,7 +2033,7 @@ pub(crate) mod tests {
     /// newline included.
     #[test]
     fn a_range_read_is_the_same_one_byte_at_a_time() {
-        use tilth_core::test_readers::OneByte;
+        use tilth_core::program::test_readers::OneByte;
         let text = b"one\ntwo\n\nfour\nfive";
         let ranges = [Ok((2, 4)), Ok((5, 9)), Ok((1, 1))];
         let mut whole = LineSelector::new(&ranges);
@@ -2159,7 +2160,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_malformed_range_fails_even_where_there_is_nothing_to_select() {
-        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
         let dir = tempfile::tempdir().unwrap();
         let empty = dir.path().join("empty.md");
         std::fs::write(&empty, "").unwrap();
@@ -2195,7 +2196,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_or_device_shows_as_empty() {
-        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
         let dir = tempfile::tempdir().unwrap();
         let pipe = dir.path().join("pipe");
         make_pipe(&pipe);
@@ -2228,7 +2229,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_never_blocks_the_imports_lookup() {
-        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
         let dir = tempfile::tempdir().unwrap();
         for name in ["main.rs", "server.log"] {
             let pipe = dir.path().join(name);
@@ -2297,7 +2298,7 @@ pub(crate) mod tests {
                 matches!(outline::View::of(file_type), outline::View::Ends(_)),
                 "{name}"
             );
-            let capped = full || content.len() as u64 > tilth_core::source::MAX_FILE_SIZE;
+            let capped = full || content.len() as u64 > tilth_core::program::source::MAX_FILE_SIZE;
             let text = strip_bom(&content);
             let outline = outline::generate(&path, file_type, text, outline::max_lines(capped));
             let lines = count_lines(content.as_bytes());
@@ -2344,7 +2345,7 @@ pub(crate) mod tests {
             std::fs::write(&path, &bytes).unwrap();
             let len = bytes.len() as u64;
             assert!(estimate_tokens(len) > TOKEN_THRESHOLD);
-            let content = tilth_core::source::into_text(bytes.clone()).unwrap();
+            let content = tilth_core::program::source::into_text(bytes.clone()).unwrap();
             let lines = count_lines(&bytes);
             let full_header = format::file_header(&path, len, lines, ViewMode::Full);
             let cache = OutlineCache::new();
@@ -2842,7 +2843,10 @@ pub(crate) mod tests {
             deadline: None,
         };
         let batch = read(&batch, &cache).unwrap();
-        let of = format!(" lines of {} left out", tilth_core::shown::path(&path));
+        let of = format!(
+            " lines of {} left out",
+            tilth_core::program::shown::path(&path)
+        );
         assert_eq!(batch.matches(&of).count(), 2, "{batch}");
     }
 
@@ -3165,14 +3169,14 @@ pub(crate) mod tests {
         std::fs::write(&path, &old).unwrap();
         let first = read();
         assert!(first.contains("[outline]"), "{first}");
-        assert_eq!(tilth_core::parsed::parses::of(&old), 1, "the first read");
+        assert_eq!(tilth_core::program::parses::of(&old), 1, "the first read");
         assert_eq!(read(), first);
-        assert_eq!(tilth_core::parsed::parses::of(&old), 1, "a second read");
+        assert_eq!(tilth_core::program::parses::of(&old), 1, "a second read");
 
         std::fs::write(&path, &new).unwrap();
         assert!(read().contains("read_v2_0"));
         assert_eq!(
-            tilth_core::parsed::parses::of(&new),
+            tilth_core::program::parses::of(&new),
             1,
             "a read after a change"
         );
@@ -3194,7 +3198,7 @@ pub(crate) mod tests {
         let mtime = fs::metadata(&path).unwrap().modified().unwrap();
         read(&cache);
         std::fs::write(&path, engine(4)).unwrap();
-        tilth_core::test_readers::set_modified(&path, mtime);
+        tilth_core::program::test_readers::set_modified(&path, mtime);
 
         let fresh = read(&OutlineCache::new());
         assert!(fresh.contains("read_v4_0"), "{fresh}");

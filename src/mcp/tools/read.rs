@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::read::{Related, Show, View};
-use tilth_core::cache::OutlineCache;
+use tilth_core::program::cache::OutlineCache;
 
 use super::args::Args;
 
@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use std::fmt::Write as _;
     use std::path::PathBuf;
-    use tilth_core::shown;
+    use tilth_core::program::shown;
 
     use crate::mcp::tools::tool_definitions;
 

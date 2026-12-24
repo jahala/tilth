@@ -7,23 +7,23 @@ allow-print-in-tests = true
 allow-dbg-in-tests = true
 
 # Every read of a file a walk or a caller names goes through
-# `tilth_core::source::OpenFile` (or `source::read`, `read_to_string`,
-# `read_source`), whose open never waits on a pipe and which reads a pipe,
-# socket or device as empty.
+# `tilth_core::program::source::OpenFile` (or `read`, `read_to_string` and
+# `read_source` beside it), whose open never waits on a pipe and which reads a
+# pipe, socket or device as empty.
 
 # Each stream has one sink: results go through `write_stdout` (CLI) or the
 # MCP transport's writer, diagnostics through `diag::emit`. `print_stdout`
 # and `print_stderr` cover the macros.
 
-# A file's bytes become text by one rule, `tilth_core::source::into_text`:
-# binary when a NUL falls in the first 512 bytes, else lossy UTF-8. A strict
-# decode drops a whole file, or a search's later matches, over one byte.
+# A file's bytes become text by one rule,
+# `tilth_core::program::source::into_text`: binary when a NUL falls in the
+# first 512 bytes, else lossy UTF-8. A strict decode drops a whole file, or a search's later matches, over one byte.
 # The hash-anchored writes decode strictly, through
-# `tilth_core::source::read_to_string`, and each other strict read carries
-# an #[expect] that names its issue.
+# `tilth_core::program::source::read_to_string`, and each other strict read
+# carries an #[expect] that names its issue.
 
-# A path becomes text only through `tilth_core::shown::path`, which prints
-# `/` between components on every platform (#426), and quotes and escapes a
+# A path becomes text only through `tilth_core::program::shown::path`, which
+# prints `/` between components on every platform (#426), and quotes and escapes a
 # name holding a control character so it cannot end the line it is printed
 # on and forge a result line (#387).
 
@@ -32,20 +32,20 @@ allow-dbg-in-tests = true
 # revision and path after `--end-of-options` or `--` (#277), and the pager.
 # A name is matched by its bytes (`as_encoded_bytes`), not as lossy text.
 
-# A path is resolved through `tilth_core::canonical::path`, which on Windows
-# spells it `C:\…` where the verbatim form `\\?\C:\…` names the same file:
+# A path is resolved through `tilth_core::program::canonical::path`, which on
+# Windows spells it `C:\…` where the verbatim form `\\?\C:\…` names the same file:
 # git cannot open a verbatim path, and a reader cannot pass one back (#541).
 
 # The process ends in one place: `main` returns the exit code, which it takes
 # from a `Failure`. clap's own exit, for what it refuses, is the one other.
 
-# Every directory walk starts from `tilth_core::search::walk`, so each one
+# Every directory walk starts from `tilth_core::program::walk`, so each one
 # skips `SKIP_DIRS` and `.tilthignore` and follows the gitignore setting.
 
 # Code is parsed through `tilth_core::Parsed::new`, which keeps a tree with
 # the text it was parsed from, so a node never reads another text's bytes.
-# Every parse runs in `tilth_core::parser::tree`, which bounds its work (#584)
-# and the levels of its tree (#607).
+# Every parse runs in `tilth_core::program::parser::tree`, which bounds its work
+# (#584) and the levels of its tree (#607).
 
 # The environment is read in one place, `tilth::config::env_var`, and never
 # written: `main` builds one `Config` from it and passes it down. The working
@@ -63,24 +63,24 @@ disallowed-methods = [
   { path = "std::path::absolute", reason = "it reads the working directory; join a relative path to the root passed in" },
   { path = "std::io::stdout", reason = "write results through `write_stdout` (CLI) or the MCP transport's writer" },
   { path = "std::io::stderr", reason = "write diagnostics through `diag::emit`" },
-  { path = "std::fs::read", reason = "read through `tilth_core::source`, whose open never waits on a pipe" },
-  { path = "std::fs::read_to_string", reason = "read through `tilth_core::source`, whose open never waits on a pipe" },
-  { path = "std::fs::File::open", reason = "open through `tilth_core::source::OpenFile`, which never waits on a pipe" },
-  { path = "std::fs::OpenOptions::open", reason = "open through `tilth_core::source::OpenFile`, which never waits on a pipe" },
-  { path = "std::str::from_utf8", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
-  { path = "std::string::String::from_utf8", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
-  { path = "std::string::String::from_utf8_lossy", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
-  { path = "std::io::Read::read_to_string", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
-  { path = "std::io::read_to_string", reason = "read a file's bytes as text through `tilth_core::source::into_text`, the one text and binary rule" },
-  { path = "tilth_core::source::read_to_string", reason = "a strict read, for the hash-anchored writes only; read text through `tilth_core::source::read_source` or `into_text`" },
-  { path = "std::path::Path::display", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
-  { path = "std::path::Path::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
-  { path = "std::ffi::OsStr::to_string_lossy", reason = "print a path through `tilth_core::shown::path`, which escapes a name that would break the line (#387)" },
-  { path = "std::fs::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
-  { path = "std::path::Path::canonicalize", reason = "resolve through `tilth_core::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
-  { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
-  { path = "ignore::Walk::new", reason = "walk through `tilth_core::search::walk`, which holds the one ignore policy" },
-  { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text, or `parser::tree`, which bounds its work and its levels" },
+  { path = "std::fs::read", reason = "read through `tilth_core::program::source`, whose open never waits on a pipe" },
+  { path = "std::fs::read_to_string", reason = "read through `tilth_core::program::source`, whose open never waits on a pipe" },
+  { path = "std::fs::File::open", reason = "open through `tilth_core::program::source::OpenFile`, which never waits on a pipe" },
+  { path = "std::fs::OpenOptions::open", reason = "open through `tilth_core::program::source::OpenFile`, which never waits on a pipe" },
+  { path = "std::str::from_utf8", reason = "read a file's bytes as text through `tilth_core::program::source::into_text`, the one text and binary rule" },
+  { path = "std::string::String::from_utf8", reason = "read a file's bytes as text through `tilth_core::program::source::into_text`, the one text and binary rule" },
+  { path = "std::string::String::from_utf8_lossy", reason = "read a file's bytes as text through `tilth_core::program::source::into_text`, the one text and binary rule" },
+  { path = "std::io::Read::read_to_string", reason = "read a file's bytes as text through `tilth_core::program::source::into_text`, the one text and binary rule" },
+  { path = "std::io::read_to_string", reason = "read a file's bytes as text through `tilth_core::program::source::into_text`, the one text and binary rule" },
+  { path = "tilth_core::program::source::read_to_string", reason = "a strict read, for the hash-anchored writes only; read text through `tilth_core::program::source::read_source` or `into_text`" },
+  { path = "std::path::Path::display", reason = "print a path through `tilth_core::program::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::path::Path::to_string_lossy", reason = "print a path through `tilth_core::program::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::ffi::OsStr::to_string_lossy", reason = "print a path through `tilth_core::program::shown::path`, which escapes a name that would break the line (#387)" },
+  { path = "std::fs::canonicalize", reason = "resolve through `tilth_core::program::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
+  { path = "std::path::Path::canonicalize", reason = "resolve through `tilth_core::program::canonical::path`, which spells a Windows path plainly where that names the same file (#541)" },
+  { path = "ignore::WalkBuilder::new", reason = "walk through `tilth_core::program::walk`, which holds the one ignore policy" },
+  { path = "ignore::Walk::new", reason = "walk through `tilth_core::program::walk`, which holds the one ignore policy" },
+  { path = "tree_sitter::Parser::new", reason = "parse through `tilth_core::Parsed::new`, which keeps the tree with its text, or `tilth_core::program::parser::tree`, which bounds its work and its levels" },
   { path = "std::process::exit", reason = "return a `Failure` to `main`, which reports it and returns its exit code" },
   { path = "std::process::Command::new", reason = "start git through the runner in `src/git.rs`, which pins its settings and keeps a revision from acting as an option (#277)" },
 ]

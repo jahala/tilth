@@ -7,8 +7,7 @@ pub mod tabular;
 use std::path::Path;
 use std::sync::Arc;
 
-use tilth_core::types::{FileType, Lang, OutlineKind};
-use tilth_core::Parsed;
+use tilth_core::{FileType, Lang, OutlineKind, Parsed};
 
 use code::Detail;
 
@@ -290,7 +289,7 @@ mod tests {
     use super::{code, shown, with_omission_note, Outline};
     use std::fmt::Write as _;
     use std::path::Path;
-    use tilth_core::types::Lang;
+    use tilth_core::Lang;
 
     /// What `src`, the text of a file named `name`, declares.
     fn declared(name: &str, src: &str, lang: Lang) -> tilth_core::Outline {

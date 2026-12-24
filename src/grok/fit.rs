@@ -119,8 +119,8 @@ pub(super) fn fit(
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::collections::HashSet;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use super::*;
     use crate::fit::{counted, fits};
@@ -128,10 +128,11 @@ pub(super) mod tests {
     use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;
     use crate::types::estimate_tokens;
-    use tilth_core::search::callees::ResolvedCallee;
-    use tilth_core::search::callers::CallerMatch;
-    use tilth_core::search::scope::{Caller, SymbolPath};
-    use tilth_core::types::OutlineKind;
+    use tilth_core::program::callees::ResolvedCallee;
+    use tilth_core::{
+        find_callers_batch, BloomFilterCache, Caller, CallerMatch, OutlineKind, SymbolPath, Walk,
+        WalkConfig,
+    };
 
     /// The answer for `f`, a function nothing is known of but its lines.
     pub(in crate::grok) fn bare() -> Answer {
@@ -175,6 +176,21 @@ pub(super) mod tests {
         }
     }
 
+    /// The calls of `f` in `caller0`, `caller1` and so on, `count` of them.
+    fn calls_of_f(count: usize) -> Vec<CallerMatch> {
+        let dir = tempfile::tempdir().unwrap();
+        let callers: Vec<String> = (0..count)
+            .map(|i| format!("fn caller{i}() {{ f() }}\n"))
+            .collect();
+        std::fs::write(dir.path().join("callers.rs"), callers.concat()).unwrap();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let targets = HashSet::from(["f".to_owned()]);
+        let bloom = BloomFilterCache::new();
+        let found = find_callers_batch(&targets, walk, &bloom, None, |sites| sites).unwrap();
+        let sites = found.per_file.into_iter().flatten();
+        sites.map(|(_, call)| call).collect()
+    }
+
     /// An answer with every section and note. Each row is named by its place
     /// in the answer, sections change files as they go, and most body lines
     /// are blank, so a step can add less than it takes off the counts. The
@@ -214,20 +230,11 @@ pub(super) mod tests {
         answer.callees_external = (4..7).map(|i| format!("callee{i}")).collect();
         answer.total_callees_external = 3;
         answer.callees_maybe_in = vec![PathBuf::from("/r/big.rs")];
-        answer.callers = (0..12)
-            .map(|i| CallerMatch {
-                path: file(i, 5),
-                line: line(i),
-                caller: named(format!("caller{i}")),
-                call_text: "f()".into(),
-                qualifier: None,
-                head: None,
-                caller_range: None,
-                caller_is_callable: true,
-                in_test: false,
-                content: Arc::new(String::new()),
-            })
-            .collect();
+        answer.callers = calls_of_f(12);
+        for (i, call) in answer.callers.iter_mut().enumerate() {
+            call.path = file(i, 5);
+            call.line = line(i);
+        }
         answer.total_callers = 12 + capped;
         answer.callers_matched_by_name = true;
         answer.siblings = (0..10)

@@ -7,12 +7,13 @@
 //! it holds no outline.
 
 use std::path::{Path, PathBuf};
-use tilth_core::canonical;
+use tilth_core::program::canonical;
 
 use serde_json::{json, Value};
 
 use super::{dispatch_tool, Services};
 use crate::config::Config;
+use crate::scope::ServerRoot;
 
 /// The files of every kind a read outlines, written once into a temporary
 /// directory: each over the size a default read shows whole.
@@ -73,7 +74,7 @@ impl Fixture {
             full_size_cap: 1_000,
             ..Config::default()
         };
-        Services::new(config, false, Some(self.root.clone()))
+        Services::new(config, false, Some(ServerRoot::named(&self.root)))
     }
 }
 

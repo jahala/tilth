@@ -30,9 +30,11 @@ The repository is a Cargo workspace of two crates:
 The line between them is data versus rendering, so a change to what a
 tool prints stays in the binary. Other crates depend on `tilth-core`,
 so the items re-exported at its root are a public API, pinned by
-`crates/tilth-core/tests/api.rs`. Its modules are `#[doc(hidden)]`:
-the binary reaches into them, nothing else should. The two crates
-share one version; `release.yml` publishes `tilth-core` first.
+`crates/tilth-core/tests/api.rs`. Its modules are private. What the
+binary uses beyond that API is named item by item in one hidden module,
+`tilth_core::program`, which carries no promise to anyone else, so the
+compiler reports a function in the library that nothing uses. The two
+crates share one version; `release.yml` publishes `tilth-core` first.
 
 The single most useful function for orienting yourself is
 `search::answer`: every search, from the CLI or over MCP, funnels
@@ -45,6 +47,7 @@ and reads, lists or searches; an MCP search enters at
 ```
 crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
+├── program.rs      What the binary uses beyond that API, item by item
 ├── types.rs         Shared types, plain data: Lang, FileType, OutlineEntry,
 │                    OutlineKind, TestEntry, TestKind
 ├── error.rs         TilthError, what the library itself raises: a query
@@ -106,7 +109,8 @@ crates/tilth-core/src/
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
 │   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
-│   │                    the names in a file mean of the target
+│   │                    the names in a file mean of the target; taken.rs:
+│   │                    the names the target takes from what it imports
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -317,6 +321,7 @@ The library's is `LIBRARY`, from the bottom up:
 8. `outline`: the entries, the imports and the tests of a file together.
 9. `cache`: the parses and outlines kept between questions.
 10. `search`: the questions asked across files.
+11. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
@@ -371,7 +376,8 @@ CLI uses that directory as its root (the overview, the `--deps`
 fallback, the diff's checkout), and the relative paths it hands the OS
 resolve against the same directory. The MCP server derives its root from
 it, keeps the root in `Services`, and passes it to every tool. A missing
-root fails a call with one error, `ScopeError::NoServerRoot`.
+root fails a call with one error, `ScopeError::NoServerRoot`, and one too
+wide to look through unasked with another, `ScopeError::WideServerRoot`.
 
 ### CLI (`src/main.rs`)
 
@@ -435,12 +441,26 @@ explicit `--scope` argument > MCP `roots/list` response > nearest
 with no `root` argument resolves its relative paths against it, and one
 with no `scope` searches it. The process's working directory never
 changes. This was added specifically to handle MCP hosts (Codex was the
-documented case) that launch tilth with `cwd=/`. A `--scope` that is
-not a directory stops the launch with a usage error naming the close
-directories (`missing_scope_hint`). When the launch directory cannot be
-read and no other root arrives, the server warns on stderr once it knows
-none is coming, and each call that needs the root fails with
-the words of `ScopeError::NoServerRoot` in its result.
+documented case) that launch tilth with `cwd=/`.
+
+The root of the file system and the user's home folder hold every
+project, so neither is one (`scope::Wide`, the one rule; #530). A server
+that ends up in one of them, by its launch directory or by the only root
+its client offers, keeps it as a `ServerRoot` marked wide, and
+`scope::default_dir`, which every tool asks for its default folder,
+refuses it at once: a walk of `/` would only end at the call's time
+limit. A call that names a folder in `root` or `scope`, wide or not, is
+answered, and so is one whose absolute paths are all it needs (a read, a
+write, a diff of two files). `--scope` names the folder too, so there any
+folder is the default. A manifest in a wide folder makes no package: with
+a `package.json` at home, a server started in `~/work` has `~/work` as its
+root.
+
+A `--scope` that is not a directory stops the launch with a usage error
+naming the close directories (`missing_scope_hint`). When the launch
+directory cannot be read and no other root arrives, the server warns on
+stderr once it knows none is coming, and each call that needs the root
+fails with the words of `ScopeError::NoServerRoot` in its result.
 
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
@@ -484,7 +504,7 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   server knows at `initialize`: `--scope` when given, else the project
   the server was launched in, when the launch directory is inside a
   checkout (`scope::in_a_checkout`: a `.git` or a package manifest at or
-  above it, other than `/` and the home directory). Launched outside any
+  above it, in a folder that is not `scope::Wide`). Launched outside any
   project, there is no overview, even when the client names a root later.
   No tool result carries it (#437).
 - `tools/list` — returns the tool schemas. Each also declares the longest
@@ -757,10 +777,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
    the same result on every run. Each file is counted in full, by
    facet, and gives the line of each match; only the first matches in
    display order are kept whole: each file's are merged into a running
-   top N as it arrives. The display
-   order (`display_order`: rank, then code definitions, those in test
-   files, doc-heading definitions, usages) ends on path and line, so it
-   is total, and a match in the overall top N is in its own file's top
+   top N as it arrives. The order (`rank::sort`) ends on path and line,
+   so it is total, and a match in the overall top N is in its own file's top
    N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
    `skipped`, by why: too large, or minified (`Skip`). A file too large
@@ -827,9 +845,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
    so a substring is not a hit. Two definitions of one file at the same
    line, range and name are one hit, counted once: a C `typedef struct
    Foo { … } Foo;` is two grammar nodes of one definition. `enrich` labels each usage with its
-   enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
-   sort key in `symbol.rs` puts code defs of any weight above
-   doc-heading defs, so the display cap never drops one for a heading.
+   enclosing definition via `scope::enclosing_definition_at`. The `Stratum`
+   in `rank.rs` puts code defs of any weight above doc-heading defs, so
+   the display cap never drops one for a heading.
 
 Both markdown paths (`read/outline/markdown.rs` for outlines and
 `find_defs_markdown_buf` for search defs) share the same parser and
@@ -845,7 +863,7 @@ Both layers use the ripgrep crates (`grep-regex`, `grep-searcher`).
 Content search escapes the query into a regex literal and runs a
 case-sensitive search by default; regex search passes through verbatim
 with the `/pattern/` wrapper stripped. Both read a file of any size: it
-streams through `tilth_core::source::LineBlocks` in blocks of whole
+streams through `tilth_core::program::source::LineBlocks` in blocks of whole
 lines (1 MiB, so a smaller file is one block), and the searcher runs on
 each block, so a file costs a block of memory per thread. A line longer
 than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
@@ -869,40 +887,49 @@ because the renderer suppresses facet headers on zero totals).
 ### Ranking (`rank.rs`)
 
 `sort(matches, query, scope, context, now)` gives each match one
-integer score. A hit starts at ten times its `Hit::weight` (a usage
-weighs 0, a heading 30, an impl 80); an exact match adds 500, a file
-under 200 lines 50; a test file loses 120 unless the query looks like a
-test query, and a vendored path loses 200. A rule that reads a path reads
-the part below the scope (`below`), as `is_test_file` does: the folders
-above it say where the project is checked out. The named boosts and
-penalties add the rest:
+integer score, and lists them by `Stratum`, then score. A hit starts at
+ten times its `Hit::weight` (a usage weighs 0, a heading 30, an impl
+80); an exact match adds 500, a file under 200 lines 50. A rule that
+reads a path reads the part below the scope (`below`), as `is_test_file`
+does: the folders above it say where the project is checked out. The
+named boosts and penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
 - `definition_name_boost` — exact-vs-fuzzy match between the
   definition's name (an impl's label) and query.
-- `query_intent_boost` — heuristics like "looks like a test query."
+- `query_intent_boost` — a type's line for a capitalised query, a
+  function's for a lowercase one.
 - `exported_api_boost` — public/exported defs outrank internals.
 - `multi_word_boost` — for relaxed multi-word queries, reward matches
   containing more of the words.
-- Penalties: `fixture_penalty` (test fixtures), `non_code_penalty`
-  (markdown for code-shaped queries), `incidental_text_penalty` (the
-  word appearing in a comment but not as a symbol).
+- `Place::penalty` — what a hit loses by what its file is, below.
+- `incidental_text_penalty` — the word appearing in a comment but not as
+  a symbol.
 - `scope_proximity` and `context_proximity` — closer-to-the-edited-file
   matches outrank distant ones (the MCP `context` argument feeds this).
 - `recency` — recently-modified files outrank stale ones.
 
-The score alone does not decide a symbol search. A definition in a test file
-comes after every one in the code, whatever they score
-(`stratum_for_display` in `symbol.rs`): what the code only declares weighs 50
-and a test's body 100, and that is worth more than the 120 a test file loses.
+A `Place` is what a path says its file is: whether it is in the tests
+(`is_test_file`), and what it `Holds`. That is the first of these that fits:
+vendored code (`venv`; the walk skips the other folders of foreign code),
+documentation (`docs/`, prose), an example (`examples/`, `samples/`,
+fixtures, mocks), generated code, or the project's own code. A file in the
+tests loses 120, unless the query asks for tests by one of its words
+(`asks_for_tests`), and what it holds costs it up to 250.
+
+The score alone does not decide a symbol search. A definition in the
+project's own code comes before every one in an example or a test, whatever
+they score: what the code only declares weighs 50 and a body 100, and that is
+worth more than the 90 an example loses or the 120 of a test. `Stratum` says
+so: definitions by their `Place`, then headings, then usages.
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `src/strip.rs`)
 
 `facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
 other usages. A usage is a test when its file is a test file below the
-search's scope (`tilth_core::lang::is_test_file`, the rule ranking, grok
+search's scope (`tilth_core::is_test_file`, the rule ranking, grok
 and blast use too) or its line holds a test marker (`#[test]`,
 `def test_`, `it("`). "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
@@ -1068,9 +1095,19 @@ machinery:
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
-  package's directory, not its files (`Reference::resolve_units`,
+  package's directory, not its files (`Reference::takes`,
   `resolve_units`): `uses_local` holds one `LocalDep` per
-  package, with the names callee resolution finds in any of its files.
+  package, with the names the target takes from any of its files.
+  `deps/taken.rs` finds those names from what the import binds in the
+  file (`Taken`), and never by looking for a file that defines a name of
+  the same spelling: a `Binding::Member` is a name itself, a
+  `Binding::Source` gives the name written after the module, and a
+  `Binding::Glob` gives those top-level names of the file that the target
+  uses and does not define. From there a path goes on (`Till::open`) for
+  as long as the file defines its next name. A resolver whose import can
+  mean a file or a name in one, as Rust's and Python's can, says which
+  (`Target::ByName`). A member of a value is left out, as nothing in the
+  file says what the value's type is.
   The overview's `hot` line counts a package once per importer. Deps,
   the `hot` line and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`
@@ -1342,7 +1379,7 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    outline stops at the cap, and how to read lines with `section`,
    naming the first entries without members when there are any.
 
-Every read opens the file through `tilth_core::source::OpenFile`, as
+Every read opens the file through `tilth_core::program::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which
 every parse, search and edit read goes through. Bytes become text by
 one rule, `source::into_text`: a NUL byte in the first 512 bytes makes a
@@ -1428,8 +1465,9 @@ So a new language is its own file and the lines that point at it:
   (or `None` to skip outlines), what its nodes define (`Definitions`),
   the callee query with its filter and the keywords that parse as calls,
   how a member names its own object (`SiblingRules`), its `StripFamily`,
-  where its tests are (`TestRules`: the names of test files, tests
-  inside application files, the cases of a test file), how its
+  where its tests are (`TestRules`: the names of test files and of
+  folders that hold tests in this language alone, tests inside
+  application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
   group definitions, the name, the doc comment, the signature, and the
   nodes that hold a definition's code where the grammar gives them no
@@ -1613,7 +1651,7 @@ cache drops every entry and starts again, the way `BloomFilterCache`
 does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.
 
-The ceiling on `parsed` (`tilth_core::source::MAX_FILE_SIZE`,
+The ceiling on `parsed` (`tilth_core::program::source::MAX_FILE_SIZE`,
 500 KB) keeps tree-sitter parses from blowing up memory on generated
 TypeScript bundles or vendored single-file libraries. Above the cap,
 `parsed` returns `None` and callers fall back to text-based
@@ -1656,7 +1694,7 @@ always leaves the markers out.
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
 seconds and 3.9 GB (#584). So every parse, in both crates, goes through
-`tilth_core::parser::tree`, which counts the parser's work and gives no
+`tilth_core::program::parser::tree`, which counts the parser's work and gives no
 tree past a bound. A unit of work is a progress callback (every 100
 parse operations) or a chunk of at most 1 KB the lexer reads; the chunks
 count because a grammar's scanner can read through the whole text within
@@ -1851,7 +1889,7 @@ again after deleting the repository it came from, and another fails if
     search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` reads each tracked file the answer keeps
-    for merge conflicts (`tilth_core::conflict::find`), into its
+    for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
     neither side.
 13. **Print** (`format::print`) — `format_overview` (no scope, or a
@@ -2000,8 +2038,9 @@ the request goes out when the specification allows it (#452). A client
 that skips the notification and calls a tool at once is still asked, and
 the call waits for the answer as below. A second `initialize` is not that
 first message: the request waits for the message after the newest
-answer. The first root in the response that names a directory becomes
-the server's root, whenever it arrives. Each tool call runs on its own
+answer. The first root in the response that the server can read becomes
+the server's root, whenever it arrives; a root that is a project goes
+before one too wide to be one. Each tool call runs on its own
 copy of `Services`, so a call in flight keeps the root it started with
 and the next call sees the new one; nothing is shared that could change
 under it. This is what makes tilth work correctly with hosts that launch
@@ -2011,9 +2050,13 @@ counts, and an answer to an older one is dropped. The overview stays what
 `initialize` said; a client root elsewhere is told apart by the directory
 each result names.
 
-When the answer names a root the server cannot enter, the server keeps
-its old root, and stderr and every tool result say so, until a newer
-answer names another root. The warning is state, not an event: one
+When none of the roots in the answer can be read, the server keeps its
+old root. Each root it cannot read is named with the reason, and with the
+root the server has, on stderr and on every tool result until a newer
+answer: a remote address, a path that is not there, a folder it may not
+enter. An answer with no roots is no fault and says nothing, and neither is
+a second project: a server has one root, and each result names the folder
+it answers for. The warning is state, not an event: one
 process can answer many agents (#434), so a message said once reaches
 only the agent that sends the next call. For the same reason the
 overview is never said on a tool result (#437): `instructions` are the

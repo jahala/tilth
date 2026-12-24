@@ -8,7 +8,6 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::assigned_name;
 
 const CALLEE_QUERY: &str = concat!(
@@ -55,8 +54,7 @@ const TESTS: TestRules = TestRules {
             (stem == "conftest").then_some("conftest.py")
         }
     },
-    in_source: None,
-    entries: called_tests,
+    ..TestRules::BY_DIRECTORY
 };
 
 /// A name is bound by assignment, at its first binding in a module or a
