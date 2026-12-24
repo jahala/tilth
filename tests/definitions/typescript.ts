@@ -113,6 +113,27 @@ work();
 };
 }
 
+// assignment_expression
+shelf.stock =
+function () {
+work();
+};
+
+// assignment_expression
+shelf.first = shelf.head =
+function first() {
+work();
+};
+
+// assignment_expression
+module.exports =
+function () {
+work();
+};
+
+// assignment_expression
+shelf.size = 1;
+
 // function_expression
 exports.close =
 function () {

@@ -37,6 +37,12 @@ pub(crate) const WORDS: OutlineWords = OutlineWords {
     ..OutlineWords::COMMON
 };
 
+/// The entry rules of JavaScript: an assignment is in a statement of its own.
+const ENTRIES: EntryRules = EntryRules {
+    groups: &["expression_statement"],
+    ..EntryRules::COMMON
+};
+
 /// Test rules shared by JavaScript, TypeScript, and TSX.
 pub(crate) const TESTS: TestRules = TestRules {
     file_name: |stem, _| match stem {
@@ -65,14 +71,45 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("variable_declaration", Thing::Variable),
     Row::new("field_definition", Thing::Field),
     Row::new("export_statement", Thing::Export).named(exported),
+    MEMBER_FUNCTION,
     function_value("arrow_function"),
     function_value("function_expression"),
     function_value("generator_function"),
 ]);
 
-/// A function written as a value. The declaration or class field that binds it
-/// is a definition by its own row, so this one is a scope alone. A search and
-/// an outline have no row for what `res.send = function () {}` sets.
+/// A function set as a member of an object, `res.send = function () {}`: how
+/// a CommonJS module defines what it exports. The function names the scope.
+pub(crate) const MEMBER_FUNCTION: Row = Row::new("assignment_expression", Thing::Function)
+    .when(sets_function)
+    .named(member_set)
+    .differs(&[Difference::NotInScope]);
+
+/// Whether an assignment sets a function, through a chain of them too:
+/// `req.get = req.header = function () {}`.
+fn sets_function(assignment: Node) -> bool {
+    let mut value = Some(assignment);
+    while let Some(chained) = value.filter(|node| node.kind() == "assignment_expression") {
+        value = chained.child_by_field_name("right");
+    }
+    value.is_some_and(|value| {
+        matches!(
+            value.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        )
+    })
+}
+
+/// The member an assignment sets. `module.exports` is the module itself, and
+/// no name in it.
+fn member_set(assignment: Node, lines: &[&str]) -> Option<String> {
+    let member = assignment
+        .child_by_field_name("left")?
+        .child_by_field_name("property")?;
+    Some(node_text_simple(member, lines, NodeTextMode::Full)).filter(|name| name != "exports")
+}
+
+/// A function written as a value. The declaration, class field or assignment
+/// that binds it is a definition by its own row, so this one is a scope alone.
 pub(crate) const fn function_value(kind: &'static str) -> Row {
     Row::new(kind, Thing::Function)
         .named(function_value_name)
@@ -134,7 +171,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: ENTRIES,
     imports: imports::IMPORTS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),

@@ -1,7 +1,7 @@
 //! TypeScript language spec. Shares callee/sibling queries with JS/TSX.
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::javascript::{exported, function_value, CALLEE_QUERY, SIBLINGS};
+use crate::lang::javascript::{exported, function_value, CALLEE_QUERY, MEMBER_FUNCTION, SIBLINGS};
 use crate::lang::spec::{EntryRules, LangSpec, StdlibRule, StripFamily};
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
@@ -26,13 +26,14 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("property_signature", Thing::Property),
     Row::new("public_field_definition", Thing::Field),
     Row::new("export_statement", Thing::Export).named(exported),
+    MEMBER_FUNCTION,
     function_value("arrow_function"),
     function_value("function_expression"),
     function_value("generator_function"),
 ]);
 
-/// The entry rules of TypeScript. A `namespace` is read as an expression, a
-/// statement of its own, and a `declare` stands before what it declares.
+/// The entry rules of TypeScript. A `namespace` and an assignment are each in
+/// a statement of their own, and a `declare` stands before what it declares.
 pub(crate) const ENTRIES: EntryRules = EntryRules {
     groups: &["ambient_declaration", "expression_statement"],
     ..EntryRules::COMMON

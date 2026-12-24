@@ -130,8 +130,13 @@ fn header_comments<'t>(
 
 /// The node a function's body starts at: its `body` field, or the child
 /// that holds the body in grammars without one (Kotlin's `function_body`,
-/// Elixir's `do_block`, the first rule of Rust's `macro_rules!`).
+/// Elixir's `do_block`, the first rule of Rust's `macro_rules!`). An
+/// assignment has the body of the function it sets.
 fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let mut node = node;
+    while let Some(value) = node.child_by_field_name("right") {
+        node = value;
+    }
     if let Some(body) = node.child_by_field_name("body") {
         return Some(body);
     }
@@ -474,6 +479,22 @@ mod signature_tests {
         assert_eq!(
             signature_of(java, Lang::Java, "save").as_deref(),
             Some("void save(String key, byte[] value)")
+        );
+    }
+
+    /// `res.send = function () {}` has its body in the function it sets, at
+    /// the end of a chain of assignments too.
+    #[test]
+    fn a_member_function_has_the_signature_of_what_it_sets() {
+        let member = "res.send = function send(body) {\n  this.end(body);\n};\n";
+        assert_eq!(
+            signature_of(member, Lang::JavaScript, "send").as_deref(),
+            Some("res.send = function send(body)")
+        );
+        let chain = "req.get = req.header =\n  async (name) => {\n    work();\n  };\n";
+        assert_eq!(
+            signature_of(chain, Lang::JavaScript, "get").as_deref(),
+            Some("req.get = req.header = async (name) =>")
         );
     }
 

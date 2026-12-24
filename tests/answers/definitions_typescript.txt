@@ -114,8 +114,29 @@ work();                                     -                           function
 };                                          -                           function Clerk.stamp            -
 }                                           -                           class Clerk                     -
 
+// assignment_expression
+shelf.stock =                               stock 100                   -                               Function stock
+function () {                               -                           function stock                  -
+work();                                     -                           function stock                  -
+};                                          -                           function stock                  -
+
+// assignment_expression
+shelf.first = shelf.head =                  first 100, head 100         -                               Function first
+function first() {                          -                           function first                  -
+work();                                     -                           function first                  -
+};                                          -                           function first                  -
+
+// assignment_expression
+module.exports =                            -                           -                               -
+function () {                               -                           function exports                -
+work();                                     -                           function exports                -
+};                                          -                           function exports                -
+
+// assignment_expression
+shelf.size = 1;                             -                           -                               -
+
 // function_expression
-exports.close =                             -                           -                               -
+exports.close =                             close 100                   -                               Function close
 function () {                               -                           function close                  -
 work();                                     -                           function close                  -
 };                                          -                           function close                  -
