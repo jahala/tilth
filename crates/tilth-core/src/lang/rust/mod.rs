@@ -144,5 +144,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
     tests: TESTS,
-    words: OutlineWords::COMMON,
+    words: OutlineWords {
+        interface: "trait",
+        ..OutlineWords::COMMON
+    },
 };

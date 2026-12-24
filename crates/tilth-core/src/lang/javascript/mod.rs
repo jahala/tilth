@@ -30,6 +30,13 @@ pub(crate) const NAMES: NameRule = NameRule {
     marks: &[],
 };
 
+/// The outline words of JavaScript, TypeScript, and TSX: `let` for each of
+/// `const`, `let` and `var`.
+pub(crate) const WORDS: OutlineWords = OutlineWords {
+    variable: "let",
+    ..OutlineWords::COMMON
+};
+
 /// Test rules shared by JavaScript, TypeScript, and TSX.
 pub(crate) const TESTS: TestRules = TestRules {
     file_name: |stem, _| match stem {
@@ -134,7 +141,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     is_callee_keyword: |_| false,
     tests: TESTS,
-    words: OutlineWords::COMMON,
+    words: WORDS,
 };
 
 #[cfg(test)]

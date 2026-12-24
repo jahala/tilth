@@ -324,7 +324,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     is_callee_keyword: is_keyword,
     tests: TESTS,
-    words: OutlineWords::COMMON,
+    words: OutlineWords {
+        interface: "protocol",
+        ..OutlineWords::COMMON
+    },
 };
 
 const IMPORTS: ImportRules = ImportRules {

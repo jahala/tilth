@@ -418,7 +418,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     words: OutlineWords {
         function: "def",
         interface: "trait",
-        variable: "var",
         module: "object",
+        ..OutlineWords::COMMON
     },
 };

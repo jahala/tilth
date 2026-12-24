@@ -89,6 +89,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords {
+        interface: "protocol",
         module: "extension",
         ..OutlineWords::COMMON
     },

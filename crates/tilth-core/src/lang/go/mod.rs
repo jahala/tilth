@@ -189,10 +189,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     is_callee_keyword: |_| false,
     tests: TESTS,
-    words: OutlineWords {
-        variable: "var",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };
 
 /// The receiver name of the first method in the file: the `r` of

@@ -16,6 +16,8 @@ use crate::config::Config;
 use crate::error::{path_error, Error, QueryFault};
 use crate::scope::{Fallback, Scope};
 use tilth_core::index::bloom::BloomFilterCache;
+use tilth_core::lang::spec::OutlineWords;
+use tilth_core::lang::table::spec;
 use tilth_core::lang::{detect_file_type, is_test_file, outline_language};
 use tilth_core::outline::outline_entries;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
@@ -440,10 +442,10 @@ impl GrokCaps {
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingEntry {
     pub name: String,
-    pub kind: OutlineKind,
     pub start_line: u32,
     pub end_line: u32,
-    pub signature: Option<String>,
+    /// Its signature, or else the word its language has for its kind.
+    pub label: String,
 }
 
 /// A reference to the target from a test file. `test_name` comes from the
@@ -679,7 +681,9 @@ fn gather(
     let prod_callers: Vec<CallerMatch> = all.callers.into_iter().map(|(_, m)| m).collect();
 
     // --- Siblings ----------------------------------------------------------
-    let siblings_all = collect_siblings(&entries, &target);
+    let siblings_all = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        collect_siblings(&entries, &target, &spec(parsed.lang()).words)
+    });
     let total_siblings = siblings_all.len();
 
     // --- Apply caps --------------------------------------------------------
@@ -831,7 +835,11 @@ fn is_recursive_call_site(
 ///
 /// Skips imports/exports (noise) and the target itself. Sorted by:
 /// functions/methods first, then alphabetical.
-fn collect_siblings(entries: &[OutlineEntry], target: &ResolvedTarget) -> Vec<SiblingEntry> {
+fn collect_siblings(
+    entries: &[OutlineEntry],
+    target: &ResolvedTarget,
+    words: &OutlineWords,
+) -> Vec<SiblingEntry> {
     let parent = entries.iter().find(|e| {
         e.children
             .iter()
@@ -840,25 +848,23 @@ fn collect_siblings(entries: &[OutlineEntry], target: &ResolvedTarget) -> Vec<Si
 
     let candidates = parent.map_or(entries, |p| p.children.as_slice());
 
-    let mut out: Vec<SiblingEntry> = candidates
+    let mut siblings: Vec<&OutlineEntry> = candidates
         .iter()
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
         .filter(|e| !(e.start_line == target.start_line && e.name == target.name))
+        .collect();
+    siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
+
+    let label = |e: &OutlineEntry| e.signature.clone().unwrap_or_else(|| words.of(e).into());
+    siblings
+        .into_iter()
         .map(|e| SiblingEntry {
             name: e.name.clone(),
-            kind: e.kind,
             start_line: e.start_line,
             end_line: e.end_line,
-            signature: e.signature.clone(),
+            label: label(e),
         })
-        .collect();
-
-    out.sort_by(|a, b| {
-        let a_fn = matches!(a.kind, OutlineKind::Function);
-        let b_fn = matches!(b.kind, OutlineKind::Function);
-        b_fn.cmp(&a_fn).then_with(|| a.name.cmp(&b.name))
-    });
-    out
+        .collect()
 }
 
 #[cfg(test)]
@@ -1768,7 +1774,7 @@ mod tests {
             make_entry(OutlineKind::Function, "beta", 17, 20),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
         let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta"]);
     }
@@ -1790,7 +1796,7 @@ mod tests {
             make_entry(OutlineKind::Function, "unrelated_top_level", 60, 65),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
         let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1805,18 +1811,17 @@ mod tests {
             make_entry(OutlineKind::Function, "target", 5, 10),
             make_entry(OutlineKind::Variable, "field_a", 12, 12),
             make_entry(OutlineKind::Function, "peer", 14, 18),
+            make_entry(OutlineKind::Module, "inner", 20, 22),
+            make_entry(OutlineKind::Property, "size", 24, 24),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target);
-        let kinds: Vec<&str> = sibs
-            .iter()
-            .map(|s| match s.kind {
-                OutlineKind::Function => "fn",
-                OutlineKind::Variable => "var",
-                _ => "other",
-            })
-            .collect();
-        assert_eq!(kinds, vec!["fn", "var"], "functions sort first");
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
+        let kinds: Vec<&str> = sibs.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec!["fn", "var", "mod", "prop"],
+            "functions sort first, and each has its word"
+        );
     }
 
     // -- grok end-to-end integration ------------------------------------
