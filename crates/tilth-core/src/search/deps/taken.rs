@@ -623,17 +623,17 @@ mod tests {
 
     /// A name a namespace holds is reached through it: `string` of `tax.hpp`,
     /// which adds to `std`, is not `std::string`, and `rate` is not what
-    /// `Limits<int>` holds. A method is its value's.
+    /// `Limits<int>` holds. A method is its value's, also where its type has no name.
     #[test]
     fn cpp_names_are_those_the_included_file_defines() {
         let files = [
             (
                 "main.cpp",
-                "#include \"shop.hpp\"\n#include \"tax.hpp\"\n\nnamespace detail { void own(); }\n\nint main() {\n    shop::Till till;\n    till.ring(std::string(\"a\"));\n    return shop::detail::size() + Limits<int>::rate + shop::Till::open();\n}\n",
+                "#include \"shop.hpp\"\n#include \"tax.hpp\"\n\nnamespace detail { void own(); }\n\nint main() {\n    shop::Till till;\n    till.ring(std::string(\"a\"));\n    return shop::detail::size() + Limits<int>::rate + shop::Till::open() + total();\n}\n",
             ),
             (
                 "shop.hpp",
-                "namespace shop {\nclass Till {\npublic:\n    static int open() { return 1; }\n    void ring(int n) {}\n};\nnamespace detail {\ninline int size() { return 1; }\n}\n}\n",
+                "namespace shop {\nclass Till {\npublic:\n    static int open() { return 1; }\n    void ring(int n) {}\n};\nnamespace detail {\ninline int size() { return 1; }\n}\n}\ntypedef struct { int total() { return 1; } } Sum;\n",
             ),
             (
                 "tax.hpp",
