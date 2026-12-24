@@ -1,46 +1,71 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_definition
-def post() = {                              post 100                    function post
-work()                                      -                           function post
-}                                           -                           function post
+def post() = {                              post 100                    function post                   Function post
+work()                                      -                           function post                   -
+}                                           -                           function post                   -
 
 // class_definition
-class Ledger {                              Ledger 100                  -
-}                                           -                           class Ledger
+class Ledger {                              Ledger 100                  -                               Class Ledger
+}                                           -                           class Ledger                    -
 
 // object_definition
-object Books {                              Books 90                    -
-def open() =                                open 100                    object Books
-1                                           -                           function Books.open
-}                                           -                           object Books
+object Books {                              Books 90                    -                               Module Books
+def open() =                                open 100                    object Books                    Function open
+1                                           -                           function Books.open             -
+}                                           -                           object Books                    -
 
 // trait_definition
-trait Report {                              Report 100                  -
-}                                           -                           trait Report
+trait Report {                              Report 100                  -                               Interface Report
+}                                           -                           trait Report                    -
 
 // function_declaration
-trait Audit {                               Audit 100                   -
-def check(                                  check 100                   trait Audit
-): Unit                                     -                           function Audit.check
-}                                           -                           trait Audit
+trait Audit {                               Audit 100                   -                               Interface Audit
+def check(                                  check 100                   trait Audit                     Function check
+): Unit                                     -                           function Audit.check            -
+}                                           -                           trait Audit                     -
+
+// type_definition
+type Money = Int                            -                           -                               TypeAlias Money
+
+// enum_definition
+enum Side {                                 -                           -                               Enum Side
+case Left                                   -                           -                               -
+def turned() =                              turned 100                  -                               -
+1                                           -                           function turned                 -
+}                                           -                           -                               -
+
+// import_declaration
+import shop.Till                            -                           -                               Import import shop.Till
+
+// using_directive
+//> using dep "shop"                        -                           -                               -
 
 // val_definition
-val limit =                                 limit 70                    -
-1                                           -                           const limit
+val rate = 1                                rate 70                     -                               ImmutableVariable rate
 
 // val_definition
-val (left, right) = pair                    -                           const limit
+val (top, bottom) = pair                    -                           -                               ImmutableVariable (top, bottom)
 
 // var_definition
-var count =                                 count 70                    const limit
-1                                           -                           variable count
+var total = 1                               total 70                    -                               Variable total
 
 // val_definition
-def locals() = {                            locals 100                  const limit
-val localVal =                              -                           function locals
-1                                           -                           function locals
-var localVar =                              -                           function locals
-1                                           -                           function locals
-def nested() =                              -                           function locals
-1                                           -                           function nested
-}                                           -                           function locals
+val limit =                                 limit 70                    -                               ImmutableVariable limit
+1                                           -                           const limit                     -
+
+// val_definition
+val (left, right) = pair                    -                           const limit                     -
+
+// var_definition
+var count =                                 count 70                    const limit                     -
+1                                           -                           variable count                  -
+
+// val_definition
+def locals() = {                            locals 100                  const limit                     -
+val localVal =                              -                           function locals                 -
+1                                           -                           function locals                 -
+var localVar =                              -                           function locals                 -
+1                                           -                           function locals                 -
+def nested() =                              -                           function locals                 -
+1                                           -                           function nested                 -
+}                                           -                           function locals                 -

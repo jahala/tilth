@@ -28,3 +28,12 @@ def locals():
     local_name = 1
     def nested():
         work()
+
+# import_statement
+import shop
+
+# import_from_statement
+from shop import till
+
+# future_import_statement
+from __future__ import annotations

@@ -47,3 +47,13 @@ int localVar = 1;
 class Nested {}
 }
 }
+
+// constructor_declaration
+class Vault {
+Vault() {
+work();
+}
+}
+
+// import_declaration
+import java.util.List;

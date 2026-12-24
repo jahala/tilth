@@ -1,29 +1,33 @@
-                                            search                      scope
+                                            search                      scope                           outline
 # function_definition
-post() {                                    post 100                    function post
-work                                        -                           function post
-}                                           -                           function post
+post() {                                    post 100                    function post                   Function post
+work                                        -                           function post                   -
+}                                           -                           function post                   -
 
 # variable_assignment
-LIMIT=1                                     LIMIT 60                    definition LIMIT
+LIMIT=1                                     LIMIT 60                    definition LIMIT                Variable LIMIT
 
 # variable_assignment
-ROWS[0]=1                                   ROWS 60                     definition ROWS
+ROWS[0]=1                                   ROWS 60                     definition ROWS                 Variable ROWS
 
 # declaration_command
-export RATE="                               RATE 60                     -
-1"                                          -                           definition RATE
-declare SIDE=1                              SIDE 60                     -
+export RATE="                               RATE 60                     -                               Variable RATE
+1"                                          -                           definition RATE                 -
+declare SIDE=1                              SIDE 60                     -                               Variable SIDE
 
 # declaration_command
-export BARE                                 -                           -
+export BARE                                 -                           -                               Variable BARE
 
 # variable_assignment
-locals() {                                  locals 100                  function locals
-set_global=1                                set_global 60               function locals
-local local_name="                          -                           function locals
-1"                                          -                           function locals
-declare local_too=1                         -                           function locals
-declare -g kept_global=1                    kept_global 60              function locals
-export sent_global=1                        sent_global 60              function locals
-}                                           -                           function locals
+locals() {                                  locals 100                  function locals                 Function locals
+set_global=1                                set_global 60               function locals                 -
+local local_name="                          -                           function locals                 -
+1"                                          -                           function locals                 -
+declare local_too=1                         -                           function locals                 -
+declare -g kept_global=1                    kept_global 60              function locals                 -
+export sent_global=1                        sent_global 60              function locals                 -
+}                                           -                           function locals                 -
+
+# declaration_command
+readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        -                               Variable FLOOR
+declare -p                                  -                           -                               -

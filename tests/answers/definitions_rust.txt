@@ -1,66 +1,81 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_item
-fn post() {                                 post 100                    function post
-work();                                     -                           function post
-}                                           -                           function post
+fn post() {                                 post 100                    function post                   Function post
+work();                                     -                           function post                   -
+}                                           -                           function post                   -
 
 // function_signature_item
-trait Audit {                               Audit 100                   trait Audit
-fn check(&self);                            check 50                    function Audit.check
-}                                           -                           trait Audit
+trait Audit {                               Audit 100                   trait Audit                     Interface Audit
+fn check(&self);                            check 50                    function Audit.check            Function check, bodiless
+}                                           -                           trait Audit                     -
 
 // struct_item
-struct Ledger {                             Ledger 100                  struct Ledger
-total: u8,                                  total 70                    struct Ledger
-}                                           -                           struct Ledger
+struct Ledger {                             Ledger 100                  struct Ledger                   Struct Ledger
+total: u8,                                  total 70                    struct Ledger                   -
+}                                           -                           struct Ledger                   -
 
 // union_item
-union Word {                                Word 100                    struct Word
-byte: u8,                                   byte 70                     struct Word
-}                                           -                           struct Word
+union Word {                                Word 100                    struct Word                     -
+byte: u8,                                   byte 70                     struct Word                     -
+}                                           -                           struct Word                     -
 
 // field_declaration
-enum Line {                                 Line 100                    enum Line
-Debit {                                     -                           enum Line
-amount: u8,                                 -                           enum Line
-},                                          -                           enum Line
-}                                           -                           enum Line
+enum Line {                                 Line 100                    enum Line                       Enum Line
+Debit {                                     -                           enum Line                       -
+amount: u8,                                 -                           enum Line                       -
+},                                          -                           enum Line                       -
+}                                           -                           enum Line                       -
 
 // type_item
-type Money = u8;                            Money 100                   type Money
+type Money = u8;                            Money 100                   type Money                      TypeAlias Money
 
 // enum_item
-enum Side { Left }                          Side 100                    enum Side
+enum Side { Left }                          Side 100                    enum Side                       Enum Side
 
 // const_item
-const LIMIT: u8 = 1;                        LIMIT 80                    const LIMIT
+const LIMIT: u8 = 1;                        LIMIT 80                    const LIMIT                     Constant LIMIT
 
 // static_item
-static COUNT: u8 = 1;                       COUNT 80                    static COUNT
+static COUNT: u8 = 1;                       COUNT 80                    static COUNT                    Constant COUNT
 
 // trait_item
-trait Report {}                             Report 100                  trait Report
+trait Report {}                             Report 100                  trait Report                    Interface Report
 
 // impl_item
-impl Report for Ledger {                    -                           -
-fn print() {                                print 100                   function Ledger.print
-fn deep() {}                                -                           function Ledger.deep
-}                                           -                           function Ledger.print
-}                                           -                           -
+impl Report for Ledger {                    -                           -                               Module impl Ledger
+fn print() {                                print 100                   function Ledger.print           Function print
+fn deep() {}                                -                           function Ledger.deep            -
+}                                           -                           function Ledger.print           -
+}                                           -                           -                               -
 
 // mod_item
-mod books {                                 books 70                    module books
-fn open() {}                                open 100                    function books.open
-}                                           -                           module books
+mod books {                                 books 70                    module books                    Module books
+fn open() {}                                open 100                    function books.open             Function open
+}                                           -                           module books                    -
 
 // macro_definition
-macro_rules! entry {                        entry 80                    macro entry
-() => {};                                   -                           macro entry
-}                                           -                           macro entry
+macro_rules! entry {                        entry 80                    macro entry                     -
+() => {};                                   -                           macro entry                     -
+}                                           -                           macro entry                     -
 
 // function_item
-fn locals() {                               locals 100                  function locals
-const LOCAL_CONST: u8 = 1;                  -                           function locals
-static LOCAL_STATIC: u8 = 1;                -                           function locals
-fn nested() {}                              nested 100                  function nested
-}                                           -                           function locals
+fn locals() {                               locals 100                  function locals                 Function locals
+const LOCAL_CONST: u8 = 1;                  -                           function locals                 -
+static LOCAL_STATIC: u8 = 1;                -                           function locals                 -
+fn nested() {}                              nested 100                  function nested                 -
+}                                           -                           function locals                 -
+
+// associated_type
+trait Shelf {                               Shelf 100                   trait Shelf                     Interface Shelf
+type Item;                                  -                           trait Shelf                     TypeAlias Item
+}                                           -                           trait Shelf                     -
+
+// impl_item
+impl Ledger {                               -                           -                               Module impl Ledger
+}                                           -                           -                               -
+
+// const_item
+const _: () = ();                           _ 80                        const _                         Constant _
+
+// use_declaration
+use std::fmt;                               -                           -                               Import use std::fmt;

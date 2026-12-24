@@ -1,3 +1,6 @@
+// import
+import shop.Till
+
 // function_declaration
 fun post() {
 work()
@@ -39,3 +42,9 @@ fun locals() {
 val localVal = 1
 fun nested() {}
 }
+
+// property_declaration
+val (left, right) = pair
+
+// variable_declaration
+val ceiling = 1

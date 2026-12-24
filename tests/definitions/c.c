@@ -41,3 +41,8 @@ int locals(void) {
 int local_var = 1;
 struct nested { int inner; };
 }
+
+// enum_specifier
+enum {
+RIGHT
+};

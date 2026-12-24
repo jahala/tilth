@@ -141,3 +141,21 @@ const localConst = 1;
 var localVar = 1;
 function nested() {}
 }
+
+// export_statement
+export default class {
+}
+
+// export_statement
+export namespace Loft {
+function above() {}
+}
+
+// export_statement
+export * from "shop";
+
+// lexical_declaration
+const { left, right } = pair;
+
+// import_statement
+import { sum } from "shop";

@@ -1,57 +1,67 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // file_scoped_namespace_declaration
-namespace Shop;                             Shop 70                     module Shop
+namespace Shop;                             Shop 70                     module Shop                     Module Shop
 
 // class_declaration
-class Ledger {                              Ledger 100                  class Ledger
-}                                           -                           class Ledger
+class Ledger {                              Ledger 100                  class Ledger                    Class Ledger
+}                                           -                           class Ledger                    -
 
 // method_declaration
-class Bank {                                Bank 100                    class Bank
-void Open() {                               Open 100                    function Bank.Open
-Work();                                     -                           function Bank.Open
-}                                           -                           function Bank.Open
-Bank() {                                    -                           class Bank
-Work();                                     -                           class Bank
-}                                           -                           class Bank
-}                                           -                           class Bank
+class Bank {                                Bank 100                    class Bank                      Class Bank
+void Open() {                               Open 100                    function Bank.Open              Function Open
+Work();                                     -                           function Bank.Open              -
+}                                           -                           function Bank.Open              -
+Bank() {                                    -                           class Bank                      Function Bank
+Work();                                     -                           class Bank                      -
+}                                           -                           class Bank                      -
+}                                           -                           class Bank                      -
 
 // struct_declaration
-struct Purse {                              Purse 100                   struct Purse
-}                                           -                           struct Purse
+struct Purse {                              Purse 100                   struct Purse                    Struct Purse
+}                                           -                           struct Purse                    -
 
 // record_declaration
-record Line(int Amount);                    Line 100                    class Line
+record Line(int Amount);                    Line 100                    class Line                      -
 
 // interface_declaration
-interface Audit {                           Audit 100                   interface Audit
-void Check();                               Check 100                   function Audit.Check
-}                                           -                           interface Audit
+interface Audit {                           Audit 100                   interface Audit                 Interface Audit
+void Check();                               Check 100                   function Audit.Check            Function Check, bodiless
+}                                           -                           interface Audit                 -
 
 // enum_declaration
-enum Side {                                 Side 100                    enum Side
-Left                                        -                           enum Side
-}                                           -                           enum Side
+enum Side {                                 Side 100                    enum Side                       Enum Side
+Left                                        -                           enum Side                       -
+}                                           -                           enum Side                       -
 
 // variable_declaration
-class Limits {                              Limits 100                  class Limits
-int coins, notes;                           coins 40, notes 40          variable Limits.coins
-}                                           -                           class Limits
+class Limits {                              Limits 100                  class Limits                    Class Limits
+int coins, notes;                           coins 40, notes 40          variable Limits.coins           -
+}                                           -                           class Limits                    -
 
 // property_declaration
-class Page {                                Page 100                    class Page
-int Width { get; set; }                     Width 70                    property Page.Width
-}                                           -                           class Page
+class Page {                                Page 100                    class Page                      Class Page
+int Width { get; set; }                     Width 70                    property Page.Width             Property Width
+}                                           -                           class Page                      -
 
 // namespace_declaration
-namespace Books {                           Books 70                    module Books
-class Inside {                              Inside 100                  class Books.Inside
-}                                           -                           class Books.Inside
-}                                           -                           module Books
+namespace Books {                           Books 70                    module Books                    Module Books
+class Inside {                              Inside 100                  class Books.Inside              Class Inside
+}                                           -                           class Books.Inside              -
+}                                           -                           module Books                    -
 
 // variable_declaration
-class Outer {                               Outer 100                   class Outer
-void Locals() {                             Locals 100                  function Outer.Locals
-int localVar = 1;                           -                           function Outer.Locals
-}                                           -                           function Outer.Locals
-}                                           -                           class Outer
+class Outer {                               Outer 100                   class Outer                     Class Outer
+void Locals() {                             Locals 100                  function Outer.Locals           Function Locals
+int localVar = 1;                           -                           function Outer.Locals           -
+}                                           -                           function Outer.Locals           -
+}                                           -                           class Outer                     -
+
+// constructor_declaration
+class Vault {                               Vault 100                   class Vault                     Class Vault
+Vault() {                                   -                           class Vault                     Function Vault
+Work();                                     -                           class Vault                     -
+}                                           -                           class Vault                     -
+}                                           -                           class Vault                     -
+
+// using_directive
+using System;                               -                           -                               Import using System;

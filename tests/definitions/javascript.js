@@ -94,3 +94,16 @@ const localConst = 1;
 var localVar = 1;
 function nested() {}
 }
+
+// export_statement
+export { post as send_post, pages };
+
+// export_statement
+export default class {
+}
+
+// lexical_declaration
+const { left, right } = pair;
+
+// import_statement
+import { sum } from "shop";

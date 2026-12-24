@@ -2342,6 +2342,18 @@ type (
         assert_eq!(names(src, Lang::Kotlin), ["spec"]);
     }
 
+    /// Where a file does not parse, its root can hold a part of a statement.
+    #[test]
+    fn a_part_of_a_broken_statement_is_an_entry() {
+        let kotlin = "val spec by suite { a\n  run(, b = object : Base";
+        let expected = [leaf("spec", OutlineKind::Variable, 1, 1)];
+        assert_eq!(tree(entries_of(kotlin, Lang::Kotlin)), expected);
+
+        let javascript = "import (\nfunction f() {\n";
+        let expected = [leaf("import", OutlineKind::Import, 1, 1)];
+        assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
+    }
+
     #[test]
     fn a_pattern_names_its_entry_as_written_on_one_line() {
         let cases: &[(Lang, &str, &[&str])] = &[

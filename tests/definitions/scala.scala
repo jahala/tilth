@@ -23,6 +23,31 @@ def check(
 ): Unit
 }
 
+// type_definition
+type Money = Int
+
+// enum_definition
+enum Side {
+case Left
+def turned() =
+1
+}
+
+// import_declaration
+import shop.Till
+
+// using_directive
+//> using dep "shop"
+
+// val_definition
+val rate = 1
+
+// val_definition
+val (top, bottom) = pair
+
+// var_definition
+var total = 1
+
 // val_definition
 val limit =
 1

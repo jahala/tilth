@@ -1,60 +1,83 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_declaration
-func post() {                               post 100                    function post
-work()                                      -                           function post
-}                                           -                           function post
+func post() {                               post 100                    function post                   Function post
+work()                                      -                           function post                   -
+}                                           -                           function post                   -
 
 // class_declaration
-class Ledger {                              Ledger 100                  -
-func open() {                               open 100                    function Ledger.open
-work()                                      -                           function Ledger.open
-}                                           -                           function Ledger.open
-init() {                                    -                           class Ledger
-work()                                      -                           class Ledger
-}                                           -                           class Ledger
-}                                           -                           class Ledger
+class Ledger {                              Ledger 100                  -                               Class Ledger
+func open() {                               open 100                    function Ledger.open            Function open
+work()                                      -                           function Ledger.open            -
+}                                           -                           function Ledger.open            -
+init() {                                    -                           class Ledger                    Function init
+work()                                      -                           class Ledger                    -
+}                                           -                           class Ledger                    -
+}                                           -                           class Ledger                    -
 
 // class_declaration
-struct Purse {                              Purse 100                   -
-}                                           -                           class Purse
+struct Purse {                              Purse 100                   -                               Class Purse
+}                                           -                           class Purse                     -
 
 // class_declaration
-enum Side {                                 Side 100                    -
-case left                                   -                           class Side
-}                                           -                           class Side
+enum Side {                                 Side 100                    -                               Class Side
+case left                                   -                           class Side                      -
+}                                           -                           class Side                      -
 
 // class_declaration
-extension Purse {                           Purse 100                   -
-}                                           -                           class Purse
+extension Purse {                           Purse 100                   -                               Class Purse
+}                                           -                           class Purse                     -
 
 // protocol_declaration
-protocol Report {                           Report 100                  -
-}                                           -                           protocol Report
+protocol Report {                           Report 100                  -                               Interface Report
+}                                           -                           protocol Report                 -
 
 // protocol_function_declaration
-protocol Audit {                            Audit 100                   -
-func check(                                 check 50                    function Audit.check
-)                                           -                           function Audit.check
-}                                           -                           protocol Audit
+protocol Audit {                            Audit 100                   -                               Interface Audit
+func check(                                 check 50                    function Audit.check            Function check, bodiless
+)                                           -                           function Audit.check            -
+}                                           -                           protocol Audit                  -
 
 // protocol_property_declaration
-protocol Page {                             Page 100                    -
-var width: Int { get }                      width 70                    protocol Page
-}                                           -                           protocol Page
+protocol Page {                             Page 100                    -                               Interface Page
+var width: Int { get }                      width 70                    protocol Page                   Property width
+}                                           -                           protocol Page                   -
 
 // property_declaration
-let limit =                                 limit 70                    -
-1                                           -                           property limit
+let limit =                                 limit 70                    -                               Property limit
+1                                           -                           property limit                  -
 
 // property_declaration
-class Bank {                                Bank 100                    -
-var coins = 1                               coins 70                    property Bank.coins
-}                                           -                           class Bank
+class Bank {                                Bank 100                    -                               Class Bank
+var coins = 1                               coins 70                    property Bank.coins             Property coins
+}                                           -                           class Bank                      -
 
 // property_declaration
-func locals() {                             locals 100                  -
-let localLet =                              -                           function locals
-1                                           -                           function locals
-func nested() {                             -                           function locals
-}                                           -                           function nested
-}                                           -                           function locals
+func locals() {                             locals 100                  -                               Function locals
+let localLet =                              -                           function locals                 -
+1                                           -                           function locals                 -
+func nested() {                             -                           function locals                 -
+}                                           -                           function nested                 -
+}                                           -                           function locals                 -
+
+// init_declaration
+class Vault {                               Vault 100                   -                               Class Vault
+init() {                                    -                           class Vault                     Function init
+work()                                      -                           class Vault                     -
+}                                           -                           class Vault                     -
+}                                           -                           class Vault                     -
+
+// deinit_declaration
+class Till {                                Till 100                    -                               Class Till
+deinit {                                    -                           class Till                      Function deinit
+work()                                      -                           class Till                      -
+}                                           -                           class Till                      -
+}                                           -                           class Till                      -
+
+// typealias_declaration
+typealias Money = Int                       -                           -                               TypeAlias Money
+
+// property_declaration
+let (left, right) = pair                    -                           -                               Property (left, right)
+
+// import_declaration
+import Shop                                 -                           -                               Import import Shop

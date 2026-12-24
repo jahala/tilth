@@ -88,3 +88,49 @@ def holds do
 [[def too_deep, do: 1]]
 end
 end
+
+# @type
+defmodule Types do
+@type side :: :left | :right
+end
+
+# @typep
+defmodule Types1 do
+@typep shape(a) :: {:ok, a}
+end
+
+# @opaque
+defmodule Types2 do
+@opaque token :: binary
+end
+
+# @callback
+defmodule Behaves do
+@callback fetch(key :: term) :: {:ok, term}
+end
+
+# @macrocallback
+defmodule Behaves1 do
+@macrocallback expand(ast :: term) :: term
+end
+
+# defmodule
+defmodule Outer3 do
+defmodule Inner1 do
+def in_inner, do: 1
+end
+end
+
+# alias
+alias Shop.Ledger
+
+# import
+import Shop.Ledger
+
+# use
+defmodule Uses do
+use Shop.Ledger
+end
+
+# require
+require Shop.Ledger

@@ -1,50 +1,60 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // class_declaration
-class Ledger {                              Ledger 100                  class Ledger
-}                                           -                           class Ledger
+class Ledger {                              Ledger 100                  class Ledger                    Class Ledger
+}                                           -                           class Ledger                    -
 
 // method_declaration
-class Bank {                                Bank 100                    class Bank
-void open() {                               open 100                    function Bank.open
-work();                                     -                           function Bank.open
-}                                           -                           function Bank.open
-Bank() {                                    -                           class Bank
-work();                                     -                           class Bank
-}                                           -                           class Bank
-}                                           -                           class Bank
+class Bank {                                Bank 100                    class Bank                      Class Bank
+void open() {                               open 100                    function Bank.open              Function open
+work();                                     -                           function Bank.open              -
+}                                           -                           function Bank.open              -
+Bank() {                                    -                           class Bank                      Function Bank
+work();                                     -                           class Bank                      -
+}                                           -                           class Bank                      -
+}                                           -                           class Bank                      -
 
 // field_declaration
-class Purse {                               Purse 100                   class Purse
-int coins, notes;                           coins 70, notes 70          class Purse
-}                                           -                           class Purse
+class Purse {                               Purse 100                   class Purse                     Class Purse
+int coins, notes;                           coins 70, notes 70          class Purse                     -
+}                                           -                           class Purse                     -
 
 // record_declaration
-record Line(int amount) {                   Line 100                    class Line
-}                                           -                           class Line
+record Line(int amount) {                   Line 100                    class Line                      -
+}                                           -                           class Line                      -
 
 // annotation_type_declaration
-@interface Audited {                        Audited 100                 class Audited
-}                                           -                           class Audited
+@interface Audited {                        Audited 100                 class Audited                   -
+}                                           -                           class Audited                   -
 
 // interface_declaration
-interface Audit {                           Audit 100                   interface Audit
-void check();                               check 100                   function Audit.check
-}                                           -                           interface Audit
+interface Audit {                           Audit 100                   interface Audit                 Interface Audit
+void check();                               check 100                   function Audit.check            Function check, bodiless
+}                                           -                           interface Audit                 -
 
 // constant_declaration
-interface Limits {                          Limits 100                  interface Limits
-int LIMIT = 1;                              LIMIT 80                    interface Limits
-}                                           -                           interface Limits
+interface Limits {                          Limits 100                  interface Limits                Interface Limits
+int LIMIT = 1;                              LIMIT 80                    interface Limits                -
+}                                           -                           interface Limits                -
 
 // enum_declaration
-enum Side {                                 Side 100                    enum Side
-LEFT                                        -                           enum Side
-}                                           -                           enum Side
+enum Side {                                 Side 100                    enum Side                       Enum Side
+LEFT                                        -                           enum Side                       -
+}                                           -                           enum Side                       -
 
 // class_declaration
-class Outer {                               Outer 100                   class Outer
-void locals() {                             locals 100                  function Outer.locals
-int localVar = 1;                           -                           function Outer.locals
-class Nested {}                             -                           class Outer.Nested
-}                                           -                           function Outer.locals
-}                                           -                           class Outer
+class Outer {                               Outer 100                   class Outer                     Class Outer
+void locals() {                             locals 100                  function Outer.locals           Function locals
+int localVar = 1;                           -                           function Outer.locals           -
+class Nested {}                             -                           class Outer.Nested              -
+}                                           -                           function Outer.locals           -
+}                                           -                           class Outer                     -
+
+// constructor_declaration
+class Vault {                               Vault 100                   class Vault                     Class Vault
+Vault() {                                   -                           class Vault                     Function Vault
+work();                                     -                           class Vault                     -
+}                                           -                           class Vault                     -
+}                                           -                           class Vault                     -
+
+// import_declaration
+import java.util.List;                      -                           -                               Import import java.util.List;

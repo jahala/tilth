@@ -1,44 +1,49 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_definition
-int *post(void) {                           post 100                    function post
-work();                                     -                           function post
-}                                           -                           function post
+int *post(void) {                           post 100                    function post                   Function post
+work();                                     -                           function post                   -
+}                                           -                           function post                   -
 
 // struct_specifier
-struct ledger {                             ledger 100                  -
-int total;                                  total 70                    -
-};                                          -                           -
+struct ledger {                             ledger 100                  -                               Struct ledger
+int total;                                  total 70                    -                               -
+};                                          -                           -                               -
 
 // field_declaration
-struct purse {                              purse 100                   -
-int coins, notes;                           coins 70, notes 70          -
-int (*count)(void);                         count 70                    -
-};                                          -                           -
+struct purse {                              purse 100                   -                               Struct purse
+int coins, notes;                           coins 70, notes 70          -                               -
+int (*count)(void);                         count 70                    -                               -
+};                                          -                           -                               -
 
 // union_specifier
-union word {                                word 100                    -
-char byte;                                  byte 70                     -
-};                                          -                           -
+union word {                                word 100                    -                               Struct word
+char byte;                                  byte 70                     -                               -
+};                                          -                           -                               -
 
 // enum_specifier
-enum side {                                 side 100                    -
-LEFT                                        -                           -
-};                                          -                           -
+enum side {                                 side 100                    -                               Enum side
+LEFT                                        -                           -                               -
+};                                          -                           -                               -
 
 // type_definition
-typedef int money;                          money 100                   -
+typedef int money;                          money 100                   -                               TypeAlias money
 
 // preproc_def
-#define LIMIT 1                             LIMIT 80                    -
+#define LIMIT 1                             LIMIT 80                    -                               -
 
 // preproc_function_def
-#define SUM(a, b) a + b                     SUM 80                      -
+#define SUM(a, b) a + b                     SUM 80                      -                               -
 
 // struct_specifier
-struct absent *named(struct absent *a);     -                           -
+struct absent *named(struct absent *a);     -                           -                               -
 
 // function_definition
-int locals(void) {                          locals 100                  function locals
-int local_var = 1;                          -                           function locals
-struct nested { int inner; };               nested 100                  function locals
-}                                           -                           function locals
+int locals(void) {                          locals 100                  function locals                 Function locals
+int local_var = 1;                          -                           function locals                 -
+struct nested { int inner; };               nested 100                  function locals                 -
+}                                           -                           function locals                 -
+
+// enum_specifier
+enum {                                      -                           -                               Enum unnamed enum
+RIGHT                                       -                           -                               -
+};                                          -                           -                               -

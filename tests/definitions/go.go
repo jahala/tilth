@@ -45,3 +45,25 @@ const localConst = 1
 var localVar = 1
 type localType int
 }
+
+// type_spec
+type Side int
+
+// type_spec
+type (
+Till struct{}
+Printer interface {
+print()
+}
+_ struct{}
+)
+
+// var_spec
+var (
+ceiling = 1
+_ Audit = nil
+_, lone = 1, 2
+)
+
+// import_declaration
+import "fmt"

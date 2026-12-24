@@ -83,3 +83,8 @@ void locals() {
 int local_var = 1;
 struct Nested { int inner; };
 }
+
+// template_declaration
+template <class T>
+class Crate {
+};

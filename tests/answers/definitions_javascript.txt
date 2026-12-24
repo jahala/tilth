@@ -1,97 +1,110 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_declaration
-function post() {                           post 100                    function post
-work();                                     -                           function post
-}                                           -                           function post
+function post() {                           post 100                    function post                   Function post
+work();                                     -                           function post                   -
+}                                           -                           function post                   -
 
 // generator_function_declaration
-function* pages() {                         pages 100                   function pages
-work();                                     -                           function pages
-}                                           -                           function pages
+function* pages() {                         pages 100                   function pages                  Function pages
+work();                                     -                           function pages                  -
+}                                           -                           function pages                  -
 
 // class_declaration
-class Ledger {                              Ledger 100                  class Ledger
-}                                           -                           class Ledger
+class Ledger {                              Ledger 100                  class Ledger                    Class Ledger
+}                                           -                           class Ledger                    -
 
 // class
-const Shelf =                               Shelf 40                    variable Shelf
-class Rack {                                Rack 100                    class Rack
-};                                          -                           class Rack
+const Shelf =                               Shelf 40                    variable Shelf                  Variable Shelf
+class Rack {                                Rack 100                    class Rack                      -
+};                                          -                           class Rack                      -
 
 // method_definition
-class Bank {                                Bank 100                    class Bank
-open() {                                    open 100                    function Bank.open
-work();                                     -                           function Bank.open
-}                                           -                           function Bank.open
-}                                           -                           class Bank
+class Bank {                                Bank 100                    class Bank                      Class Bank
+open() {                                    open 100                    function Bank.open              Function open
+work();                                     -                           function Bank.open              -
+}                                           -                           function Bank.open              -
+}                                           -                           class Bank                      -
 
 // field_definition
-class Purse {                               Purse 100                   class Purse
-coins = 1;                                  coins 70                    class Purse
-static size = 1;                            size 70                     class Purse
-}                                           -                           class Purse
+class Purse {                               Purse 100                   class Purse                     Class Purse
+coins = 1;                                  coins 70                    class Purse                     -
+static size = 1;                            size 70                     class Purse                     -
+}                                           -                           class Purse                     -
 
 // lexical_declaration
-const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT
+const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT
 
 // variable_declaration
-var count = 1;                              count 40                    variable count
+var count = 1;                              count 40                    variable count                  Variable count
 
 // export_statement
-export function send() {}                   send 100                    export send
+export function send() {}                   send 100                    export send                     Function send
 
 // export_statement
-export default class Till {                 Till 100                    export Till
-}                                           -                           class Till
+export default class Till {                 Till 100                    export Till                     Class Till
+}                                           -                           class Till                      -
 
 // export_statement
-export default function () {                -                           -
-work();                                     -                           -
-}                                           -                           -
+export default function () {                -                           -                               Export default function () {
+work();                                     -                           -                               -
+}                                           -                           -                               -
 
 // arrow_function
-const settle =                              settle 40                   variable settle
-() => {                                     -                           function settle
-work();                                     -                           function settle
-};                                          -                           function settle
+const settle =                              settle 40                   variable settle                 Variable settle
+() => {                                     -                           function settle                 -
+work();                                     -                           function settle                 -
+};                                          -                           function settle                 -
 
 // arrow_function
-class Clerk {                               Clerk 100                   class Clerk
-stamp =                                     stamp 70                    class Clerk
-() => {                                     -                           function Clerk.stamp
-work();                                     -                           function Clerk.stamp
-};                                          -                           function Clerk.stamp
-}                                           -                           class Clerk
+class Clerk {                               Clerk 100                   class Clerk                     Class Clerk
+stamp =                                     stamp 70                    class Clerk                     -
+() => {                                     -                           function Clerk.stamp            -
+work();                                     -                           function Clerk.stamp            -
+};                                          -                           function Clerk.stamp            -
+}                                           -                           class Clerk                     -
 
 // function_expression
-exports.close =                             -                           -
-function () {                               -                           function close
-work();                                     -                           function close
-};                                          -                           function close
+exports.close =                             -                           -                               -
+function () {                               -                           function close                  -
+work();                                     -                           function close                  -
+};                                          -                           function close                  -
 
 // function_expression
-work(                                       -                           -
-function () {                               -                           -
-work();                                     -                           -
-});                                         -                           -
+work(                                       -                           -                               -
+function () {                               -                           -                               -
+work();                                     -                           -                               -
+});                                         -                           -                               -
 
 // function_expression
-work(                                       -                           -
-function named() {                          -                           function named
-work();                                     -                           function named
-});                                         -                           function named
+work(                                       -                           -                               -
+function named() {                          -                           function named                  -
+work();                                     -                           function named                  -
+});                                         -                           function named                  -
 
 // generator_function
-const table = {                             table 40                    variable table
-rows:                                       -                           variable table
-function* () {                              -                           function rows
-work();                                     -                           function rows
-}                                           -                           function rows
-};                                          -                           variable table
+const table = {                             table 40                    variable table                  Variable table
+rows:                                       -                           variable table                  -
+function* () {                              -                           function rows                   -
+work();                                     -                           function rows                   -
+}                                           -                           function rows                   -
+};                                          -                           variable table                  -
 
 // lexical_declaration
-function locals() {                         locals 100                  function locals
-const localConst = 1;                       -                           function locals
-var localVar = 1;                           -                           function locals
-function nested() {}                        nested 100                  function nested
-}                                           -                           function locals
+function locals() {                         locals 100                  function locals                 Function locals
+const localConst = 1;                       -                           function locals                 -
+var localVar = 1;                           -                           function locals                 -
+function nested() {}                        nested 100                  function nested                 -
+}                                           -                           function locals                 -
+
+// export_statement
+export { post as send_post, pages };        -                           -                               Export send_post, Export pages
+
+// export_statement
+export default class {                      -                           -                               Class unnamed class
+}                                           -                           -                               -
+
+// lexical_declaration
+const { left, right } = pair;               -                           variable { left, right }        Variable { left, right }
+
+// import_statement
+import { sum } from "shop";                 -                           -                               Import import { sum } from "shop";
