@@ -386,6 +386,8 @@ pub fn analyze_deps(
     // A big file that names the target's module was not read for imports.
     let mut skipped_large = skipped_large;
     skipped_large.extend(skipped_importers);
+    // The target is no dependent of its own, whatever it holds.
+    skipped_large.retain(|file| file != path);
     skipped_large.sort();
     skipped_large.dedup();
     for importer in importers {
@@ -1474,6 +1476,29 @@ mod tests {
         let pad = "# padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
         write(&root, "big.py", &format!("import service\n{pad}"));
         write(&root, "other_big.py", &pad);
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(
+            &root.join("service.py"),
+            &root,
+            &bloom,
+            WalkConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(result.skipped_large, [root.join("big.py")]);
+    }
+
+    #[test]
+    fn a_big_target_is_not_listed_as_skipped_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
+        let pad = "x = 1\n".repeat(limit / 5);
+        write(
+            &root,
+            "service.py",
+            &format!("def place_order():\n    place_order()\n{pad}"),
+        );
+        write(&root, "big.py", &format!("place_order()\n{pad}"));
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let result = analyze_deps(
             &root.join("service.py"),
