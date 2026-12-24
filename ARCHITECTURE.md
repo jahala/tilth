@@ -112,8 +112,8 @@ crates/tilth-core/src/
 │   │                    definition reaches through self, this or its
 │   │                    Go receiver
 │   └── scope.rs         `enclosing_definition_at` — walks up the AST
-│                        from a match to find the enclosing function /
-│                        type, used by both `callers` annotation and
+│                        from a match to find the enclosing
+│                        definition, used by both `callers` annotation and
 │                        the search-time `[in foo]` suffix; Caller,
 │                        the scope a call sits in
 │
@@ -951,9 +951,9 @@ machinery:
   `scope::walk_to_enclosing_definition` so the user sees
   `[caller: foo]` instead of just a line number. A site's `Caller` is
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
-  definition that is not a variable declared in a function
-  (`Definition::is_local`), or `Caller::TopLevel`. A `SymbolPath` holds the
-  definition's owner and its name apart and prints them as `Service.run`
+  definition, a function, a type or a variable, but no variable declared
+  in a function (`Definition::is_local`), or `Caller::TopLevel`. A
+  `SymbolPath` holds the definition's owner and its name apart and prints them as `Service.run`
   or `Context.reset`; a `Caller` at the top level prints as
   `<top-level>`. Nothing parses that text back: the second hop, grok's
   recursion check and `scope::named_owner` read the parts. A call in
@@ -974,8 +974,11 @@ machinery:
   or through its module, so `errors.New()` leaves a `New` of package `m`
   open and `m.New()` does not. grok judges its callers and its tests
   apart, and notes each section. The 2nd hop looks for the bare names of
-  these labels. A call names a method without its type, so a method name
-  that more than one type defines cannot be traced by name;
+  these labels. It leaves out a caller that is a variable, which nothing
+  calls (`CallerMatch::caller_is_callable`): the call in
+  `app = make_app()` runs once, there. A variable whose function holds the
+  call is followed, as in `const send = () => target()`. A call names a
+  method without its type, so a method name that more than one type defines cannot be traced by name;
   `find_callers_and_owners` finds the sites and those types in one walk
   and one parse. Its sites are counted on one line
   (`__init__: 21 call sites, not attributed (52 types define it)`) and
@@ -1422,19 +1425,34 @@ by what it holds. Elixir's definitions are all `call` nodes or attributes,
 so its table looks one up by the word it starts with, `def` or `@type`
 (`Definitions::keyed`).
 
-Three readers ask what a node defines, and `Reader` says which things each
-takes. Symbol search skips an `export`, since the definition it wraps is
-found by itself. The scope of a line, which labels usages and callers,
-skips a field, since code in its initializer is in the type. The outline
-skips fields and macros, and puts the definition an `export` wraps in its
-place. An answer that does not follow from the thing is a `Difference` in
-the row it holds for: `NotInScope` on a C struct, `Weight(50)` on a
-TypeScript `type`, `ONLY_IN_OUTLINE` on a Java constructor.
+Three readers ask what a node defines, and all three know the same
+definitions. `Reader` says which things each leaves out, in every language.
+Symbol search skips an `export`, since the definition it wraps is found by
+itself. The scope of a line, which labels usages and callers, skips a field,
+since code in its initializer is in the type. The outline skips fields and
+puts the definition an `export` wraps in its place. It lists a macro that
+takes arguments as a function, and skips C's plain `#define`, most often a
+switch or a header's guard (`Thing::Define`).
+
+An answer that does not follow from the thing is a `Difference` in the row it
+holds for, such as `Weight(50)` on a TypeScript `type`. A row that keeps a
+definition from a reader (`NotInSearch`, `NotInScope`, `NotInOutline`) states
+a fact of the language: the name is another row's to define. A Rust `impl`
+adds to a type defined elsewhere, a shell's `export X=1` holds the assignment
+that defines `X`, and a JavaScript function value is found by the declaration
+that binds it. An assignment in a Python class is a field there
+(`FieldInType`), so the outline skips it.
+
+A constructor of Java, C# or C++ has its type's name. It is a
+`Thing::Constructor`, a function that ranks below the type, so a call in it
+belongs to `Bank.Bank` and a search for `Bank` answers with the class first.
 
 The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
 to be searched by, and is an entry all the same. What else an entry says is
 the outline's, or the language's where languages differ (`EntryRules`): a
-Go group is a list of entries, and an Elixir `@doc` is a doc comment. An
+Go group is a list of entries, as is the statement around a Python assignment
+or a TypeScript `namespace`, and an Elixir `@doc` is a doc comment. Python and
+Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds stand in the language's
 `ImportRules`, since the query there also matches what no outline lists as
 an import: a Rust `mod`, a JavaScript `require`.
