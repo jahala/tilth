@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use super::file_metadata;
 use tilth_core::lang::definitions::{Definition, Definitions, Reader};
-use tilth_core::lang::spec::spec;
+use tilth_core::lang::table::spec;
 use tilth_core::lang::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
     extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
@@ -19,8 +19,8 @@ use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Sk
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::{heading_text, outline_language, parse_markdown};
+use tilth_core::lang::outline::{heading_text, parse_markdown};
+use tilth_core::lang::{detect_file_type_with_content, outline_language};
 use tilth_core::search::scope::{
     definition_owner, names_definition, names_module, split_qualified,
 };
@@ -1044,8 +1044,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
     }
 }
 "#;
-        let ts_lang =
-            tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Rust).unwrap();
+        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Rust).unwrap();
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
@@ -1092,8 +1091,7 @@ export const anotherConst = 42;
 const unexported = "hello";
 "#;
         let ts_lang =
-            tilth_core::lang::outline::outline_language(tilth_core::types::Lang::TypeScript)
-                .unwrap();
+            tilth_core::lang::outline_language(tilth_core::types::Lang::TypeScript).unwrap();
         let lines = code.lines().count() as u32;
 
         let defs = ts_defs(
@@ -1128,8 +1126,7 @@ const unexported = "hello";
 
     /// Helper: search for an Elixir definition by name in a code snippet.
     fn elixir_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang =
-            tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Elixir).unwrap();
+        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Elixir).unwrap();
         let lines = code.lines().count() as u32;
         ts_defs(
             std::path::Path::new("test.ex"),
@@ -1873,8 +1870,7 @@ Body to end.
 
     /// Find Go definitions of `name` in `code` with the tree-sitter walker.
     fn go_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang =
-            tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Go).unwrap();
+        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Go).unwrap();
         ts_defs(
             std::path::Path::new("main.go"),
             name,
@@ -2083,8 +2079,7 @@ func run() {
         // `~Shape` and `operator==` are not words the usage regex can match, so
         // check the definition walker directly.
         let code = tilth_core::lang::cpp::CPP_DEFINITIONS_FIXTURE;
-        let ts_lang =
-            tilth_core::lang::outline::outline_language(tilth_core::types::Lang::Cpp).unwrap();
+        let ts_lang = tilth_core::lang::outline_language(tilth_core::types::Lang::Cpp).unwrap();
         for (name, line) in [("~Shape", 5), ("operator==", 7)] {
             let defs = ts_defs(
                 std::path::Path::new("shapes.cpp"),

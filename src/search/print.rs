@@ -650,7 +650,7 @@ pub(crate) mod tests {
 
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::lang::outline::outline_language;
+    use tilth_core::lang::outline_language;
     use tilth_core::search::walk::{Walk, WalkConfig};
     use tilth_core::types::Lang;
 

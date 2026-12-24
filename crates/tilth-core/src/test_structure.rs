@@ -1,7 +1,7 @@
 //! Test structure as data: the `describe`/`context`/`it`/`test`/`specify`
 //! calls and Bats cases, in source order with their nesting.
 
-use crate::lang::spec::spec;
+use crate::lang::table::spec;
 use crate::parsed::Parsed;
 
 /// The kind of a test-structure entry.

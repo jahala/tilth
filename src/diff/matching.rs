@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use tilth_core::lang::outline::{outline_language, walk_top_level};
+use tilth_core::lang::outline::walk_top_level;
+use tilth_core::lang::outline_language;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 
 use super::{ChangeType, DiffSymbol, Edit, MatchConfidence, Span, SymbolChange, SymbolIdentity};

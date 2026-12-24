@@ -1,7 +1,7 @@
 //! Shared code never asks which language it reads.
 //!
 //! What is true of one language is in that language's file under `lang/`, and
-//! shared code reads it from the table `lang::spec::spec` hands out. The test
+//! shared code reads it from the table `lang::table::spec` hands out. The test
 //! fails on a language named anywhere else in the production code of the two
 //! crates, but for the items in `NAMED`, and on an item there that names none.
 
@@ -16,14 +16,14 @@ use crate::source::{files, production, File, Token};
 const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/lib.rs"];
 
 const LANG: &str = "crates/tilth-core/src/lang";
-const SPEC: &str = "crates/tilth-core/src/lang/spec.rs";
+const TABLE: &str = "crates/tilth-core/src/lang/table.rs";
 
 /// The items that may name a language, by file and name, and the rule each
 /// holds.
 const NAMED: &[(&str, &str, &str)] = &[
     ("crates/tilth-core/src/types.rs", "ALL", "the languages"),
     (
-        SPEC,
+        TABLE,
         "spec",
         "the one dispatch from a language to its table",
     ),
@@ -59,7 +59,7 @@ fn named<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
 /// `go::SPEC` the dispatch in `spec` hands out.
 fn language_modules(files: &[File]) -> Vec<String> {
     let mut modules = Vec::new();
-    for file in files.iter().filter(|file| file.path == Path::new(SPEC)) {
+    for file in files.iter().filter(|file| file.path == Path::new(TABLE)) {
         for words in file.code().windows(3) {
             if words[2].item == "spec" && words[2].text == "SPEC" {
                 modules.push(words[0].text.to_owned());

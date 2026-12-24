@@ -13,8 +13,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::lang::outline::outline_language;
+use tilth_core::lang::{detect_file_type_with_content, outline_language};
 use tilth_core::types::FileType;
 
 /// Maximum number of new errors listed before truncating to a count summary.

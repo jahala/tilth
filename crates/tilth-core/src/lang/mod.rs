@@ -5,6 +5,7 @@ pub mod outline;
 pub mod treesitter;
 
 pub mod spec;
+pub mod table;
 
 pub(crate) mod bash;
 pub mod c;
@@ -27,16 +28,18 @@ pub(crate) mod tsx;
 pub(crate) mod typescript;
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::lang::table::spec;
 use crate::types::{FileType, Lang};
 
 /// Extension → language lookup, built once from every `LangSpec.extensions`.
 static EXT_TO_LANG: LazyLock<HashMap<&'static str, Lang>> = LazyLock::new(|| {
     let mut map = HashMap::new();
     for &lang in Lang::ALL {
-        for &ext in spec::spec(lang).extensions {
+        for &ext in spec(lang).extensions {
             map.entry(ext).or_insert(lang);
         }
     }
@@ -78,7 +81,7 @@ pub fn detect_file_type_with_content(path: &Path, content: &str) -> FileType {
 /// languages share (`LangSpec::by_content`). The path decides every other.
 #[must_use]
 pub fn refine_lang(lang: Lang, path: &Path, content: &str) -> Lang {
-    spec::spec(lang)
+    spec(lang)
         .by_content
         .map_or(lang, |by_content| by_content(path, content))
 }
@@ -89,7 +92,7 @@ fn file_type_from_name(path: &Path) -> FileType {
     };
     // Code filenames come from each language's `spec.filenames`.
     for &lang in Lang::ALL {
-        if spec::spec(lang).filenames.contains(&name) {
+        if spec(lang).filenames.contains(&name) {
             return FileType::Code(lang);
         }
     }
@@ -97,6 +100,61 @@ fn file_type_from_name(path: &Path) -> FileType {
         return FileType::StructuredData;
     }
     FileType::Other
+}
+
+/// Get the tree-sitter Language for a given Lang variant.
+pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
+    spec(lang).grammar.map(Into::into)
+}
+
+/// The test convention `path` follows, or `None` when it is no test file.
+/// A file is a test by its language's test-file name (`*_test.go`,
+/// `test_*.py`) or by a test directory (`tests/`, `src/test/`) below
+/// `scope`, the directory it was found under; a directory above `scope`
+/// never counts. The convention comes back as written: `*_test.go`, `tests/`.
+///
+/// A test inside an application file, such as a Rust `#[cfg(test)]` module,
+/// is a fact about its lines, which `TestRules::in_source` answers.
+#[must_use]
+pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
+    test_name(path).or_else(|| {
+        let dirs = path.strip_prefix(scope).ok()?.parent()?;
+        dirs.components().find_map(|dir| test_dir(dir.as_os_str()))
+    })
+}
+
+/// Whether `path` is a test file: [`test_convention`] names one.
+#[must_use]
+pub fn is_test_file(path: &Path, scope: &Path) -> bool {
+    test_convention(path, scope).is_some()
+}
+
+/// The test convention a directory named `name` follows: `tests/` (Rust,
+/// Python, PHP), `test/` (JavaScript, Ruby, Elixir, and the `src/test/` of
+/// Java, Kotlin and Scala), `spec/` (Ruby), `__tests__/` (JavaScript),
+/// `Tests/` (Swift) or `*.Tests/` (C#).
+#[must_use]
+pub fn test_dir(name: &OsStr) -> Option<&'static str> {
+    match name.to_str()? {
+        "tests" => Some("tests/"),
+        "test" => Some("test/"),
+        "spec" => Some("spec/"),
+        "__tests__" => Some("__tests__/"),
+        "Tests" => Some("Tests/"),
+        name if name.ends_with(".Tests") => Some("*.Tests/"),
+        _ => None,
+    }
+}
+
+/// The test-file name of `path`'s language that its name follows. Languages
+/// whose tooling finds tests by directory alone have none.
+fn test_name(path: &Path) -> Option<&'static str> {
+    let FileType::Code(lang) = detect_file_type(path) else {
+        return None;
+    };
+    let stem = path.file_stem()?.to_str()?;
+    let extension = path.extension()?.to_str()?;
+    (spec(lang).tests.file_name)(stem, extension)
 }
 
 /// Find the nearest package root by looking for manifest files.
@@ -116,7 +174,99 @@ pub(crate) fn manifest_root<'a>(path: &'a Path, langs: &[Lang]) -> Option<&'a Pa
     path.ancestors().find(|dir| {
         langs
             .iter()
-            .flat_map(|&lang| spec::spec(lang).manifests)
+            .flat_map(|&lang| spec(lang).manifests)
             .any(|manifest| dir.join(manifest).exists())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_test_file, test_name};
+    use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+
+    /// Each language's test-file forms, one row per form, relative to a
+    /// scope that itself sits under a `tests` folder.
+    #[test]
+    fn test_files_follow_each_languages_tooling() {
+        let scope = Path::new(MAIN_SEPARATOR_STR)
+            .join("work")
+            .join("tests")
+            .join("proj");
+        let under = |rel: &str| scope.join(rel.split('/').collect::<PathBuf>());
+        for (rel, is_test) in [
+            ("pkg/server_test.go", true),
+            ("tests/cli.rs", true),
+            ("crates/core/tests/api.rs", true),
+            ("test_app.py", true),
+            ("app_test.py", true),
+            ("conftest.py", true),
+            ("tests/helpers.py", true),
+            ("src/greet.test.ts", true),
+            ("src/greet.spec.js", true),
+            ("src/greet_test.ts", true),
+            ("src/greet_spec.jsx", true),
+            ("test.js", true),
+            ("spec.js", true),
+            ("src/__tests__/greet.tsx", true),
+            ("test/greet.mjs", true),
+            ("src/test/java/acme/AppTest.java", true),
+            ("src/test/kotlin/AppTest.kt", true),
+            ("src/test/scala/AppSpec.scala", true),
+            ("spec/models/user_spec.rb", true),
+            ("lib/user_spec.rb", true),
+            ("test/models/user_test.rb", true),
+            ("lib/user_test.rb", true),
+            ("PrimeService.Tests/PrimeService_IsPrimeShould.cs", true),
+            ("tests/Unit/UserTest.php", true),
+            ("test/greeter_test.exs", true),
+            ("lib/greeter_test.exs", true),
+            ("Tests/AppTests/AppTests.swift", true),
+            ("cli.bats", true),
+            ("main.py", false),
+            ("src/main.rs", false),
+            ("src/tests.rs", false),
+            ("src/test_utils.rs", false),
+            ("src/parser_test.rs", false),
+            ("benches/parse.rs", false),
+            ("src/latest/a.py", false),
+            ("src/contest.py", false),
+            ("src/attest.ts", false),
+            ("src/greet.test.d/index.ts", false),
+            ("src/main/java/acme/TestUtils.java", false),
+            ("lib/greeter_test.ex", false),
+            ("lib/greeter.exs", false),
+            ("app/models/user.rb", false),
+            ("spec.md", false),
+        ] {
+            assert_eq!(is_test_file(&under(rel), &scope), is_test, "{rel}");
+        }
+        let elsewhere = Path::new(MAIN_SEPARATOR_STR)
+            .join("elsewhere")
+            .join("tests");
+        assert!(!is_test_file(&elsewhere.join("a.py"), &scope));
+        assert!(is_test_file(&elsewhere.join("test_a.py"), &scope));
+    }
+
+    /// The convention the overview prints for a project's tests.
+    #[test]
+    fn a_test_file_shows_the_convention_its_name_follows() {
+        for (name, convention) in [
+            ("a_test.go", "*_test.go"),
+            ("test_a.py", "test_*.py"),
+            ("a_test.py", "*_test.py"),
+            ("conftest.py", "conftest.py"),
+            ("test.js", "test.*"),
+            ("spec.ts", "spec.*"),
+            ("a.test.tsx", "*.test.*"),
+            ("a.spec.js", "*.spec.*"),
+            ("a_test.ts", "*_test.*"),
+            ("a_spec.js", "*_spec.*"),
+            ("a_spec.rb", "*_spec.rb"),
+            ("a_test.rb", "*_test.rb"),
+            ("a_test.exs", "*_test.exs"),
+            ("a.bats", "*.bats"),
+        ] {
+            assert_eq!(test_name(Path::new(name)), Some(convention), "{name}");
+        }
+    }
 }

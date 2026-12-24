@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tilth_core::lang::outline::outline_language;
+use tilth_core::lang::outline_language;
 use tilth_core::Lang;
 
 /// A word or sign of a file's code.

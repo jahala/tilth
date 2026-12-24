@@ -12,9 +12,8 @@ use std::sync::{Arc, Mutex};
 use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
-use crate::lang::outline::outline_language;
 use crate::lang::treesitter::compiled_query;
-use crate::lang::{detect_file_type, detect_file_type_with_content};
+use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
 use crate::parsed::Parsed;
 use crate::search::scope::SymbolPath;
 use crate::search::walk::Walk;
@@ -406,9 +405,9 @@ fn find_callers_treesitter_batch(
     // One Arc per file — all call sites share the same allocation.
     let shared_content: Arc<String> = Arc::new(content.to_string());
 
-    let callee_filter = crate::lang::spec::spec(lang).callee_filter;
+    let callee_filter = crate::lang::table::spec(lang).callee_filter;
     // Test code in a file that is not a test file.
-    let in_source = crate::lang::spec::spec(lang).tests.in_source.as_ref();
+    let in_source = crate::lang::table::spec(lang).tests.in_source.as_ref();
 
     let Some(query) =
         outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))

@@ -856,7 +856,7 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 `facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
 other usages. A usage is a test when its file is a test file below the
-search's scope (`tilth_core::types::is_test_file`, the rule ranking, grok
+search's scope (`tilth_core::lang::is_test_file`, the rule ranking, grok
 and blast use too) or its line holds a test marker (`#[test]`,
 `def test_`, `it("`). "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
@@ -1311,7 +1311,7 @@ Callee resolution reads the same imports as files.
 `Lang` and `FileType` are carried through the type system so downstream
 code never re-detects file kind. What is true of one language is written
 in that language's file, and shared code reads it from the table
-`lang::spec::spec` hands out: it asks what the language answers, never
+`lang::table::spec` hands out: it asks what the language answers, never
 which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
 outside the languages' own files and that one dispatch. The test lists
@@ -1355,7 +1355,7 @@ So a new language is its own file and the lines that point at it:
   are those no other build package can name. A part the language lacks is
   `None`, and `ImportRules::NONE` is a language whose imports tilth does
   not read.
-- Add the arm to `lang::spec::spec`. Every field of a spec must be given,
+- Add the arm to `lang::table::spec`. Every field of a spec must be given,
   so the build fails until each is decided.
 - Add the language's rows to the table tests in `imports/mod.rs` and
   `imports/resolve.rs`.
@@ -2087,7 +2087,7 @@ Concrete "if you wanted to change X, edit Y":
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
   definitions, queries, tests, outline entries and words, `ImportRules`) →
   its arm in
-  `lang::spec::spec`. No shared code changes: a test fails when it names
+  `lang::table::spec`. No shared code changes: a test fails when it names
   a language (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in
   `classify::classify` (place by precedence) → its arm in

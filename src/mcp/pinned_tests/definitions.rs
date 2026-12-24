@@ -12,8 +12,8 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use tilth_core::cache::OutlineCache;
-use tilth_core::lang::outline::outline_language;
-use tilth_core::lang::spec::spec;
+use tilth_core::lang::outline_language;
+use tilth_core::lang::table::spec;
 use tilth_core::search::scope::enclosing_definition_at;
 use tilth_core::search::walk::{Walk, WalkConfig};
 use tilth_core::{outline_entries, Lang, OutlineEntry, Parsed};

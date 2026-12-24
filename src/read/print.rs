@@ -516,7 +516,7 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> T
 mod tests {
     use std::path::Path;
 
-    use tilth_core::lang::outline::outline_language;
+    use tilth_core::lang::outline_language;
     use tilth_core::types::Lang;
 
     /// What the printer may take from the read module: the answer's types,

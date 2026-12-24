@@ -588,7 +588,7 @@ mod tests {
             format!("{}...", &first_line[..77])
         );
     }
-    use crate::lang::outline::outline_language;
+    use crate::lang::outline_language;
     use crate::parsed::{parse, Parsed};
     use crate::types::Lang;
 

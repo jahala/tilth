@@ -1,4 +1,4 @@
-use crate::lang::outline::outline_language;
+use crate::lang::outline_language;
 use crate::parser::tree;
 use crate::types::Lang;
 

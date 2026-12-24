@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::references;
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{Reference, Target};
-use crate::lang::spec::spec;
+use crate::lang::table::spec;
 use crate::lang::{detect_file_type, refine_lang};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;

@@ -7,7 +7,8 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::outline::{doc_comment, outline_language};
+use crate::lang::outline::doc_comment;
+use crate::lang::outline_language;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,

@@ -11,8 +11,8 @@ pub use resolve::{resolve_related_files, resolve_related_units, resolve_units, U
 use streaming_iterator::StreamingIterator;
 
 use crate::lang::import_rules::{Binding, Import, ModDecl, Reference, Statements};
-use crate::lang::outline::outline_language;
-use crate::lang::spec::spec;
+use crate::lang::outline_language;
+use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
 use crate::types::Lang;

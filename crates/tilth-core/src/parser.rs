@@ -156,7 +156,7 @@ fn tree_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::outline::outline_language;
+    use crate::lang::outline_language;
     use crate::types::Lang;
 
     /// 57 bytes on which the Kotlin grammar runs for seconds and takes

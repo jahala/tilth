@@ -56,11 +56,11 @@ pub use imports::{
 pub use index::bloom::BloomFilterCache;
 pub use lang::import_rules::{Binding, Import, ModDecl};
 pub use lang::outline::{extract_import_source, outline_entries, Outline};
-pub use lang::{detect_file_type, detect_file_type_with_content};
+pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
 pub use parsed::Parsed;
 pub use search::callers::{find_callers_batch, Caller, CallerMatch, CallerWalk};
 pub use search::deps::{analyze_deps, Call, Dependent, DepsResult, Link, LocalDep};
 pub use search::scope::SymbolPath;
 pub use search::walk::{Cancel, Walk, WalkConfig};
 pub use test_structure::{test_entries, TestEntry, TestKind};
-pub use types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
+pub use types::{FileType, Lang, OutlineEntry, OutlineKind};

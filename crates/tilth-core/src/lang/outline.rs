@@ -6,15 +6,11 @@ use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::import_rules::{source_by_shape, Import};
-use crate::lang::spec::spec;
+use crate::lang::is_test_file;
+use crate::lang::table::spec;
 use crate::parsed::Parsed;
 use crate::test_structure::{test_entries, TestEntry};
-use crate::types::{is_test_file, Lang, OutlineEntry, OutlineKind};
-
-/// Get the tree-sitter Language for a given Lang variant.
-pub fn outline_language(lang: Lang) -> Option<tree_sitter::Language> {
-    spec(lang).grammar.map(Into::into)
-}
+use crate::types::{Lang, OutlineEntry, OutlineKind};
 
 /// Parse markdown content into a tree-sitter block tree.
 ///

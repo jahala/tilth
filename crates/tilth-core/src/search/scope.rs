@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
-use crate::lang::spec::spec;
+use crate::lang::table::spec;
 use crate::lang::treesitter::{
     extract_definition_name, node_text_simple, NodeTextMode, TYPE_KINDS,
 };
