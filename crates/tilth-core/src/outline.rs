@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Reader, Thing};
-use crate::lang::entries::{doc_comment, elide_middle, last_row};
+use crate::lang::entries::{self, doc_comment, elide_middle, last_row, rows};
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
@@ -244,12 +244,19 @@ fn entry_of(
         name,
         start_line: node.start_position().row as u32 + 1,
         end_line: last_row(node) as u32 + 1,
-        signature: (rules.signature)(node, kind, lines),
+        signature: (rules.signature)(node, kind, rules.bodies, lines),
         children: Vec::new(),
         doc: (rules.doc)(node, lines),
         bodiless: false,
         local_name: None,
     }
+}
+
+/// Where the header of function `node` ends: before its body and what only
+/// introduces it, or at its last part when it has none.
+#[must_use]
+pub fn header_end(node: tree_sitter::Node, lang: Lang) -> tree_sitter::Point {
+    entries::header_end(node, OutlineKind::Function, spec(lang).entries.bodies)
 }
 
 /// What starts the name of an entry the source gives none: `unnamed enum`.
@@ -290,8 +297,7 @@ fn bound_pattern(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
             && bound.child_by_field_name("bound_identifier").is_none();
     is_pattern.then(|| {
         // A formatter ends a wrapped pattern's last line with a comma.
-        let text = statement_on_one_line(bound, lines).replace(", }", " }");
-        elide_middle(&text)
+        elide_middle(statement_on_one_line(bound, lines).replace(", }", " }"))
     })
 }
 
@@ -393,29 +399,8 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
 /// A node's full text with each line trimmed and the lines joined by one
 /// space, so a statement written across lines reads as one.
 fn statement_on_one_line(node: tree_sitter::Node, lines: &[&str]) -> String {
-    let (start, end) = (node.start_position(), node.end_position());
-    let rows = lines
-        .iter()
-        .enumerate()
-        .skip(start.row)
-        .take(end.row.saturating_sub(start.row) + 1);
-    let mut parts = Vec::new();
-    for (row, line) in rows {
-        let from = if row == start.row {
-            start.column.min(line.len())
-        } else {
-            0
-        };
-        let to = if row == end.row {
-            end.column.min(line.len())
-        } else {
-            line.len()
-        };
-        let part = line.get(from..to).unwrap_or("").trim();
-        if !part.is_empty() {
-            parts.push(part);
-        }
-    }
+    let trimmed = rows(node.start_position(), node.end_position(), lines).map(str::trim);
+    let parts: Vec<&str> = trimmed.filter(|part| !part.is_empty()).collect();
     parts.join(" ")
 }
 
@@ -1161,7 +1146,7 @@ export default abstract class Fallback {}
             let entries = entries_of(src, lang);
             let signature = first_member_signature(&entries);
             assert_eq!(tree(entries), expected, "{lang:?}");
-            assert_eq!(signature.as_deref(), Some("get(key: string): string;"));
+            assert_eq!(signature.as_deref(), Some("get(key: string): string"));
         }
     }
 
@@ -1248,7 +1233,7 @@ type (
         assert_eq!(bodiless, [false, false, true, false]);
         assert_eq!(
             signature.as_deref(),
-            Some("fn get(&self, key: &str) -> String;")
+            Some("fn get(&self, key: &str) -> String")
         );
     }
 

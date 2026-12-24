@@ -82,7 +82,14 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        bodies: &[
+            "computed_property",
+            "willset_didset_block",
+            "protocol_property_requirements",
+        ],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
