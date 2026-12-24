@@ -66,7 +66,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_definition", Thing::Class),
     Row::new("assignment", Thing::Variable)
         .named(assigned)
-        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
+        .differs(&[Difference::NotInOutline]),
 ]);
 
 /// The plain name an assignment binds: `self.x = 1` sets an attribute, and

@@ -29,16 +29,16 @@ check()                                     check 50                    interfac
 type Money = int                            Money 100                   type Money                      TypeAlias Money
 
 // const_spec
-const LIMIT = 1                             LIMIT 80                    -                               Constant LIMIT
+const LIMIT = 1                             LIMIT 80                    const LIMIT                     Constant LIMIT
 
 // const_spec
 const (                                     -                           -                               -
-Left = 1                                    Left 80                     -                               Constant Left
-Right = 2                                   Right 80                    -                               Constant Right
+Left = 1                                    Left 80                     const Left                      Constant Left
+Right = 2                                   Right 80                    const Right                     Constant Right
 )                                           -                           -                               -
 
 // var_spec
-var count, floor int                        count 40, floor 40          -                               Variable count, floor
+var count, floor int                        count 40, floor 40          variable count                  Variable count, floor
 
 // var_spec
 func locals() {                             locals 100                  function locals                 Function locals
@@ -61,9 +61,9 @@ _ struct{}                                  _ 100                       struct _
 
 // var_spec
 var (                                       -                           -                               -
-ceiling = 1                                 ceiling 40                  -                               Variable ceiling
-_ Audit = nil                               _ 40                        -                               -
-_, lone = 1, 2                              _ 40, lone 40               -                               Variable lone
+ceiling = 1                                 ceiling 40                  variable ceiling                Variable ceiling
+_ Audit = nil                               _ 40                        variable _                      -
+_, lone = 1, 2                              _ 40, lone 40               variable _                      Variable lone
 )                                           -                           -                               -
 
 // import_declaration

@@ -9,8 +9,8 @@ class Ledger:                               Ledger 100                  class Le
         work()                              -                           function Ledger.open            -
 
 # assignment
-LIMIT = 1                                   LIMIT 40                    -                               -
-LIMIT = 2                                   -                           -                               -
+LIMIT = 1                                   LIMIT 40                    variable LIMIT                  -
+LIMIT = 2                                   -                           variable LIMIT                  -
 a, b = pair                                 -                           -                               -
 post.name = 1                               -                           -                               -
 

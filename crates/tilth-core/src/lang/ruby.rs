@@ -174,7 +174,6 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("assignment", Thing::Constant)
         .named(assigned)
         .differs(&[
-            Difference::NotInScope,
             Difference::NotInOutline,
             Difference::Weight(40),
             Difference::FreeAtTop,

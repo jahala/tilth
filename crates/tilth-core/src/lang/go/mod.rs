@@ -108,8 +108,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
         .named(|node, lines| name_of_type(node, "interface_type", lines)),
     Row::new("type_spec", Thing::Type),
     Row::new("type_alias", Thing::Type),
-    Row::new("const_spec", Thing::Constant).differs(&[Difference::NotInScope]),
-    Row::new("var_spec", Thing::Variable).differs(&[Difference::NotInScope]),
+    Row::new("const_spec", Thing::Constant),
+    Row::new("var_spec", Thing::Variable),
     Row::new("field_declaration", Thing::Field),
 ]);
 
