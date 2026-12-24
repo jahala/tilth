@@ -77,7 +77,7 @@ fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Python",
-    extensions: &["py", "pyi"],
+    extensions: &["py", "pyi", "pyw"],
     filenames: &[],
     by_content: None,
     compile_target: false,

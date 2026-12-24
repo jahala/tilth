@@ -204,6 +204,32 @@ mod tests {
                 "export interface Opts {}\n",
                 "Opts",
             ),
+            ("a.es6", Lang::JavaScript, function, "run"),
+            ("a.pyw", Lang::Python, "def run(): pass\n", "run"),
+            ("a.rake", Lang::Ruby, "def run\nend\n", "run"),
+            ("rakefile", Lang::Ruby, "def run\nend\n", "run"),
+            ("a.gemspec", Lang::Ruby, "def run\nend\n", "run"),
+            ("Gemfile", Lang::Ruby, "def run\nend\n", "run"),
+            ("config.ru", Lang::Ruby, "class App\nend\n", "App"),
+            ("a.podspec", Lang::Ruby, "def run\nend\n", "run"),
+            ("Podfile", Lang::Ruby, "def run\nend\n", "run"),
+            ("a.sbt", Lang::Scala, "lazy val core = project\n", "core"),
+            (
+                "a.mill",
+                Lang::Scala,
+                "object core extends Module\n",
+                "core",
+            ),
+            ("a.ixx", Lang::Cpp, "void run() {}\n", "run"),
+            (
+                "a.phpt",
+                Lang::Php,
+                "--FILE--\n<?php\nfunction run() {}\n?>\n",
+                "run",
+            ),
+            ("a.ksh", Lang::Bash, "function run {\n  :\n}\n", "run"),
+            (".bash_login", Lang::Bash, "run() { :; }\n", "run"),
+            (".bash_logout", Lang::Bash, "run() { :; }\n", "run"),
         ] {
             assert_eq!(
                 detect_file_type(Path::new(name)),
@@ -213,6 +239,24 @@ mod tests {
             let entries = outline_entries(&parse(text, lang));
             let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
             assert_eq!(names, [defined], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_makefile_or_a_dockerfile_is_known_by_each_of_its_names() {
+        for (name, lang) in [
+            ("GNUmakefile", Lang::Make),
+            ("makefile", Lang::Make),
+            ("Makefile", Lang::Make),
+            ("rules.mk", Lang::Make),
+            ("Dockerfile", Lang::Dockerfile),
+            ("web.Dockerfile", Lang::Dockerfile),
+        ] {
+            assert_eq!(
+                detect_file_type(Path::new(name)),
+                FileType::Code(lang),
+                "{name}"
+            );
         }
     }
 
@@ -256,6 +300,7 @@ mod tests {
             ("lib/greeter_test.exs", true),
             ("Tests/AppTests/AppTests.swift", true),
             ("cli.bats", true),
+            ("Zend/closure_001.phpt", true),
             ("main.py", false),
             ("src/main.rs", false),
             ("src/tests.rs", false),
@@ -299,6 +344,7 @@ mod tests {
             ("a_test.rb", "*_test.rb"),
             ("a_test.exs", "*_test.exs"),
             ("a.bats", "*.bats"),
+            ("a.phpt", "*.phpt"),
         ] {
             assert_eq!(test_name(Path::new(name)), Some(convention), "{name}");
         }

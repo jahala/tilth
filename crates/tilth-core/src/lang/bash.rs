@@ -77,8 +77,17 @@ fn is_local_declaration(node: Option<tree_sitter::Node>, lines: &[&str]) -> bool
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Bash",
-    extensions: &["sh", "bash", "bats"],
-    filenames: &[".bashrc", ".bash_profile", ".bash_aliases", ".profile"],
+    // The grammar reads KornShell scripts as well as Bash's own, but not zsh's:
+    // in a file of those it loses functions to the first glob qualifier.
+    extensions: &["sh", "bash", "bats", "ksh"],
+    filenames: &[
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".bash_aliases",
+        ".profile",
+    ],
     by_content: None,
     compile_target: false,
     grammar: Some(tree_sitter_bash::LANGUAGE),

@@ -116,7 +116,8 @@ fn function_value_name(node: Node, lines: &[&str]) -> Option<String> {
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "JavaScript",
-    extensions: &["js", "jsx", "mjs", "cjs"],
+    // Node's, and `.es6`, which Babel compiles by default.
+    extensions: &["js", "jsx", "mjs", "cjs", "es6"],
     filenames: &[],
     by_content: None,
     compile_target: true,

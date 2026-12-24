@@ -191,8 +191,10 @@ fn assigned(node: Node, lines: &[&str]) -> Option<String> {
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Ruby",
-    extensions: &["rb"],
-    filenames: &["Vagrantfile", "Rakefile"],
+    // Rake's, RubyGems', Rack's and CocoaPods' files are Ruby code, and so are
+    // those Bundler and Vagrant read.
+    extensions: &["rb", "rake", "gemspec", "ru", "podspec"],
+    filenames: &["Rakefile", "rakefile", "Gemfile", "Podfile", "Vagrantfile"],
     by_content: None,
     compile_target: false,
     grammar: Some(tree_sitter_ruby::LANGUAGE),
