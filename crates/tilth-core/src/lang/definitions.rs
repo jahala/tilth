@@ -9,6 +9,10 @@ use crate::lang::treesitter::{extract_definition_name, in_function};
 use crate::types::OutlineKind;
 
 /// The thing a definition is.
+#[expect(
+    missing_docs,
+    reason = "by design: a variant without a line of its own is what its name says"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thing {
     Function,
@@ -57,7 +61,7 @@ pub enum Thing {
 impl Thing {
     /// The word a label prints before the name: `usage in function f`.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Function | Self::Signature | Self::Constructor => "function",
             Self::Class => "class",
@@ -231,7 +235,7 @@ impl Reader {
 
 /// An answer that does not follow from the thing a row defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Difference {
+pub(crate) enum Difference {
     /// Symbol search does not find it: the name is another row's to define.
     NotInSearch,
     /// The scope of a line never names it: the name is another row's to
@@ -340,6 +344,7 @@ impl Row {
 
 /// What a node defines, to the reader that asked.
 pub struct Definition<'t> {
+    /// The name it defines.
     pub name: String,
     node: Node<'t>,
     defines: &'t Definitions,
@@ -348,6 +353,7 @@ pub struct Definition<'t> {
 }
 
 impl Definition<'_> {
+    /// The thing it is.
     #[must_use]
     pub fn thing(&self) -> Thing {
         self.row.thing
@@ -392,6 +398,7 @@ type Key = for<'a> fn(Node<'a>, &[&'a str]) -> &'a str;
 /// What a language's nodes define.
 pub struct Definitions {
     key: Key,
+    /// What each kind of node defines.
     pub rows: &'static [Row],
 }
 

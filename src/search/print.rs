@@ -6,8 +6,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use grep_regex::RegexMatcher;
-use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
-use tilth_core::shown;
+use tilth_core::program::callees::{ResolvedCallee, ResolvedCalleeNode};
+use tilth_core::program::shown;
+use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
     Body, CallSites, CallerBody, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact,
@@ -18,7 +19,6 @@ use super::symbol::word_pattern;
 use super::{format_token_count, other_owners_note, unsearched_note, window};
 use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
-use tilth_core::search::siblings::ResolvedSibling;
 
 /// What a search calls its hits, and a caller search its own, singular and
 /// plural.
@@ -639,11 +639,9 @@ pub(crate) mod tests {
     use std::collections::HashSet;
     use std::time::SystemTime;
 
-    use tilth_core::cache::OutlineCache;
-    use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::lang::outline_language;
-    use tilth_core::search::walk::{Walk, WalkConfig};
-    use tilth_core::types::Lang;
+    use tilth_core::program::cache::OutlineCache;
+    use tilth_core::program::lang::outline_language;
+    use tilth_core::{BloomFilterCache, Lang, Walk, WalkConfig};
 
     use super::*;
     use crate::search::{content, enrich::Reader};
@@ -678,7 +676,7 @@ pub(crate) mod tests {
     /// so a grouped import or a method call names its parts.
     pub(crate) fn identifiers(code: &str) -> HashSet<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parser::tree(&rust, code).unwrap();
+        let tree = tilth_core::program::parser::tree(&rust, code).unwrap();
         let mut names = HashSet::new();
         let mut nodes = vec![tree.root_node()];
         while let Some(node) = nodes.pop() {

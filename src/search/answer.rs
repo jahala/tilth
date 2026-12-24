@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grep_regex::RegexMatcher;
-use tilth_core::search::callees::ResolvedCalleeNode;
-use tilth_core::search::scope::Caller;
+use tilth_core::program::callees::ResolvedCalleeNode;
+use tilth_core::program::siblings::ResolvedSibling;
+use tilth_core::Caller;
 
 use crate::types::{FacetKind, FileMatches, Hit, SearchResult};
-use tilth_core::search::siblings::ResolvedSibling;
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {

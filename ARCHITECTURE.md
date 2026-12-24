@@ -30,9 +30,11 @@ The repository is a Cargo workspace of two crates:
 The line between them is data versus rendering, so a change to what a
 tool prints stays in the binary. Other crates depend on `tilth-core`,
 so the items re-exported at its root are a public API, pinned by
-`crates/tilth-core/tests/api.rs`. Its modules are `#[doc(hidden)]`:
-the binary reaches into them, nothing else should. The two crates
-share one version; `release.yml` publishes `tilth-core` first.
+`crates/tilth-core/tests/api.rs`. Its modules are private. What the
+binary uses beyond that API is named item by item in one hidden module,
+`tilth_core::program`, which carries no promise to anyone else, so the
+compiler reports a function in the library that nothing uses. The two
+crates share one version; `release.yml` publishes `tilth-core` first.
 
 The single most useful function for orienting yourself is
 `search::answer`: every search, from the CLI or over MCP, funnels
@@ -45,6 +47,7 @@ and reads, lists or searches; an MCP search enters at
 ```
 crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
+├── program.rs      What the binary uses beyond that API, item by item
 ├── types.rs         Shared types, plain data: Lang, FileType, OutlineEntry,
 │                    OutlineKind, TestEntry, TestKind
 ├── error.rs         TilthError, what the library itself raises: a query
@@ -319,6 +322,7 @@ The library's is `LIBRARY`, from the bottom up:
 8. `outline`: the entries, the imports and the tests of a file together.
 9. `cache`: the parses and outlines kept between questions.
 10. `search`: the questions asked across files.
+11. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
@@ -856,7 +860,7 @@ Both layers use the ripgrep crates (`grep-regex`, `grep-searcher`).
 Content search escapes the query into a regex literal and runs a
 case-sensitive search by default; regex search passes through verbatim
 with the `/pattern/` wrapper stripped. Both read a file of any size: it
-streams through `tilth_core::source::LineBlocks` in blocks of whole
+streams through `tilth_core::program::source::LineBlocks` in blocks of whole
 lines (1 MiB, so a smaller file is one block), and the searcher runs on
 each block, so a file costs a block of memory per thread. A line longer
 than `MAX_LINE_LEN` (500 KB, the parse limit, so no line of a parseable
@@ -922,7 +926,7 @@ so: definitions by their `Place`, then headings, then usages.
 `facet` partitions the hits into the five `FacetKind`s: definitions,
 implementations, tests, usages in the primary definition's package,
 other usages. A usage is a test when its file is a test file below the
-search's scope (`tilth_core::lang::is_test_file`, the rule ranking, grok
+search's scope (`tilth_core::is_test_file`, the rule ranking, grok
 and blast use too) or its line holds a test marker (`#[test]`,
 `def test_`, `it("`). "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
@@ -1353,7 +1357,7 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    outline stops at the cap, and how to read lines with `section`,
    naming the first entries without members when there are any.
 
-Every read opens the file through `tilth_core::source::OpenFile`, as
+Every read opens the file through `tilth_core::program::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which
 every parse, search and edit read goes through. Bytes become text by
 one rule, `source::into_text`: a NUL byte in the first 512 bytes makes a
@@ -1625,7 +1629,7 @@ cache drops every entry and starts again, the way `BloomFilterCache`
 does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.
 
-The ceiling on `parsed` (`tilth_core::source::MAX_FILE_SIZE`,
+The ceiling on `parsed` (`tilth_core::program::source::MAX_FILE_SIZE`,
 500 KB) keeps tree-sitter parses from blowing up memory on generated
 TypeScript bundles or vendored single-file libraries. Above the cap,
 `parsed` returns `None` and callers fall back to text-based
@@ -1668,7 +1672,7 @@ always leaves the markers out.
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
 seconds and 3.9 GB (#584). So every parse, in both crates, goes through
-`tilth_core::parser::tree`, which counts the parser's work and gives no
+`tilth_core::program::parser::tree`, which counts the parser's work and gives no
 tree past a bound. A unit of work is a progress callback (every 100
 parse operations) or a chunk of at most 1 KB the lexer reads; the chunks
 count because a grammar's scanner can read through the whole text within
@@ -1864,7 +1868,7 @@ again after deleting the repository it came from, and another fails if
     search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
     `overlay::detect_conflicts` reads each tracked file the answer keeps
-    for merge conflicts (`tilth_core::conflict::find`), into its
+    for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
     neither side.
 13. **Print** (`format::print`) — `format_overview` (no scope, or a

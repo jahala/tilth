@@ -147,12 +147,14 @@ fn appended(before: Option<String>, content: &str, diff: bool) -> (Option<Tail>,
 }
 
 /// The text of the file at `path` before a write, by the one rule of
-/// [`tilth_core::source::into_text`], for the echo and the diff alone:
+/// [`tilth_core::program::source::into_text`], for the echo and the diff alone:
 /// `None` for a binary file. A file that is absent or cannot be read has
 /// no earlier text, so it reads as empty.
 fn earlier_text(path: &Path) -> Option<String> {
-    tilth_core::source::read(path)
-        .map_or_else(|_| Some(String::new()), tilth_core::source::into_text)
+    tilth_core::program::source::read(path).map_or_else(
+        |_| Some(String::new()),
+        tilth_core::program::source::into_text,
+    )
 }
 
 /// What an overwrite did at its path.
@@ -211,7 +213,7 @@ fn rewrite_existing(path: &Path, content: &str) -> std::io::Result<Overwrite> {
 /// Whether the regular file at `path` holds exactly `bytes`. Its length is
 /// compared first, so a file of another size is never read.
 fn holds(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(Some(mut file)) = tilth_core::source::OpenFile::open(path) else {
+    let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(path) else {
         return false;
     };
     file.len() == bytes.len() as u64 && file.read_all().is_ok_and(|held| held == bytes)
@@ -351,7 +353,7 @@ mod tests {
         let first = "fn alpha() {}\n".repeat(200);
         let second = "fn beta() {}\n".repeat(300);
         write_overwrite(&p, &first, false).unwrap();
-        let cache = tilth_core::cache::OutlineCache::new();
+        let cache = tilth_core::program::cache::OutlineCache::new();
         let replaced = AtomicUsize::new(0);
         let reader_done = AtomicBool::new(false);
         let writer_gone = AtomicBool::new(false);

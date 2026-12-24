@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use tilth_core::search::walk::WalkConfig;
+use tilth_core::WalkConfig;
 
 /// Settings that hold for the whole run, CLI or MCP server.
 ///

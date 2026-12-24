@@ -7,7 +7,7 @@
 //! does not name. `main.rs` is a crate of its own above the program's
 //! library, so the compiler holds it there.
 
-use crate::source::{files, production, File, Token};
+use crate::source::{files, leaves, production, File, Named, Token};
 
 /// The modules of a crate, or of a folder of one, a line of them at a time,
 /// from the bottom up. A module uses those of the lines before its own; those
@@ -43,8 +43,8 @@ const PROGRAM: Order = &[
 
 /// `tilth-core`, from plain data up to the questions asked across files.
 const LIBRARY: Order = &[
-    // They use nothing of the library. The last is for the tests of both crates.
-    &["types", "canonical", "shown", "conflict", "test_readers"],
+    // They use nothing of the library.
+    &["types", "canonical", "shown", "conflict"],
     &["error", "source"],
     // A text and a grammar give a tree.
     &["parser"],
@@ -57,6 +57,8 @@ const LIBRARY: Order = &[
     &["outline"],
     &["cache"],
     &["search"],
+    // What the program uses of them all.
+    &["program"],
     &[ROOT],
 ];
 
@@ -113,12 +115,6 @@ const CRATES: &[(&str, &[Folder])] = &[
     ),
 ];
 
-/// A path from the crate's root, and the line that names it.
-struct Named {
-    path: Vec<String>,
-    line: usize,
-}
-
 /// Every path from the crate's root that `code`, of the module at `home`,
 /// names: `a::f` and `b` of `crate::{a::f, b}`, and `a::f` of a `super::a::f`
 /// whose `super` is the root.
@@ -150,50 +146,6 @@ fn named(code: &[Token], home: &[String]) -> Vec<Named> {
         }
     }
     names
-}
-
-/// Adds the path to each leaf of the `use` tree, or the one path, that `tree`
-/// begins with, each below `start`.
-fn leaves(tree: &[Token], start: &[String], names: &mut Vec<Named>) {
-    let mut path = start.to_vec();
-    // How much of `path` leads to each open brace.
-    let mut open: Vec<usize> = Vec::new();
-    let mut expects_name = true;
-    let mut line = 0;
-    for token in tree {
-        match token.text {
-            "::" => expects_name = true,
-            "{" if expects_name => {
-                open.push(path.len());
-                expects_name = true;
-            }
-            "," | "}" if !open.is_empty() => {
-                if open.last().is_some_and(|&len| path.len() > len) {
-                    names.push(Named {
-                        path: path.clone(),
-                        line,
-                    });
-                }
-                if token.text == "}" {
-                    open.pop();
-                }
-                let Some(&len) = open.last() else { return };
-                path.truncate(len);
-                expects_name = true;
-            }
-            word if expects_name
-                && word.starts_with(|c: char| c.is_alphabetic() || "_*".contains(c)) =>
-            {
-                path.push(word.to_owned());
-                line = token.line;
-                expects_name = false;
-            }
-            // `as` and the name after it.
-            _ if !open.is_empty() => {}
-            _ => break,
-        }
-    }
-    names.push(Named { path, line });
 }
 
 /// The module of `folder` that `path` leads into, [`ROOT`] for `folder`

@@ -7,16 +7,17 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use tilth_core::cache::OutlineCache;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::table::spec;
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
-use tilth_core::search::callees::{self, ResolvedCalleeNode};
-use tilth_core::search::scope::{definition_owner_at, enclosing_definition_at, split_qualified};
-use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
-use tilth_core::search::walk::Walk;
-use tilth_core::types::FileType;
-use tilth_core::Parsed;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::callees;
+use tilth_core::program::callees::ResolvedCalleeNode;
+use tilth_core::program::scope::{
+    definition_holder_at, enclosing_definition_at, split_qualified, Holder,
+};
+use tilth_core::program::siblings::{resolve_siblings, ResolvedSibling};
+use tilth_core::program::table::spec;
+use tilth_core::{
+    detect_file_type, detect_file_type_with_content, BloomFilterCache, FileType, Parsed, Walk,
+};
 
 use crate::read;
 use crate::strip;
@@ -188,7 +189,9 @@ impl<'r> Reader<'r> {
         if slots == 0 {
             return None;
         }
-        let content = tilth_core::source::read_source(path).ok().flatten()?;
+        let content = tilth_core::program::source::read_source(path)
+            .ok()
+            .flatten()?;
         let mut windows: Vec<RangeInclusive<u32>> = Vec::new();
         for hit in hits {
             let own = shown_range(hit, &content);
@@ -210,7 +213,11 @@ impl<'r> Reader<'r> {
         let parsed = self.cache.parsed(&hit.path);
         let content = match &parsed {
             Some(parsed) => Cow::Borrowed(parsed.text()),
-            None => Cow::Owned(tilth_core::source::read_source(&hit.path).ok().flatten()?),
+            None => Cow::Owned(
+                tilth_core::program::source::read_source(&hit.path)
+                    .ok()
+                    .flatten()?,
+            ),
         };
         let fence = fence(
             &content,
@@ -286,7 +293,9 @@ fn section(hit: &Hit) -> Option<Section> {
     else {
         return None;
     };
-    let content = tilth_core::source::read_source(&hit.path).ok().flatten()?;
+    let content = tilth_core::program::source::read_source(&hit.path)
+        .ok()
+        .flatten()?;
     let lines: Vec<&str> = content.lines().collect();
     // The section is 1-indexed and inclusive; its body starts on the line
     // after the heading.
@@ -439,7 +448,7 @@ fn named_among_hits(hits: &[Hit], query_lower: &str) -> Option<PathBuf> {
 /// down to six levels below the scope.
 fn named_in_walk(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
     // The search already ran this walk, so its glob is valid.
-    tilth_core::search::walk::walk_builder(walk)
+    tilth_core::program::walk::walk_builder(walk)
         .ok()?
         .max_depth(Some(6))
         .build()
@@ -462,7 +471,9 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
         .or_else(|| named_in_walk(walk, &query_lower))
         .filter(|path| within_parse_limit(path))?;
 
-    let content = tilth_core::source::read_source(&path).ok().flatten()?;
+    let content = tilth_core::program::source::read_source(&path)
+        .ok()
+        .flatten()?;
     let file_type = detect_file_type_with_content(&path, &content);
     let mtime = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -485,7 +496,8 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
 /// around it, or outline the file. Text search also finds hits in bigger
 /// files, and those show only their line.
 fn within_parse_limit(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() <= tilth_core::source::MAX_FILE_SIZE)
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.len() <= tilth_core::program::source::MAX_FILE_SIZE)
 }
 
 /// The innermost scope around a usage: a definition in code, a section in
@@ -525,7 +537,10 @@ fn owner(hit: &Hit, cache: &OutlineCache) -> Option<String> {
         return None;
     };
     let parsed = cache.parsed(&hit.path)?;
-    definition_owner_at(&parsed, hit.line, split_qualified(name).1)
+    match definition_holder_at(&parsed, &hit.path, hit.line, split_qualified(name).1)? {
+        Holder::Owner(owner) => Some(owner),
+        Holder::Module(_) => None,
+    }
 }
 
 /// The deepest ATX-heading section that encloses `match_line`, its heading's
@@ -536,13 +551,15 @@ fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<Scope> {
     if match_line == 0 || !within_parse_limit(path) {
         return None;
     }
-    let content = tilth_core::source::read_source(path).ok().flatten()?;
-    let tree = tilth_core::outline::parse_markdown(&content)?;
+    let content = tilth_core::program::source::read_source(path)
+        .ok()
+        .flatten()?;
+    let tree = tilth_core::program::outline::parse_markdown(&content)?;
     let lines: Vec<&str> = content.lines().collect();
     let mut best: Option<(tree_sitter::Node, u32)> = None;
     walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
     let (heading, start) = best?;
-    let text = tilth_core::outline::heading_text(heading, &lines);
+    let text = tilth_core::program::outline::heading_text(heading, &lines);
     if text.is_empty() {
         return None;
     }

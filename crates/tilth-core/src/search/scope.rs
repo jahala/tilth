@@ -25,6 +25,7 @@ pub struct EnclosingScope {
     pub line: u32,
     /// Normalized kind label (e.g. `"function"`, `"class"`, `"struct"`).
     pub kind: &'static str,
+    /// The definition's owner and name.
     pub path: SymbolPath,
 }
 
@@ -35,6 +36,7 @@ pub struct EnclosingScope {
 pub struct SymbolPath {
     /// The owner as its source writes it: `Engine`, or `MyApp.Accounts`.
     pub owner: Option<String>,
+    /// Its own name.
     pub name: String,
 }
 
@@ -51,7 +53,9 @@ impl fmt::Display for SymbolPath {
 /// It prints as the path, or as `<top-level>`, and pads like a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Caller {
+    /// In this definition.
     Definition(SymbolPath),
+    /// In no definition.
     TopLevel,
 }
 
@@ -304,7 +308,7 @@ fn token_receiver(tokens: &str) -> &str {
 /// `qualifier` (see `call_qualifier`), or, when that is `self`, `Self`,
 /// `this` or `cls`, the last segment of the owner of its `caller`.
 #[must_use]
-pub fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option<&'a str> {
+pub(crate) fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option<&'a str> {
     let qualifier = qualifier?;
     if !SELF_QUALIFIERS.contains(&qualifier) {
         return Some(qualifier);
@@ -317,7 +321,7 @@ pub fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option
 
 /// Whether a call found by the name of `owner`'s definition may call
 /// another definition of that name: its syntax does not name `owner`
-/// (`named`, see [`named_owner`]). `e.run()` and `Other::run()` may;
+/// (`named`, see `named_owner`). `e.run()` and `Other::run()` may;
 /// `Engine::run()` and, inside `Engine`'s methods, `self.run()` call
 /// `Engine`'s. The owner is compared by its last segment (`Order` for
 /// `Shop.Order`), the one a call names. With no owner (`None`) there is
@@ -336,7 +340,7 @@ pub enum Holder {
     /// (see [`definition_owner`]): `Engine` for a method in `impl Engine`.
     Owner(String),
     /// The names a top-level definition's module goes by (see
-    /// [`module_names`]): `m` for `func New()` in `m.go` or `package m`.
+    /// `module_names`): `m` for `func New()` in `m.go` or `package m`.
     Module(Vec<String>),
 }
 
@@ -419,18 +423,6 @@ pub fn decorated_definition_line(parsed: &Parsed, line: u32) -> Option<u32> {
     None
 }
 
-/// The owner of the definition named `name` around `line` of `parsed`, as
-/// a caller label names it (see [`definition_owner`]): `Engine` for a
-/// method in `impl Engine`. `None` when no type or module holds it, or no
-/// definition of that name is there.
-#[must_use]
-pub fn definition_owner_at(parsed: &Parsed, line: u32, name: &str) -> Option<String> {
-    let lang = parsed.lang();
-    let lines = parsed.lines();
-    let def = definition_at(parsed.root(), &lines, lang, line, name)?;
-    definition_owner(def, &lines, lang)
-}
-
 /// The [`Holder`] of the definition named `name` around `line` of
 /// `parsed`, the text of `path`: its owner, or else its module. `None`
 /// when no definition of that name is there.
@@ -452,7 +444,7 @@ pub fn definition_holder_at(parsed: &Parsed, path: &Path, line: u32, name: &str)
 /// `gin.New`, `crate::search::symbol::search` and `os.path.join` name a
 /// function by its module, which is not an owner a definition carries.
 #[must_use]
-pub fn module_names(path: &Path, root: tree_sitter::Node, lines: &[&str]) -> Vec<String> {
+pub(crate) fn module_names(path: &Path, root: tree_sitter::Node, lines: &[&str]) -> Vec<String> {
     let file = path.file_stem();
     let dir = path.parent().and_then(Path::file_name);
     let mut names: Vec<String> = [file, dir]
@@ -476,7 +468,7 @@ pub fn module_names(path: &Path, root: tree_sitter::Node, lines: &[&str]) -> Vec
 }
 
 /// Whether `qualifier` names the module a top-level definition in `path`
-/// belongs to (see [`module_names`]).
+/// belongs to (see `module_names`).
 #[must_use]
 pub fn names_module(qualifier: &str, path: &Path, root: tree_sitter::Node, lines: &[&str]) -> bool {
     module_names(path, root, lines)
@@ -968,7 +960,7 @@ mod tests {
     /// The owner of a definition is the one its callers' labels name, found
     /// from the line the definition starts on, however it is indented.
     #[test]
-    fn definition_owner_at_names_the_owner_a_label_names() {
+    fn a_member_is_held_by_the_owner_a_label_names() {
         for (source, lang, line, name, owner) in [
             (
                 "struct E;\nimpl E {\n    pub fn run(&self) {}\n}\nfn run() {}\n",
@@ -1020,11 +1012,12 @@ mod tests {
                 Some("E"),
             ),
         ] {
-            assert_eq!(
-                definition_owner_at(&parse(source, lang), line, name).as_deref(),
-                owner,
-                "{name} at {line}"
-            );
+            let parsed = parse(source, lang);
+            let held_by = match definition_holder_at(&parsed, Path::new("a"), line, name) {
+                Some(Holder::Owner(owner)) => Some(owner),
+                Some(Holder::Module(_)) | None => None,
+            };
+            assert_eq!(held_by.as_deref(), owner, "{name} at {line}");
         }
     }
 

@@ -6,12 +6,10 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use tilth_core::canonical;
-
-use tilth_core::cache::OutlineCache;
-use tilth_core::search::scope::enclosing_definition_at;
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::shown;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::scope::enclosing_definition_at;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{Walk, WalkConfig};
 
 use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
@@ -787,7 +785,9 @@ fn p8_matched_lines(query: Query, answer: &str, scope: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut check = |entry: &Entry<'_>| {
         let path = scope.join(entry.path);
-        let text = tilth_core::source::read_source(&path).unwrap().unwrap();
+        let text = tilth_core::program::source::read_source(&path)
+            .unwrap()
+            .unwrap();
         let file: Vec<&str> = text.lines().collect();
         for (n, line) in &entry.source {
             if file[*n as usize - 1].trim() != line.trim() {

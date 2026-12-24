@@ -2,8 +2,8 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::shown;
+use tilth_core::program::shown;
+use tilth_core::WalkConfig;
 
 use crate::diff::{self, Ask, Source};
 

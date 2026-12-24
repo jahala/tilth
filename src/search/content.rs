@@ -11,8 +11,8 @@ use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::search::walk::Walk;
-use tilth_core::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
+use tilth_core::program::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
+use tilth_core::Walk;
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;
@@ -58,7 +58,7 @@ fn search_capped(
     let places: Mutex<Vec<FileMatches>> = Mutex::new(Vec::new());
     let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-    let walker = tilth_core::search::walk::walker(walk)?;
+    let walker = tilth_core::program::walk::walker(walk)?;
     // One clock for the per-file bound and the final sort, so both rank by
     // the same scores.
     let now = std::time::SystemTime::now();
@@ -247,7 +247,7 @@ fn hit_past_bound(path: &Path, hits: &RegexMatcher) -> bool {
 mod completeness_tests {
     use super::*;
     use std::fmt::Write;
-    use tilth_core::search::walk::WalkConfig;
+    use tilth_core::WalkConfig;
 
     /// One needle per file, in more files than the old shared-counter quit
     /// could ever have read: it stopped at 30 counted hits, and at the default
@@ -417,7 +417,7 @@ mod completeness_tests {
     /// numbers.
     #[test]
     fn a_line_over_the_line_bound_is_found_and_shown_cut() {
-        use tilth_core::source::MAX_LINE_LEN;
+        use tilth_core::program::source::MAX_LINE_LEN;
         let d = tempfile::tempdir().unwrap();
         let filler = "an ordinary line of text\n";
         let pad = filler.repeat(1_000_000 / filler.len());
@@ -519,7 +519,7 @@ mod completeness_tests {
     /// as holding the query; a file that holds no hit anywhere is not named.
     #[test]
     fn a_hit_past_the_line_bound_names_its_file() {
-        use tilth_core::source::MAX_LINE_LEN;
+        use tilth_core::program::source::MAX_LINE_LEN;
         let d = tempfile::tempdir().unwrap();
         let past = d.path().join("past.js");
         let pad = "x".repeat(4 * MAX_LINE_LEN);
@@ -583,7 +583,7 @@ mod completeness_tests {
     /// match and no more.
     #[test]
     fn a_file_is_named_when_a_hit_ends_past_the_line_bound() {
-        use tilth_core::source::MAX_LINE_LEN;
+        use tilth_core::program::source::MAX_LINE_LEN;
         let d = tempfile::tempdir().unwrap();
         let pad = |len: usize| "y".repeat(len);
         let files = [

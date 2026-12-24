@@ -4,8 +4,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::config::Config;
-use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::WalkConfig;
+use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
 use crate::{grok, scope};

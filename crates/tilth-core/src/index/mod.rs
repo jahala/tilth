@@ -1,1 +1,1 @@
-pub mod bloom;
+pub(crate) mod bloom;
