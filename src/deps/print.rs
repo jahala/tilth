@@ -8,6 +8,7 @@ use super::Answer;
 use crate::fit::{counted, left_out, longest};
 use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
+use crate::types::Skip;
 use tilth_core::search::callers::Caller;
 use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
 
@@ -101,11 +102,12 @@ pub(crate) fn print(answer: &Answer, fallback: Option<&Fallback>, budget: u64) -
 struct Page<'a> {
     result: &'a DepsResult,
     scope: &'a Path,
-    /// The scope warning, the header and the by-name note.
+    /// The scope warning, the header and the by-name note, and when nothing
+    /// depends on the target, the note on the files skipped.
     head: String,
     dependents: Vec<Row>,
     tests: Vec<Row>,
-    /// The notes on what was not searched.
+    /// The other notes on what was not searched.
     notes: String,
     budget: u64,
 }
@@ -153,16 +155,23 @@ impl<'a> Page<'a> {
             );
         }
         let held = format!("a name from `{target}`");
-        let skipped = skipped_files_note(&result.skipped_large, &held, scope)
+        let skipped = skipped_files_note(Skip::TooLarge, &result.skipped_large, &held, scope)
             .map(|sentence| format!("> {sentence}"))
             .unwrap_or_default();
+        let unsearched = unsearched_note(result);
+        // With no dependent to show, the file that may be one comes first.
+        let (head, notes) = if total == 0 {
+            (assemble(&[&head, &skipped]), unsearched)
+        } else {
+            (head, assemble(&[&unsearched, &skipped]))
+        };
         Self {
             result,
             scope,
             head,
             dependents: rows(listed().filter(|d| !d.is_test), scope),
             tests: rows(listed().filter(|d| d.is_test), scope),
-            notes: assemble(&[&unsearched_note(result), &skipped]),
+            notes,
             budget,
         }
     }
@@ -1025,6 +1034,22 @@ mod tests {
                 "{out}"
             );
             assert!(out.contains("was not searched: big.ts"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_file_leads_when_no_dependent_was_found() {
+        let mut answer = crowded(true);
+        answer.result.used_by.clear();
+        for budget in BUDGETS {
+            let out = printer(&answer)(budget);
+            // The first block is the scope warning.
+            let mut blocks = out.split("\n\n").skip(1);
+            let head = blocks.next().unwrap();
+            assert!(head.ends_with("0 dependents"), "{out}");
+            let note = blocks.next().unwrap();
+            assert!(note.ends_with("was not searched: big.ts"), "{out}");
+            assert_eq!(out.matches("was not searched").count(), 1, "{out}");
         }
     }
 

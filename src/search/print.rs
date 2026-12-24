@@ -3,7 +3,7 @@
 //! touches no file. Every count it writes is of what the answer holds.
 
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use grep_regex::RegexMatcher;
 use tilth_core::search::callees::{ResolvedCallee, ResolvedCalleeNode};
@@ -11,12 +11,13 @@ use tilth_core::shown;
 
 use super::answer::{
     Body, CallSites, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact, Layout, LeftOut,
-    Locations, Outline, Overview, Part, Preview, Rows, Site,
+    Locations, Outline, Overview, Part, Preview, Rows, Site, Uncalled,
 };
 use super::callers::{called_name, matched_by_name_note};
-use super::{format_token_count, skipped_large_note, window};
+use super::symbol::word_pattern;
+use super::{format_token_count, other_owners_note, unsearched_note, window};
 use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
-use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
+use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip};
 use tilth_core::search::siblings::ResolvedSibling;
 
 /// What a search calls its hits, and a caller search its own, singular and
@@ -36,7 +37,8 @@ fn facet_name(kind: FacetKind) -> &'static str {
 }
 
 /// `part`: its header, overview, entries, location list and notes, and what
-/// the fit left out.
+/// the fit left out. When it found nothing, the note on what was not
+/// searched comes first.
 pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
     let [shown, ..] = part.counts();
@@ -49,6 +51,11 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
         facts.usages,
         facts.usages_by_qualified_text,
     ));
+    let unsearched = unsearched_note(facts);
+    let found = facts.total_found > 0;
+    if !found {
+        out.push_str(&unsearched);
+    }
     if let Some(overview) = &part.overview {
         file_overview(out, overview, &facts.scope);
     }
@@ -68,7 +75,10 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
         out.push('\n');
         locations(out, list, &facts.scope, MATCHES);
     }
-    out.push_str(&skipped_large_note(facts));
+    out.push_str(&other_owners_note(facts));
+    if found {
+        out.push_str(&unsearched);
+    }
     if let Some(left) = &part.left_out {
         let _ = write!(out, "\n\n{}", left_out(left, MATCHES));
     }
@@ -223,7 +233,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                     "\n  {}:{} — {}",
                     rel(&hit.path, &facts.scope),
                     hit.line,
-                    window::line(hit.text.trim(), Some(&facts.hits))
+                    window::line(hit.text.trim(), Some(&facts.hits)).of_line_that_goes_on(hit.cut)
                 );
             }
         }
@@ -276,7 +286,7 @@ fn preview_lines(out: &mut String, preview: &Preview, hit: &Hit, hits: &RegexMat
                 out,
                 "\n-> [{}]   {}",
                 hit.line,
-                window::line(&hit.text, Some(hits))
+                window::line(&hit.text, Some(hits)).of_line_that_goes_on(hit.cut)
             );
         }
         Preview::Outline(outline) => outline_lines(out, outline),
@@ -435,18 +445,9 @@ fn line_list(lines: &[u32]) -> String {
 /// one count.
 pub(super) fn callers(answer: &Callers<'_>) -> String {
     let mut out = String::new();
-    let held = names_phrase(answer.parts.iter().map(|part| match part {
-        CallerPart::Sites(CallSites { target, .. }) | CallerPart::NoSites { target, .. } => {
-            called_name(target)
-        }
-    }));
-    let skipped = skipped_files_note(&answer.skipped, &held, answer.root);
     match &answer.parts[..] {
         [part] => {
             caller_part(&mut out, part, answer);
-            if let Some(sentence) = skipped {
-                let _ = write!(out, "\n\n> {sentence}");
-            }
             if matches!(part, CallerPart::Sites(_)) {
                 footer(&mut out);
             }
@@ -455,12 +456,9 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             for part in parts {
                 caller_part(&mut out, part, answer);
                 out.push_str(match part {
-                    CallerPart::Sites(_) => "\n",
-                    CallerPart::NoSites { .. } => "\n\n",
+                    CallerPart::Sites(sites) if sites.skipped.is_empty() => "\n",
+                    CallerPart::Sites(_) | CallerPart::NoSites { .. } => "\n\n",
                 });
-            }
-            if let Some(sentence) = skipped {
-                let _ = writeln!(out, "> {sentence}");
             }
             let tokens = format_token_count(estimate_tokens(out.len() as u64));
             let _ = write!(out, "\n({tokens} tokens)");
@@ -473,19 +471,21 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
 /// call sites.
 fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
     match part {
-        CallerPart::NoSites { target, seen } => {
-            out.push_str(&no_callers_message(
-                target,
-                answer.searched,
-                *seen,
-                answer.glob,
-            ));
+        CallerPart::NoSites { target, name } => {
+            out.push_str(&no_callers_message(target, name, answer));
         }
         CallerPart::Sites(part) => sites(out, part, answer),
     }
 }
 
-/// A target's call sites under their header, and its second hop.
+/// The sentence that names the `skipped` files, which hold `target`'s name.
+fn skipped_note(target: &str, skipped: &[PathBuf], root: &Path) -> Option<String> {
+    let held = names_phrase([called_name(target)]);
+    skipped_files_note(Skip::TooLarge, skipped, &held, root)
+}
+
+/// A target's call sites under their header, its second hop, and the files
+/// that hold its name and were not searched.
 pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>) {
     let CallSites {
         target,
@@ -495,6 +495,7 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
         sites,
         locations: list,
         impact,
+        skipped,
         left_out: left,
     } = part;
     let hidden = total.saturating_sub(sites.len());
@@ -520,6 +521,9 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
     }
     if let Some(left) = left {
         let _ = writeln!(out, "\n{}", left_out(left, CALL_SITES));
+    }
+    if let Some(sentence) = skipped_note(target, skipped, answer.root) {
+        let _ = write!(out, "\n\n> {sentence}");
     }
 }
 
@@ -572,7 +576,8 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
     }
     let _ = writeln!(
         out,
-        "\n{} {} affected across 2 hops{}.",
+        "\n{}{} {} affected across 2 hops{}.",
+        if impact.at_least { "at least " } else { "" },
         impact.affected,
         noun(impact.affected, "function", "functions"),
         if impact.method_calls_by_name {
@@ -583,35 +588,54 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
     );
 }
 
-/// The answer for a target with no call site. A name that appears in
-/// scope (`seen`) is likely reached indirectly, so the message lists the
-/// ways; one that does not is likely a typo or the wrong scope, and the
-/// list would mislead.
-fn no_callers_message(target: &str, scope: &Path, seen: bool, glob: bool) -> String {
-    if !seen {
-        return format!(
-            "# Callers of \"{target}\" in {scope_disp} — no call sites found\n\n\
-             The name \"{target}\" does not appear anywhere in scope. \
-             Check the spelling, or widen scope if you expected hits outside this directory.",
-            scope_disp = shown::path(scope)
-        );
+/// The answer for a target with no call site. A name in a file that was not
+/// searched may be called there, so the message names the file and the
+/// search that reads it. One seen elsewhere in scope is likely reached
+/// indirectly, so the message lists the ways; one that is not is likely a
+/// typo or the wrong scope, and the list would mislead.
+fn no_callers_message(target: &str, name: &Uncalled, answer: &Callers<'_>) -> String {
+    let scope = shown::path(answer.searched);
+    match name {
+        Uncalled::Unsearched(files) => {
+            let name = called_name(target);
+            let mut out = format!(
+                "# Callers of \"{target}\" in {scope} — no call site found in the files searched\n"
+            );
+            if let Some(sentence) = skipped_note(target, files, answer.root) {
+                let _ = write!(out, "\n> {sentence}");
+            }
+            let _ = write!(
+                out,
+                "\n> A text search reads a file of any size: `tilth_search` with query \"{name}\" \
+                 and kind \"content\", or `tilth '/{}/'` on the command line.",
+                word_pattern(name)
+            );
+            return out;
+        }
+        Uncalled::Absent => {
+            return format!(
+                "# Callers of \"{target}\" in {scope} — no call sites found\n\n\
+                 The name \"{target}\" does not appear anywhere in scope. \
+                 Check the spelling, or widen scope if you expected hits outside this directory."
+            );
+        }
+        Uncalled::Seen => {}
     }
     // Only a glob can have left test files out.
-    let glob_hint = if glob {
+    let glob_hint = if answer.glob {
         "\n  • test files (if `glob` excluded them)"
     } else {
         ""
     };
     format!(
-        "# Callers of \"{target}\" in {scope_disp} — no direct call sites found\n\n\
+        "# Callers of \"{target}\" in {scope} — no direct call sites found\n\n\
          \"{target}\" appears in the codebase but has no syntactic call sites. \
          tilth detects only direct, by-name calls; this symbol may still be reachable via:\n\
          \n  • interface / trait dispatch (Rust `dyn Trait`, Go interface, Java/Kotlin abstract method)\
          \n  • reflection or dynamic dispatch (`getattr`, `Method::invoke`, `eval`)\
          \n  • framework registration (HTTP routes, JSON-RPC, plugin systems, decorators)\
          \n  • function values stored in maps, structs, or passed as callbacks{glob_hint}\n\
-         \nVerify with `tilth_search \"{target}\"` to see how it's referenced before assuming dead code.",
-        scope_disp = shown::path(scope)
+         \nVerify with `tilth_search \"{target}\"` to see how it's referenced before assuming dead code."
     )
 }
 
@@ -854,9 +878,21 @@ pub(crate) mod tests {
         assert_eq!(out, "\n\n### a.ts:2-4,9 [4 usages in function host]");
     }
 
+    /// The message for `target`, whose `name` has no call site.
+    fn no_callers(target: &str, name: &Uncalled, glob: bool) -> String {
+        let root = Path::new("/repo");
+        let answer = Callers {
+            searched: root,
+            root,
+            glob,
+            parts: Vec::new(),
+        };
+        no_callers_message(target, name, &answer)
+    }
+
     #[test]
     fn no_callers_message_for_unseen_symbol_says_typo_or_scope() {
-        let msg = no_callers_message("doesNotExist", Path::new("/repo"), false, false);
+        let msg = no_callers("doesNotExist", &Uncalled::Absent, false);
         assert!(msg.contains("does not appear anywhere in scope"));
         assert!(msg.contains("Check the spelling"));
         // Must NOT include the indirect-dispatch hint — that would mislead.
@@ -866,7 +902,7 @@ pub(crate) mod tests {
 
     #[test]
     fn no_callers_message_for_seen_symbol_lists_indirection_modes() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, false);
+        let msg = no_callers("Foo", &Uncalled::Seen, false);
         assert!(msg.contains("appears in the codebase"));
         assert!(msg.contains("interface"));
         assert!(msg.contains("reflection"));
@@ -881,7 +917,7 @@ pub(crate) mod tests {
     /// agent into thinking tilth filtered something it did not.
     #[test]
     fn no_callers_message_omits_glob_hint_when_no_glob() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, false);
+        let msg = no_callers("Foo", &Uncalled::Seen, false);
         assert!(
             !msg.contains("test files"),
             "glob-driven hint must not appear when no glob: {msg}"
@@ -890,7 +926,7 @@ pub(crate) mod tests {
 
     #[test]
     fn no_callers_message_includes_glob_hint_when_glob_set() {
-        let msg = no_callers_message("Foo", Path::new("/repo"), true, true);
+        let msg = no_callers("Foo", &Uncalled::Seen, true);
         assert!(
             msg.contains("test files"),
             "glob-driven hint should appear when a glob is set: {msg}"

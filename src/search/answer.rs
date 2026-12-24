@@ -245,8 +245,6 @@ pub(super) struct Callers<'a> {
     /// Whether a glob narrowed the walk.
     pub glob: bool,
     pub parts: Vec<CallerPart<'a>>,
-    /// The code files the walk skipped for size that name a target.
-    pub skipped: Vec<PathBuf>,
 }
 
 /// One target of a caller search.
@@ -256,11 +254,19 @@ pub(super) struct Callers<'a> {
 )]
 pub(super) enum CallerPart<'a> {
     Sites(CallSites<'a>),
-    /// No call site; `seen` is whether the name appears in scope at all.
-    NoSites {
-        target: &'a str,
-        seen: bool,
-    },
+    NoSites { target: &'a str, name: Uncalled },
+}
+
+/// Where the name of a target with no call site appears.
+#[derive(Clone)]
+pub(super) enum Uncalled {
+    /// In these code files too, which the walk skipped for size, so they
+    /// may call it.
+    Unsearched(Vec<PathBuf>),
+    /// In scope, but in no code file the walk skipped.
+    Seen,
+    /// Nowhere in scope.
+    Absent,
 }
 
 /// A target's call sites.
@@ -277,6 +283,8 @@ pub(super) struct CallSites<'a> {
     /// Where every call site is; `None` when `sites` holds them all.
     pub locations: Option<Locations>,
     pub impact: Option<Impact>,
+    /// The code files the walk skipped for size that hold the name.
+    pub skipped: Vec<PathBuf>,
     /// What the fit left out; `None` when the whole part fits.
     pub left_out: Option<LeftOut>,
 }
@@ -319,6 +327,9 @@ pub(super) struct Impact {
     pub unattributed: Vec<Unattributed>,
     /// The callers and their callers, each counted once.
     pub affected: usize,
+    /// The walk skipped a file that holds a caller's name, so `affected` is
+    /// a lower bound.
+    pub at_least: bool,
     /// Whether a method call was traced by the method's name alone.
     pub method_calls_by_name: bool,
 }

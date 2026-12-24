@@ -6,7 +6,7 @@ use super::file_metadata;
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult};
+use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult, Skipped};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
@@ -108,7 +108,7 @@ fn search_capped(
                     UTF8(|line_num, line| {
                         let line_num = (lines_before as u64 + line_num) as u32;
                         lines.push(line_num);
-                        file_matches.push(Hit::new(
+                        let mut hit = Hit::new(
                             path,
                             line_num,
                             line,
@@ -116,7 +116,9 @@ fn search_capped(
                             file_lines,
                             mtime,
                             HitKind::Usage,
-                        ));
+                        );
+                        hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
+                        file_matches.push(hit);
                         Ok(true)
                     }),
                 );
@@ -136,6 +138,11 @@ fn search_capped(
                 );
                 ControlFlow::Continue(())
             });
+
+            // A line of exactly the bound's length was read whole.
+            for hit in &mut file_matches {
+                hit.cut &= blocks.cut_a_line();
+            }
 
             if !lines.is_empty() {
                 matches
@@ -195,9 +202,9 @@ fn search_capped(
         usages: total,
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),
-        skipped_large: Vec::new(),
+        skipped: Skipped::default(),
         past_line_bound,
-        skipped_for: String::new(),
+        held: vec![pattern.to_string()],
         other_owners: Vec::new(),
         hits: matcher,
     })
@@ -438,7 +445,7 @@ mod completeness_tests {
         assert_eq!(text.len(), MAX_LINE_LEN, "the line is cut to its bound");
         assert!(long.starts_with(text.as_str()));
         assert_eq!(found[1], (long_line + 1, &"needle_after".to_string()));
-        assert_eq!(result.skipped_large, Vec::<std::path::PathBuf>::new());
+        assert!(result.skipped.is_empty(), "{:?}", result.skipped);
     }
 
     /// A file is binary when a NUL byte falls in its first 512 bytes, the

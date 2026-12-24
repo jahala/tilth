@@ -38,6 +38,9 @@ pub struct Hit {
     pub path: PathBuf,
     pub line: u32,
     pub text: String,
+    /// The line is longer than a text search reads, so `text` is only its
+    /// start.
+    pub cut: bool,
     pub exact: bool,
     pub file_lines: u32,
     pub mtime: SystemTime,
@@ -85,6 +88,7 @@ impl Hit {
             path: path.to_path_buf(),
             line,
             text: text.trim_end().to_string(),
+            cut: false,
             exact,
             file_lines,
             mtime,
@@ -142,6 +146,29 @@ impl FileMatches {
     }
 }
 
+/// Why a walk did not search a file that holds what it looked for.
+#[derive(Debug, Clone, Copy)]
+pub enum Skip {
+    /// Over `tilth_core::source::MAX_FILE_SIZE`.
+    TooLarge,
+    /// Minified, by its name or its first lines.
+    Minified,
+}
+
+/// The files a symbol search did not search although they hold the name,
+/// by why, each list sorted.
+#[derive(Debug, Default)]
+pub struct Skipped {
+    pub too_large: Vec<PathBuf>,
+    pub minified: Vec<PathBuf>,
+}
+
+impl Skipped {
+    pub fn is_empty(&self) -> bool {
+        self.too_large.is_empty() && self.minified.is_empty()
+    }
+}
+
 /// Assembled search results before formatting.
 #[derive(Debug)]
 pub struct SearchResult {
@@ -170,18 +197,18 @@ pub struct SearchResult {
     /// merged set before truncation; used by the renderer to print
     /// `displayed/total` headings and the per-facet hidden-count tail line.
     pub facet_totals: FacetTotals,
-    /// Files over `tilth_core::source::MAX_FILE_SIZE` that the walk skipped
-    /// even though they contain the query, sorted. The renderer names them,
-    /// so a match that lives in a big file is never silently missing.
-    pub skipped_large: Vec<PathBuf>,
+    /// The renderer names these, so a match that lives in one is never
+    /// silently missing. A minified file is built from a source elsewhere,
+    /// so it is named only when nothing was found.
+    pub skipped: Skipped,
     /// Files with a hit that ends more than `tilth_core::source::MAX_LINE_LEN`
     /// bytes into its line, past the part a text search reads, sorted. The
     /// renderer names them.
     pub past_line_bound: Vec<PathBuf>,
-    /// What the walk looked for in the files it skipped for size: the
-    /// query, or for a qualified symbol query its bare name, which a
-    /// definition carries.
-    pub skipped_for: String,
+    /// What a file in `skipped` or `past_line_bound` holds, any of these:
+    /// the query, the bare name of a qualified symbol query, which a
+    /// definition carries, or the words of a phrase searched word by word.
+    pub held: Vec<String>,
     /// For a qualified query (`Owner::name`, `Owner.name`) that matched no
     /// definition: the definitions of the bare name that other owners hold,
     /// sorted by path and line. Empty otherwise.

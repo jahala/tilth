@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use super::answer::{
     CallSites, CallerPart, Callers, Capped, FenceLine, Impact, Reached, Site, Unattributed,
+    Uncalled,
 };
 use crate::error::Error;
 use crate::search::locations::{self, Found};
@@ -189,11 +190,22 @@ pub(super) fn answer<'a>(
         .iter()
         .map(|&target| {
             let name = called_name(target);
-            let Some(sites) = by_target.get(name) else {
-                let seen = target_seen_in_scope(name, walk);
-                return Ok(CallerPart::NoSites { target, seen });
+            // The walk lists a file that holds any of the names.
+            let holding = skipped
+                .iter()
+                .filter(|file| tilth_core::source::file_mentions(file, &[name]));
+            let skipped: Vec<PathBuf> = holding.cloned().collect();
+            if let Some(sites) = by_target.get(name) {
+                return part(target, sites, skipped, walk, bloom, expand);
+            }
+            let name = if !skipped.is_empty() {
+                Uncalled::Unsearched(skipped)
+            } else if target_seen_in_scope(name, walk) {
+                Uncalled::Seen
+            } else {
+                Uncalled::Absent
             };
-            part(target, sites, walk, bloom, expand)
+            Ok(CallerPart::NoSites { target, name })
         })
         .collect::<Result<_, _>>()?;
     let found: Vec<Found> = targets
@@ -215,15 +227,15 @@ pub(super) fn answer<'a>(
         root: walk.scope,
         glob: walk.glob.is_some(),
         parts,
-        skipped,
     })
 }
 
 /// `target`'s part: its kept sites, the first `expand` with their caller's
-/// source, and the second hop.
+/// source, the second hop, and the `skipped` files that hold its name.
 fn part<'a>(
     target: &'a str,
     found: &TargetSites,
+    skipped: Vec<PathBuf>,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     expand: usize,
@@ -248,6 +260,7 @@ fn part<'a>(
         sites,
         locations: None,
         impact: impact(&found.caller_names, &found.kept, walk, bloom),
+        skipped,
         left_out: None,
     }))
 }
@@ -418,6 +431,7 @@ fn impact(
         },
         unattributed,
         affected: caller_names.len() + unique_total,
+        at_least: !walked.skipped_large.is_empty(),
         method_calls_by_name,
     })
 }
@@ -516,8 +530,13 @@ mod tests {
             sites,
             impact: Some(impact),
             ..
-        }), CallerPart::NoSites { seen: true, .. }, CallerPart::NoSites { seen: false, .. }] =
-            &answer.parts[..]
+        }), CallerPart::NoSites {
+            name: Uncalled::Seen,
+            ..
+        }, CallerPart::NoSites {
+            name: Uncalled::Absent,
+            ..
+        }] = &answer.parts[..]
         else {
             panic!("parts: target with sites, top seen, absent unseen");
         };
