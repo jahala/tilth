@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::types::{Hit, HitKind};
-use tilth_core::types::is_test_file;
+use tilth_core::lang::is_test_file;
 
 const VENDOR_DIRS: &[&str] = &[
     "node_modules",

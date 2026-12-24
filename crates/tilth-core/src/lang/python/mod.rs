@@ -8,8 +8,8 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
+use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::assigned_name;
-use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call function: (identifier) @callee)\n",

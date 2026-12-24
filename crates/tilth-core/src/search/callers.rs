@@ -4,7 +4,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,30 +11,12 @@ use std::sync::{Arc, Mutex};
 use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
-use crate::lang::outline::outline_language;
 use crate::lang::treesitter::{compiled_query, FUNCTION_KINDS};
-use crate::lang::{detect_file_type, detect_file_type_with_content};
+use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
 use crate::parsed::Parsed;
-use crate::search::scope::SymbolPath;
+use crate::search::scope::Caller;
 use crate::search::walk::Walk;
 use crate::types::FileType;
-
-/// Where a call sits: in a definition, by its path, or at the top level.
-/// It prints as the path, or as `<top-level>`, and pads like a string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Caller {
-    Definition(SymbolPath),
-    TopLevel,
-}
-
-impl fmt::Display for Caller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Definition(path) => path.fmt(f),
-            Self::TopLevel => f.pad("<top-level>"),
-        }
-    }
-}
 
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
@@ -413,9 +394,9 @@ fn find_callers_treesitter_batch(
     // One Arc per file — all call sites share the same allocation.
     let shared_content: Arc<String> = Arc::new(content.to_string());
 
-    let callee_filter = crate::lang::spec::spec(lang).callee_filter;
+    let callee_filter = crate::lang::table::spec(lang).callee_filter;
     // Test code in a file that is not a test file.
-    let in_source = crate::lang::spec::spec(lang).tests.in_source.as_ref();
+    let in_source = crate::lang::table::spec(lang).tests.in_source.as_ref();
 
     let Some(query) =
         outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))
@@ -526,6 +507,7 @@ fn find_enclosing_function(
 mod tests {
     use super::*;
     use crate::canonical;
+    use crate::search::scope::SymbolPath;
     use crate::search::walk::WalkConfig;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 

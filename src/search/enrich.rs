@@ -604,12 +604,12 @@ fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<String> {
         return None;
     }
     let content = tilth_core::source::read_source(path).ok().flatten()?;
-    let tree = tilth_core::lang::outline::parse_markdown(&content)?;
+    let tree = tilth_core::outline::parse_markdown(&content)?;
     let lines: Vec<&str> = content.lines().collect();
     let mut best: Option<(tree_sitter::Node, u32)> = None;
     walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
     let (heading, _) = best?;
-    let text = tilth_core::lang::outline::heading_text(heading, &lines);
+    let text = tilth_core::outline::heading_text(heading, &lines);
     if text.is_empty() {
         return None;
     }

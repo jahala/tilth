@@ -9,8 +9,6 @@
 //! they write lines back, and must never turn a byte into U+FFFD. The
 //! structural diff reads strictly too, until #536.
 //!
-//! [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
-//!
 //! A UTF-8 byte-order mark (U+FEFF, bytes `EF BB BF`) is an encoding marker,
 //! not text. Left in place it sits in front of line 1, so `str::trim_start`
 //! keeps it (U+FEFF is not white space), a line-1 `#include` or `import`
@@ -71,6 +69,17 @@ pub fn strip_bom_bytes(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(BOM.as_bytes()).unwrap_or(bytes)
 }
 
+/// How many leading bytes [`is_binary`] looks at.
+pub const BINARY_WINDOW: usize = 512;
+
+/// Any null byte in the first [`BINARY_WINDOW`] bytes → binary.
+/// Uses memchr for the scan — single SIMD pass, no branching.
+#[must_use]
+pub fn is_binary(buf: &[u8]) -> bool {
+    let window = &buf[..buf.len().min(BINARY_WINDOW)];
+    memchr::memchr(0, window).is_some()
+}
+
 /// The text of a file's `bytes`, or `None` when they are binary: the one
 /// rule by which tilth reads a file as text. Bytes with a NUL in their
 /// first [`BINARY_WINDOW`] bytes are binary, as [`is_binary`] says. Any
@@ -78,16 +87,13 @@ pub fn strip_bom_bytes(bytes: &[u8]) -> &[u8] {
 /// as U+FFFD, as [`String::from_utf8_lossy`] reads it, so a stray byte
 /// costs its own character and nothing else. Text that is UTF-8 becomes
 /// the `String` without a copy.
-///
-/// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
-/// [`is_binary`]: crate::lang::detection::is_binary
 #[must_use]
 #[expect(
     clippy::disallowed_methods,
     reason = "by design: the home of the text rule, keeping UTF-8 without a copy"
 )]
 pub fn into_text(bytes: Vec<u8>) -> Option<String> {
-    if crate::lang::detection::is_binary(&bytes) {
+    if is_binary(&bytes) {
         return None;
     }
     let text = String::from_utf8(bytes);
@@ -361,8 +367,6 @@ impl StreamFinder {
 /// never grows past `LINE_BLOCK` (1 MiB) plus one chunk, and a cut that
 /// splits a character leaves it as U+FFFD. [`LineBlocks::cut_a_line`] tells
 /// whether the last input lost the rest of a line that way.
-///
-/// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
 pub struct LineBlocks {
     buf: Vec<u8>,
     /// Whole lines, then the start of the line the input is in.
@@ -488,7 +492,7 @@ fn hand_over(
 ) -> ControlFlow<()> {
     let (before, block) = match *lines_before {
         Some(before) => (before, block),
-        None if crate::lang::detection::is_binary(block) => return ControlFlow::Break(()),
+        None if is_binary(block) => return ControlFlow::Break(()),
         None => (0, strip_bom_bytes(block)),
     };
     *lines_before = Some(before + memchr::memchr_iter(b'\n', block).count());
@@ -555,8 +559,6 @@ const EDGE: usize = 4;
 /// for the next one, so a longer hit across a cut, or a shorter one after
 /// it, may go unseen.
 ///
-/// [`BINARY_WINDOW`]: crate::lang::detection::BINARY_WINDOW
-///
 /// # Errors
 ///
 /// Returns the reader's I/O error.
@@ -573,7 +575,7 @@ fn holds(
     let mut verdict = None;
     read_chunks(reader, &mut buf, |chunk| {
         window.extend_from_slice(chunk);
-        if offset == 0 && window.len() < crate::lang::detection::BINARY_WINDOW {
+        if offset == 0 && window.len() < BINARY_WINDOW {
             return ControlFlow::Continue(());
         }
         verdict = judge(&window, offset, false, &mut find);
@@ -600,7 +602,7 @@ fn judge(
     at_end: bool,
     find: &mut impl FnMut(&[u8], usize, usize) -> Option<Range<usize>>,
 ) -> Option<bool> {
-    if offset == 0 && crate::lang::detection::is_binary(window) {
+    if offset == 0 && is_binary(window) {
         return Some(false);
     }
     // A hit that starts in a later window's first `EDGE` bytes was judged

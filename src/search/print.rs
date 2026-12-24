@@ -650,7 +650,7 @@ pub(crate) mod tests {
 
     use tilth_core::cache::OutlineCache;
     use tilth_core::index::bloom::BloomFilterCache;
-    use tilth_core::lang::outline::outline_language;
+    use tilth_core::lang::outline_language;
     use tilth_core::search::walk::{Walk, WalkConfig};
     use tilth_core::types::Lang;
 
@@ -687,7 +687,7 @@ pub(crate) mod tests {
     /// so a grouped import or a method call names its parts.
     pub(crate) fn identifiers(code: &str) -> HashSet<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parsed::tree(&rust, code).unwrap();
+        let tree = tilth_core::parser::tree(&rust, code).unwrap();
         let mut names = HashSet::new();
         let mut nodes = vec![tree.root_node()];
         while let Some(node) = nodes.pop() {

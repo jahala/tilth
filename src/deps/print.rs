@@ -9,8 +9,8 @@ use crate::fit::{counted, left_out, longest};
 use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use crate::types::Skip;
-use tilth_core::search::callers::Caller;
 use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
+use tilth_core::search::scope::Caller;
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.

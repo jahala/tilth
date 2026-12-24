@@ -163,7 +163,8 @@ pub(crate) fn code_ranges(conflicts: &[Conflict], sides: Sides) -> Vec<Range> {
 #[cfg(test)]
 mod tests {
     use super::find;
-    use crate::lang::outline::{heading_level, outline_entries, outline_language, parse_markdown};
+    use crate::lang::outline_language;
+    use crate::outline::{heading_level, outline_entries, parse_markdown};
     use crate::parsed::{parse, Parsed};
     use crate::types::{Lang, OutlineEntry};
 

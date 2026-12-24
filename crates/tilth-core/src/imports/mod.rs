@@ -6,13 +6,13 @@
 mod resolve;
 
 pub(crate) use resolve::{can_be_imported, resolves_imports};
-pub use resolve::{resolve_related_files, resolve_related_units, resolve_units, Unit};
+pub use resolve::{resolve_related_files, resolve_units, Unit};
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::import_rules::{Binding, Import, ModDecl, Reference, Statements};
-use crate::lang::outline::outline_language;
-use crate::lang::spec::spec;
+use crate::lang::import_rules::{source_by_shape, Binding, Import, ModDecl, Reference, Statements};
+use crate::lang::outline_language;
+use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
 use crate::parsed::Parsed;
 use crate::types::Lang;
@@ -109,7 +109,7 @@ fn line_imports(content: &str, lang: Lang) -> impl Iterator<Item = Reference> + 
         .filter(move |(line, _)| is_import_line(line, lang))
         .map(move |(text, line)| {
             Reference::from(Import {
-                source: crate::lang::outline::extract_import_source(text, Some(lang)),
+                source: extract_import_source(text, Some(lang)),
                 line,
                 start_line: line,
                 end_line: line,
@@ -118,6 +118,18 @@ fn line_imports(content: &str, lang: Lang) -> impl Iterator<Item = Reference> + 
                 bindings: vec![Binding::Glob],
             })
         })
+}
+
+/// The module an import statement names, read from its text: `std::fs` for
+/// `use std::fs;`, `react` for `import X from "react"`, `collections` for
+/// `from collections import X`. Without a `lang`, the statement's own form
+/// decides, and Elixir's `use` reads as Rust's.
+#[must_use]
+pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
+    let source_in = lang.map_or(source_by_shape as fn(&str) -> &str, |lang| {
+        spec(lang).imports.source_in
+    });
+    source_in(text.trim().trim_end_matches(';')).to_string()
 }
 
 /// Whether `line` opens an import statement of `lang`.
@@ -293,6 +305,43 @@ mod tests {
                 declared_package(&parse(content, lang)).as_deref(),
                 package,
                 "{lang:?} {content:?}"
+            );
+        }
+    }
+
+    /// The form of a statement tells what it names, but for Elixir's `use`
+    /// and `import`, which only the language tells from Rust's and Python's.
+    #[test]
+    fn a_statements_text_names_its_module() {
+        for (lang, statement, module) in [
+            (Some(Lang::Rust), "use std::fs;", "std::fs"),
+            (Some(Lang::Rust), "use std::{fs, io};", "std"),
+            (
+                Some(Lang::Php),
+                "use App\\Models\\User;",
+                "App\\Models\\User",
+            ),
+            (Some(Lang::Tsx), "import X from \"react\";", "react"),
+            (Some(Lang::JavaScript), "import './side';", "./side"),
+            (Some(Lang::Java), "import java.util.List;", "java.util.List"),
+            (Some(Lang::Python), "from a.b import c, d", "a.b"),
+            (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),
+            (Some(Lang::C), "#include<stdio.h>", "<stdio.h>"),
+            (Some(Lang::Cpp), "#include \"a.hpp\"", "\"a.hpp\""),
+            (Some(Lang::CSharp), "using System.Text;", "System.Text"),
+            (
+                Some(Lang::Elixir),
+                "use Plug.Builder, init: 1",
+                "Plug.Builder",
+            ),
+            (Some(Lang::Elixir), "import A.B", "A.B"),
+            (Some(Lang::Elixir), "require Logger", "Logger"),
+            (None, "use a::b;", "a::b"),
+        ] {
+            assert_eq!(
+                extract_import_source(statement, lang),
+                module,
+                "{lang:?} {statement}"
             );
         }
     }

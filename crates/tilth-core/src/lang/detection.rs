@@ -1,7 +1,6 @@
 use std::io::{self, Read};
 
-/// How many leading bytes [`is_binary`] looks at.
-pub const BINARY_WINDOW: usize = 512;
+use crate::source::BINARY_WINDOW;
 
 /// How many leading bytes [`is_generated_by_content`] scans for markers.
 pub const GENERATED_WINDOW: usize = 512;
@@ -9,9 +8,10 @@ pub const GENERATED_WINDOW: usize = 512;
 /// How many leading bytes [`is_minified_by_content`] samples.
 pub const MINIFIED_SAMPLE: usize = 2048;
 
-/// The most any content check in this module reads. A caller that needs
-/// only these verdicts reads this many leading bytes ([`read_head`]) and
-/// decides without reading the rest of the file.
+/// The most that [`is_binary`](crate::source::is_binary) and the content
+/// checks of this module read. A caller that needs only these verdicts reads
+/// this many leading bytes ([`read_head`]) and decides without reading the
+/// rest of the file.
 pub const HEAD_WINDOW: usize = MINIFIED_SAMPLE;
 
 const _: () = assert!(
@@ -32,22 +32,15 @@ pub fn read_prefix(reader: impl Read, len: usize) -> io::Result<Vec<u8>> {
     Ok(prefix)
 }
 
-/// The first [`HEAD_WINDOW`] bytes of `reader`: enough for every content
-/// check in this module.
+/// The first [`HEAD_WINDOW`] bytes of `reader`: enough for
+/// [`is_binary`](crate::source::is_binary) and every content check in this
+/// module.
 ///
 /// # Errors
 ///
 /// Returns the reader's I/O error.
 pub fn read_head(reader: impl Read) -> io::Result<Vec<u8>> {
     read_prefix(reader, HEAD_WINDOW)
-}
-
-/// Any null byte in the first [`BINARY_WINDOW`] bytes → binary.
-/// Uses memchr for the scan — single SIMD pass, no branching.
-#[must_use]
-pub fn is_binary(buf: &[u8]) -> bool {
-    let window = &buf[..buf.len().min(BINARY_WINDOW)];
-    memchr::memchr(0, window).is_some()
 }
 
 /// Check filename against known generated/lock files.

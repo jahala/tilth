@@ -129,8 +129,8 @@ pub(super) mod tests {
     use crate::scope::Scope;
     use crate::types::estimate_tokens;
     use tilth_core::search::callees::ResolvedCallee;
-    use tilth_core::search::callers::{Caller, CallerMatch};
-    use tilth_core::search::scope::SymbolPath;
+    use tilth_core::search::callers::CallerMatch;
+    use tilth_core::search::scope::{Caller, SymbolPath};
     use tilth_core::types::OutlineKind;
 
     /// The answer for `f`, a function nothing is known of but its lines.

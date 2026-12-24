@@ -52,35 +52,7 @@ pub const TYPE_KINDS: &[&str] = &[
 /// Nodes that decorate the definition after them and sit beside it in the
 /// tree: Python and TypeScript-member decorators, Rust attributes. (A Java
 /// annotation or a TypeScript class decorator is inside its declaration.)
-const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
-
-/// When `line` (1-based) of `parsed` holds a decorator or attribute, the
-/// line the definition it decorates starts on. A decorator line belongs to
-/// its definition, though the definition's own node may start below it.
-/// `None` when the line holds no decorator.
-#[must_use]
-pub fn decorated_definition_line(parsed: &crate::parsed::Parsed, line: u32) -> Option<u32> {
-    let row = (line as usize).checked_sub(1)?;
-    let text = parsed.text().lines().nth(row)?;
-    let column = text.len() - text.trim_start().len();
-    let point = tree_sitter::Point { row, column };
-    let mut node = parsed.root().descendant_for_point_range(point, point);
-    while let Some(n) = node {
-        if DECORATOR_KINDS.contains(&n.kind()) {
-            let mut next = n.next_named_sibling();
-            while let Some(sibling) = next {
-                if DECORATOR_KINDS.contains(&sibling.kind()) || sibling.kind().contains("comment") {
-                    next = sibling.next_named_sibling();
-                } else {
-                    break;
-                }
-            }
-            return next.map(|d| d.start_position().row as u32 + 1);
-        }
-        node = n.parent();
-    }
-    None
-}
+pub(crate) const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
 
 /// The first row of the decorators or attributes beside definition `node`
 /// (the decorators of a Python `decorated_definition`, a TypeScript
@@ -589,7 +561,7 @@ mod tests {
             format!("{}...", &first_line[..77])
         );
     }
-    use crate::lang::outline::outline_language;
+    use crate::lang::outline_language;
     use crate::parsed::{parse, Parsed};
     use crate::types::Lang;
 

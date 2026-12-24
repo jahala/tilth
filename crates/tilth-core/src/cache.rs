@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 
-use crate::lang::outline::Outline;
+use crate::outline::Outline;
 use crate::parsed::Parsed;
 use crate::types::Lang;
 

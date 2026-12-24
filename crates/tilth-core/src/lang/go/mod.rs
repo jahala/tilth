@@ -7,14 +7,13 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::outline::{doc_comment, outline_language};
+use crate::lang::entries::doc_comment;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
+use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{compiled_query, extract_definition_name, first_line};
-use crate::parsed::Parsed;
-use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -205,15 +204,14 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 /// The receiver name of the first method in the file: the `r` of
 /// `func (r *Type) Name()`.
-fn method_receiver(parsed: &Parsed) -> Option<String> {
+fn method_receiver(root: Node, text: &str) -> Option<String> {
     const GO_RECV_QUERY: &str = "(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @recv)))";
 
-    let grammar = outline_language(parsed.lang())?;
-    let query = compiled_query(&grammar, GO_RECV_QUERY)?;
+    let query = compiled_query(&tree_sitter_go::LANGUAGE.into(), GO_RECV_QUERY)?;
     let recv_idx = query.capture_index_for_name("recv")?;
-    let bytes = parsed.text().as_bytes();
+    let bytes = text.as_bytes();
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, parsed.root(), bytes);
+    let mut matches = cursor.matches(query, root, bytes);
     let m = matches.next()?;
     let recv = m.captures().iter().find(|cap| cap.index == recv_idx)?;
     recv.node.utf8_text(bytes).ok().map(String::from)
@@ -221,7 +219,7 @@ fn method_receiver(parsed: &Parsed) -> Option<String> {
 
 /// Package-level Go declarations of every kind the outline, symbol search and
 /// grok must see: a grouped `const` block, a single `const`, a `var`, a struct
-/// `type` and a function. Shared by the Go tests in `lang::outline`,
+/// `type` and a function. Shared by the Go tests in `outline`,
 /// `search::symbol` and `search::grok` so they pin one source.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]

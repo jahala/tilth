@@ -16,6 +16,7 @@ use fastbloom::BloomFilter;
 
 use crate::lang::detect_file_type;
 use crate::lang::spec::NameRule;
+use crate::lang::table::spec;
 use crate::types::{FileType, Lang};
 
 // ---------------------------------------------------------------------------
@@ -193,7 +194,7 @@ fn extract_identifiers(content: &str, lang: Option<Lang>) -> impl Iterator<Item 
     Names {
         src: content,
         pos: 0,
-        rule: lang.map_or(NameRule::PLAIN, Lang::names),
+        rule: lang.map_or(NameRule::PLAIN, |lang| spec(lang).names),
         pending: None,
     }
 }

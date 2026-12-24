@@ -13,16 +13,17 @@ use crate::imports::{
     can_be_imported, declared_package, is_external, references, resolves_imports, Unit,
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
-use crate::lang::outline::{outline_entries, UNNAMED};
-use crate::lang::spec::spec;
-use crate::lang::{detect_file_type, detect_file_type_with_content, manifest_root};
+use crate::lang::table::spec;
+use crate::lang::{detect_file_type, detect_file_type_with_content, is_test_file, manifest_root};
 use crate::manifests::Manifests;
+use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
-use crate::search::callers::{find_callers_batch, Caller, CallerMatch};
+use crate::search::callers::{find_callers_batch, CallerMatch};
+use crate::search::scope::Caller;
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::mentions;
-use crate::types::{is_test_file, FileType, Lang, OutlineKind};
+use crate::types::{FileType, Lang, OutlineKind};
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
@@ -208,7 +209,7 @@ pub fn analyze_deps(
             // is used as `parsePlan`. Other export entries (`export * from`,
             // `export default <expr>`) name nothing.
             OutlineKind::Export => {
-                if entry.signature.is_some() && lang.names().is_name(&entry.name) {
+                if entry.signature.is_some() && spec(lang).names.is_name(&entry.name) {
                     all_names.push(entry.name.clone());
                 }
             }

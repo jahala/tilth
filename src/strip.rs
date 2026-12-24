@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use tilth_core::lang::detect_file_type;
-use tilth_core::lang::spec::{spec, StripFamily};
+use tilth_core::lang::spec::StripFamily;
+use tilth_core::lang::table::spec;
 use tilth_core::types::FileType;
 
 /// Detect the stripping comment-syntax family for a file.

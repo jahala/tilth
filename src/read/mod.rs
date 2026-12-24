@@ -19,13 +19,13 @@ use ends::EndsCollector;
 use outline::FileOutline;
 use tilth_core::cache::OutlineCache;
 use tilth_core::lang::detection;
-use tilth_core::lang::outline::{heading_level, heading_text, parse_markdown};
-use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
+use tilth_core::lang::{detect_file_type, detect_file_type_with_content, refine_lang};
+use tilth_core::outline::{heading_level, heading_text, parse_markdown};
 use tilth_core::shown;
-use tilth_core::source::{read_chunks, OpenFile, STREAM_CHUNK};
+use tilth_core::source::{is_binary, read_chunks, OpenFile, STREAM_CHUNK};
 use tilth_core::source::{strip_bom, strip_bom_bytes};
 use tilth_core::types::FileType;
-use tilth_core::Unit;
+use tilth_core::{resolve_units, Parsed, Unit};
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
 /// Minimum compression ratio required to prefer the outline over full content.
@@ -452,7 +452,7 @@ fn answer_file(
     // a multi-gigabyte binary or bundle is never held in memory.
     let mut reader = file.reader().map_err(|e| path_error(path, e))?;
     let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
-    if detection::is_binary(&head) {
+    if is_binary(&head) {
         let mime = format::mime_from_ext(path);
         return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
     }
@@ -640,7 +640,30 @@ fn related_units(path: &Path, cache: &OutlineCache) -> Vec<Unit> {
     if !would_outline(path) {
         return Vec::new();
     }
-    tilth_core::imports::resolve_related_units(path, cache)
+    resolve_related_units(path, cache)
+}
+
+/// The local units a code file's imports name (see [`resolve_units`]),
+/// read through `cache`'s parsed tree so an outlined read does not parse
+/// the file a second time. A Rust file's `mod` declarations count as
+/// imports of their files. Returns empty for non-code files, files with no
+/// imports, or when all imports are external.
+fn resolve_related_units(file_path: &Path, cache: &OutlineCache) -> Vec<Unit> {
+    // The path alone says whether a file is code, so a log or data file of
+    // any size is never read just to find it names no imports.
+    let FileType::Code(lang) = detect_file_type(file_path) else {
+        return Vec::new();
+    };
+    if let Some(parsed) = cache.parsed(file_path) {
+        return resolve_units(file_path, &parsed);
+    }
+    // The cache holds no tree for this file (no grammar, or over its size
+    // cap): read it and parse here.
+    let Ok(Some(content)) = tilth_core::source::read_source(file_path) else {
+        return Vec::new();
+    };
+    let lang = refine_lang(lang, file_path, &content);
+    Parsed::new(content, lang).map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
 }
 
 /// Would this file produce an outline (rather than full content) in default read mode?
@@ -2201,6 +2224,26 @@ pub(crate) mod tests {
         // between a look at the path and the open.
         let opened = unless_blocked_on(&pipe, || open_file(&pipe).unwrap().is_none());
         assert_eq!(opened, Some(true));
+    }
+
+    /// A pipe names no imports, and looking for them never blocks on one
+    /// that has no writer, whether its name says code or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_never_blocks_the_imports_lookup() {
+        use tilth_core::test_readers::{make_pipe, unless_blocked_on};
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["main.rs", "server.log"] {
+            let pipe = dir.path().join(name);
+            make_pipe(&pipe);
+            let cache = OutlineCache::new();
+            let related = unless_blocked_on(&pipe, || resolve_related_units(&pipe, &cache));
+            assert_eq!(
+                related.expect("the imports lookup blocked on a pipe"),
+                Vec::<Unit>::new(),
+                "{name}"
+            );
+        }
     }
 
     /// A log, CSV or unknown-type file past the token threshold streams into

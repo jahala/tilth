@@ -5,14 +5,14 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::signature_of;
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
-use crate::lang::outline::signature_of;
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{first_line, node_text_simple, NodeTextMode};
-use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",

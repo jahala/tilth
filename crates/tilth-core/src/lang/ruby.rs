@@ -6,8 +6,8 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::assigned_name;
-use crate::test_structure::called_tests;
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";

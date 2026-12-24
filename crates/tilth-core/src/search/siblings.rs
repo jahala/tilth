@@ -3,9 +3,11 @@
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::outline::{outline_entries, outline_language};
-use crate::lang::spec::{spec, OwnObject};
+use crate::lang::outline_language;
+use crate::lang::spec::OwnObject;
+use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::types::{OutlineEntry, OutlineKind};
 
@@ -52,7 +54,7 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
     let own = match rules.own {
         OwnObject::InQuery => None,
         OwnObject::Named(name) => Some(name.to_owned()),
-        OwnObject::Receiver(name) => match name(parsed) {
+        OwnObject::Receiver(name) => match name(parsed.root(), parsed.text()) {
             // A file with no method has no receiver to reach a member through.
             None => return Vec::new(),
             receiver => receiver,

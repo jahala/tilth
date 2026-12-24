@@ -1,7 +1,5 @@
-//! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
-//! `spec(lang)`, the one place that tells languages apart: shared code asks the
-//! table and never which language it reads. `tests/structure/languages.rs` of
-//! the binary's crate holds that.
+//! What a language is to tilth: a `LangSpec`, one per language, and the types
+//! its fields take. `table::spec` finds one by its `Lang`.
 //!
 //! What a language's nodes define is a table of its own in it
 //! (`definitions::Definitions`). An answer several languages share is a named
@@ -14,17 +12,16 @@ use tree_sitter::Node;
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
+use crate::lang::entries::{doc_comment, signature_of};
 use crate::lang::import_rules::ImportRules;
-use crate::lang::outline::{doc_comment, signature_of};
-use crate::parsed::Parsed;
-use crate::test_structure::{called_tests, TestEntry};
-use crate::types::{Lang, OutlineKind};
+use crate::lang::test_calls::called_tests;
+use crate::types::{Lang, OutlineKind, TestEntry};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
 pub type CalleeFilterFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
-/// All per-language data and behavior in one record. Read via `spec(lang)`.
+/// All per-language data and behavior in one record. Read via `table::spec`.
 pub struct LangSpec {
     /// Human-readable language name (`lang_display_name`).
     pub display: &'static str,
@@ -54,7 +51,9 @@ pub struct LangSpec {
     pub(crate) entries: EntryRules,
     /// How its files name other modules (`imports`).
     pub(crate) imports: ImportRules,
-    /// What a name is made of (`Lang::names`).
+    /// What a name is made of, as its grammar reads one. A tokenizer that
+    /// splits names elsewhere never holds names such as Ruby's `save!` or
+    /// Python's `größe`.
     pub names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
@@ -183,9 +182,9 @@ pub(crate) enum OwnObject {
     InQuery,
     /// By a name the grammar reads as any other: Python's `self`.
     Named(&'static str),
-    /// By the name a method of the file gives it, `None` in a file without a
-    /// method.
-    Receiver(fn(&Parsed) -> Option<String>),
+    /// By the name a method of the file gives it, read from the file's root
+    /// and its text. `None` in a file without a method.
+    Receiver(fn(Node, &str) -> Option<String>),
 }
 
 /// How a language's definitions read as the entries of an outline.
@@ -216,13 +215,14 @@ impl EntryRules {
 pub struct TestRules {
     /// The test convention a file follows by the stem and the extension of
     /// its name, as a pattern: `*_test.go`. A test directory is read apart
-    /// (`types::test_dir`).
+    /// (`lang::test_dir`).
     pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
     /// How a file that is no test file holds tests. `None` for a language
     /// that keeps them in test files.
     pub in_source: Option<InSourceTests>,
-    /// The suites and cases of a test file (`test_structure::test_entries`).
-    pub(crate) entries: fn(&Parsed) -> Vec<TestEntry>,
+    /// The suites and cases of a test file, given its root and its text
+    /// (`test_structure::test_entries`).
+    pub(crate) entries: fn(Node, &str) -> Vec<TestEntry>,
 }
 
 impl TestRules {
@@ -265,36 +265,10 @@ impl OutlineWords {
     };
 }
 
-/// The table of `lang`.
-#[must_use]
-pub fn spec(lang: Lang) -> &'static LangSpec {
-    use crate::lang;
-    match lang {
-        Lang::Rust => &lang::rust::SPEC,
-        Lang::TypeScript => &lang::typescript::SPEC,
-        Lang::Tsx => &lang::tsx::SPEC,
-        Lang::JavaScript => &lang::javascript::SPEC,
-        Lang::Python => &lang::python::SPEC,
-        Lang::Go => &lang::go::SPEC,
-        Lang::Java => &lang::java::SPEC,
-        Lang::Scala => &lang::scala::SPEC,
-        Lang::C => &lang::c::SPEC,
-        Lang::Cpp => &lang::cpp::SPEC,
-        Lang::Ruby => &lang::ruby::SPEC,
-        Lang::Php => &lang::php::SPEC,
-        Lang::Swift => &lang::swift::SPEC,
-        Lang::Kotlin => &lang::kotlin::SPEC,
-        Lang::CSharp => &lang::csharp::SPEC,
-        Lang::Elixir => &lang::elixir::SPEC,
-        Lang::Dockerfile => &lang::dockerfile::SPEC,
-        Lang::Make => &lang::make::SPEC,
-        Lang::Bash => &lang::bash::SPEC,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::table::spec;
 
     // ── StdlibRule::matches — locks each variant's historical `is_stdlib` rule ──
 
@@ -361,52 +335,6 @@ mod tests {
         assert!(!rule.matches("fmtlib"));
     }
 
-    // ── spec() table invariants — every Lang resolves and its data is coherent ──
-
-    #[test]
-    fn spec_resolves_for_every_lang() {
-        // Exercises the single surviving full-`Lang` dispatch over the whole set.
-        for &lang in Lang::ALL {
-            let s = spec(lang);
-            assert!(!s.display.is_empty(), "{lang:?} has empty display name");
-        }
-    }
-
-    #[test]
-    fn only_dockerfile_and_make_lack_a_grammar() {
-        for &lang in Lang::ALL {
-            let has_grammar = spec(lang).grammar.is_some();
-            let expected = !matches!(lang, Lang::Dockerfile | Lang::Make);
-            assert_eq!(
-                has_grammar, expected,
-                "{lang:?} grammar presence mismatch (Dockerfile/Make have no shipped grammar)"
-            );
-        }
-    }
-
-    #[test]
-    fn name_rule_languages() {
-        for &lang in Lang::ALL {
-            let names = spec(lang).names;
-            let letters: &[char] = match lang {
-                Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Java | Lang::Scala => {
-                    &['$']
-                }
-                Lang::Bash => &['-'],
-                _ => &[],
-            };
-            let marks: &[char] = match lang {
-                Lang::Ruby | Lang::Elixir => &['?', '!'],
-                _ => &[],
-            };
-            assert_eq!(
-                (names.letters, names.marks),
-                (letters, marks),
-                "{lang:?} name rule mismatch"
-            );
-        }
-    }
-
     #[test]
     fn a_name_is_whole_by_its_rule() {
         let ruby = spec(Lang::Ruby).names;
@@ -415,82 +343,5 @@ mod tests {
         assert!(!NameRule::PLAIN.is_name("save!") && !NameRule::PLAIN.is_name("$ref"));
         assert!(spec(Lang::JavaScript).names.is_name("$ref"));
         assert!(!NameRule::PLAIN.is_name(""));
-    }
-
-    #[test]
-    fn only_go_names_its_own_object_by_a_receiver() {
-        for &lang in Lang::ALL {
-            let own = spec(lang).siblings.as_ref().map(|siblings| &siblings.own);
-            assert_eq!(
-                matches!(own, Some(OwnObject::Receiver(_))),
-                matches!(lang, Lang::Go),
-                "{lang:?} receiver presence mismatch — only Go has method receivers"
-            );
-        }
-    }
-
-    #[test]
-    fn only_rust_ruby_elixir_cpp_swift_and_scala_filter_callee_captures() {
-        for &lang in Lang::ALL {
-            assert_eq!(
-                spec(lang).callee_filter.is_some(),
-                matches!(
-                    lang,
-                    Lang::Rust | Lang::Ruby | Lang::Elixir | Lang::Cpp | Lang::Swift | Lang::Scala
-                ),
-                "{lang:?} callee-filter presence mismatch — only Rust's, Ruby's, \
-                 Elixir's, C++'s, Swift's and Scala's callee queries have a pattern \
-                 loose enough to need one"
-            );
-        }
-    }
-
-    #[test]
-    fn only_rust_keeps_tests_in_application_files() {
-        for &lang in Lang::ALL {
-            assert_eq!(
-                spec(lang).tests.in_source.is_some(),
-                matches!(lang, Lang::Rust),
-                "{lang:?} in-source tests presence mismatch — only Rust marks \
-                 test code by attribute inside an application file"
-            );
-        }
-    }
-
-    #[test]
-    fn extensions_are_unique_across_langs() {
-        // detect_file_type scans Lang::ALL and returns the first lang whose
-        // `spec.extensions` contains the ext. Overlapping extensions would make
-        // detection order-dependent and silently misroute files.
-        let mut seen: Vec<(&str, Lang)> = Vec::new();
-        for &lang in Lang::ALL {
-            for &ext in spec(lang).extensions {
-                if let Some((_, other)) = seen.iter().find(|(e, _)| *e == ext) {
-                    panic!("extension {ext:?} claimed by both {other:?} and {lang:?}");
-                }
-                seen.push((ext, lang));
-            }
-        }
-    }
-
-    // ── Pinned per-language data the dispatch sites read ──
-
-    #[test]
-    fn pinned_spec_fields() {
-        assert_eq!(spec(Lang::Rust).display, "Rust");
-        assert_eq!(spec(Lang::Rust).extensions, &["rs"]);
-        assert_eq!(spec(Lang::Rust).manifests, &["Cargo.toml"]);
-
-        assert_eq!(spec(Lang::Go).extensions, &["go"]);
-        assert_eq!(spec(Lang::Go).manifests, &["go.mod"]);
-
-        assert_eq!(spec(Lang::Python).extensions, &["py", "pyi"]);
-        assert_eq!(
-            spec(Lang::Python).manifests,
-            &["pyproject.toml", "setup.py"]
-        );
-
-        assert_eq!(spec(Lang::Elixir).manifests, &["mix.exs"]);
-        assert!(spec(Lang::Elixir).grammar.is_some());
     }
 }
