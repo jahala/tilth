@@ -1,10 +1,11 @@
 //! Ruby language spec. Diverges on: callee filtering, because Ruby calls a
 //! method without parentheses.
 
+mod imports;
+
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::import_rules::ImportRules;
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::assigned_name;
@@ -166,15 +167,24 @@ const TESTS: TestRules = TestRules {
 
 /// A constant is bound by assignment, at its first binding in a file, a
 /// class or a module.
-const DEFINES: Definitions = Definitions::by_kind(&[
-    Row::new("method", Thing::Function),
-    Row::new("singleton_method", Thing::Function),
-    Row::new("class", Thing::Class),
-    Row::new("module", Thing::Module),
-    Row::new("assignment", Thing::Constant)
-        .named(assigned)
-        .differs(&[Difference::Weight(40), Difference::FreeAtTop]),
-]);
+const DEFINES: Definitions = Definitions::keyed(
+    key,
+    &[
+        Row::new("method", Thing::Function),
+        Row::new("singleton_method", Thing::Function),
+        Row::new("class", Thing::Class),
+        Row::new("module", Thing::Module),
+        Row::new("assignment", Thing::Constant)
+            .named(assigned)
+            .differs(&[Difference::Weight(40), Difference::FreeAtTop]),
+    ],
+);
+
+/// A node is looked up by its kind, but for a call that loads a file, which
+/// the outline lists by its method.
+fn key<'a>(node: Node<'a>, lines: &[&'a str]) -> &'a str {
+    imports::loader(node, lines).unwrap_or_else(|| node.kind())
+}
 
 /// The plain constant an assignment binds: a lowercase name is a local of the
 /// scope it is in, even at the top of a file or in a class body, and
@@ -195,11 +205,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     grammar: Some(tree_sitter_ruby::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,
-    stdlib: StdlibRule::None,
+    stdlib: StdlibRule::Paths(STDLIB),
     manifests: &[],
     defines: DEFINES,
     entries: EntryRules::COMMON,
-    imports: ImportRules::NONE,
+    imports: imports::IMPORTS,
     names: NameRule {
         letters: &[],
         marks: &['?', '!'],
@@ -210,3 +220,78 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TESTS,
     words: OutlineWords::COMMON,
 };
+
+/// What a `require` finds with Ruby alone: the libraries, extensions and
+/// default gems of Ruby 3.4's standard library. A bundled gem (`rake`, `csv`)
+/// is one that a `Gemfile` names.
+const STDLIB: &[&str] = &[
+    "English",
+    "benchmark",
+    "bundler",
+    "cgi",
+    "coverage",
+    "date",
+    "delegate",
+    "did_you_mean",
+    "digest",
+    "erb",
+    "error_highlight",
+    "etc",
+    "expect",
+    "fcntl",
+    "fiddle",
+    "fileutils",
+    "find",
+    "forwardable",
+    "io/console",
+    "io/nonblock",
+    "io/wait",
+    "ipaddr",
+    "irb",
+    "json",
+    "logger",
+    "mkmf",
+    "monitor",
+    "net/http",
+    "net/https",
+    "objspace",
+    "open-uri",
+    "open3",
+    "openssl",
+    "optparse",
+    "ostruct",
+    "pathname",
+    "pp",
+    "prettyprint",
+    "prism",
+    "pstore",
+    "psych",
+    "pty",
+    "rbconfig",
+    "rdoc",
+    "readline",
+    "reline",
+    "resolv",
+    "ripper",
+    "rubygems",
+    "securerandom",
+    "set",
+    "shellwords",
+    "singleton",
+    "socket",
+    "stringio",
+    "strscan",
+    "syntax_suggest",
+    "tempfile",
+    "time",
+    "timeout",
+    "tmpdir",
+    "tsort",
+    "un",
+    "unicode_normalize",
+    "uri",
+    "weakref",
+    "win32ole",
+    "yaml",
+    "zlib",
+];

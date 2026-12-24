@@ -66,6 +66,13 @@ fn unread(tree: &tree_sitter::Tree) -> usize {
     bytes
 }
 
+/// The text inside the quotes of `literal`, a string of Ruby or PHP that is
+/// written out in full: with no interpolation and no escape.
+pub(crate) fn plain_text(literal: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let only = literal.named_child(0)?;
+    (literal.named_child_count() == 1 && only.kind() == "string_content").then_some(only)
+}
+
 /// `text` parsed with `grammar`. `None` for a parse that fails, for one that
 /// takes more work than `work_bound` allows, as a grammar's error recovery
 /// can on broken input, and for a tree of more than `MAX_LEVELS` levels.

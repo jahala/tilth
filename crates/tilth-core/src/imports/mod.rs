@@ -40,7 +40,9 @@ pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
 /// file, unless the file declares a function `require` in a scope around
 /// the call. A Rust `mod m;` is no statement; see
 /// [`rust_mod_declarations`]. In C and C++ an `#include` or `#import` is an
-/// import, and in Bash a `source` or `.` command. A statement that does not
+/// import, in Bash a `source` or `.` command, in Ruby a `require`,
+/// `require_relative`, `load` or `autoload` call, and in PHP a `use`, and an
+/// `include` or `require` anywhere in the file. A statement that does not
 /// spell its module out, such as a shell `source "$dir/lib.sh"` or a C
 /// `#include CONFIG_H`, gives none. Languages without imports tilth reads
 /// give none.
@@ -104,10 +106,10 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
 /// decides, and Elixir's `use` reads as Rust's.
 #[must_use]
 pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
-    let source_in = lang.map_or(source_by_shape as fn(&str) -> &str, |lang| {
+    let source_in = lang.map_or(source_by_shape as fn(&str) -> String, |lang| {
         spec(lang).imports.source_in
     });
-    source_in(text.trim().trim_end_matches(';')).to_string()
+    source_in(text.trim().trim_end_matches(';'))
 }
 
 /// Whether `line` opens an import statement of `lang`. It is judged by its
@@ -152,10 +154,14 @@ mod tests {
     }
 
     /// A misspelled kind would match no node, and the outline would list no
-    /// import. Elixir names words.
+    /// import. Elixir and Ruby name words.
     #[test]
     fn every_outlined_import_is_of_a_node_kind_of_its_grammar() {
-        for &lang in Lang::ALL.iter().filter(|lang| **lang != Lang::Elixir) {
+        let named_by_word = [Lang::Elixir, Lang::Ruby];
+        for &lang in Lang::ALL
+            .iter()
+            .filter(|lang| !named_by_word.contains(lang))
+        {
             for kind in spec(lang).imports.statements.outlined() {
                 let grammar = outline_language(lang).expect("a grammar");
                 assert!(
@@ -258,6 +264,25 @@ mod tests {
                 ],
             ),
             (Lang::Elixir, &["alias A", "import A", "use A", "require A"]),
+            (
+                Lang::Php,
+                &[
+                    "require __DIR__ . '/a.php';",
+                    "require_once('a.php');",
+                    "include \"a.php\";",
+                    "include_once 'a.php';",
+                ],
+            ),
+            (
+                Lang::Ruby,
+                &[
+                    "require 'a'",
+                    "require(\"a\")",
+                    "require_relative 'a'",
+                    "load 'a.rake'",
+                    "autoload :A, 'a'",
+                ],
+            ),
             (Lang::Bash, &["source ./a", ". ./a", "source\t./a"]),
         ] {
             for statement in statements {
@@ -302,6 +327,12 @@ mod tests {
             (Lang::C, "#include_next <a.h>"),
             (Lang::C, "#includes"),
             (Lang::Php, "use ($a) {"),
+            (Lang::Php, "required('a.php');"),
+            (Lang::Php, "$a = include_path();"),
+            (Lang::Ruby, "require a"),
+            (Lang::Ruby, "required 'a'"),
+            (Lang::Ruby, "loader 'a'"),
+            (Lang::Ruby, "autoload :A, a"),
             (Lang::CSharp, "using (var a = b()) {"),
             (Lang::CSharp, "using var a = b();"),
             (Lang::CSharp, "using A a = b();"),
@@ -334,7 +365,8 @@ mod tests {
             (Lang::Scala, &[], &["a.b"]),
             (Lang::Kotlin, &[], &["a.b"]),
             (Lang::Elixir, &[], &["A.B"]),
-            (Lang::Php, &[], &["A\\B"]),
+            (Lang::Php, &["./a.php", "../a.php"], &["A\\B", "a.php"]),
+            (Lang::Ruby, &["./a", "../a"], &["a/b"]),
             (Lang::CSharp, &[], &["A.B"]),
             (Lang::Swift, &[], &["A"]),
         ] {
@@ -395,6 +427,17 @@ mod tests {
                 "use Plug.Builder, init: 1",
                 "Plug.Builder",
             ),
+            (Some(Lang::Php), "require __DIR__ . '/a.php';", "./a.php"),
+            (
+                Some(Lang::Php),
+                "include_once(dirname(__DIR__) . '/a.php');",
+                "../a.php",
+            ),
+            (Some(Lang::Php), "require \"$a/b.php\";", ""),
+            (Some(Lang::Ruby), "require 'a/b' # why", "a/b"),
+            (Some(Lang::Ruby), "require_relative(\"a\")", "./a"),
+            (Some(Lang::Ruby), "autoload :A, 'a' if b", "a"),
+            (Some(Lang::Ruby), "require \"#{a}/b\"", ""),
             (Some(Lang::Elixir), "import A.B", "A.B"),
             (Some(Lang::Elixir), "require Logger", "Logger"),
             (None, "use a::b;", "a::b"),

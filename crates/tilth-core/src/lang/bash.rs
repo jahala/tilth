@@ -274,7 +274,7 @@ fn after_source(line: &str) -> Option<&str> {
 
 /// The path a `source` or `.` line names: its first argument, which ends at
 /// a space or an operator outside quotes.
-fn sourced_path(statement: &str) -> &str {
+fn sourced_path(statement: &str) -> String {
     let arguments = after_source(statement).unwrap_or(statement).trim_start();
     let mut quote = None;
     let end = arguments.find(|c: char| match quote {
@@ -290,7 +290,7 @@ fn sourced_path(statement: &str) -> &str {
         }
         None => c.is_whitespace() || ";&|<>()".contains(c),
     });
-    spelled_path(end.map_or(arguments, |end| &arguments[..end]))
+    spelled_path(end.map_or(arguments, |end| &arguments[..end])).to_string()
 }
 
 /// The path an argument spells, without its quotes. Empty where an expansion
