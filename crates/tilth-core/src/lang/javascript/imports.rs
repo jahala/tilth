@@ -13,6 +13,8 @@ use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        // A file that does not parse can hold an `import` alone.
+        outlined: &["import_statement", "import"],
         // ES statements are at the top of a module; a `require` call of
         // one string literal is wherever the code runs it.
         query: "(program [(import_statement) (export_statement source: (_))] @statement)

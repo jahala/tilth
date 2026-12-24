@@ -183,19 +183,6 @@ pub const PASS_THROUGH_KINDS: &[&str] = &[
     "template_declaration",
 ];
 
-/// Namespace nodes (C++, C#, PHP, Rust `mod`, TS `namespace`, Ruby and TS
-/// `module`). A namespace is a definition with a name, but it does not nest
-/// its members the way a class does. Python's root node is also a `module`;
-/// a root is never a namespace, so callers judge only nodes with a parent.
-pub const NAMESPACE_KINDS: &[&str] = &[
-    "namespace_declaration",
-    "namespace_definition",
-    "file_scoped_namespace_declaration",
-    "mod_item",
-    "internal_module",
-    "module",
-];
-
 /// Whether `node` is one of `kinds`, or the body of one (see [`is_body_of`]).
 /// `parent` is `node`'s parent; a caller walking down the tree passes the
 /// one it holds, since `Node::parent` walks from the root.
@@ -277,38 +264,11 @@ fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
     node_text_simple(node, lines, NodeTextMode::Full)
 }
 
-/// The node kinds of a member declared without a body, in every grammar:
-/// a Rust trait method, a TS interface method, abstract method, overload or
-/// `declare function`, a Swift protocol method and a Go interface method.
-/// Each names a member but holds no code a call could run. A Java or C#
-/// `method_declaration` without a body is one too, though its kind is not
-/// here: the same kind has a body on a class.
-pub(crate) const BODILESS_MEMBER_KINDS: &[&str] = &[
-    "function_signature_item",
-    "method_signature",
-    "abstract_method_signature",
-    "function_signature",
-    "protocol_function_declaration",
-    "method_elem",
-];
-
-/// A member declared without a body: one of `BODILESS_MEMBER_KINDS`, a
-/// bodiless Java or C# `method_declaration`, or a C or C++ declaration of a
-/// function (`int run();` in a class, a prototype outside one).
-#[must_use]
-pub fn is_bodiless_declaration(node: tree_sitter::Node) -> bool {
-    match node.kind() {
-        "method_declaration" => node.child_by_field_name("body").is_none(),
-        "field_declaration" | "declaration" => declares_function(node),
-        kind => BODILESS_MEMBER_KINDS.contains(&kind),
-    }
-}
-
 /// Whether a C or C++ declaration declares a function: its declarator is a
 /// function declarator, behind any pointer or reference to the return type
 /// (`int *make();`, `T& get();`). A pointer to a function (`void (*cb)(int)`)
 /// is a function declarator around a parenthesised one, and declares data.
-fn declares_function(node: tree_sitter::Node) -> bool {
+pub(crate) fn declares_function(node: tree_sitter::Node) -> bool {
     let mut declarator = node.child_by_field_name("declarator");
     while let Some(d) = declarator {
         match d.kind() {
@@ -888,7 +848,7 @@ mod tests {
     /// function declarator, behind any pointer or reference to the return
     /// type. A field that points to a function declares data.
     #[test]
-    fn a_c_family_function_declaration_is_bodiless() {
+    fn a_c_family_declaration_tells_a_function_from_data() {
         let src = "struct S {\n  int run();\n  int *make();\n  int &get();\n  void (*cb)(int);\n  int count;\n  S();\n};\nint add(int a);\nint total;\n";
         let tree = parse(src, Lang::Cpp);
         let lines: Vec<&str> = src.lines().collect();
@@ -898,10 +858,10 @@ mod tests {
             .named_children(&mut cursor)
             .map(|m| {
                 let name = extract_definition_name(m, &lines).expect("a member name");
-                (name, is_bodiless_declaration(m))
+                (name, declares_function(m))
             })
             .collect();
-        let member = |name: &str, bodiless| (name.to_string(), bodiless);
+        let member = |name: &str, function| (name.to_string(), function);
         assert_eq!(
             members,
             [
@@ -916,8 +876,8 @@ mod tests {
         let root = tree.root();
         let prototype = root.named_child(1).expect("prototype");
         let variable = root.named_child(2).expect("variable");
-        assert!(is_bodiless_declaration(prototype));
-        assert!(!is_bodiless_declaration(variable));
+        assert!(declares_function(prototype));
+        assert!(!declares_function(variable));
     }
 
     /// A field names itself in its grammar's own way: a JavaScript class

@@ -110,7 +110,6 @@ pub enum OutlineKind {
     Variable,
     ImmutableVariable,
     Export,
-    // Property is constructed in lang/outline.rs (property_declaration nodes).
     Property,
     Module,
 }

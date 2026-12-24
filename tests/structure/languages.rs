@@ -17,7 +17,6 @@ const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/li
 
 const LANG: &str = "crates/tilth-core/src/lang";
 const SPEC: &str = "crates/tilth-core/src/lang/spec.rs";
-const OUTLINE: &str = "crates/tilth-core/src/lang/outline.rs";
 
 /// The items that may name a language, by file and name, and the rule each
 /// holds.
@@ -27,23 +26,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         SPEC,
         "spec",
         "the one dispatch from a language to its table",
-    ),
-    // The outline is to read what a node defines from its language's table,
-    // as symbol search and the scope of a line do (#544).
-    (
-        OUTLINE,
-        "walk_top_level",
-        "a Go declaration and a JavaScript export clause hold several entries",
-    ),
-    (
-        OUTLINE,
-        "node_to_entry",
-        "Elixir's calls and attributes and Bash's assignments are entries",
-    ),
-    (
-        OUTLINE,
-        "go_declaration_entries",
-        "the methods of a Go interface are its members",
     ),
     (
         "src/diff/matching.rs",

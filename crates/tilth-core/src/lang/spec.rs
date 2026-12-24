@@ -1,8 +1,7 @@
 //! Per-language data table. One `LangSpec` per `Lang` variant, looked up by
 //! `spec(lang)`, the one place that tells languages apart: shared code asks the
 //! table and never which language it reads. `tests/structure/languages.rs` of
-//! the binary's crate holds that, and lists the outline's rules that still
-//! match on `Lang` (#544).
+//! the binary's crate holds that.
 //!
 //! What a language's nodes define is a table of its own in it
 //! (`definitions::Definitions`). An answer several languages share is a named
@@ -11,13 +10,15 @@
 
 use std::path::Path;
 
+use tree_sitter::Node;
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
 use crate::lang::import_rules::ImportRules;
+use crate::lang::outline::{doc_comment, signature_of};
 use crate::parsed::Parsed;
 use crate::test_structure::{called_tests, TestEntry};
-use crate::types::Lang;
+use crate::types::{Lang, OutlineKind};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -46,9 +47,11 @@ pub struct LangSpec {
     pub stdlib: StdlibRule,
     /// Build-manifest filenames contributed by this language (`package_root`).
     pub manifests: &'static [&'static str],
-    /// What its nodes define: read by symbol search and by the scope of a
-    /// line.
+    /// What its nodes define: read by symbol search, by the scope of a line
+    /// and by the outline.
     pub defines: Definitions,
+    /// What an outline says of a definition besides.
+    pub(crate) entries: EntryRules,
     /// How its files name other modules (`imports`).
     pub(crate) imports: ImportRules,
     /// What a name is made of (`Lang::names`).
@@ -183,6 +186,30 @@ pub(crate) enum OwnObject {
     /// By the name a method of the file gives it, `None` in a file without a
     /// method.
     Receiver(fn(&Parsed) -> Option<String>),
+}
+
+/// How a language's definitions read as the entries of an outline.
+pub(crate) struct EntryRules {
+    /// The node kinds that hold definitions and are none: Go's
+    /// `const ( ... )`.
+    pub(crate) groups: &'static [&'static str],
+    /// The name of a definition's entry, given the definition's and its node.
+    /// `None` leaves it out.
+    pub(crate) name: fn(String, Node, &[&str]) -> Option<String>,
+    /// The doc comment of a node.
+    pub(crate) doc: fn(Node, &[&str]) -> Option<String>,
+    /// The signature of a node that is an entry of this kind.
+    pub(crate) signature: fn(Node, OutlineKind, &[&str]) -> Option<String>,
+}
+
+impl EntryRules {
+    /// The rules of a language whose definitions stand on their own.
+    pub(crate) const COMMON: Self = Self {
+        groups: &[],
+        name: |name, _, _| Some(name),
+        doc: doc_comment,
+        signature: signature_of,
+    };
 }
 
 /// Where a language's tests are, and how a test file lists them.

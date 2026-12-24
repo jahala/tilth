@@ -6,7 +6,7 @@ use crate::lang::import_rules::{
     Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
+    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
 };
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
@@ -43,8 +43,13 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
+    Row::new("init_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("deinit_declaration", Thing::Function)
+        .named(|_, _| Some("deinit".to_owned()))
+        .differs(Difference::ONLY_IN_OUTLINE),
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
+    Row::new("typealias_declaration", Thing::Type).differs(Difference::ONLY_IN_OUTLINE),
     Row::new("property_declaration", Thing::Property),
     Row::new("protocol_property_declaration", Thing::Property).differs(&[Difference::NotInScope]),
 ]);
@@ -63,6 +68,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
@@ -74,6 +80,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["import_declaration"],
         query: "(import_declaration) @statement",
         max_depth: None,
         read: read_import,

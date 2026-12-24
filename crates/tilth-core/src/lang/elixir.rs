@@ -1,34 +1,25 @@
 //! Elixir language spec. Diverges on what defines a name: in Elixir every
 //! definition is a `call` node whose `target` identifier is the keyword
-//! (`def`, `defmodule`, …), so its table looks a call up by that word. The
-//! same shape makes a function's head look like a call, which
-//! `callee_is_call` rejects.
+//! (`def`, `defmodule`, …), or an attribute around one (`@type`), so its
+//! table looks both up by that word. The same shape makes a function's head
+//! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
-use crate::lang::treesitter::{elixir_arguments, elixir_extract_func_head_name, first_line};
+use crate::lang::outline::signature_of;
+use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::treesitter::{
+    elixir_arguments, elixir_extract_func_head_name, first_line, node_text_simple, NodeTextMode,
+};
 use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
     "(call target: (dot right: (identifier) @callee))\n",
 );
-
-/// The definition keywords whose first argument is a function head:
-/// `def greet(name)`, `defguard is_even(n) when ...`, `defdelegate count(l), to: ...`.
-pub(crate) const ELIXIR_FUNCTION_TARGETS: &[&str] = &[
-    "def",
-    "defp",
-    "defmacro",
-    "defmacrop",
-    "defguard",
-    "defguardp",
-    "defdelegate",
-];
 
 /// Drop the `@callee` of a function head. A definition is a `call` whose
 /// first argument is the head, and the head of `def build(attrs)` is a
@@ -63,7 +54,10 @@ fn is_function_head(call: tree_sitter::Node, source: &[u8]) -> bool {
     args.parent()
         .and_then(|definition| definition.child_by_field_name("target"))
         .and_then(|keyword| keyword.utf8_text(source).ok())
-        .is_some_and(|keyword| ELIXIR_FUNCTION_TARGETS.contains(&keyword))
+        .is_some_and(|keyword| {
+            let mut rows = DEFINES.rows.iter();
+            rows.any(|row| row.kind == keyword && row.thing == Thing::Function)
+        })
 }
 
 const TESTS: TestRules = TestRules {
@@ -84,13 +78,18 @@ fn is_keyword(name: &str) -> bool {
         || name == "defoverridable"
 }
 
-/// Every definition is a `call`, told apart by the word it starts with.
+/// Every definition is a `call` or an attribute, told apart by the word it
+/// starts with.
 const DEFINES: Definitions = Definitions::keyed(
     word,
     &[
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[Difference::Owns, Difference::Weight(100)]),
+            .differs(&[
+                Difference::Owns,
+                Difference::Weight(100),
+                Difference::ListsAsType,
+            ]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),
@@ -106,6 +105,11 @@ const DEFINES: Definitions = Definitions::keyed(
         function("defdelegate"),
         structure("defstruct"),
         structure("defexception"),
+        attribute("@type", Thing::Type).named(type_name),
+        attribute("@typep", Thing::Type).named(type_name),
+        attribute("@opaque", Thing::Type).named(type_name),
+        attribute("@callback", Thing::Signature).named(callback_name),
+        attribute("@macrocallback", Thing::Signature).named(callback_name),
     ],
 );
 
@@ -127,17 +131,33 @@ const fn structure(word: &'static str) -> Row {
     ])
 }
 
+/// An attribute that defines a name, where most (`@doc`) say something of the
+/// definition below them.
+const fn attribute(word: &'static str, thing: Thing) -> Row {
+    Row::new(word, thing).differs(Difference::ONLY_IN_OUTLINE)
+}
+
 /// A protocol and an implementation are modules too.
 const MODULE: &[Difference] = &[Difference::Owns, Difference::NestsAsModule];
 
-/// The word a call starts with, and any other node's kind.
+/// The word a call or an attribute starts with: `def`, `@type`. Any other node
+/// has none, and not its kind either: a module's name is an `alias` node.
 fn word<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> &'a str {
-    if node.kind() == "call" {
-        if let Some(target) = node.child_by_field_name("target") {
-            return first_line(target, lines);
-        }
-    }
-    node.kind()
+    let call = match node.kind() {
+        "call" => Some(node),
+        "unary_operator" => attribute_call(node),
+        _ => None,
+    };
+    call.and_then(|call| call.child_by_field_name("target"))
+        .and_then(|target| first_line(node, lines).get(..target.end_byte() - node.start_byte()))
+        .unwrap_or_default()
+}
+
+/// The call that names an attribute and gives its value: `type t :: atom` in
+/// `@type t :: atom`.
+fn attribute_call(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    node.child_by_field_name("operand")
+        .filter(|operand| operand.kind() == "call")
 }
 
 /// The first argument of the call `node`.
@@ -161,6 +181,80 @@ fn keyword(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     elixir_arguments(node).map(|_| word(node, lines).to_owned())
 }
 
+/// The name `@type` gives a type: `t` of `t :: atom`, `pair` of
+/// `pair(a) :: {a, a}`.
+fn type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let arguments = elixir_arguments(attribute_call(node)?)?;
+    let mut cursor = arguments.walk();
+    let name = arguments
+        .named_children(&mut cursor)
+        .find_map(|argument| match argument.kind() {
+            "binary_operator" => {
+                let left = argument.child_by_field_name("left")?;
+                let target = (left.kind() == "call").then(|| left.child_by_field_name("target"));
+                Some(target.flatten().unwrap_or(left))
+            }
+            "identifier" => Some(argument),
+            _ => None,
+        });
+    name.map(|name| first_line(name, lines).to_owned())
+}
+
+/// The name of the function a `@callback` declares.
+fn callback_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    head_name(attribute_call(node)?, lines)
+}
+
+const ENTRIES: EntryRules = EntryRules {
+    doc,
+    signature: |node, kind, lines| match node.kind() {
+        "unary_operator" => Some(node_text_simple(node, lines, NodeTextMode::Truncated)),
+        _ => signature_of(node, kind, lines),
+    },
+    ..EntryRules::COMMON
+};
+
+/// The text of the `@doc` or `@moduledoc` right before a call. An attribute is
+/// listed without one.
+fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    if node.kind() != "call" {
+        return None;
+    }
+    let before = node.prev_sibling()?;
+    if !matches!(word(before, lines), "@doc" | "@moduledoc") {
+        return None;
+    }
+    let arguments = elixir_arguments(attribute_call(before)?)?;
+    let mut cursor = arguments.walk();
+    let text = arguments
+        .named_children(&mut cursor)
+        .find(|argument| matches!(argument.kind(), "boolean" | "string" | "sigil"))
+        // `@doc false` hides the definition from the docs.
+        .filter(|argument| argument.kind() != "boolean")?;
+    doc_line(text, lines)
+}
+
+/// The first line with text in a doc string or sigil, without its quotes.
+fn doc_line(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let (first, last) = (node.start_position().row, node.end_position().row);
+    if first == last {
+        let text = first_line(node, lines);
+        // `~s"text"`
+        let text = if text.starts_with('~') {
+            text.get(2..)?
+        } else {
+            text
+        };
+        let text = text.trim_matches('"').trim();
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    let inside = lines.get(first + 1..last.min(lines.len()))?;
+    let mut inside = inside.iter().map(|line| line.trim());
+    inside
+        .find(|line| !line.is_empty() && *line != "\"\"\"")
+        .map(str::to_owned)
+}
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Elixir",
     extensions: &["ex", "exs"],
@@ -172,6 +266,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["mix.exs"],
     defines: DEFINES,
+    entries: ENTRIES,
     imports: IMPORTS,
     names: NameRule {
         letters: &[],
@@ -186,6 +281,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: DIRECTIVES,
         query: "(call target: (identifier)) @statement",
         max_depth: None,
         read: read_directive,

@@ -78,6 +78,7 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
             query,
             max_depth,
             read,
+            ..
         } => {
             let grammar = outline_language(lang);
             if let Some(query) = grammar.and_then(|grammar| compiled_query(&grammar, query)) {
@@ -153,6 +154,21 @@ mod tests {
             };
             let grammar = outline_language(lang).expect("a grammar");
             assert!(compiled_query(&grammar, query).is_some(), "{lang:?}");
+        }
+    }
+
+    /// A misspelled kind would match no node, and the outline would list no
+    /// import. Elixir names words.
+    #[test]
+    fn every_outlined_import_is_of_a_node_kind_of_its_grammar() {
+        for &lang in Lang::ALL.iter().filter(|lang| **lang != Lang::Elixir) {
+            for kind in spec(lang).imports.statements.outlined() {
+                let grammar = outline_language(lang).expect("a grammar");
+                assert!(
+                    grammar.id_for_node_kind(kind, true) != 0,
+                    "{lang:?} has no {kind}"
+                );
+            }
         }
     }
 

@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
-use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, ImportRules, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::spec::{
+    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+};
 use crate::lang::treesitter::{
     extract_definition_name, in_function, node_text_simple, NodeTextMode,
 };
@@ -26,6 +28,9 @@ const TESTS: TestRules = TestRules {
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
     Row::new("variable_assignment", Thing::Global).named(assigned),
+    Row::new("declaration_command", Thing::Global)
+        .named(declared)
+        .differs(Difference::ONLY_IN_OUTLINE),
 ]);
 
 /// The variable an assignment sets, unless `local`, `declare` or `typeset`
@@ -35,6 +40,20 @@ fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     (!local)
         .then(|| extract_definition_name(node, lines))
         .flatten()
+}
+
+/// The first name a command such as `export RATE=1 LIMIT` declares. `declare
+/// -p` declares none.
+fn declared(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let name = node
+        .children(&mut cursor)
+        .find_map(|child| match child.kind() {
+            "variable_assignment" => extract_definition_name(child, lines),
+            "variable_name" => Some(node_text_simple(child, lines, NodeTextMode::Full)),
+            _ => None,
+        });
+    name
 }
 
 /// Whether `node` is a `local`, `declare` or `typeset` command, without the
@@ -68,6 +87,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule {
         letters: &['-'],

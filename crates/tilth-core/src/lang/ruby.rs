@@ -5,7 +5,7 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::ImportRules;
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::assigned_name;
 use crate::test_structure::called_tests;
 
@@ -175,6 +175,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
         .named(assigned)
         .differs(&[
             Difference::NotInScope,
+            Difference::NotInOutline,
             Difference::Weight(40),
             Difference::FreeAtTop,
         ]),
@@ -199,6 +200,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: ImportRules::NONE,
     names: NameRule {
         letters: &[],

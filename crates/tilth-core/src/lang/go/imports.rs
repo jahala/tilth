@@ -13,6 +13,7 @@ use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["import_declaration"],
         query: "(import_declaration) @statement",
         max_depth: Some(1),
         read: |node, src, out| specs(node, node, src, out),

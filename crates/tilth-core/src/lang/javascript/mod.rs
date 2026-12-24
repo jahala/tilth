@@ -6,7 +6,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
+    TestRules,
 };
 use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 use crate::test_structure::called_tests;
@@ -66,7 +67,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 pub(crate) const fn function_value(kind: &'static str) -> Row {
     Row::new(kind, Thing::Function)
         .named(function_value_name)
-        .differs(&[Difference::NotInSearch])
+        .differs(&[Difference::NotInSearch, Difference::NotInOutline])
 }
 
 /// The name of the definition an `export` holds: a declaration, or a class
@@ -124,6 +125,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["package.json"],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: imports::IMPORTS,
     names: NAMES,
     strip_family: Some(StripFamily::JsTs),
