@@ -31,6 +31,14 @@ Till();                                     Till 50                     function
 template <class T> void ring(T t);          ring 50                     function Till.ring              Function ring, bodiless
 };                                          -                           struct Till                     -
 
+// declaration
+template <> struct Shelf<int> {             -                           struct Shelf<int>               Struct Shelf<int>
+Shelf();                                    Shelf 50                    function Shelf<int>.Shelf       Function Shelf, bodiless
+~Shelf();                                   -                           function Shelf<int>.~Shelf      Function ~Shelf, bodiless
+explicit operator bool() const;             -                           function Shelf<int>.operator boolFunction operator bool, bodiless
+MOCK_METHOD1(find, int(int));               -                           struct Shelf<int>               -
+};                                          -                           struct Shelf<int>               -
+
 // union_specifier
 union Word {                                Word 100                    struct Word                     Struct Word
 char byte;                                  byte 70                     struct Word                     -

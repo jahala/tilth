@@ -1,8 +1,12 @@
 //! C++ language spec.
 
+use tree_sitter::Node;
+
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
-use crate::lang::treesitter::{declared_name, declares_function, PASS_THROUGH_KINDS};
+use crate::lang::treesitter::{
+    declared_name, declares_function, extract_definition_name, first_line, PASS_THROUGH_KINDS,
+};
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -16,7 +20,7 @@ const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier)
 /// holds the name, reaches the call from all of them, at any depth; a name in
 /// any other place (the `book` of `book.settle()`, an argument) is not the
 /// callee.
-fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
+fn callee_is_call(node: &Node, _content: &[u8]) -> bool {
     let mut name = *node;
     while let Some(parent) = name.parent() {
         let holds_name = match parent.kind() {
@@ -36,15 +40,37 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
     false
 }
 
-/// Whether `node` sits in a class body, as a constructor, a destructor and a
-/// member template do, through any `template <...>` or preprocessor
-/// conditional around it.
-fn is_member(node: tree_sitter::Node) -> bool {
+/// The class whose body `node` sits in, through any `template <...>` or
+/// preprocessor conditional around it.
+fn class_around(node: Node) -> Option<Node> {
     let mut parent = node.parent();
     while let Some(p) = parent.filter(|p| PASS_THROUGH_KINDS.contains(&p.kind())) {
         parent = p.parent();
     }
-    parent.is_some_and(|p| p.kind() == "field_declaration_list")
+    parent
+        .filter(|p| p.kind() == "field_declaration_list")?
+        .parent()
+}
+
+fn is_member(node: Node) -> bool {
+    class_around(node).is_some()
+}
+
+/// The name of a constructor, a destructor or a member template declared in
+/// its class. With no type and a plain name it is a constructor if the name
+/// is the class's, and else a macro call: `MOCK_METHOD(int, run, ());`.
+fn member_name(node: Node, lines: &[&str]) -> Option<String> {
+    let name = extract_definition_name(node, lines)?;
+    let is_plain = declared_name(node.child_by_field_name("declarator")?).kind() == "identifier";
+    if !is_plain || node.child_by_field_name("type").is_some() {
+        return Some(name);
+    }
+    // Behind a scope (`a::B`) and before template arguments (`B<int>`).
+    let mut class = class_around(node)?.child_by_field_name("name")?;
+    while let Some(inner) = class.child_by_field_name("name") {
+        class = inner;
+    }
+    (first_line(class, lines) == name).then_some(name)
 }
 
 const DEFINES: Definitions = Definitions::by_kind(&[
@@ -65,13 +91,14 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     // variable, or a `friend` that names a function of another scope.
     Row::new("declaration", Thing::Signature)
         .when(is_member)
+        .named(member_name)
         .differs(&[Difference::FreeAtTop]),
 ]);
 
 /// Whether function `node` is a constructor. A destructor and a conversion
 /// have no return type either, and a name of another kind; a macro such as
 /// `TEST(a, b) {}` reads as one outside any class.
-fn is_constructor(node: tree_sitter::Node) -> bool {
+fn is_constructor(node: Node) -> bool {
     let name = node
         .child_by_field_name("declarator")
         .filter(|declarator| declarator.kind() == "function_declarator")
