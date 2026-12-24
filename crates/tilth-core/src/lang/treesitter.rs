@@ -525,44 +525,6 @@ pub fn extract_implemented_interfaces(node: tree_sitter::Node, lines: &[&str]) -
     interfaces
 }
 
-// ---------------------------------------------------------------------------
-// Elixir-specific definition helpers
-// ---------------------------------------------------------------------------
-
-/// Find the `arguments` child of an Elixir `call` node.
-/// In tree-sitter-elixir, `arguments` is a node kind, not a named field,
-/// so `child_by_field_name("arguments")` doesn't work.
-pub(crate) fn elixir_arguments(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
-    let mut cursor = node.walk();
-    // Node is Copy (arena index) — the returned node survives cursor drop.
-    let result = node.children(&mut cursor).find(|c| c.kind() == "arguments");
-    result
-}
-
-/// Extract function name from the first argument of a `def`/`defp`/`defmacro` call.
-///
-/// The first argument can be:
-/// - `call` node: `def greet(name)` → target is `greet`
-/// - `identifier` node: `def bar, do: :ok` → text is `bar`
-/// - `binary_operator` with `when`: `def foo(x) when x > 0` → unwrap left, then recurse
-pub(crate) fn elixir_extract_func_head_name(
-    node: tree_sitter::Node,
-    lines: &[&str],
-) -> Option<String> {
-    match node.kind() {
-        "call" => node
-            .child_by_field_name("target")
-            .map(|t| node_text_simple(t, lines, NodeTextMode::Full)),
-        "identifier" => Some(node_text_simple(node, lines, NodeTextMode::Full)),
-        "binary_operator" => {
-            // Guard clause: `foo(x) when x > 0` → left is the function head
-            let left = node.child_by_field_name("left")?;
-            elixir_extract_func_head_name(left, lines)
-        }
-        _ => None,
-    }
-}
-
 /// A stable key for a grammar: `(node_kind_count, field_count)`, which
 /// differs for every grammar tilth ships. `Language::name()` would not do,
 /// because grammars older than ABI 15 (tree-sitter-kotlin-ng) return `None`.

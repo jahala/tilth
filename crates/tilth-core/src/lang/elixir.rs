@@ -11,9 +11,7 @@ use crate::lang::import_rules::{
 };
 use crate::lang::outline::signature_of;
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
-use crate::lang::treesitter::{
-    elixir_arguments, elixir_extract_func_head_name, first_line, node_text_simple, NodeTextMode,
-};
+use crate::lang::treesitter::{first_line, node_text_simple, NodeTextMode};
 use crate::test_structure::called_tests;
 
 const CALLEE_QUERY: &str = concat!(
@@ -160,9 +158,40 @@ fn attribute_call(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
         .filter(|operand| operand.kind() == "call")
 }
 
+/// Find the `arguments` child of a `call` node.
+/// In tree-sitter-elixir, `arguments` is a node kind, not a named field,
+/// so `child_by_field_name("arguments")` doesn't work.
+fn arguments(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let mut cursor = node.walk();
+    // Node is Copy (arena index) — the returned node survives cursor drop.
+    let result = node.children(&mut cursor).find(|c| c.kind() == "arguments");
+    result
+}
+
+/// Extract function name from the first argument of a `def`/`defp`/`defmacro` call.
+///
+/// The first argument can be:
+/// - `call` node: `def greet(name)` → target is `greet`
+/// - `identifier` node: `def bar, do: :ok` → text is `bar`
+/// - `binary_operator` with `when`: `def foo(x) when x > 0` → unwrap left, then recurse
+fn name_of_head(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    match node.kind() {
+        "call" => node
+            .child_by_field_name("target")
+            .map(|t| node_text_simple(t, lines, NodeTextMode::Full)),
+        "identifier" => Some(node_text_simple(node, lines, NodeTextMode::Full)),
+        "binary_operator" => {
+            // Guard clause: `foo(x) when x > 0` → left is the function head
+            let left = node.child_by_field_name("left")?;
+            name_of_head(left, lines)
+        }
+        _ => None,
+    }
+}
+
 /// The first argument of the call `node`.
 fn first_argument(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
-    elixir_arguments(node)?.named_child(0)
+    arguments(node)?.named_child(0)
 }
 
 /// The name of a module. For `defimpl Printable, for: User` that is the
@@ -173,18 +202,18 @@ fn module_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 /// The name a function's head gives it.
 fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    first_argument(node).and_then(|head| elixir_extract_func_head_name(head, lines))
+    first_argument(node).and_then(|head| name_of_head(head, lines))
 }
 
 /// The word of a call that has arguments.
 fn keyword(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    elixir_arguments(node).map(|_| word(node, lines).to_owned())
+    arguments(node).map(|_| word(node, lines).to_owned())
 }
 
 /// The name `@type` gives a type: `t` of `t :: atom`, `pair` of
 /// `pair(a) :: {a, a}`.
 fn type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let arguments = elixir_arguments(attribute_call(node)?)?;
+    let arguments = arguments(attribute_call(node)?)?;
     let mut cursor = arguments.walk();
     let name = arguments
         .named_children(&mut cursor)
@@ -224,7 +253,7 @@ fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     if !matches!(word(before, lines), "@doc" | "@moduledoc") {
         return None;
     }
-    let arguments = elixir_arguments(attribute_call(before)?)?;
+    let arguments = arguments(attribute_call(before)?)?;
     let mut cursor = arguments.walk();
     let text = arguments
         .named_children(&mut cursor)
