@@ -768,7 +768,7 @@ fn defines_name<'t>(
         let name = match cursor.field_name() {
             Some("name") => Some(child)
                 .filter(tree_sitter::Node::is_named)
-                .filter(|name| *name_kind.get_or_insert(name.kind()) == name.kind()),
+                .filter(|name| *name_kind.get_or_insert_with(|| name.kind()) == name.kind()),
             Some("declarator") => Some(declared_name(child)),
             _ => match child.kind() {
                 "variable_declarator" => child.child_by_field_name("name"),

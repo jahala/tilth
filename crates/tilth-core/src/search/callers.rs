@@ -118,8 +118,8 @@ where
 /// caller label would name for an owned definition with a body. A plain
 /// function adds no owner, and neither does a property, or a member declared
 /// without a body (a trait or interface method): a call through it runs an
-/// implementor's body, whose type is counted. `per_file` runs for each file with a call
-/// site or an owned definition.
+/// implementor's body, whose type is counted. `per_file` runs for each file
+/// with a call site or an owned definition.
 ///
 /// A call site names a method without its type (`x.run()`), so a name that
 /// several types define cannot be traced to one of them by name alone; one
