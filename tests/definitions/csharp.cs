@@ -37,6 +37,15 @@ class Limits {
 int coins, notes;
 }
 
+// variable_declaration
+class Rates {
+const int LEFT = 1, RIGHT = 2;
+event Sent Changed;
+}
+
+// variable_declaration
+var top = 1;
+
 // property_declaration
 class Page {
 int Width { get; set; }

@@ -381,18 +381,17 @@ impl Definitions {
         reader: Reader,
         unnamed: impl Fn() -> Option<String>,
     ) -> Option<Definition<'t>> {
-        self.rows_of(node, lines)
-            .filter(|row| reader.takes(row))
-            .find_map(|row| {
-                let name = row.name_of(node, lines);
-                let name = name.or_else(|| row.name.is_none().then(&unnamed).flatten())?;
-                Some(Definition {
-                    name,
-                    node,
-                    row,
-                    reader,
-                })
-            })
+        let (row, name) = self.rows_of(node, lines).find_map(|row| {
+            let name = row.name_of(node, lines);
+            let name = name.or_else(|| row.name.is_none().then(&unnamed).flatten())?;
+            Some((row, name))
+        })?;
+        reader.takes(row).then_some(Definition {
+            name,
+            node,
+            row,
+            reader,
+        })
     }
 
     /// The name of `node`, when it owns the definitions in it although its
@@ -542,7 +541,6 @@ mod tests {
                 40,
                 &[
                     (Lang::JavaScript, "lexical_declaration"),
-                    (Lang::CSharp, "variable_declaration"),
                     (Lang::Go, "var_spec"),
                     (Lang::Python, "assignment"),
                 ],

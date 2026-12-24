@@ -11,7 +11,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
-use crate::lang::treesitter::declared_without_body;
+use crate::lang::treesitter::{declared_without_body, extract_definition_name};
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
 /// `generic_name`): free, through a member access, or through a
@@ -40,8 +40,20 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
+    Row::new("variable_declaration", Thing::Field).named(field),
     Row::new("variable_declaration", Thing::Variable),
 ]);
+
+/// The first name a field or an event declares. The variables of a function
+/// and of a file's own statements are of the same kind.
+fn field(node: Node, lines: &[&str]) -> Option<String> {
+    matches!(
+        node.parent()?.kind(),
+        "field_declaration" | "event_field_declaration"
+    )
+    .then(|| extract_definition_name(node, lines))
+    .flatten()
+}
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C#",
