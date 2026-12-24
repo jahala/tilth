@@ -8,8 +8,8 @@ use tilth_core::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
-    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, Edit, FileOverlay, FileStatus,
-    Function, MatchConfidence, Nothing, SymbolChange, Warning,
+    Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
+    MatchConfidence, Nothing, SymbolChange, ViewLine, Warning,
 };
 
 // ---------------------------------------------------------------------------
@@ -250,7 +250,7 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
             heading: heading.to_string(),
             names: None,
             holds,
-            parts: vec![Part::plain(patch_lines(&overlay.other_lines).collect())],
+            parts: vec![Part::plain(view_lines(&overlay.other_lines).collect())],
         });
     }
     sections.extend(warnings_section(warnings));
@@ -539,21 +539,46 @@ fn change_lines(change: &SymbolChange) -> Vec<String> {
         .into_iter()
         .filter(|_| matches!(change.change, ChangeType::Edited(Edit::Signature)))
         .filter_map(|(side, sig)| Some(format!("  {side} {}", sig.as_ref()?)))
-        .chain(patch_lines(&change.lines))
+        .chain(view_lines(&change.lines))
         .collect()
 }
 
 /// Diff lines with +/-/space prefixes and their file line numbers: the
-/// old file's for a removed line, the new file's otherwise.
-fn patch_lines(lines: &[DiffLine]) -> impl Iterator<Item = String> + '_ {
-    lines.iter().map(|dl| {
-        let prefix = match dl.kind {
-            DiffLineKind::Added => '+',
-            DiffLineKind::Removed => '-',
-            DiffLineKind::Context => ' ',
-        };
-        format!("  {prefix}{:>4}| {}", dl.line, dl.content)
+/// old file's for a removed line, the new file's otherwise. A gap has no
+/// number before it, so it does not read as a line of the file:
+/// `... 12 unchanged lines (L320-331)`.
+fn view_lines(lines: &[ViewLine]) -> impl Iterator<Item = String> + '_ {
+    lines.iter().map(|line| match line {
+        ViewLine::Line(line) => {
+            let prefix = match line.kind {
+                DiffLineKind::Added => '+',
+                DiffLineKind::Removed => '-',
+                DiffLineKind::Context => ' ',
+            };
+            format!("  {prefix}{:>4}| {}", line.line, line.content)
+        }
+        ViewLine::Gap(gap) => format!("  ... {}", gap_words(gap)),
     })
+}
+
+/// How many lines a gap leaves out and which: `4 unchanged lines (L7-10)`.
+fn gap_words(gap: &Gap) -> String {
+    let changed = (
+        "changed line in a symbol of its own",
+        "changed lines in symbols of their own",
+    );
+    let what = counted([
+        (
+            gap.unchanged as usize,
+            ("unchanged line", "unchanged lines"),
+        ),
+        (gap.changed as usize, changed),
+    ]);
+    match gap.lines {
+        Some((first, last)) if first == last => format!("{what} (L{first})"),
+        Some((first, last)) => format!("{what} (L{first}-{last})"),
+        None => what,
+    }
 }
 
 /// The warnings, after a blank line, or no section when there are none.
@@ -828,12 +853,12 @@ mod tests {
         format_function_detail(overlay, &crate::diff::function(overlay, name), budget)
     }
 
-    fn line(kind: DiffLineKind, line: u32, content: &str) -> DiffLine {
-        DiffLine {
+    fn line(kind: DiffLineKind, line: u32, content: &str) -> ViewLine {
+        ViewLine::Line(DiffLine {
             kind,
             line,
             content: content.to_string(),
-        }
+        })
     }
 
     // 10. File detail header — symbol count and the patch's +N/-N
@@ -1046,7 +1071,7 @@ mod tests {
             }
         }
 
-        fn patch(&mut self, n: usize) -> Vec<DiffLine> {
+        fn patch(&mut self, n: usize) -> Vec<ViewLine> {
             let text = self.text(n).into_iter();
             text.map(|text| line(DiffLineKind::Added, 1, &text))
                 .collect()

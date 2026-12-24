@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use tilth_core::lang::detect_file_type_with_content;
@@ -6,10 +6,11 @@ use tilth_core::lang::outline::outline_entries;
 use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
 use tilth_core::{conflict, Parsed};
 
+use super::gaps::{self, Region};
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
-    ChangeType, Conflict, DiffLine, DiffLineKind, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
-    LineCounts, MatchConfidence, Side, Sides, SymbolChange, Unread, Warning,
+    ChangeType, Conflict, DiffLineKind, Edit, FileDiff, FileOverlay, FileStatus, Hunk, LineCounts,
+    MatchConfidence, Side, Sides, SymbolChange, Unread, ViewLine, Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -59,24 +60,25 @@ pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
         return overlay;
     }
 
-    let mut changes = match file_contents(file_diff, sides, repo) {
+    let (mut changes, new) = match file_contents(file_diff, sides, repo) {
         // When either side cannot be read, matching would report every
         // symbol as added or deleted. Skip it and keep the reason; the lines
         // still show.
         Err(e) => {
             overlay.read_error = Some(e);
-            Vec::new()
+            (Vec::new(), String::new())
         }
         Ok((old, new)) => {
             let old_path = file_diff.old_path.as_deref().unwrap_or(&file_diff.path);
-            symbol_changes(old_path, &file_diff.path, &old, &new)
+            let changes = symbol_changes(old_path, &file_diff.path, &old, &new);
+            (changes, new)
         }
     };
     // A whole added or deleted file lists its declarations, not its imports.
     if matches!(file_diff.status, FileStatus::Added | FileStatus::Deleted) {
         changes.retain(|c| !matches!(c.kind, OutlineKind::Import | OutlineKind::Export));
     }
-    overlay.other_lines = attribute_lines(&file_diff.hunks, &mut changes);
+    overlay.other_lines = attribute_lines(&file_diff.hunks, &mut changes, &new);
     overlay.symbol_changes = changes;
     overlay
 }
@@ -247,45 +249,67 @@ fn symbol_changes(old_path: &Path, path: &Path, old: &str, new: &str) -> Vec<Sym
 /// symbol, so the context inside an unchanged symbol stays with it. Returns
 /// the lines no symbol takes. Within one hunk, a symbol (or the outside)
 /// that receives only context lines receives none, so an unchanged symbol
-/// never receives any.
-fn attribute_lines(hunks: &[Hunk], changes: &mut [SymbolChange]) -> Vec<DiffLine> {
-    let mut other = Vec::new();
+/// never receives any. `new` is the new content, for the lines two hunks
+/// leave between them.
+fn attribute_lines(hunks: &[Hunk], changes: &mut [SymbolChange], new: &str) -> Vec<ViewLine> {
+    let placed = gaps::placed(hunks);
+    let mut held: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+    let mut hunk_start = 0;
     for hunk in hunks {
-        let mut groups: Vec<(Option<usize>, Vec<DiffLine>)> = Vec::new();
-        for line in &hunk.lines {
-            let owner = innermost_owner(changes, line);
-            match groups.iter_mut().find(|(o, _)| *o == owner) {
-                Some((_, lines)) => lines.push(line.clone()),
-                None => groups.push((owner, vec![line.clone()])),
+        let mut in_hunk: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+        for (line, at) in hunk.lines.iter().zip(hunk_start..) {
+            let owner = innermost_owner(changes, line.kind, line.line);
+            in_hunk.entry(owner).or_default().push(at);
+        }
+        hunk_start += hunk.lines.len();
+        for (owner, lines) in in_hunk {
+            let is_context = |&at: &usize| placed[at].line.kind == DiffLineKind::Context;
+            if !lines.iter().all(is_context) {
+                held.entry(owner).or_default().extend(lines);
             }
         }
-        for (owner, lines) in groups {
-            if lines.iter().all(|l| l.kind == DiffLineKind::Context) {
-                continue;
-            }
-            match owner {
-                Some(i) => changes[i].lines.extend(lines),
-                None => other.extend(lines),
-            }
+    }
+
+    let new: Vec<&str> = new.lines().collect();
+    let view = |(owner, lines): (Option<usize>, Vec<usize>)| {
+        let region = owner.map_or(Region::FILE, |i| Region {
+            old: changes[i].old_span,
+            new: changes[i].new_span,
+        });
+        let own_text = |n: u32| {
+            let is_own = innermost_owner(changes, DiffLineKind::Context, n) == owner;
+            let text = (n as usize).checked_sub(1).and_then(|at| new.get(at));
+            text.copied().filter(|_| is_own)
+        };
+        (owner, gaps::joined(&placed, &lines, region, own_text))
+    };
+    let views: Vec<(Option<usize>, Vec<ViewLine>)> = held.into_iter().map(view).collect();
+    let mut other = Vec::new();
+    for (owner, lines) in views {
+        match owner {
+            Some(i) => changes[i].lines = lines,
+            None => other = lines,
         }
     }
     other
 }
 
-fn innermost_owner(changes: &[SymbolChange], line: &DiffLine) -> Option<usize> {
+/// The innermost symbol that holds line `line` of the old file for a removed
+/// line, of the new file otherwise.
+fn innermost_owner(changes: &[SymbolChange], kind: DiffLineKind, line: u32) -> Option<usize> {
     changes
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            line.kind == DiffLineKind::Context || !matches!(c.change, ChangeType::Unchanged)
+            kind == DiffLineKind::Context || !matches!(c.change, ChangeType::Unchanged)
         })
         .filter_map(|(i, c)| {
-            let (start, end) = if line.kind == DiffLineKind::Removed {
+            let (start, end) = if kind == DiffLineKind::Removed {
                 c.old_span?
             } else {
                 c.new_span?
             };
-            (start <= line.line && line.line <= end).then_some((end - start, i))
+            (start <= line && line <= end).then_some((end - start, i))
         })
         .min()
         .map(|(_, i)| i)
@@ -391,7 +415,7 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{resolve_sides, Source};
+    use crate::diff::{resolve_sides, DiffLine, Source};
     use crate::git::tests::{git_stderr, repo};
 
     /// Each conflict of a file `name` that holds `content`: its line, its
