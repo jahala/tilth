@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -8,8 +9,8 @@ use tilth_core::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
-    Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
-    MatchConfidence, Nothing, SymbolChange, ViewLine, Warning,
+    qualified, Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus,
+    Function, Gap, MatchConfidence, Nothing, OtherEnd, Span, SymbolChange, ViewLine, Warning,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,7 +80,7 @@ fn format_overview(
 ) -> String {
     let scope = Path::new(".");
 
-    let counts = tally(overlays);
+    let counts = tally([overlays]);
     let header = |tokens: Option<u64>| {
         let mut header = format!("# Diff: {source_label} — {counts}");
         if let Some(tokens) = tokens {
@@ -116,23 +117,34 @@ fn format_overview(
     )
 }
 
-/// How many files, and how many symbols of each kind of change, as the lines
-/// below a header show them: `3 files; symbols: 2 changed and 1 new`. A
-/// symbol moved between two files shows in both and counts in both.
-fn tally<'a>(files: impl IntoIterator<Item = &'a FileOverlay>) -> String {
+/// How many files, and how many symbols of each kind of change, in some
+/// diffs: `3 files; symbols: 2 changed and 1 new`. A move counts once, though
+/// both its files show it.
+fn tally<'a>(diffs: impl IntoIterator<Item = &'a [FileOverlay]>) -> String {
     let [mut n, mut changed, mut new, mut deleted, mut renamed, mut moved] = [0_usize; 6];
-    for file in files {
-        n += 1;
-        for symbol in &file.symbol_changes {
-            match symbol.change {
-                ChangeType::Edited(_) => changed += 1,
-                ChangeType::Added => new += 1,
-                ChangeType::Deleted => deleted += 1,
-                ChangeType::Renamed { .. } => renamed += 1,
-                ChangeType::Moved { .. } | ChangeType::RenamedAndMoved { .. } => moved += 1,
-                ChangeType::Unchanged => {}
+    for files in diffs {
+        n += files.len();
+        let mut moves = HashSet::new();
+        for file in files {
+            for symbol in &file.symbol_changes {
+                match &symbol.change {
+                    ChangeType::Edited(_) => changed += 1,
+                    ChangeType::Added => new += 1,
+                    ChangeType::Deleted => deleted += 1,
+                    ChangeType::Renamed { .. } => renamed += 1,
+                    ChangeType::Moved { other, .. } => {
+                        // The same from either end.
+                        let (from, to) = match other {
+                            OtherEnd::From(old) => (old.as_path(), file.path.as_path()),
+                            OtherEnd::To(new) => (file.path_before(), new.as_path()),
+                        };
+                        moves.insert((from, to, symbol.qualified_name(), symbol.old_span));
+                    }
+                    ChangeType::Unchanged => {}
+                }
             }
         }
+        moved += moves.len();
     }
     let files = format!("{n} {}", noun(n, "file", "files"));
     let symbols = counted([
@@ -289,7 +301,7 @@ fn format_function_detail(
         Function::Found(i) => {
             let change = &overlay.symbol_changes[*i];
             let marker = format_marker(&change.change, &change.match_confidence);
-            let label = change_type_label(&change.change);
+            let label = change_label(change);
             let (line, end_line) = change.span();
             let name = change.qualified_name();
             sections.push(Section {
@@ -400,7 +412,7 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         head: format!(
             "# Log: {scope} — {n_commits} {}, {}\n",
             noun(n_commits, "commit", "commits"),
-            tally(summaries.iter().flat_map(|s| &s.overlays)),
+            tally(summaries.iter().map(|s| s.overlays.as_slice())),
         ),
         sections,
     };
@@ -411,13 +423,14 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
 }
 
 /// One file's line under its commit: what happened to it, and each changed
-/// symbol by its marker and name.
+/// symbol by its marker and name, with the other end of a move or a rename.
 fn log_line(overlay: &FileOverlay) -> String {
     let markers: Vec<String> = overlay
         .changed_symbols()
         .map(|c| {
+            let end = other_end(&c.change).map_or_else(String::new, |end| format!(" ({end})"));
             format!(
-                "{} {}",
+                "{} {}{end}",
                 format_marker(&c.change, &c.match_confidence),
                 c.qualified_name()
             )
@@ -449,7 +462,6 @@ fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
         ChangeType::Edited(Edit::Signature) => "[~:sig]".to_string(),
         ChangeType::Renamed { .. } => "[→]".to_string(),
         ChangeType::Moved { .. } => "[↦]".to_string(),
-        ChangeType::RenamedAndMoved { .. } => "[→↦]".to_string(),
         ChangeType::Unchanged => "[ ]".to_string(),
     }
 }
@@ -467,7 +479,7 @@ fn format_symbol_line(change: &SymbolChange) -> String {
     let mut s = format!("{marker:<8} {}", change.qualified_name());
 
     // A signature already holds the name, so it follows the name whole.
-    if matches!(change.change, ChangeType::Edited(Edit::Signature)) {
+    if change.change.edit() == Some(Edit::Signature) {
         if let (Some(old), Some(new)) = (&change.old_sig, &change.new_sig) {
             let _ = write!(s, " — {old} → {new}");
         }
@@ -477,44 +489,79 @@ fn format_symbol_line(change: &SymbolChange) -> String {
     let pad = 50usize.saturating_sub(s.chars().count()).max(2);
     let _ = write!(s, "{:>pad$}L{line_no}", "");
 
-    // Trailing annotation.
-    match &change.change {
-        ChangeType::Edited(Edit::Body) => {
-            if let (Some(old), Some(new)) = (change.old_span, change.new_span) {
-                let (old, new) = (span_len(old), span_len(new));
-                let lines = noun(new, "line", "lines");
-                let _ = write!(s, "  (body, {old}→{new} {lines})");
-            }
-        }
-        ChangeType::Added => {
-            if let Some(new) = change.new_span {
-                let new = span_len(new);
-                let _ = write!(s, "  (new, {new} {})", noun(new, "line", "lines"));
-            }
-        }
-        ChangeType::Deleted => {
-            if let Some(old) = change.old_span {
-                let old = span_len(old);
-                let _ = write!(s, "  (deleted, {old} {})", noun(old, "line", "lines"));
-            }
-        }
-        _ => {}
+    if let Some(note) = row_note(change) {
+        let _ = write!(s, "  ({note})");
     }
-
     s
 }
 
-/// Human-readable label for a change type.
-fn change_type_label(change: &ChangeType) -> &'static str {
-    match change {
+/// What a row says after a symbol's line: where a moved or renamed one was or
+/// went, and how long its text is and was. A row shows a changed signature
+/// itself.
+fn row_note(change: &SymbolChange) -> Option<String> {
+    let lines = |span: Option<Span>| {
+        let n = span_len(span?);
+        Some(format!("{n} {}", noun(n, "line", "lines")))
+    };
+    let length = match (&change.change, edited_part(change)) {
+        (ChangeType::Added, _) => Some(format!("new, {}", lines(change.new_span)?)),
+        (ChangeType::Deleted, _) => Some(format!("deleted, {}", lines(change.old_span)?)),
+        (_, Some(part @ ("body" | "text"))) => {
+            let old = span_len(change.old_span?);
+            Some(format!("{part}, {old}→{}", lines(change.new_span)?))
+        }
+        _ => None,
+    };
+    match (other_end(&change.change), length) {
+        (Some(end), Some(length)) => Some(format!("{end}; {length}")),
+        (end, length) => end.or(length),
+    }
+}
+
+/// What happened to a symbol, as its view says it: `body changed`, or `moved
+/// from src/a.rs, signature changed`.
+fn change_label(change: &SymbolChange) -> String {
+    let edit = edited_part(change).map(|part| format!("{part} changed"));
+    let what = match &change.change {
         ChangeType::Added => "added",
         ChangeType::Deleted => "deleted",
-        ChangeType::Edited(Edit::Body) => "body changed",
-        ChangeType::Edited(Edit::Signature) => "signature changed",
+        ChangeType::Unchanged => "unchanged",
         ChangeType::Renamed { .. } => "renamed",
         ChangeType::Moved { .. } => "moved",
-        ChangeType::RenamedAndMoved { .. } => "renamed and moved",
-        ChangeType::Unchanged => "unchanged",
+        ChangeType::Edited(_) => return edit.unwrap_or_default(),
+    };
+    let mut label = what.to_owned();
+    label.extend(other_end(&change.change).map(|end| format!(" {end}")));
+    label.extend(edit.map(|edit| format!(", {edit}")));
+    label
+}
+
+/// Where a moved symbol was or went, or what a renamed one was called.
+fn other_end(change: &ChangeType) -> Option<String> {
+    let shown = |path: &Path| rel(path, Path::new("."));
+    match change {
+        ChangeType::Moved { other, .. } => Some(match other {
+            OtherEnd::From(old) => format!("from {}", shown(old)),
+            OtherEnd::To(new) => format!("to {}", shown(new)),
+        }),
+        ChangeType::Renamed {
+            old_name,
+            old_parent,
+        } => Some(format!("from {}", qualified(old_parent, old_name))),
+        _ => None,
+    }
+}
+
+/// The part of a symbol that changed. A rename changes the signature, so a
+/// renamed symbol whose text is not the same but for the name says only
+/// that.
+fn edited_part(change: &SymbolChange) -> Option<&'static str> {
+    match (&change.change, &change.match_confidence) {
+        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy(_)) => Some("text"),
+        (other, _) => other.edit().map(|edit| match edit {
+            Edit::Signature => "signature",
+            Edit::Body => "body",
+        }),
     }
 }
 
@@ -523,7 +570,7 @@ fn change_type_label(change: &ChangeType) -> &'static str {
 fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (line, end_line) = change.span();
     let marker = format_marker(&change.change, &change.match_confidence);
-    let label = change_type_label(&change.change);
+    let label = change_label(change);
     Section {
         heading: format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
         names: Some(Item::Symbol),
@@ -537,7 +584,7 @@ fn change_lines(change: &SymbolChange) -> Vec<String> {
     let signature = [("BEFORE:", &change.old_sig), ("AFTER: ", &change.new_sig)];
     signature
         .into_iter()
-        .filter(|_| matches!(change.change, ChangeType::Edited(Edit::Signature)))
+        .filter(|_| change.change.edit() == Some(Edit::Signature))
         .filter_map(|(side, sig)| Some(format!("  {side} {}", sig.as_ref()?)))
         .chain(view_lines(&change.lines))
         .collect()
@@ -720,12 +767,14 @@ mod tests {
                 "fn_renamed",
                 ChangeType::Renamed {
                     old_name: "old_fn".to_string(),
+                    old_parent: String::new(),
                 },
             ),
             make_change(
                 "fn_moved",
                 ChangeType::Moved {
-                    old_path: PathBuf::from("old.rs"),
+                    other: OtherEnd::From(PathBuf::from("old.rs")),
+                    edit: None,
                 },
             ),
         ];

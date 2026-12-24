@@ -25,6 +25,7 @@ use crate::git::{self, Git, GitError};
 use crate::scope::{is_denied, ScopeError};
 
 pub use self::error::{DiffError, Unread};
+use self::overlay::Unlinked;
 pub use crate::budget::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
@@ -175,6 +176,8 @@ pub struct SymbolChange {
     pub kind: OutlineKind,
     pub change: ChangeType,
     pub match_confidence: MatchConfidence,
+    /// Where the symbol was in the old file and is in the new one, which are
+    /// two files for a move.
     pub old_span: Option<Span>,
     pub new_span: Option<Span>,
     pub old_sig: Option<String>,
@@ -189,11 +192,7 @@ impl SymbolChange {
     /// of the same name in different types stay apart.
     #[must_use]
     pub fn qualified_name(&self) -> String {
-        if self.parent.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{}::{}", self.parent, self.name)
-        }
+        qualified(&self.parent, &self.name)
     }
 
     /// Whether `name` names this symbol: its qualified name, spelled with
@@ -203,10 +202,21 @@ impl SymbolChange {
         self.name == name || self.qualified_name() == name.replace('.', "::")
     }
 
-    /// The span to show: the new one, or the old one for a symbol that is gone.
+    /// The span to show, in the file that shows the change: the new one, or
+    /// the old one for a symbol that is gone from there.
     #[must_use]
     pub fn span(&self) -> Span {
-        self.new_span.or(self.old_span).unwrap_or((0, 0))
+        let new_span = self.new_span.filter(|_| !self.change.moved_away());
+        new_span.or(self.old_span).unwrap_or((0, 0))
+    }
+}
+
+/// A symbol's name after its enclosing types and modules.
+fn qualified(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}::{name}")
     }
 }
 
@@ -222,10 +232,47 @@ pub enum ChangeType {
     Added,
     Deleted,
     Edited(Edit),
-    Renamed { old_name: String },
-    Moved { old_path: PathBuf },
-    RenamedAndMoved { old_name: String, old_path: PathBuf },
+    Renamed {
+        old_name: String,
+        /// Its enclosing types and modules then, as in [`SymbolChange`].
+        old_parent: String,
+    },
+    /// The symbol is in another file now. Both files show the change.
+    Moved {
+        other: OtherEnd,
+        edit: Option<Edit>,
+    },
     Unchanged,
+}
+
+/// The file at the other end of a move, from the one that shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherEnd {
+    From(PathBuf),
+    To(PathBuf),
+}
+
+impl ChangeType {
+    /// What changed in the text of a symbol that is on both sides under its
+    /// name.
+    pub(crate) fn edit(&self) -> Option<Edit> {
+        match self {
+            Self::Edited(edit) => Some(*edit),
+            Self::Moved { edit, .. } => *edit,
+            _ => None,
+        }
+    }
+
+    /// Whether the file that shows this change lost the symbol to another.
+    pub(crate) fn moved_away(&self) -> bool {
+        matches!(
+            self,
+            Self::Moved {
+                other: OtherEnd::To(_),
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +307,11 @@ pub struct FileOverlay {
 }
 
 impl FileOverlay {
+    /// The path the old side has the file at.
+    pub(crate) fn path_before(&self) -> &Path {
+        self.old_path.as_deref().unwrap_or(&self.path)
+    }
+
     pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
         self.symbol_changes
             .iter()
@@ -603,13 +655,11 @@ fn open_side(path: &Path) -> Result<(), Error> {
 /// Parse a patch and build one overlay per file, then match moves across
 /// files.
 fn build_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
-    let mut overlays = patch_overlays(raw, sides, repo);
-    overlay::cross_file_matching(&mut overlays);
-    overlays
+    overlay::cross_file_matching(patch_overlays(raw, sides, repo))
 }
 
 /// One overlay per file of a patch, before moves are matched across files.
-fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
+fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
     let file_diffs = parse::parse_unified_diff(raw);
     // Each FileDiff is independent and `compute_overlay` builds its own
     // tree-sitter parsers, so no shared mutable state crosses workers.
@@ -649,9 +699,8 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
         files.extend(untracked.files);
         untracked_left_out = untracked.left_out;
     }
-    overlay::cross_file_matching(&mut files);
     Ok(Changes {
-        files,
+        files: overlay::cross_file_matching(files),
         untracked_left_out,
     })
 }
@@ -1058,7 +1107,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     let sig_changed: HashSet<String> = overlays
         .iter()
         .flat_map(|o| o.symbol_changes.iter())
-        .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Signature)))
+        .filter(|c| c.change.edit() == Some(Edit::Signature))
         .map(|c| c.name.clone())
         .collect();
 
@@ -3212,6 +3261,311 @@ diff --git a/src/main.rs b/src/main.rs
         );
     }
 
+    /// The rows of an overview of the uncommitted changes that turn `before`
+    /// into `after`, as `file: row`, runs of spaces as one.
+    fn rows(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
+        let dir = repo_with(before);
+        write_files(dir.path(), after);
+        let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
+        rows_of(&out)
+    }
+
+    fn rows_of(overview: &str) -> Vec<String> {
+        let mut file = "";
+        let mut rows = Vec::new();
+        for line in overview.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                file = heading.split(' ').next().unwrap();
+            } else if line.starts_with("  [") {
+                let row: Vec<&str> = line.split_whitespace().collect();
+                rows.push(format!("{file}: {}", row.join(" ")));
+            }
+        }
+        rows
+    }
+
+    const TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for item in items {\n        sum += item;\n    }\n    sum\n}\n";
+    const OTHER_TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    db::query(\"select count(*) from orders\").rows().len() as u32\n}\n";
+
+    #[test]
+    fn a_symbol_with_the_same_body_moves_and_each_row_names_the_other_file() {
+        // Comments and layout are no part of a body.
+        let indented = TOTAL.replace("    sum\n", "    // Done.\n    sum\n");
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &indented)]
+            ),
+            [
+                "a.rs: [↦] total L1 (to b.rs)",
+                "b.rs: [↦] total L1 (from a.rs)"
+            ]
+        );
+    }
+
+    /// The old end is named by the path and the line it had then, though its
+    /// file has another path now.
+    #[test]
+    fn a_move_out_of_a_renamed_file_names_the_old_path_and_lines() {
+        let kept = "// A line that stays.\n".repeat(20);
+        let dir = repo_with(&[("a.rs", &format!("{kept}{TOTAL}")), ("b.rs", "")]);
+        git(dir.path(), &["mv", "a.rs", "z.rs"]);
+        write_files(dir.path(), &[("z.rs", &kept), ("b.rs", TOTAL)]);
+        commit_all(dir.path(), "rename one, move one");
+        let out = diff_at(dir.path(), last_commit(), None).unwrap();
+        assert_eq!(
+            rows_of(&out),
+            [
+                "b.rs: [↦] total L1 (from a.rs)",
+                "z.rs: [↦] total L21 (to b.rs)"
+            ]
+        );
+        assert!(
+            out.contains("z.rs (+0/\u{2212}7, renamed from a.rs, "),
+            "{out}"
+        );
+        assert!(out.contains("; symbols: 1 moved (~"), "{out}");
+    }
+
+    /// `A::total` of a module and of an impl read alike, and a third symbol
+    /// has their body, so which became which is not known. No file is the
+    /// other end of its own move.
+    #[test]
+    fn a_symbol_never_moves_within_its_file() {
+        let within = |head: &str| format!("{head} {{\n{TOTAL}}}\n");
+        let before = [within("mod A"), within("mod B").replace("total", "sum")].concat();
+        let rows = rows(&[("a.rs", &before)], &[("a.rs", &within("impl A"))]);
+        let functions = rows.iter().filter(|row| row.contains("::"));
+        let functions: Vec<&String> = functions.collect();
+        assert_eq!(functions.len(), 3, "{rows:#?}");
+        assert!(
+            functions.iter().all(|row| row.contains("[?→]")),
+            "{rows:#?}"
+        );
+    }
+
+    #[test]
+    fn a_symbol_with_a_similar_body_moves_with_a_change() {
+        let longer = TOTAL.replace("    sum\n", "    sum += 1;\n    sum\n");
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &longer)]
+            ),
+            [
+                "a.rs: [↦] total L1 (to b.rs; body, 7→8 lines)",
+                "b.rs: [↦] total L1 (from a.rs; body, 7→8 lines)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_with_another_signature_shows_both() {
+        let wider = TOTAL.replace("u32", "u64");
+        let signatures = "fn total(items: &[u32]) -> u32 → fn total(items: &[u64]) -> u64";
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", &wider)]
+            ),
+            [
+                format!("a.rs: [↦] total — {signatures} L1 (to b.rs)"),
+                format!("b.rs: [↦] total — {signatures} L1 (from a.rs)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_symbol_with_another_body_is_a_deletion_and_an_addition() {
+        assert_eq!(
+            rows(
+                &[("a.rs", TOTAL), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", OTHER_TOTAL)]
+            ),
+            [
+                "a.rs: [-] total L1 (deleted, 7 lines)",
+                "b.rs: [+] total L1 (new, 3 lines)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_import_or_an_export_never_moves() {
+        for (line, name) in [
+            ("import { a } from './a';", "a.ts"),
+            ("export * from './a';", "a.ts"),
+        ] {
+            let kept = "function kept() {}\n";
+            let with = format!("{line}\n{kept}");
+            let rows = rows(
+                &[(name, &with), ("b.ts", kept)],
+                &[(name, kept), ("b.ts", &with)],
+            );
+            let markers: Vec<&str> = rows.iter().filter_map(|r| r.split(' ').nth(1)).collect();
+            assert_eq!(markers, ["[-]", "[+]"], "{rows:#?}");
+        }
+    }
+
+    /// Three files lose or gain a `total`. The two with one body are a move,
+    /// whichever file the third is.
+    #[test]
+    fn bodies_settle_which_of_several_symbols_moved() {
+        let moved = ["(from", "(to"];
+        for (gone, come, other_is_new) in [("a.rs", "b.rs", true), ("c.rs", "a.rs", false)] {
+            let other = if gone == "a.rs" { "c.rs" } else { "b.rs" };
+            let (before, after) = if other_is_new {
+                ("", OTHER_TOTAL)
+            } else {
+                (OTHER_TOTAL, "")
+            };
+            let rows = rows(
+                &[(gone, TOTAL), (come, ""), (other, before)],
+                &[(gone, ""), (come, TOTAL), (other, after)],
+            );
+            for row in &rows {
+                let is_other = row.starts_with(other);
+                assert_eq!(
+                    moved.iter().any(|m| row.contains(m)),
+                    !is_other,
+                    "{rows:#?}"
+                );
+                assert!(!row.contains("[?→]"), "{rows:#?}");
+            }
+            assert_eq!(rows.len(), 3, "{rows:#?}");
+        }
+    }
+
+    /// Two files gain the body one lost: neither is known to be its move,
+    /// also where both copies are edited alike.
+    #[test]
+    fn symbols_that_fit_equally_well_stay_ambiguous() {
+        let edited = TOTAL.replace("sum += item", "sum += item + 1");
+        for copy in [TOTAL, &edited] {
+            let rows = rows(
+                &[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "")],
+                &[("a.rs", ""), ("b.rs", copy), ("c.rs", copy)],
+            );
+            assert_eq!(rows.len(), 3, "{rows:#?}");
+            assert!(
+                rows.iter().all(|row| row.contains("[?→] total")),
+                "{rows:#?}"
+            );
+        }
+    }
+
+    /// A rename says what the symbol was called, with its type where that is
+    /// what changed, and that its text changed too.
+    #[test]
+    fn a_renamed_symbol_names_what_it_was() {
+        let renamed = TOTAL.replace("total", "sum_of");
+        let longer = renamed.replace("    sum\n", "    sum += 1;\n    sum\n");
+        let of = |ty: &str| format!("struct A;\nstruct B;\nimpl {ty} {{\n{TOTAL}}}\n");
+        for (before, after, row) in [
+            (TOTAL, &renamed, "a.rs: [→] sum_of L1 (from total)"),
+            (
+                TOTAL,
+                &longer,
+                "a.rs: [→] sum_of L1 (from total; text, 7→8 lines)",
+            ),
+            (&of("A"), &of("B"), "a.rs: [→] B::total L4 (from A::total)"),
+        ] {
+            let rows = rows(&[("a.rs", before)], &[("a.rs", after)]);
+            assert!(rows.iter().any(|r| r == row), "no {row:?} in {rows:#?}");
+        }
+    }
+
+    /// The views of a move and a rename name the other end as their rows do.
+    #[test]
+    fn a_view_of_a_move_or_a_rename_names_its_other_end() {
+        let dir = repo_with(&[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "fn old() {}\n")]);
+        let wider = TOTAL.replace("u32", "u64");
+        write_files(
+            dir.path(),
+            &[("a.rs", ""), ("b.rs", &wider), ("c.rs", "fn new() {}\n")],
+        );
+        let view = |scope| diff_at(dir.path(), Source::Uncommitted, Some(scope)).unwrap();
+        for (scope, label) in [
+            (
+                "a.rs:total",
+                "\n  total (moved to b.rs, signature changed)\n  BEFORE: ",
+            ),
+            (
+                "b.rs:total",
+                "\n  total (moved from a.rs, signature changed)\n  BEFORE: ",
+            ),
+            (
+                "b.rs",
+                "\n## [↦] total — moved from a.rs, signature changed (L1-7)\n",
+            ),
+            ("c.rs:new", "\n  new (renamed from old)\n"),
+        ] {
+            let out = view(scope);
+            assert!(out.contains(label), "no {label:?}:\n{out}");
+        }
+    }
+
+    /// A log line has room for a name and its other end, not for lengths.
+    #[test]
+    fn a_log_names_the_other_end_of_a_move_and_a_rename() {
+        let dir = repo_with(&[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "fn old() {}\n")]);
+        write_files(
+            dir.path(),
+            &[("a.rs", ""), ("b.rs", TOTAL), ("c.rs", "fn new() {}\n")],
+        );
+        commit_all(dir.path(), "move one, rename one");
+        let log = log_at(dir.path(), "HEAD~1..HEAD", None).unwrap();
+        for file in [
+            "a.rs (+0/\u{2212}7):  [↦] total (to b.rs)\n",
+            "b.rs (+7/\u{2212}0):  [↦] total (from a.rs)\n",
+            "c.rs (+1/\u{2212}1):  [→] new (from old)\n",
+        ] {
+            assert!(log.contains(file), "no {file:?}:\n{log}");
+        }
+    }
+
+    /// The callers of a function that moved and takes other arguments break
+    /// as those of one that stayed do. One move is one changed signature.
+    #[test]
+    fn a_move_with_another_signature_warns_about_its_callers() {
+        let dir = repo_with(&[
+            ("a.rs", TOTAL),
+            ("b.rs", ""),
+            ("c.rs", "fn call() {\n    total(&[]);\n}\n"),
+        ]);
+        let wider = TOTAL.replace("u32", "u64");
+        write_files(dir.path(), &[("a.rs", ""), ("b.rs", &wider)]);
+        let walk = Some(WalkConfig::default());
+        let out = diff_from(Source::Uncommitted, dir.path(), None, None, walk, 0, None).unwrap();
+        let blast = "⚠ blast: `total` signature changed — 1 caller may need updating";
+        assert!(out.contains(blast), "{out}");
+        assert!(!out.contains("⚠ warning"), "{out}");
+    }
+
+    /// A move is one change, though both its files show it, and it counts
+    /// when only one of them is in the answer.
+    #[test]
+    fn the_header_counts_a_move_once() {
+        let dir = repo_with(&[("one/a.rs", TOTAL), ("two/b.rs", "")]);
+        write_files(dir.path(), &[("one/a.rs", ""), ("two/b.rs", TOTAL)]);
+        commit_all(dir.path(), "move");
+        for (scope, files) in [
+            (None, "2 files"),
+            (Some("one"), "1 file"),
+            (Some("two"), "1 file"),
+        ] {
+            let out = diff_at(dir.path(), last_commit(), scope).unwrap();
+            let head = format!("— {files}; symbols: 1 moved (~");
+            assert!(out.contains(&head), "{scope:?}: {out}");
+        }
+        // Back again: two moves, one in each commit.
+        write_files(dir.path(), &[("one/a.rs", TOTAL), ("two/b.rs", "")]);
+        commit_all(dir.path(), "move back");
+        write_files(dir.path(), &[("one/a.rs", ""), ("two/b.rs", TOTAL)]);
+        commit_all(dir.path(), "and again");
+        let log = log_at(dir.path(), "HEAD~3..HEAD", None).unwrap();
+        assert!(log.contains("symbols: 3 moved\n"), "{log}");
+    }
+
     /// A move keeps its owner: `A::run` gone from one file and `B::run` new
     /// in another are a deletion and an addition, while a top-level
     /// function that changes file is a move.
@@ -3822,7 +4176,7 @@ diff --git a/src/main.rs b/src/main.rs
         commit_all(dir.path(), "each kind");
 
         let overview = diff_at(dir.path(), last_commit(), None).unwrap();
-        let counts = "3 files; symbols: 1 changed, 1 new, 1 deleted and 2 moved";
+        let counts = "3 files; symbols: 1 changed, 1 new, 1 deleted and 1 moved";
         let head = format!("# Diff: HEAD~1..HEAD — {counts} (~");
         assert!(overview.starts_with(&head), "{overview}");
         for (marker, n) in [("[~]", 1), ("[+]", 1), ("[-]", 1), ("[↦]", 2)] {

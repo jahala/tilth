@@ -93,18 +93,23 @@ enum Sides<'a> {
     New(&'a DiffSymbol),
 }
 
+/// A change, and its symbol when only one side has it: a match in another
+/// file is still to be looked for.
+pub(super) type Matched<'a> = (SymbolChange, Option<&'a DiffSymbol>);
+
 /// A change between an old and a new symbol, either of which may be absent.
 fn change_of(
     sides: Sides<'_>,
     change: ChangeType,
     match_confidence: MatchConfidence,
-) -> SymbolChange {
+) -> Matched<'_> {
     let (old, new, named) = match sides {
         Sides::Both(old, new) => (Some(old), Some(new), new),
         Sides::Old(old) => (Some(old), None, old),
         Sides::New(new) => (None, Some(new), new),
     };
-    SymbolChange {
+    let alone = (old.is_none() || new.is_none()).then_some(named);
+    let change = SymbolChange {
         name: named.identity.name.clone(),
         parent: named.parent.clone(),
         kind: named.identity.kind,
@@ -115,6 +120,16 @@ fn change_of(
         old_sig: old.and_then(|s| s.signature.clone()),
         new_sig: new.and_then(|s| s.signature.clone()),
         lines: Vec::new(),
+    };
+    (change, alone)
+}
+
+/// The change to a symbol that was `old` under another name or in another
+/// type.
+fn renamed(old: &DiffSymbol) -> ChangeType {
+    ChangeType::Renamed {
+        old_name: old.identity.name.clone(),
+        old_parent: old.parent.clone(),
     }
 }
 
@@ -123,9 +138,18 @@ fn change_of(
 /// Returns a `SymbolChange` for **every** matched pair (including unchanged)
 /// plus any unmatched old (Deleted) and unmatched new (Added), in file order.
 pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<SymbolChange> {
+    let matched = match_with_texts(old, new).into_iter();
+    matched.map(|(change, _)| change).collect()
+}
+
+/// [`match_symbols`], with the symbol of each change that only one side has.
+pub(super) fn match_with_texts<'a>(
+    old: &'a [DiffSymbol],
+    new: &'a [DiffSymbol],
+) -> Vec<Matched<'a>> {
     let mut old_matched = vec![false; old.len()];
     let mut new_matched = vec![false; new.len()];
-    let mut changes: Vec<SymbolChange> = Vec::new();
+    let mut changes: Vec<Matched> = Vec::new();
 
     // ------------------------------------------------------------------
     // Phase 1: Identity match
@@ -167,12 +191,9 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
         }
         if let ([oi], [ni]) = (&old_idxs[..], &new_idxs[..]) {
             let (o, n) = (&old[*oi], &new[*ni]);
-            let renamed = ChangeType::Renamed {
-                old_name: o.identity.name.clone(),
-            };
             changes.push(change_of(
                 Sides::Both(o, n),
-                renamed,
+                renamed(o),
                 MatchConfidence::Structural,
             ));
             continue;
@@ -191,22 +212,20 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
     let similar = similar_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
 
     // Greedy: the best pair first.
-    for (oi, ni, score) in similar {
+    for ((oi, o), (ni, n), score) in similar {
         if old_matched[oi] || new_matched[ni] {
             continue;
         }
         old_matched[oi] = true;
         new_matched[ni] = true;
 
-        let change = if old[oi].identity.name == new[ni].identity.name {
+        let change = if o.identity.name == n.identity.name {
             ChangeType::Edited(Edit::Body)
         } else {
-            ChangeType::Renamed {
-                old_name: old[oi].identity.name.clone(),
-            }
+            renamed(o)
         };
         changes.push(change_of(
-            Sides::Both(&old[oi], &new[ni]),
+            Sides::Both(o, n),
             change,
             MatchConfidence::Fuzzy(score),
         ));
@@ -236,7 +255,7 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
 
     // The phases walk hash maps, whose order changes from run to run. Sort
     // so the output is the same every time, in file order.
-    changes.sort_by(|a, b| {
+    changes.sort_by(|(a, _), (b, _)| {
         (a.span(), a.qualified_name(), a.old_span).cmp(&(b.span(), b.qualified_name(), b.old_span))
     });
     changes
@@ -250,13 +269,13 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
 /// other.
 const SIMILAR: f32 = 0.8;
 
+/// A symbol to match, under the key its caller knows it by.
+pub(super) type Keyed<'a, K> = (K, &'a DiffSymbol);
+
 /// The old and the new symbols of one kind whose text has the same
-/// structure, by the keys the caller gives them: one of each is a pair, and
-/// more fit each other equally well.
-pub(super) fn same_text<K: Copy>(
-    old: &[(K, &DiffSymbol)],
-    new: &[(K, &DiffSymbol)],
-) -> Vec<(Vec<K>, Vec<K>)> {
+/// structure, by their keys: one of each is a pair, and more fit each other
+/// equally well.
+pub(super) fn same_text<K: Copy>(old: &[Keyed<K>], new: &[Keyed<K>]) -> Vec<(Vec<K>, Vec<K>)> {
     let mut groups: HashMap<(OutlineKind, u64), (Vec<K>, Vec<K>)> = HashMap::new();
     let structure = |symbol: &DiffSymbol| (symbol.identity.kind, symbol.structural_hash);
     for &(key, symbol) in old {
@@ -276,24 +295,24 @@ pub(super) fn same_text<K: Copy>(
     clippy::cast_precision_loss,
     reason = "by design: a size ratio; line lengths fit the f32 mantissa"
 )]
-pub(super) fn similar_text<K: Copy>(
-    old: &[(K, &DiffSymbol)],
-    new: &[(K, &DiffSymbol)],
-) -> Vec<(K, K, f32)> {
-    let mut similar: Vec<(K, K, f32)> = Vec::new();
-    for &(old_key, old) in old {
-        for &(new_key, new) in new {
-            if old.identity.kind != new.identity.kind {
+pub(super) fn similar_text<'a, K: Copy>(
+    old: &[Keyed<'a, K>],
+    new: &[Keyed<'a, K>],
+) -> Vec<(Keyed<'a, K>, Keyed<'a, K>, f32)> {
+    let mut similar = Vec::new();
+    for &old in old {
+        for &new in new {
+            if old.1.identity.kind != new.1.identity.kind {
                 continue;
             }
-            let (old, new) = (&old.source_text, &new.source_text);
-            let (shorter, longer) = (old.len().min(new.len()), old.len().max(new.len()));
+            let (a, b) = (&old.1.source_text, &new.1.source_text);
+            let (shorter, longer) = (a.len().min(b.len()), a.len().max(b.len()));
             if longer == 0 || (shorter as f32 / longer as f32) < SIMILAR {
                 continue;
             }
-            let score = strsim::sorensen_dice(old, new) as f32;
+            let score = strsim::sorensen_dice(a, b) as f32;
             if score >= SIMILAR {
-                similar.push((old_key, new_key, score));
+                similar.push((old, new, score));
             }
         }
     }
@@ -315,7 +334,7 @@ pub(super) fn edit_between(old: &DiffSymbol, new: &DiffSymbol) -> Edit {
 // ---------------------------------------------------------------------------
 
 /// The symbols not yet matched, by their index.
-fn unmatched<'a>(symbols: &'a [DiffSymbol], matched: &[bool]) -> Vec<(usize, &'a DiffSymbol)> {
+fn unmatched<'a>(symbols: &'a [DiffSymbol], matched: &[bool]) -> Vec<Keyed<'a, usize>> {
     let symbols = symbols.iter().enumerate();
     symbols.filter(|&(i, _)| !matched[i]).collect()
 }
@@ -1356,7 +1375,7 @@ mod tests {
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
         assert!(
-            matches!(&changes[0].change, ChangeType::Renamed { old_name } if old_name == "foo")
+            matches!(&changes[0].change, ChangeType::Renamed { old_name, .. } if old_name == "foo")
         );
         assert!(matches!(
             changes[0].match_confidence,
@@ -1464,7 +1483,7 @@ mod tests {
         assert_eq!(fuzzy.len(), 1);
         assert!(matches!(
             &fuzzy[0].change,
-            ChangeType::Renamed { old_name } if old_name == "handle_request"
+            ChangeType::Renamed { old_name, .. } if old_name == "handle_request"
         ));
     }
 

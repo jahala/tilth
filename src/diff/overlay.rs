@@ -7,10 +7,12 @@ use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
 use tilth_core::{conflict, Parsed};
 
 use super::gaps::{self, Region};
-use super::matching::{build_diff_symbols, match_symbols};
+use super::matching::{
+    build_diff_symbols, edit_between, match_with_texts, same_text, similar_text, Keyed,
+};
 use super::{
-    ChangeType, Conflict, DiffLineKind, Edit, FileDiff, FileOverlay, FileStatus, Hunk, LineCounts,
-    MatchConfidence, Side, Sides, SymbolChange, Unread, ViewLine, Warning,
+    ChangeType, Conflict, DiffLineKind, DiffSymbol, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
+    LineCounts, MatchConfidence, OtherEnd, Side, Sides, SymbolChange, Unread, ViewLine, Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -25,7 +27,7 @@ use crate::git::{Git, GitError};
 /// symbol that holds it (see `attribute_lines`). Lines no symbol takes, and
 /// all lines of a file with no outline, stay visible in `other_lines`.
 /// `repo` anchors git commands and working-tree reads.
-pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> FileOverlay {
+pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> Unlinked {
     let heading_side = if file_diff.status == FileStatus::Deleted {
         &sides.old
     } else {
@@ -57,10 +59,10 @@ pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
 
     // Binary or generated files: counts only, the formatter summarizes them.
     if file_diff.is_binary || file_diff.is_generated {
-        return overlay;
+        return overlay.into();
     }
 
-    let (mut changes, new) = match file_contents(file_diff, sides, repo) {
+    let (mut matched, new) = match file_contents(file_diff, sides, repo) {
         // When either side cannot be read, matching would report every
         // symbol as added or deleted. Skip it and keep the reason; the lines
         // still show.
@@ -76,82 +78,181 @@ pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
     };
     // A whole added or deleted file lists its declarations, not its imports.
     if matches!(file_diff.status, FileStatus::Added | FileStatus::Deleted) {
-        changes.retain(|c| !matches!(c.kind, OutlineKind::Import | OutlineKind::Export));
+        matched.retain(|(change, _)| !is_import_or_export(change.kind));
     }
+    let (mut changes, alone): (Vec<_>, Vec<_>) = matched.into_iter().unzip();
     overlay.other_lines = attribute_lines(&file_diff.hunks, &mut changes, &new);
     overlay.symbol_changes = changes;
-    overlay
+    let may_move = |symbol: &DiffSymbol| !is_import_or_export(symbol.identity.kind);
+    let alone = (0..).zip(alone);
+    let alone = alone.filter_map(|(at, symbol)| Some((at, symbol.filter(may_move)?)));
+    Unlinked {
+        overlay,
+        alone: alone.collect(),
+    }
 }
 
-/// Cross-file move detection: match Deleted symbols in one file with Added
-/// symbols in another by kind and qualified name, so a method moves only
-/// within its own type. Unique pairs become `Moved{old_path}`.
-pub(crate) fn cross_file_matching(overlays: &mut [FileOverlay]) {
-    // Collect all Deleted and Added symbols with their overlay index + change index.
-    let mut deleted: HashMap<(OutlineKind, String), Vec<(usize, usize)>> = HashMap::new();
-    let mut added: HashMap<(OutlineKind, String), Vec<(usize, usize)>> = HashMap::new();
+fn is_import_or_export(kind: OutlineKind) -> bool {
+    matches!(kind, OutlineKind::Import | OutlineKind::Export)
+}
 
-    for (oi, overlay) in overlays.iter().enumerate() {
-        for (ci, change) in overlay.symbol_changes.iter().enumerate() {
-            match &change.change {
-                ChangeType::Deleted => {
-                    deleted
-                        .entry((change.kind, change.qualified_name()))
-                        .or_default()
-                        .push((oi, ci));
+/// One file's overlay before moves are matched across files, which takes the
+/// text of each symbol that only one side of the file has.
+#[derive(Debug)]
+pub(crate) struct Unlinked {
+    pub(super) overlay: FileOverlay,
+    /// By index into the overlay's changes. An import or an export is not
+    /// among them: such a line is written where it is needed and never moves.
+    alone: Vec<(usize, DiffSymbol)>,
+}
+
+impl From<FileOverlay> for Unlinked {
+    /// A file with no symbols to match.
+    fn from(overlay: FileOverlay) -> Self {
+        let alone = Vec::new();
+        Self { overlay, alone }
+    }
+}
+
+/// A symbol change, by the index of its file and its index in that file.
+type At = (usize, usize);
+
+/// The deleted and the added symbols of one kind and name.
+#[derive(Default)]
+struct Namesakes<'a> {
+    deleted: Vec<Keyed<'a, At>>,
+    added: Vec<Keyed<'a, At>>,
+}
+
+/// What some deletions and additions of one name are to each other.
+enum Link {
+    Move {
+        from: At,
+        to: At,
+        edit: Option<Edit>,
+        confidence: MatchConfidence,
+    },
+    /// They fit each other equally well.
+    Ambiguous(Vec<At>),
+}
+
+/// Cross-file move detection. A symbol deleted in one file and added in
+/// another has moved when kind, qualified name and text agree, so a method
+/// moves only within its own type. Texts are judged as inside one file: the
+/// same structure is a move, and a similar text a move with an edit.
+pub(crate) fn cross_file_matching(files: Vec<Unlinked>) -> Vec<FileOverlay> {
+    let (mut overlays, alone): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .map(|file| (file.overlay, file.alone))
+        .unzip();
+    let mut namesakes: HashMap<(OutlineKind, String), Namesakes> = HashMap::new();
+    for (file, alone) in alone.iter().enumerate() {
+        for (at, symbol) in alone {
+            let change = &overlays[file].symbol_changes[*at];
+            let name = (change.kind, change.qualified_name());
+            let group = namesakes.entry(name).or_default();
+            let side = match change.new_span {
+                Some(_) => &mut group.added,
+                None => &mut group.deleted,
+            };
+            side.push(((file, *at), symbol));
+        }
+    }
+    // No change is in two links, so their order does not matter.
+    for link in namesakes.into_values().flat_map(links) {
+        match link {
+            // Inside one file `match_symbols` has decided.
+            Link::Move { from, to, .. } if from.0 == to.0 => {}
+            Link::Move {
+                from,
+                to,
+                edit,
+                confidence,
+            } => mark_moved(&mut overlays, from, to, edit, &confidence),
+            Link::Ambiguous(candidates) => {
+                let confidence = MatchConfidence::Ambiguous(candidates.len() as u32);
+                for (file, at) in candidates {
+                    overlays[file].symbol_changes[at].match_confidence = confidence.clone();
                 }
-                ChangeType::Added => {
-                    added
-                        .entry((change.kind, change.qualified_name()))
-                        .or_default()
-                        .push((oi, ci));
-                }
-                _ => {}
             }
         }
     }
+    overlays
+}
 
-    // Collect mutations: (overlay_idx, change_idx, new_change_type, new_confidence)
-    let mut mutations: Vec<(usize, usize, ChangeType, MatchConfidence)> = Vec::new();
-
-    for (key, del_locs) in &deleted {
-        if let Some(add_locs) = added.get(key) {
-            if del_locs.len() == 1 && add_locs.len() == 1 {
-                let (del_oi, del_ci) = del_locs[0];
-                let (add_oi, add_ci) = add_locs[0];
-                // Must be in different files to be a cross-file move.
-                if del_oi != add_oi {
-                    let old_path = overlays[del_oi].path.clone();
-                    mutations.push((
-                        add_oi,
-                        add_ci,
-                        ChangeType::Moved {
-                            old_path: old_path.clone(),
-                        },
-                        MatchConfidence::Exact,
-                    ));
-                    // Mark the deleted side as Moved too (so formatter can show it).
-                    mutations.push((
-                        del_oi,
-                        del_ci,
-                        ChangeType::Moved { old_path },
-                        MatchConfidence::Exact,
-                    ));
-                }
-            } else {
-                // Ambiguous — multiple candidates.
-                let count = (del_locs.len() + add_locs.len()) as u32;
-                for &(oi, ci) in add_locs {
-                    mutations.push((oi, ci, ChangeType::Added, MatchConfidence::Ambiguous(count)));
-                }
-            }
-        }
+/// The links between symbols of one kind and name: first those with the same
+/// text, then the most alike.
+fn links(namesakes: Namesakes) -> Vec<Link> {
+    let Namesakes {
+        mut deleted,
+        mut added,
+    } = namesakes;
+    let mut links = Vec::new();
+    for (from, to) in same_text(&deleted, &added) {
+        deleted.retain(|(at, _)| !from.contains(at));
+        added.retain(|(at, _)| !to.contains(at));
+        links.push(match (&from[..], &to[..]) {
+            (&[from], &[to]) => Link::Move {
+                from,
+                to,
+                edit: None,
+                confidence: MatchConfidence::Structural,
+            },
+            _ => Link::Ambiguous([from, to].concat()),
+        });
     }
 
-    // Each change takes at most one mutation, so their order does not matter.
-    for (oi, ci, change, confidence) in mutations {
-        overlays[oi].symbol_changes[ci].change = change;
-        overlays[oi].symbol_changes[ci].match_confidence = confidence;
+    let mut similar = similar_text(&deleted, &added);
+    while let Some(&((from, old), (to, new), score)) = similar.first() {
+        let mut ends: Vec<At> = similar
+            .iter()
+            .take_while(|rival| rival.2 >= score)
+            .map(|((from, _), (to, _), _)| [*from, *to])
+            .filter(|ends| ends[0] == from || ends[1] == to)
+            .flatten()
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
+        similar.retain(|((from, _), (to, _), _)| !ends.contains(from) && !ends.contains(to));
+        links.push(if ends.len() == 2 {
+            Link::Move {
+                from,
+                to,
+                edit: Some(edit_between(old, new)),
+                confidence: MatchConfidence::Fuzzy(score),
+            }
+        } else {
+            Link::Ambiguous(ends)
+        });
+    }
+    links
+}
+
+/// Marks the deletion `from` and the addition `to` as one move: each names
+/// the other's file, and both hold the symbol's old and new side.
+fn mark_moved(
+    files: &mut [FileOverlay],
+    from: At,
+    to: At,
+    edit: Option<Edit>,
+    confidence: &MatchConfidence,
+) {
+    let old_file = files[from.0].path_before().to_path_buf();
+    let new_file = files[to.0].path.clone();
+    let old = &files[from.0].symbol_changes[from.1];
+    let (old_span, old_sig) = (old.old_span, old.old_sig.clone());
+    let new = &files[to.0].symbol_changes[to.1];
+    let (new_span, new_sig) = (new.new_span, new.new_sig.clone());
+    for ((file, at), other) in [
+        (from, OtherEnd::To(new_file)),
+        (to, OtherEnd::From(old_file)),
+    ] {
+        let change = &mut files[file].symbol_changes[at];
+        change.change = ChangeType::Moved { other, edit };
+        change.match_confidence = confidence.clone();
+        (change.old_span, change.new_span) = (old_span, new_span);
+        change.old_sig.clone_from(&old_sig);
+        change.new_sig.clone_from(&new_sig);
     }
 }
 
@@ -163,7 +264,9 @@ pub(crate) fn signature_warnings<'a>(
     let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for overlay in overlays {
         for change in &overlay.symbol_changes {
-            if matches!(change.change, ChangeType::Edited(Edit::Signature)) {
+            // The file a symbol moved from shows the change a second time.
+            let signature = change.change.edit() == Some(Edit::Signature);
+            if signature && !change.change.moved_away() {
                 *counts.entry(change.qualified_name()).or_default() += 1;
             }
         }
@@ -230,8 +333,13 @@ pub(crate) fn count_changed_lines(hunks: &[Hunk]) -> LineCounts {
 /// read in its own language, from its own path and content: a rename can
 /// change the extension, and a `.h` can gain or lose C++. A side that is not
 /// code, or has no outline, has no symbols; when neither has any, there is
-/// nothing to match.
-fn symbol_changes(old_path: &Path, path: &Path, old: &str, new: &str) -> Vec<SymbolChange> {
+/// nothing to match. A symbol that only one side has comes with its change.
+fn symbol_changes(
+    old_path: &Path,
+    path: &Path,
+    old: &str,
+    new: &str,
+) -> Vec<(SymbolChange, Option<DiffSymbol>)> {
     let symbols = |path: &Path, content: &str| match detect_file_type_with_content(path, content) {
         FileType::Code(lang) if !content.is_empty() => Some(build_diff_symbols(content, lang)),
         _ => None,
@@ -240,7 +348,11 @@ fn symbol_changes(old_path: &Path, path: &Path, old: &str, new: &str) -> Vec<Sym
     if old_syms.is_none() && new_syms.is_none() {
         return Vec::new();
     }
-    match_symbols(&old_syms.unwrap_or_default(), &new_syms.unwrap_or_default())
+    let (old_syms, new_syms) = (old_syms.unwrap_or_default(), new_syms.unwrap_or_default());
+    let matched = match_with_texts(&old_syms, &new_syms).into_iter();
+    matched
+        .map(|(change, alone)| (change, alone.cloned()))
+        .collect()
 }
 
 /// Give each patch line to the innermost symbol whose span holds it: a
@@ -567,7 +679,7 @@ mod tests {
             is_generated: false,
             is_binary: false,
         };
-        let overlay = compute_overlay(&file_diff, &sides, dir.path());
+        let overlay = compute_overlay(&file_diff, &sides, dir.path()).overlay;
         assert!(overlay.symbol_changes.is_empty(), "{overlay:?}");
         assert!(
             matches!(&overlay.read_error, Some(Unread::Io { path, .. }) if *path == missing),
@@ -619,7 +731,8 @@ mod tests {
         let old = "#pragma once\nclass Shape {\n public:\n  int area() { return 0; }\n};\n";
         let new = "#pragma once\nstruct shape { int sides; };\nint area(struct shape *s);\n";
         let changes = symbol_changes(Path::new("shape.h"), Path::new("shape.h"), old, new);
-        let shape = changes.iter().find(|c| c.name == "Shape").expect("Shape");
+        let mut only_changes = changes.iter().map(|(change, _)| change);
+        let shape = only_changes.find(|c| c.name == "Shape").expect("Shape");
         assert!(
             shape.kind == OutlineKind::Class && matches!(shape.change, ChangeType::Deleted),
             "{changes:#?}"

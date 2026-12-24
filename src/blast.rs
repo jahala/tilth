@@ -44,7 +44,7 @@ pub(crate) fn touched_symbols(before: &str, after: &str, lang: Lang) -> Vec<Touc
         }
         let name = match change.change {
             ChangeType::Edited(Edit::Signature) | ChangeType::Deleted => change.name,
-            ChangeType::Renamed { old_name } => old_name,
+            ChangeType::Renamed { old_name, .. } => old_name,
             _ => continue,
         };
         let Some((line, _)) = change.old_span else {

@@ -7,7 +7,7 @@ use std::path::Path;
 use rayon::prelude::*;
 use tilth_core::source::{self, OpenFile, MAX_FILE_SIZE};
 
-use super::overlay::compute_overlay;
+use super::overlay::{compute_overlay, Unlinked};
 use super::{
     parse, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides, Unread,
 };
@@ -19,7 +19,7 @@ pub(super) const CAP: usize = 100;
 
 /// The untracked files a diff shows, and how many more it left out.
 pub(super) struct Untracked {
-    pub files: Vec<FileOverlay>,
+    pub files: Vec<Unlinked>,
     pub left_out: usize,
 }
 
@@ -63,7 +63,7 @@ enum Content {
 /// The overlay of the untracked file at `path`, whose whole content is
 /// added. A binary file is named, and a file over [`MAX_FILE_SIZE`] is named
 /// and not read.
-fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
+fn added(path: &Path, sides: &Sides, repo: &Path) -> Unlinked {
     let mut file_diff = FileDiff {
         path: path.to_path_buf(),
         old_path: None,
@@ -77,19 +77,19 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> FileOverlay {
         Ok(Content::Text(text)) => file_diff.hunks = whole_file_added(&text),
         Ok(Content::Binary) => file_diff.is_binary = true,
         Ok(Content::TooLarge) => {
-            return unread(path, Unread::TooLarge);
+            return unread(path, Unread::TooLarge).into();
         }
         Err(source) => {
             let why = Unread::Io {
                 path: path.to_path_buf(),
                 source,
             };
-            return unread(path, why);
+            return unread(path, why).into();
         }
     }
-    let mut overlay = compute_overlay(&file_diff, sides, repo);
-    overlay.status = FileStatus::Untracked;
-    overlay
+    let mut file = compute_overlay(&file_diff, sides, repo);
+    file.overlay.status = FileStatus::Untracked;
+    file
 }
 
 /// The overlay of an untracked file that was not read, saying `why`.
