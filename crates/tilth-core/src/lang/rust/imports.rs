@@ -32,6 +32,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name,
     package: None,
+    names_type: None,
+    program_wide: None,
     reexports: None,
     private_names: Some(crate_private_names),
 };

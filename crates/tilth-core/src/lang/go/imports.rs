@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    declared_name, module_by_directory, module_by_stem, source_by_shape, text, unquote, Binding,
-    Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
+    is_under, module_by_directory, module_by_stem, one_package, source_by_shape, text, unquote,
+    Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -27,7 +27,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name,
     package: Some(Package {
-        declared: |root, src| declared_name(root, "package_clause", src),
+        around: |node, src| one_package(node, "package_clause", src),
         members: Members::Directory {
             // It takes a name that starts with `_` or `.` too, which the go
             // tool ignores and `is_package_file` leaves out.
@@ -36,10 +36,32 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
                 name.ends_with(b".go") && !name.ends_with(b"_test.go")
             },
         },
+        root: None,
+        continues: |_, _| false,
     }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// A type has a kind of its own where only a type can stand. A conversion
+/// (`T(x)`, `(*T)(nil)`) and a method's own value (`T.Method`) name one by an
+/// identifier.
+fn names_type(node: Node, _: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match (node.kind(), parent.kind()) {
+        ("type_identifier", "type_spec" | "type_alias") => !is_under(parent, "name", node),
+        ("type_identifier", _) => true,
+        ("identifier", "call_expression") => is_under(parent, "function", node),
+        ("identifier", "selector_expression" | "unary_expression") => {
+            is_under(parent, "operand", node)
+        }
+        _ => false,
+    }
+}
 
 /// `import "m"` and `import ( "a"; x "b" )`, one module per spec.
 fn specs(node: Node, statement: Node, src: &str, out: &mut Vec<Reference>) {

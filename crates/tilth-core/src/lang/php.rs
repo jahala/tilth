@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Reference, Resolver, Statements, Target,
+    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
+    Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::treesitter::is_bodiless;
@@ -96,10 +96,71 @@ const IMPORTS: ImportRules = ImportRules {
         reached_by_import: |_, _| false,
     }),
     module_name: module_by_stem,
-    package: None,
+    package: Some(Package {
+        around: |node, src| vec![namespace(node, src)],
+        members: Members::Namespace,
+        root: Some("\\"),
+        continues: |_, _| false,
+    }),
+    names_type: Some(names_type),
+    program_wide: None,
     reexports: None,
     private_names: None,
 };
+
+/// The namespace `node` is in: the one whose body holds it, or the last one
+/// declared before it without a body.
+fn namespace(node: Node, src: &str) -> String {
+    let mut inner = node;
+    for outer in ancestors(node) {
+        let mut cursor = outer.walk();
+        let declared = outer.named_children(&mut cursor).filter(|child| {
+            child.kind() == "namespace_definition"
+                && child.child_by_field_name("body").is_none()
+                && child.start_byte() < inner.start_byte()
+        });
+        let around = (outer.kind() == "namespace_definition").then_some(outer);
+        if let Some(namespace) = around.or_else(|| declared.last()) {
+            let name = namespace.child_by_field_name("name");
+            return name.map(|name| compact(name, src)).unwrap_or_default();
+        }
+        inner = outer;
+    }
+    String::new()
+}
+
+/// The grammar has one kind of name, so its place, or that of the qualified
+/// name it ends, says what it names.
+fn names_type(node: Node, src: &str) -> bool {
+    let Some(parent) = node.parent().filter(|_| node.kind() == "name") else {
+        return false;
+    };
+    let is_qualified = matches!(parent.kind(), "qualified_name" | "relative_name");
+    let (node, parent) = match parent.parent() {
+        Some(around) if is_qualified => (parent, around),
+        _ => (node, parent),
+    };
+    match parent.kind() {
+        "attribute"
+        | "base_clause"
+        | "class_interface_clause"
+        | "named_type"
+        | "object_creation_expression"
+        | "use_as_clause"
+        | "use_declaration"
+        | "use_instead_of_clause" => true,
+        "scoped_call_expression" | "scoped_property_access_expression" => {
+            is_under(parent, "scope", node)
+        }
+        "class_constant_access_expression" => parent.named_child(0) == Some(node),
+        "binary_expression" => {
+            let operator = parent.child_by_field_name("operator");
+            is_under(parent, "right", node)
+                && operator.is_some_and(|o| text(o, src).eq_ignore_ascii_case("instanceof"))
+        }
+        _ => false,
+    }
+}
 
 /// Whether `line` opens with one of the four expressions that include a file.
 fn opens_include(line: &str) -> bool {

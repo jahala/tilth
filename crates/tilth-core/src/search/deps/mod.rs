@@ -2,16 +2,17 @@
 //! `analyze_deps` returns the data; the `tilth` binary renders it for
 //! `tilth_deps`.
 
+mod names;
+
 use crate::canonical;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use std::sync::Mutex;
 
 use crate::error::TilthError;
-use crate::imports::{
-    declared_package, is_external, reached_by_import, references, resolves_imports, Unit,
-};
+use crate::imports::{is_external, reached_by_import, references, resolves_imports, Unit};
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
 use crate::lang::{
@@ -21,17 +22,19 @@ use crate::manifests::Manifests;
 use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
 use crate::search::callees::{extract_callee_names, resolve_callees};
-use crate::search::callers::{find_callers_batch, CallerMatch};
+use crate::search::callers::{call_sites, walk_naming, CallerMatch};
 use crate::search::scope::Caller;
 use crate::search::walk::{Walk, WalkConfig};
-use crate::source::mentions;
+use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
+use names::{Exports, Meaning};
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
-/// parse most of the tree. Past this many, the names other files import
-/// by name come first, the most imported first; then the longest, with the
-/// methods an interface only declares last. A short name (`new`, `fmt`) is
+/// parse most of the tree. Past this many, the file's types come first in a
+/// language that names another file's types without an import of the file;
+/// then the names other files import by name, the most imported first; then
+/// the longest, with the methods an interface only declares last. A short name (`new`, `fmt`) is
 /// one other files define too, so its calls say least about this file.
 pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 
@@ -41,7 +44,8 @@ pub struct DepsResult {
     pub target: PathBuf,
     pub uses_local: Vec<LocalDep>,
     pub uses_external: Vec<String>,
-    /// Every file that calls one of the target's symbols, same directory
+    /// Every file that calls one of the target's symbols, uses one of its
+    /// types or imports it, same directory
     /// first, then non-tests before tests, then by path.
     pub used_by: Vec<Dependent>,
     /// Code files skipped for size although they name one of the target's
@@ -55,9 +59,22 @@ pub struct DepsResult {
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it
     /// does not (Java, Ruby, a Go test file, a C source file, whose header is what
-    /// others include), nothing tells a dependent found by name from a real
-    /// one.
+    /// others include), a call on a value (`till.open()`) is by name in every
+    /// file, a real dependent's too.
     pub importable: bool,
+}
+
+impl DepsResult {
+    /// Whether the target's types are the first of its names to be searched
+    /// for: its language uses another file's types without an import of the
+    /// file.
+    #[must_use]
+    pub fn searches_types_first(&self) -> bool {
+        match detect_file_type(&self.target) {
+            FileType::Code(lang) => spec(lang).imports.names_type.is_some(),
+            _ => false,
+        }
+    }
 }
 
 /// A local file or package the target uses, with the names it uses from it.
@@ -69,48 +86,54 @@ pub struct LocalDep {
 }
 
 /// A file that depends on the target: it calls one of the target's names,
-/// imports the target, or both.
+/// uses one of its types, or imports it.
 #[derive(Debug)]
 pub struct Dependent {
     pub path: PathBuf,
-    /// Its calls of the target's names, sorted.
+    /// Its calls of the target's names and uses of its types, sorted.
     pub calls: Vec<Call>,
     pub is_test: bool,
     /// The first lines of this file's import statements that name the
-    /// target, or name `via`. Empty when the file only calls the target.
+    /// target, a thing it defines or `via`, or that give a name in the file
+    /// the target's meaning. Empty when none does.
     pub import_lines: Vec<u32>,
     /// The file this one imports the target through: a file that
     /// re-exports it (`index.ts`, `__init__.py`, `export … from`). `None`
-    /// when the file imports the target itself, or only calls it.
+    /// when the file imports the target itself, or does not import it.
     pub via: Option<PathBuf>,
     /// The file is in the target's package, so it reaches the target's
     /// names without an import: in Go, a file of the same directory with
     /// the same `package` clause; in Java, Kotlin and Scala, a file of any
-    /// of the three that declares the same package.
+    /// of the three that declares the same package; in C# and PHP, one with
+    /// code in the same namespace.
     pub same_package: bool,
 }
 
 impl Dependent {
-    /// How the file is tied to the target: by an import of it, by sharing
-    /// its package, or by a call of one of its names alone.
+    /// How the file is tied to the target: by the surest tie of its imports,
+    /// its package and its calls.
     #[must_use]
     pub fn link(&self) -> Link {
-        if !self.import_lines.is_empty() {
+        let of_file = if !self.import_lines.is_empty() {
             Link::Imports
         } else if self.same_package {
             Link::SamePackage
         } else {
             Link::ByName
-        }
+        };
+        let of_calls = self.calls.iter().map(|call| call.link);
+        of_calls.fold(of_file, Link::min)
     }
 }
 
-/// One call of a target's name in a dependent.
+/// One call of a target's name in a dependent, or a use of one of its types
+/// that is no call: in a signature, after `extends`, before a static member.
+/// Such a use is there once for each scope that has one, by its first line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Call {
-    /// Where the call sits.
+    /// Where the call or the use sits.
     pub caller: Caller,
-    /// The target's name the call is of.
+    /// The target's name it is of.
     pub name: String,
     pub line: u32,
     pub link: Link,
@@ -120,11 +143,12 @@ pub struct Call {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Link {
     /// An import of the target ties it: for a call, an import binds the
-    /// first name the call is written with.
+    /// first name the call is written with, or the name says its package
+    /// (`com.example.Engine.start()`), which needs none.
     Imports,
     /// It is in the target's package, which needs no import.
     SamePackage,
-    /// It calls a name the target defines, which another definition may own.
+    /// It uses a name the target defines, which another definition may own.
     ByName,
 }
 
@@ -180,7 +204,9 @@ pub fn analyze_deps(
         },
         &mut skipped_large,
     )?;
-    let (searched, unsearched) = choose_names(names, &direct, &declared_only(&entries));
+    let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
+    let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
+    let (searched, unsearched) = choose_names(names, &direct, &types, &declared_only(&entries));
 
     let (uses_local, uses_external) = parsed
         .as_ref()
@@ -201,8 +227,11 @@ pub fn analyze_deps(
         &mut skipped_large,
     )?;
 
-    let target = Target::new(path, lang, parsed.as_ref(), &entries);
     let searched: HashSet<String> = searched.into_iter().collect();
+    if let Some(exports) = &mut exports {
+        exports.retain(&searched);
+    }
+    let target = Target::new(path, lang, parsed.as_ref(), &entries, exports);
     let mut found = callers_of(
         &target,
         &searched,
@@ -212,7 +241,6 @@ pub fn analyze_deps(
         &mut skipped_large,
     )?;
     add_importers(&mut found, importers, scope);
-    target.mark_package(&mut found);
 
     // The target is no dependent of its own, whatever it holds.
     skipped_large.retain(|file| file != path);
@@ -276,8 +304,9 @@ struct Target<'a> {
     /// The names it declares at its top level, which an import of all of
     /// them binds: a call can be written through one, `Engine.start(e)`.
     top_level: HashSet<&'a str>,
-    /// The language it is parsed in and the package it declares.
-    package: Option<(Lang, String)>,
+    /// What its names mean in another file, in a language that needs no
+    /// import of the file for them.
+    exports: Option<Exports<'a>>,
 }
 
 impl<'a> Target<'a> {
@@ -286,6 +315,7 @@ impl<'a> Target<'a> {
         lang: Option<Lang>,
         parsed: Option<&Parsed>,
         entries: &'a [OutlineEntry],
+        exports: Option<Exports<'a>>,
     ) -> Self {
         let private_names = parsed.and_then(|parsed| {
             let names = spec(parsed.lang()).imports.private_names?;
@@ -298,68 +328,83 @@ impl<'a> Target<'a> {
             private_names: private_names.unwrap_or_default(),
             build_package: manifest_root(path, lang.as_slice()),
             top_level: top_level.map(|e| e.name.as_str()).collect(),
-            package: parsed.and_then(|parsed| Some((parsed.lang(), declared_package(parsed)?))),
+            exports,
         }
     }
 
-    /// The file that holds the call `sites` of the target's names, as a
-    /// dependent. `None` for the target itself, whose calls are references
-    /// to itself, and for a file with no call that can reach it.
+    /// `parsed`, the file at `path`, as a dependent, for its use of the
+    /// `searched` names of the target. `None` for the target itself, whose
+    /// calls are references to itself, and for a file with nothing that can
+    /// reach it.
     fn dependent(
         &self,
-        sites: Vec<(String, CallerMatch)>,
-        importer_of: &HashMap<&Path, &Importer>,
+        path: &Path,
+        parsed: &Parsed,
+        searched: &HashSet<String>,
+        importer: Option<&Importer>,
         scope: &Path,
-    ) -> Option<Dependent> {
-        let path = sites.first().map(|(_, m)| m.path.clone())?;
+    ) -> Option<Found> {
         if path == self.path {
             return None;
         }
-        let importer = importer_of.get(path.as_path()).copied();
+        let sites = call_sites(path, searched, parsed);
+        let bindings = importer.map_or(&[][..], |importer| &importer.bindings);
+        let exports = self.exports.as_ref();
+        let reading = exports.and_then(|exports| exports.read(path, parsed, &sites, bindings));
         // A file that declares the target as its module (through `#[path]`)
         // is of its build package, whatever its place.
         let declares_target = importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
         let other_package = !self.private_names.is_empty()
             && !declares_target
-            && manifest_root(&path, self.lang.as_slice()) != self.build_package;
-        let mut calls: Vec<Call> = sites
+            && manifest_root(path, self.lang.as_slice()) != self.build_package;
+        let reading = reading.unwrap_or_default();
+        let meanings = reading.calls.into_iter().map(Some);
+        let calls = sites
             .into_iter()
-            .filter(|(name, _)| !(other_package && self.private_names.contains(name)))
-            .map(|(name, m)| Call {
-                link: link(&m, importer, &self.top_level),
-                caller: m.caller,
-                name,
-                line: m.line,
-            })
-            .collect();
-        if calls.is_empty() {
-            return None;
-        }
-        calls.sort();
-        calls.dedup();
-        Some(Dependent {
-            calls,
-            ..Dependent::new(path, scope)
+            .zip(meanings.chain(std::iter::repeat(None)))
+            .filter(|((name, _), _)| !(other_package && self.private_names.contains(name)))
+            .filter_map(|((name, m), meaning)| {
+                let mut link = link(&m, importer, &self.top_level);
+                if let Some(Meaning::Target(said)) = meaning {
+                    link = link.min(said);
+                }
+                if reading.same_package {
+                    link = link.min(Link::SamePackage);
+                }
+                let call = Call {
+                    link,
+                    caller: m.caller,
+                    name,
+                    line: m.line,
+                };
+                (meaning != Some(Meaning::Another)).then_some((call, meaning))
+            });
+        let uses = reading.uses.into_iter();
+        let (loose, calls): (Vec<_>, Vec<_>) = calls
+            .chain(uses.map(|(call, meaning)| (call, Some(meaning))))
+            .partition(|(_, meaning)| *meaning == Some(Meaning::IfProgramWide));
+        let calls_of = |found: Vec<(Call, _)>| found.into_iter().map(|(call, _)| call).collect();
+        Some(Found {
+            dependent: Dependent {
+                calls: calls_of(calls),
+                import_lines: reading.import_lines,
+                same_package: reading.same_package,
+                ..Dependent::new(path.to_path_buf(), scope)
+            },
+            if_program_wide: calls_of(loose),
+            is_program_wide: reading.is_program_wide,
         })
     }
+}
 
-    /// Marks each of `found` that is in the target's package, and its calls
-    /// that no import ties.
-    fn mark_package(&self, found: &mut HashMap<PathBuf, Dependent>) {
-        let Some((lang, package)) = &self.package else {
-            return;
-        };
-        for dependent in found.values_mut() {
-            dependent.same_package = in_package(&dependent.path, self.path, *lang, package);
-            if dependent.same_package {
-                for call in &mut dependent.calls {
-                    if call.link == Link::ByName {
-                        call.link = Link::SamePackage;
-                    }
-                }
-            }
-        }
-    }
+/// What one file's own text says of its use of the target.
+struct Found {
+    dependent: Dependent,
+    /// Its calls of the target's names, and uses of its types, if some file
+    /// `is_program_wide`.
+    if_program_wide: Vec<Call>,
+    /// It imports a package of the target for every file of its program.
+    is_program_wide: bool,
 }
 
 impl Dependent {
@@ -376,7 +421,7 @@ impl Dependent {
     }
 }
 
-/// The files `walk` finds that call one of the `searched` names of `target`,
+/// The files `walk` finds that use one of the `searched` names of `target`,
 /// by path. A file it does not read for its size is added to `skipped_large`
 /// when its text holds one.
 fn callers_of(
@@ -392,12 +437,44 @@ fn callers_of(
     }
     let importer_of: HashMap<&Path, &Importer> =
         importers.iter().map(|i| (i.path.as_path(), i)).collect();
-    let found = find_callers_batch(searched, walk, bloom, None, |sites| {
-        target.dependent(sites, &importer_of, walk.scope)
-    })?;
-    skipped_large.extend(found.skipped_large);
-    let dependents = found.per_file.into_iter().flatten();
-    Ok(dependents.map(|d| (d.path.clone(), d)).collect())
+    let exports = target.exports.as_ref();
+    let word = |name| {
+        exports
+            .map_or(name, |exports| exports.word(name))
+            .to_string()
+    };
+    let mut words: HashSet<String> = searched.iter().map(|name| word(name)).collect();
+    let program_wide = exports.and_then(Exports::program_wide);
+    let is_only_that = program_wide.is_some_and(|word| words.insert(word.to_string()));
+    let (found, mut skipped) = walk_naming(
+        || Cow::Borrowed(&words),
+        walk,
+        bloom,
+        |path, parsed, _| {
+            let importer = importer_of.get(path).copied();
+            target.dependent(path, parsed, searched, importer, walk.scope)
+        },
+    )?;
+    if let Some(word) = program_wide.filter(|_| is_only_that) {
+        words.remove(word);
+        let names: Vec<&str> = words.iter().map(String::as_str).collect();
+        skipped.retain(|file| file_mentions(file, &names));
+    }
+    skipped_large.extend(skipped);
+    let is_program_wide = found.iter().any(|found| found.is_program_wide);
+    let dependents = found.into_iter().map(|found| {
+        let mut dependent = found.dependent;
+        if is_program_wide {
+            dependent.calls.extend(found.if_program_wide);
+        }
+        dependent.calls.sort();
+        dependent.calls.dedup();
+        dependent
+    });
+    Ok(dependents
+        .filter(|d| !d.calls.is_empty() || !d.import_lines.is_empty())
+        .map(|d| (d.path.clone(), d))
+        .collect())
 }
 
 /// Adds what each of `importers` imports to the dependents `found`, among
@@ -407,7 +484,9 @@ fn add_importers(found: &mut HashMap<PathBuf, Dependent>, importers: Vec<Importe
         let dependent = found
             .entry(importer.path.clone())
             .or_insert_with(|| Dependent::new(importer.path, scope));
-        dependent.import_lines = importer.lines;
+        dependent.import_lines.extend(importer.lines);
+        dependent.import_lines.sort_unstable();
+        dependent.import_lines.dedup();
         dependent.via = importer.via;
     }
 }
@@ -513,31 +592,6 @@ fn uses(
     (uses_local, uses_external)
 }
 
-/// Whether `file` is in `package`, the one `target`, of `lang`, declares: it
-/// declares the same one where a member of it can be (`Members`).
-fn in_package(file: &Path, target: &Path, lang: Lang, package: &str) -> bool {
-    let Ok(Some(content)) = crate::source::read_source(file) else {
-        return false;
-    };
-    let FileType::Code(file_lang) = detect_file_type_with_content(file, &content) else {
-        return false;
-    };
-    let members = |lang: Lang| spec(lang).imports.package.as_ref().map(|p| &p.members);
-    let shares = match (members(lang), members(file_lang)) {
-        (Some(Members::Directory { .. }), Some(Members::Directory { .. })) => {
-            file_lang == lang && file.parent() == target.parent()
-        }
-        (Some(Members::Jvm), Some(Members::Jvm)) => true,
-        _ => false,
-    };
-    shares
-        && Parsed::new(content, file_lang)
-            .as_ref()
-            .and_then(declared_package)
-            .as_deref()
-            == Some(package)
-}
-
 /// How the file's imports of the target, as `importer` found them, tie its
 /// call `m`: an import binds the first name the call is written with (the
 /// called name, in a bare call), or a `mod` declares the module the call
@@ -592,7 +646,8 @@ enum PassesOn {
 }
 
 /// The names to search for call sites, and the ones left out: all of
-/// them up to `MAX_EXPORTED_SYMBOLS`; past it, the names the most
+/// them up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
+/// without an import that names this one, then the names the most
 /// `importers` name in their import statements, then the names defined
 /// with a body before those only `declared` without one, then the longest.
 /// Ranked by how many files mention a name, in the whole tree or in the
@@ -604,28 +659,34 @@ enum PassesOn {
 fn choose_names(
     names: Vec<String>,
     importers: &[Importer],
+    types: &HashSet<&str>,
     declared: &HashSet<&str>,
 ) -> (Vec<String>, Vec<String>) {
     if names.len() <= MAX_EXPORTED_SYMBOLS {
         return (names, Vec::new());
     }
-    let mut ranked: Vec<(usize, bool, String)> = names
+    let mut ranked: Vec<(bool, usize, bool, String)> = names
         .into_iter()
         .map(|name| {
             let imported_by = importers
                 .iter()
                 .filter(|i| mentions(i.statements.as_bytes(), &name))
                 .count();
-            (imported_by, declared.contains(name.as_str()), name)
+            let (is_type, is_declared) = (
+                types.contains(name.as_str()),
+                declared.contains(name.as_str()),
+            );
+            (is_type, imported_by, is_declared, name)
         })
         .collect();
     ranked.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| b.2.len().cmp(&a.2.len()))
+            .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| b.3.len().cmp(&a.3.len()))
+            .then_with(|| a.3.cmp(&b.3))
     });
-    let mut searched: Vec<String> = ranked.into_iter().map(|(_, _, name)| name).collect();
+    let mut searched: Vec<String> = ranked.into_iter().map(|(.., name)| name).collect();
     let unsearched = searched.split_off(MAX_EXPORTED_SYMBOLS);
     (searched, unsearched)
 }
@@ -1723,6 +1784,54 @@ mod tests {
         assert!(result.used_by.iter().any(|d| d.path.ends_with("app.go")));
     }
 
+    /// A use of a type is found by its name alone, so past the cap a file's
+    /// types are searched before its longer method names.
+    #[test]
+    fn past_the_cap_types_are_searched_first() {
+        let mut target = String::from("package x;\nclass Till {\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS + 4 {
+            let _ = writeln!(target, "  void aRatherLongMethodName{i:02}() {{}}");
+        }
+        target.push_str("}\n");
+        let files = [
+            ("Till.java", target.as_str()),
+            ("A.java", "package x;\nclass A { Till t; }\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "Till.java"),
+            owned(&[("A.java", 2, "Till", Link::SamePackage)])
+        );
+    }
+
+    /// An import that names a type of the target, or a member of one, ties the
+    /// file to it, whether or not a call or a type's name shows the use.
+    #[test]
+    fn a_file_that_imports_a_name_of_the_target_is_its_dependent() {
+        let till = "package x;\npublic class Till {\n  public static int MAX;\n}\n";
+        let max = "package a;\nimport static x.Till.MAX;\nclass A { int a = MAX; }\n";
+        let other = "package a;\nimport static x.Bell.MAX;\nclass B { int a = MAX; }\n";
+        let files = [("Till.java", till), ("A.java", max), ("B.java", other)];
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        for (rel, content) in files {
+            write(&root, rel, content);
+        }
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let result = analyze_deps(
+            &root.join("Till.java"),
+            &root,
+            &bloom,
+            WalkConfig::default(),
+        )
+        .unwrap();
+        let found: Vec<(PathBuf, &[u32], Link)> = result
+            .used_by
+            .iter()
+            .map(|d| (d.path.clone(), d.import_lines.as_slice(), d.link()))
+            .collect();
+        assert_eq!(found, [(root.join("A.java"), &[2][..], Link::Imports)]);
+    }
+
     #[test]
     fn past_the_cap_the_names_importers_use_are_searched() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2373,7 +2482,7 @@ mod tests {
                 ),
                 (
                     "src/com/other/Far.java",
-                    "package com.other;\n\nclass Far {\n    int run() { return Target.helperCall(); }\n}\n",
+                    "package com.other;\n\nimport com.ex.Target;\n\nclass Far {\n    int run() { return Target.helperCall(); }\n}\n",
                 ),
             ],
             "src/com/ex/Target.java",
@@ -2431,7 +2540,7 @@ mod tests {
                 ),
                 (
                     "Far.scala",
-                    "package com.other\n\nobject Far {\n  def run(): Int = Target.helperCall()\n}\n",
+                    "package com.other\n\nimport com.ex.Target\n\nobject Far {\n  def run(): Int = Target.helperCall()\n}\n",
                 ),
             ],
             "Target.scala",
@@ -2921,7 +3030,10 @@ mod tests {
     /// Each call of `target`'s names under a tree of `files`: the calling
     /// file, the line, the name and how the call is tied to the target,
     /// sorted.
-    fn calls_of(files: &[(&str, &str)], target: &str) -> Vec<(String, u32, String, Link)> {
+    pub(super) fn calls_of(
+        files: &[(&str, &str)],
+        target: &str,
+    ) -> Vec<(String, u32, String, Link)> {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical::path(tmp.path()).unwrap();
         for (rel, content) in files {
@@ -3104,7 +3216,10 @@ mod tests {
         ];
         assert_eq!(
             calls_of(&files, "Helper.php"),
-            owned(&[("Svc.php", 5, "assist", Link::ByName)])
+            owned(&[
+                ("Svc.php", 3, "Helper", Link::ByName),
+                ("Svc.php", 5, "assist", Link::ByName),
+            ])
         );
     }
 
