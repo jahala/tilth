@@ -30,7 +30,7 @@ type Money = Int                            Money 100                   type Mon
 // enum_definition
 enum Side {                                 Side 100                    enum Side                       Enum Side
 case Left                                   -                           enum Side                       -
-def turned() =                              turned 100                  function Side.turned            -
+def turned() =                              turned 100                  function Side.turned            Function turned
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 

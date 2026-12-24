@@ -19,6 +19,8 @@ pub enum Thing {
     /// name: in Java, C# and C++.
     Constructor,
     Class,
+    /// A class whose methods run one at a time: Swift's `actor`.
+    Actor,
     Struct,
     Enum,
     Interface,
@@ -27,6 +29,8 @@ pub enum Thing {
     /// A name given to a type.
     Type,
     Impl,
+    /// Members added to a type defined elsewhere: Swift's `extension`.
+    Extension,
     Object,
     /// A module or a namespace.
     Module,
@@ -57,6 +61,7 @@ impl Thing {
         match self {
             Self::Function | Self::Signature | Self::Constructor => "function",
             Self::Class => "class",
+            Self::Actor => "actor",
             Self::Struct => "struct",
             Self::Enum => "enum",
             Self::Interface => "interface",
@@ -64,6 +69,7 @@ impl Thing {
             Self::Protocol => "protocol",
             Self::Type => "type",
             Self::Impl => "impl",
+            Self::Extension => "extension",
             Self::Object => "object",
             Self::Module => "module",
             Self::Constant => "const",
@@ -81,13 +87,14 @@ impl Thing {
         match self {
             Self::Function
             | Self::Class
+            | Self::Actor
             | Self::Struct
             | Self::Enum
             | Self::Interface
             | Self::Trait
             | Self::Protocol
             | Self::Type => 100,
-            Self::Impl | Self::Object => 90,
+            Self::Impl | Self::Extension | Self::Object => 90,
             Self::Constant | Self::Static | Self::Macro | Self::Define => 80,
             Self::Module | Self::Property | Self::Field => 70,
             // Well below the type it shares a name with, which can be in
@@ -106,12 +113,12 @@ impl Thing {
             Self::Function | Self::Signature | Self::Constructor | Self::Macro => {
                 OutlineKind::Function
             }
-            Self::Class => OutlineKind::Class,
+            Self::Class | Self::Actor => OutlineKind::Class,
             Self::Struct => OutlineKind::Struct,
             Self::Enum => OutlineKind::Enum,
             Self::Interface | Self::Trait | Self::Protocol => OutlineKind::Interface,
             Self::Type => OutlineKind::TypeAlias,
-            Self::Impl | Self::Object | Self::Module => OutlineKind::Module,
+            Self::Impl | Self::Extension | Self::Object | Self::Module => OutlineKind::Module,
             Self::Constant | Self::Static => OutlineKind::Constant,
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
@@ -129,6 +136,7 @@ impl Thing {
             | Self::Signature
             | Self::Constructor
             | Self::Class
+            | Self::Actor
             | Self::Struct
             | Self::Enum
             | Self::Interface
@@ -136,6 +144,7 @@ impl Thing {
             | Self::Protocol
             | Self::Type
             | Self::Impl
+            | Self::Extension
             | Self::Object
             | Self::Module
             | Self::Field
@@ -499,6 +508,7 @@ mod tests {
                 &[
                     (Lang::Rust, "impl_item"),
                     (Lang::Kotlin, "object_declaration"),
+                    (Lang::Elixir, "defimpl"),
                 ],
             ),
             (

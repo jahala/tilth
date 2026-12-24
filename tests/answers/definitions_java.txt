@@ -38,7 +38,9 @@ int LIMIT = 1;                              LIMIT 80                    const Li
 
 // enum_declaration
 enum Side {                                 Side 100                    enum Side                       Enum Side
-LEFT                                        -                           enum Side                       -
+LEFT;                                       -                           enum Side                       -
+void turned() {                             turned 100                  function Side.turned            Function turned
+}                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 
 // class_declaration

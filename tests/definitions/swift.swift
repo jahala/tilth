@@ -20,10 +20,20 @@ struct Purse {
 // class_declaration
 enum Side {
 case left
+func turned() {
+}
+}
+
+// class_declaration
+actor Clerk {
+func stamp() {
+}
 }
 
 // class_declaration
 extension Purse {
+func empty() {
+}
 }
 
 // protocol_declaration

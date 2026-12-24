@@ -37,7 +37,9 @@ int LIMIT = 1;
 
 // enum_declaration
 enum Side {
-LEFT
+LEFT;
+void turned() {
+}
 }
 
 // class_declaration

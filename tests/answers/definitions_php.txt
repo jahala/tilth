@@ -42,6 +42,8 @@ trait Report {                              Report 100                  trait Re
 // enum_declaration
 enum Side {                                 Side 100                    enum Side                       Enum Side
 case Left;                                  -                           enum Side                       -
+function turned() {                         turned 100                  function Side.turned            Function turned
+}                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 
 // namespace_definition

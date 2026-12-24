@@ -47,7 +47,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        // The members of an enum, after its constants.
+        groups: &["enum_body_declarations"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule {
         letters: &['$'],

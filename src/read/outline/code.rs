@@ -537,8 +537,10 @@ fun main() {
             outline.contains("imports:"),
             "should have collapsed imports"
         );
-        // Interface (shown as class since Kotlin grammar uses class_declaration)
-        assert!(outline.contains("class Drawable"), "should have Drawable");
+        assert!(
+            outline.contains("interface Drawable"),
+            "should have Drawable"
+        );
         // Data class
         assert!(outline.contains("class Point"), "should have Point");
         // Regular class with methods
@@ -561,7 +563,7 @@ fun main() {
             "should have register method"
         );
         // Enum class
-        assert!(outline.contains("class Color"), "should have Color enum");
+        assert!(outline.contains("enum Color"), "should have Color enum");
         // Top-level functions
         assert!(
             outline.contains("fun isPalindrome"),

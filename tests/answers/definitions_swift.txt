@@ -15,17 +15,27 @@ work()                                      -                           function
 }                                           -                           class Ledger                    -
 
 // class_declaration
-struct Purse {                              Purse 100                   class Purse                     Class Purse
-}                                           -                           class Purse                     -
+struct Purse {                              Purse 100                   struct Purse                    Struct Purse
+}                                           -                           struct Purse                    -
 
 // class_declaration
-enum Side {                                 Side 100                    class Side                      Class Side
-case left                                   -                           class Side                      -
-}                                           -                           class Side                      -
+enum Side {                                 Side 100                    enum Side                       Enum Side
+case left                                   -                           enum Side                       -
+func turned() {                             turned 100                  function Side.turned            Function turned
+}                                           -                           function Side.turned            -
+}                                           -                           enum Side                       -
 
 // class_declaration
-extension Purse {                           Purse 100                   class Purse                     Class Purse
-}                                           -                           class Purse                     -
+actor Clerk {                               Clerk 100                   actor Clerk                     Class Clerk
+func stamp() {                              stamp 100                   function Clerk.stamp            Function stamp
+}                                           -                           function Clerk.stamp            -
+}                                           -                           actor Clerk                     -
+
+// class_declaration
+extension Purse {                           Purse 90                    extension Purse                 Module Purse
+func empty() {                              empty 100                   function Purse.empty            Function empty
+}                                           -                           function Purse.empty            -
+}                                           -                           extension Purse                 -
 
 // protocol_declaration
 protocol Report {                           Report 100                  protocol Report                 Interface Report
