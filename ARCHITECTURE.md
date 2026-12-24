@@ -1007,7 +1007,8 @@ machinery:
   other files import by name, then names with a body before those an
   interface only declares, then by length; the rest are named in the
   result), or imports the file: a walk resolves the imports of
-  every file whose text names the file's module, then follows the
+  every file whose text names the file's module, or the file up to its
+  first dot (`./types.js` is `types.d.ts`), then follows the
   files that re-export it (`index.ts`, `__init__.py`, `export … from`,
   `export * from`, and in CommonJS `exports.x = require(…)`,
   `module.exports = { x: require(…).x }`,
@@ -1049,10 +1050,13 @@ machinery:
   package reaches its names without one: `same_package` marks a Go file
   of the target's directory with the same `package` clause, and a
   Java, Kotlin or Scala file that declares the same package, each read
-  from the syntax tree. `importable` says whether an import tilth
-  resolves can name the target at all: never in Java, Kotlin or Scala,
-  nor for a Go test file or a Go file outside a module, nor for a C or
-  C++ source file, since an include names a header. `deps::print` (binary)
+  from the syntax tree. The target can be a file of any kind, as the walk
+  needs only its path: one in no language is not read, and has no imports,
+  names or package of its own. `importable` says whether what uses the
+  target imports it, by an import tilth resolves: not in Java, Kotlin or
+  Scala, nor for a Go test file or a Go file outside a module, nor for a
+  C or C++ source file, whose header is what others include (an include
+  of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a call
   alone. Each `Call` of a dependent has its own `Link`: `Imports` when
@@ -1085,9 +1089,11 @@ machinery:
   lists every dependent found by name, since nothing tells them from
   real ones. The header counts the dependents found by a call alone; the
   note that explains them shows only with that count and stays with it
-  under any budget. The external-dep stdlib heuristic (`is_stdlib`) is
-  per-language; module-path validation (`is_valid_module_path`) avoids
-  treating relative paths as packages.
+  under any budget. For a target without a grammar and without an
+  importer, a note says that only imports were searched. The
+  external-dep stdlib heuristic (`is_stdlib`) is per-language;
+  module-path validation (`is_valid_module_path`) avoids treating
+  relative paths as packages.
 - **Blast** (`src/blast.rs`) — symbol-level blast radius, printed after
   an edit-mode write and counted by `tilth_diff --blast`. A write lists
   the callers of each function that existed before it and whose

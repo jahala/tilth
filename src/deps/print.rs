@@ -9,15 +9,18 @@ use crate::fit::{counted, left_out, longest};
 use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use crate::types::Skip;
+use tilth_core::lang::{detect_file_type, outline_language};
 use tilth_core::search::deps::{Dependent, DepsResult, Link, MAX_EXPORTED_SYMBOLS};
 use tilth_core::search::scope::Caller;
+use tilth_core::shown;
+use tilth_core::types::FileType;
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
 const MAX_DEPENDENTS: usize = 15;
 
 /// Dependents found by name only listed before the rest are counted, unless
-/// the caller asks for the full list or no import can name the target.
+/// the caller asks for the full list or the target is not `importable`.
 const MAX_BY_NAME: usize = 5;
 
 /// Each kind of `Link`, in the order the lines counting unlisted dependents
@@ -80,8 +83,8 @@ fn count(steps: &[Step], step: Step) -> usize {
 /// package confirms first, then those found by name only, and a row says
 /// how it is tied to the target. `full` lists every dependent;
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
-/// `MAX_BY_NAME` found by name are listed and the rest counted. Where no
-/// import can name the target, every dependent found by name is listed:
+/// `MAX_BY_NAME` found by name are listed and the rest counted. Where the
+/// target is not `importable`, every dependent found by name is listed:
 /// nothing tells them from real ones.
 ///
 /// An answer over the budget keeps the longest prefix of [`Page::steps`]
@@ -154,11 +157,26 @@ impl<'a> Page<'a> {
                 by_name.len()
             );
         }
-        let held = format!("a name from `{target}`");
+        let has_names = matches!(
+            detect_file_type(&result.target),
+            FileType::Code(lang) if outline_language(lang).is_some()
+        );
+        let held = if has_names {
+            "a name from"
+        } else {
+            "the name of"
+        };
+        let held = format!("{held} `{target}`");
         let skipped = skipped_files_note(Skip::TooLarge, &result.skipped_large, &held, scope)
             .map(|sentence| format!("> {sentence}"))
             .unwrap_or_default();
-        let unsearched = unsearched_note(result);
+        let unsearched = if has_names {
+            unsearched_note(result)
+        } else if total == 0 {
+            imports_only_note(&result.target)
+        } else {
+            String::new()
+        };
         // With no dependent to show, the file that may be one comes first.
         let (head, notes) = if total == 0 {
             (assemble(&[&head, &skipped]), unsearched)
@@ -304,6 +322,16 @@ fn unsearched_note(result: &DepsResult) -> String {
         "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: first the ones other \
          files import by name, then the longest. Not searched: {named}.",
         result.exported_count
+    )
+}
+
+/// The note that keeps the zero of a `target` with no names from reading as
+/// "unused".
+fn imports_only_note(target: &Path) -> String {
+    let name = target.file_name().map_or(target, Path::new);
+    format!(
+        "> Only imports were searched. Not searched: a path in a string, as in `open(\"{}\")`.",
+        shown::path(name)
     )
 }
 
@@ -815,11 +843,11 @@ mod tests {
         assert!(!out.contains("importing it"), "{out}");
     }
 
-    /// Where no import can name the target (a Go or Java file, a C source
+    /// Where what uses the target does not import it (a Java file, a C source
     /// file), every dependent not in its package is found by name, and a
     /// cap would hide real ones with nothing to tell them apart.
     #[test]
-    fn dependents_by_name_are_all_listed_when_no_import_can_name_the_target() {
+    fn dependents_by_name_are_all_listed_when_the_target_is_not_importable() {
         let mut result = mostly_by_name();
         result.importable = false;
         let out = print(&answered(result, false), None, u64::MAX);
@@ -829,6 +857,44 @@ mod tests {
             out.contains("10 dependents, 8 of them by name only"),
             "{out}"
         );
+    }
+
+    /// Without the note, a zero for such a file reads as "unused".
+    #[test]
+    fn a_file_that_is_not_code_and_has_no_importer_says_what_was_not_searched() {
+        let note = "\n\n> Only imports were searched. Not searched: a path in a string, as in \
+                    `open(\"data.json\")`.\n";
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (file, text) in [
+            ("data.json", "{}"),
+            ("used.json", "{}"),
+            ("Makefile", "all:\n"),
+            ("main.js", "import \"./used.json\";\nfunction main() {}\n"),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let data = deps_in(&root.join("data.json"), root);
+        assert!(data.contains("0 dependents"), "{data}");
+        assert!(data.contains(note), "{data}");
+        let make = deps_in(&root.join("Makefile"), root);
+        assert!(make.contains("`open(\"Makefile\")`"), "{make}");
+        for searched in ["used.json", "main.js"] {
+            let out = deps_in(&root.join(searched), root);
+            assert!(!out.contains("Only imports"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_file_holds_the_name_of_a_target_that_is_not_code() {
+        let mut result = twenty_dependents();
+        result.used_by.clear();
+        result.target = PathBuf::from("/r/data.json");
+        result.skipped_large = vec![PathBuf::from("/r/big.ts")];
+        let out = print(&answered(result, false), None, u64::MAX);
+        let said = "\n\n> 1 file over 500 KB contains the name of `data.json` and was not \
+                    searched: big.ts\n\n> Only imports were searched.";
+        assert!(out.contains(said), "{out}");
     }
 
     fn listed(out: &str) -> usize {
