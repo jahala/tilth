@@ -3035,6 +3035,18 @@ impl Runner {
         assert_definitions("s.php", php, &[("retryLimit", &[3]), ("count", &[4])]);
     }
 
+    #[test]
+    fn a_file_of_each_name_its_language_gives_has_its_definitions() {
+        for (file, text) in [
+            ("a.mjs", "export function run() {}\n"),
+            ("a.cjs", "function run() {}\n"),
+            ("a.mts", "export function run(): void {}\n"),
+            ("a.cts", "export function run(): void {}\n"),
+        ] {
+            assert_definitions(file, text, &[("run", &[1])]);
+        }
+    }
+
     /// A member a type declares without a body or a value is a definition:
     /// a TypeScript interface or object-type property, a Java interface
     /// constant, a Swift protocol property, and a C++ member function

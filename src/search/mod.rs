@@ -1671,6 +1671,28 @@ mod tests {
         }
     }
 
+    /// Of the files the query names, the overview shows code before what is
+    /// none, and a source before what is compiled from it, whether the names
+    /// come from the hits or from the walk.
+    #[test]
+    fn the_overview_shows_the_source_of_the_files_its_query_names() {
+        for text in ["class Ledger {};\n", "class Other {};\n"] {
+            for (files, want) in [
+                (["ledger.adoc", "ledger.cc"], "ledger.cc"),
+                (["ledger.adoc", "ledger.mjs"], "ledger.mjs"),
+                (["ledger.js", "ledger.ts"], "ledger.ts"),
+                (["ledger.cjs", "ledger.cts"], "ledger.cts"),
+                (["ledger.js", "ledger.kts"], "ledger.kts"),
+            ] {
+                let dir = folder(&files.map(|file| (file, text)));
+                let walk = Walk::new(dir.path(), WalkConfig::default());
+                let out = answer_to(symbols("ledger"), walk, 0, DEFAULT_BUDGET);
+                let shown = format!("## File overview: {want} (");
+                assert!(out.contains(&shown), "{files:?} holding {text:?}: {out}");
+            }
+        }
+    }
+
     /// `text` after enough comment lines to put the file over the parse limit.
     fn over_limit(text: &str) -> String {
         let filler = "// padding line to push the file over the size limit\n";

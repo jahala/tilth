@@ -58,6 +58,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["c", "h"],
     filenames: &[],
     by_content: Some(header_lang),
+    compile_target: false,
     grammar: Some(tree_sitter_c::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,
@@ -92,10 +93,11 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target: included_file,
         // What uses a source file includes its header, and seldom the file
-        // itself. The endings of source files alone start with a `c`.
+        // itself. The endings of source files alone start with a `c`, but
+        // for the `.ixx` of a module.
         reached_by_import: |file, _| {
             let ending = file.extension().map(OsStr::as_encoded_bytes);
-            !ending.is_some_and(|ending| ending.starts_with(b"c") || ending.starts_with(b"C"))
+            !ending.is_some_and(|ending| matches!(ending, [b'c' | b'C', ..] | b"ixx"))
         },
     }),
     module_name: module_by_stem,
@@ -360,11 +362,11 @@ mod tests {
         );
     }
 
-    /// The endings the documentation of GCC and Clang gives C++, but those of
-    /// a compiler's output (`.ii`), and whether they are a header's.
+    /// The endings the documentation of GCC, Clang and MSVC gives C++, but
+    /// those of a compiler's output (`.ii`), and whether they are a header's.
     #[test]
     fn a_file_the_compilers_take_for_cpp_is_cpp() {
-        let sources = "cc cp cxx cpp CPP c++ C CC C++ CXX ccm cppm cxxm c++m";
+        let sources = "cc cp cxx cpp CPP c++ C CC C++ CXX ccm cppm cxxm c++m ixx";
         let headers = "hh H hp hxx hpp HPP h++ tcc";
         for (endings, is_header) in [(sources, false), (headers, true)] {
             for ending in endings.split(' ') {

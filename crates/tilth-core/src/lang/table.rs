@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(spec(Lang::Go).extensions, &["go"]);
         assert_eq!(spec(Lang::Go).manifests, &["go.mod"]);
 
-        assert_eq!(spec(Lang::Python).extensions, &["py", "pyi"]);
+        assert_eq!(spec(Lang::Python).extensions, &["py", "pyi", "pyw"]);
         assert_eq!(
             spec(Lang::Python).manifests,
             &["pyproject.toml", "setup.py"]

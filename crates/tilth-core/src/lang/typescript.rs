@@ -44,9 +44,10 @@ pub(crate) const ENTRIES: EntryRules = EntryRules {
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TypeScript",
-    extensions: &["ts"],
+    extensions: &["ts", "mts", "cts"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SIBLINGS),

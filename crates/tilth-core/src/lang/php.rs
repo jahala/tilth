@@ -32,9 +32,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "PHP",
-    extensions: &["php", "phtml"],
+    // `.phpt` is a test of PHP's own runner, its script between two tags.
+    extensions: &["php", "phtml", "phpt"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_php::LANGUAGE_PHP),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,
@@ -47,7 +49,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: None,
     is_callee_keyword: |_| false,
-    tests: TestRules::BY_DIRECTORY,
+    tests: TestRules {
+        file_name: |_, extension| (extension == "phpt").then_some("*.phpt"),
+        ..TestRules::BY_DIRECTORY
+    },
     words: OutlineWords::COMMON,
 };
 

@@ -182,8 +182,83 @@ pub(crate) fn manifest_root<'a>(path: &'a Path, langs: &[Lang]) -> Option<&'a Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{is_test_file, test_name};
+    use super::{detect_file_type, is_test_file, test_name};
+    use crate::outline::outline_entries;
+    use crate::parsed::parse;
+    use crate::types::{FileType, Lang};
     use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+
+    /// The names a language gives its files beside its usual ending, and what
+    /// the outline of one says it defines.
+    #[test]
+    fn a_file_named_as_its_language_names_files_is_outlined() {
+        let function = "export function run() {}\n";
+        for (name, lang, text, defined) in [
+            ("a.mjs", Lang::JavaScript, function, "run"),
+            ("a.cjs", Lang::JavaScript, "function run() {}\n", "run"),
+            ("a.mts", Lang::TypeScript, function, "run"),
+            ("a.cts", Lang::TypeScript, function, "run"),
+            (
+                "a.d.mts",
+                Lang::TypeScript,
+                "export interface Opts {}\n",
+                "Opts",
+            ),
+            ("a.es6", Lang::JavaScript, function, "run"),
+            ("a.pyw", Lang::Python, "def run(): pass\n", "run"),
+            ("a.rake", Lang::Ruby, "def run\nend\n", "run"),
+            ("rakefile", Lang::Ruby, "def run\nend\n", "run"),
+            ("a.gemspec", Lang::Ruby, "def run\nend\n", "run"),
+            ("Gemfile", Lang::Ruby, "def run\nend\n", "run"),
+            ("config.ru", Lang::Ruby, "class App\nend\n", "App"),
+            ("a.podspec", Lang::Ruby, "def run\nend\n", "run"),
+            ("Podfile", Lang::Ruby, "def run\nend\n", "run"),
+            ("a.sbt", Lang::Scala, "lazy val core = project\n", "core"),
+            (
+                "a.mill",
+                Lang::Scala,
+                "object core extends Module\n",
+                "core",
+            ),
+            ("a.ixx", Lang::Cpp, "void run() {}\n", "run"),
+            (
+                "a.phpt",
+                Lang::Php,
+                "--FILE--\n<?php\nfunction run() {}\n?>\n",
+                "run",
+            ),
+            ("a.ksh", Lang::Bash, "function run {\n  :\n}\n", "run"),
+            (".bash_login", Lang::Bash, "run() { :; }\n", "run"),
+            (".bash_logout", Lang::Bash, "run() { :; }\n", "run"),
+        ] {
+            assert_eq!(
+                detect_file_type(Path::new(name)),
+                FileType::Code(lang),
+                "{name}"
+            );
+            let entries = outline_entries(&parse(text, lang));
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, [defined], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_makefile_or_a_dockerfile_is_known_by_each_of_its_names() {
+        for (name, lang) in [
+            ("GNUmakefile", Lang::Make),
+            ("makefile", Lang::Make),
+            ("Makefile", Lang::Make),
+            ("rules.mk", Lang::Make),
+            ("Dockerfile", Lang::Dockerfile),
+            ("web.Dockerfile", Lang::Dockerfile),
+        ] {
+            assert_eq!(
+                detect_file_type(Path::new(name)),
+                FileType::Code(lang),
+                "{name}"
+            );
+        }
+    }
 
     /// Each language's test-file forms, one row per form, relative to a
     /// scope that itself sits under a `tests` folder.
@@ -206,6 +281,8 @@ mod tests {
             ("src/greet.spec.js", true),
             ("src/greet_test.ts", true),
             ("src/greet_spec.jsx", true),
+            ("src/greet.test.mjs", true),
+            ("src/greet.spec.cts", true),
             ("test.js", true),
             ("spec.js", true),
             ("src/__tests__/greet.tsx", true),
@@ -223,6 +300,7 @@ mod tests {
             ("lib/greeter_test.exs", true),
             ("Tests/AppTests/AppTests.swift", true),
             ("cli.bats", true),
+            ("Zend/closure_001.phpt", true),
             ("main.py", false),
             ("src/main.rs", false),
             ("src/tests.rs", false),
@@ -266,6 +344,7 @@ mod tests {
             ("a_test.rb", "*_test.rb"),
             ("a_test.exs", "*_test.exs"),
             ("a.bats", "*.bats"),
+            ("a.phpt", "*.phpt"),
         ] {
             assert_eq!(test_name(Path::new(name)), Some(convention), "{name}");
         }

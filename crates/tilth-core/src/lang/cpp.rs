@@ -104,14 +104,15 @@ fn member(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C++",
     // The endings the documentation of GCC ("Options Controlling the Kind of
-    // Output") and Clang ("Standard C++ Modules", and the driver's table of
-    // types) gives C++.
+    // Output"), Clang ("Standard C++ Modules", and the driver's table of
+    // types) and MSVC (`/interface`) gives C++.
     extensions: &[
         "cpp", "hpp", "cc", "cxx", "hh", "hxx", "h++", "hp", "tcc", "c++", "cp", "ccm", "cppm",
-        "cxxm", "c++m", "C", "CC", "CPP", "CXX", "C++", "H", "HPP",
+        "cxxm", "c++m", "ixx", "C", "CC", "CPP", "CXX", "C++", "H", "HPP",
     ],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_cpp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,
