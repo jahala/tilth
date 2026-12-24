@@ -4,7 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::types::{Hit, HitKind};
-use tilth_core::lang::{is_test_file, spec::words};
+use tilth_core::is_test_file;
+use tilth_core::program::spec::words;
 
 /// Folders of other people's code that the walk enters: the rest are in its
 /// `SKIP_DIRS`.
@@ -136,7 +137,7 @@ pub fn sort(
     // Pre-compute context's package root once (same for entire batch)
     let ctx_parent = context.and_then(|c| c.parent());
     let ctx_pkg_root = context
-        .and_then(tilth_core::lang::package_root)
+        .and_then(tilth_core::program::lang::package_root)
         .map(std::path::Path::to_path_buf);
 
     let tests_wanted = asks_for_tests(query);
@@ -311,7 +312,7 @@ fn context_proximity(
             None => return score,
         };
         let match_root = pkg_cache.entry(match_dir).or_insert_with_key(|dir| {
-            tilth_core::lang::package_root(dir).map(std::path::Path::to_path_buf)
+            tilth_core::program::lang::package_root(dir).map(std::path::Path::to_path_buf)
         });
         if let Some(ref mr) = match_root {
             if mr == cp_root {
@@ -532,7 +533,8 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
     use std::time::SystemTime;
-    use tilth_core::search::walk::SKIP_DIRS;
+    use tilth_core::program::walk::walk_builder;
+    use tilth_core::{Walk, WalkConfig};
 
     /// A definition of `name` at weight 80, or a usage when it is `None`.
     fn make_match(path: &str, text: &str, name: Option<&str>) -> Hit {
@@ -736,13 +738,20 @@ mod tests {
     /// rank nothing.
     #[test]
     fn the_walk_skips_built_and_foreign_folders_and_ranks_the_rest() {
-        let skips = |name: &&str| SKIP_DIRS.contains(name);
-        for name in ["node_modules", "vendor", "dist", "build", "target", "out"] {
-            assert!(skips(&name), "{name}");
+        let skipped = ["node_modules", "vendor", "dist", "build", "target", "out"];
+        let ranked = [EXAMPLE_DIRS, DOCS_DIRS, VENDORED_DIRS].concat();
+        let root = tempfile::tempdir().unwrap();
+        for name in skipped.iter().chain(&ranked) {
+            std::fs::create_dir(root.path().join(name)).unwrap();
         }
-        for dirs in [EXAMPLE_DIRS, DOCS_DIRS, VENDORED_DIRS] {
-            assert_eq!(dirs.iter().find(|name| skips(name)), None);
-        }
+        let walk = Walk::new(root.path(), WalkConfig::default());
+        let entries = walk_builder(walk).unwrap().build().map(Result::unwrap);
+        let folders = entries.filter(|entry| entry.depth() == 1);
+        let mut visited: Vec<_> = folders.map(|f| f.file_name().to_owned()).collect();
+        visited.sort();
+        let mut expected = ranked;
+        expected.sort_unstable();
+        assert_eq!(visited, expected);
     }
 
     #[test]

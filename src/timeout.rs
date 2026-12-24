@@ -290,7 +290,7 @@ impl TimeLimit {
 pub(crate) mod tests {
     use super::*;
     use crossbeam_channel::{unbounded, Receiver, Sender};
-    use tilth_core::search::walk::walker;
+    use tilth_core::program::walk::walker;
     use tilth_core::{Walk, WalkConfig};
 
     /// Long enough only to catch a hang.

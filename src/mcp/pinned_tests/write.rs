@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tilth_core::{canonical, shown};
+use tilth_core::program::{canonical, shown};
 
 use super::{assert_pinned, tool_answer};
 use crate::format::line_hash;

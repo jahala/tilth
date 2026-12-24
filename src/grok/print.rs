@@ -181,7 +181,7 @@ impl Page<'_> {
                 out,
                 "callees may be defined in {} (over {}, not parsed)",
                 rel(file, self.scope()),
-                tilth_core::source::max_file_size_label()
+                tilth_core::program::source::max_file_size_label()
             );
         }
     }
@@ -413,8 +413,8 @@ mod tests {
                 .join(file);
             let source = std::fs::read_to_string(path).unwrap();
             let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);
-            // `tilth_core::source` holds the size limit the callees note names
-            // beside its reads, so the reads are named one by one.
+            // `tilth_core::program::source` holds the size limit the callees
+            // note names beside its reads, so the reads are named one by one.
             let reads: Vec<&str> = READS
                 .into_iter()
                 .filter(|r| *r != "source")

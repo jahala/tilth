@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tilth_core::lang::outline_language;
+use tilth_core::program::lang::outline_language;
 use tilth_core::Lang;
 
 /// A word, a sign or a string of a file's code.
@@ -24,14 +24,27 @@ pub struct File {
     source: String,
 }
 
+/// A path a file names, and the line that names it.
+pub struct Named {
+    pub path: Vec<String>,
+    pub line: usize,
+}
+
 impl File {
     pub fn code(&self) -> Vec<Token<'_>> {
         production(&self.source, self.module.len())
     }
 }
 
+/// The attributes of an item only tests are built with: the second, in the
+/// library, is on what it shares with the program's tests.
+const TEST_ONLY: [&str; 2] = [
+    "#[cfg(test)]",
+    "#[cfg(any(test, feature = \"test-fixtures\"))]",
+];
+
 /// The production code of a file whose top level is `depth` modules deep:
-/// no comment, no literal but a string, and no `#[cfg(test)]` item.
+/// no comment, no literal but a string, and no item of [`TEST_ONLY`].
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
@@ -66,7 +79,7 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
         for child in node.children(&mut node.walk()) {
             let kind = child.kind();
             if kind == "attribute_item" {
-                for_tests |= &source[child.byte_range()] == "#[cfg(test)]";
+                for_tests |= TEST_ONLY.contains(&&source[child.byte_range()]);
             } else if is_string(kind) || !(kind.ends_with("comment") || kind.ends_with("literal")) {
                 if !for_tests {
                     collect(child, depth, item, source, code);
@@ -76,7 +89,7 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
         }
     }
     let rust = outline_language(Lang::Rust).expect("Rust has a grammar");
-    let tree = tilth_core::parser::tree(&rust, source).expect("the file parses");
+    let tree = tilth_core::program::parser::tree(&rust, source).expect("the file parses");
     let mut code = Vec::new();
     collect(tree.root_node(), depth, "", source, &mut code);
     code
@@ -118,6 +131,50 @@ pub fn files(root_file: &str) -> Vec<File> {
         files.push(file);
     }
     files
+}
+
+/// Adds the path to each leaf of the `use` tree, or the one path, that `tree`
+/// begins with, each below `start`.
+pub fn leaves(tree: &[Token], start: &[String], names: &mut Vec<Named>) {
+    let mut path = start.to_vec();
+    // How much of `path` leads to each open brace.
+    let mut open: Vec<usize> = Vec::new();
+    let mut expects_name = true;
+    let mut line = 0;
+    for token in tree {
+        match token.text {
+            "::" => expects_name = true,
+            "{" if expects_name => {
+                open.push(path.len());
+                expects_name = true;
+            }
+            "," | "}" if !open.is_empty() => {
+                if open.last().is_some_and(|&len| path.len() > len) {
+                    names.push(Named {
+                        path: path.clone(),
+                        line,
+                    });
+                }
+                if token.text == "}" {
+                    open.pop();
+                }
+                let Some(&len) = open.last() else { return };
+                path.truncate(len);
+                expects_name = true;
+            }
+            word if expects_name
+                && word.starts_with(|c: char| c.is_alphabetic() || "_*".contains(c)) =>
+            {
+                path.push(word.to_owned());
+                line = token.line;
+                expects_name = false;
+            }
+            // `as` and the name after it.
+            _ if !open.is_empty() => {}
+            _ => break,
+        }
+    }
+    names.push(Named { path, line });
 }
 
 /// The modules `code` declares whose code is in a file of its own.

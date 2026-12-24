@@ -152,7 +152,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 /// `class Forward;` (line 12) must not count as definitions. Shared by the
 /// C++ tests in `outline`, `search::symbol` and `search::scope`.
 #[cfg(any(test, feature = "test-fixtures"))]
-#[doc(hidden)]
 pub const CPP_DEFINITIONS_FIXTURE: &str = "int &ref(int &x) { return x; }
 class Shape {
  public:

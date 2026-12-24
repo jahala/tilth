@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use tilth_core::lang::table::spec;
+use tilth_core::program::table::spec;
 use tilth_core::Lang;
 
 use crate::source::{files, production, File, Token};

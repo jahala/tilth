@@ -1,8 +1,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use tilth_core::lang::detect_file_type;
-use tilth_core::types::FileType;
+use tilth_core::{detect_file_type, FileType};
 
 use crate::error::Error;
 use crate::search::{Find, Guess, Names};

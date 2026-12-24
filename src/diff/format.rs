@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::fit::counted;
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::types::{estimate_tokens, Skip};
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
@@ -704,7 +704,7 @@ mod tests {
         SymbolChange,
     };
     use std::path::PathBuf;
-    use tilth_core::types::OutlineKind;
+    use tilth_core::OutlineKind;
 
     fn make_overlay(path: &str, changes: Vec<SymbolChange>) -> FileOverlay {
         FileOverlay {

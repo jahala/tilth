@@ -6,8 +6,8 @@ pub(crate) mod print;
 use std::path::PathBuf;
 
 use crate::error::Error;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, BloomFilterCache, DepsResult};
+use tilth_core::program::canonical;
+use tilth_core::{BloomFilterCache, DepsResult, WalkConfig};
 
 use crate::budget::DEFAULT_BUDGET;
 use crate::scope::Fallback;

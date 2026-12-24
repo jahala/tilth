@@ -5,7 +5,8 @@ use std::io;
 use std::path::Path;
 
 use rayon::prelude::*;
-use tilth_core::source::{self, OpenFile, MAX_FILE_SIZE};
+use tilth_core::program::source;
+use tilth_core::program::source::{OpenFile, MAX_FILE_SIZE};
 
 use super::overlay::{compute_overlay, Unlinked};
 use super::{
