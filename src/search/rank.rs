@@ -93,6 +93,7 @@ fn score(
     now: SystemTime,
 ) -> i32 {
     let mut s = 0i32;
+    let path = below(scope, &m.path);
 
     s += i32::from(m.weight()) * 10;
     s += definition_name_boost(m, query);
@@ -101,8 +102,8 @@ fn score(
     }
 
     s += query_intent_boost(m, query);
-    s += multi_word_boost(m, query);
-    s += scope_proximity(&m.path, scope) as i32;
+    s += multi_word_boost(m, path, query);
+    s += scope_proximity(path) as i32;
     s += recency(m.mtime, now) as i32;
 
     if m.file_lines > 0 && m.file_lines < 200 {
@@ -111,25 +112,33 @@ fn score(
 
     // Context-aware boosts
     if ctx_parent.is_some() || ctx_pkg_root.is_some() {
-        s += context_proximity(&m.path, ctx_parent, ctx_pkg_root, pkg_cache);
+        s += context_proximity(&m.path, scope, ctx_parent, ctx_pkg_root, pkg_cache);
     }
 
-    s += basename_boost(&m.path, query);
+    s += basename_boost(path, query);
     s += exported_api_boost(m);
-    s -= non_code_penalty(&m.path);
+    s -= non_code_penalty(path);
     s -= incidental_text_penalty(m, query);
 
     if is_test_file(&m.path, scope) && !looks_like_test_query(query) {
         s -= 120;
     }
-    s -= fixture_penalty(m);
+    s -= fixture_penalty(path);
 
     // Vendor penalty (always active)
-    if is_vendor_path(&m.path) {
+    if is_vendor_path(path) {
         s -= 200;
     }
 
     s
+}
+
+/// The part of `path` that says what its file is. The folders above `scope`
+/// say where the project is checked out, so of a path outside it only the
+/// file name counts, as in [`is_test_file`].
+fn below<'a>(scope: &Path, path: &'a Path) -> &'a Path {
+    path.strip_prefix(scope)
+        .unwrap_or_else(|_| path.file_name().map_or(path, Path::new))
 }
 
 /// Boost matches whose file stem matches the query.
@@ -175,15 +184,15 @@ fn basename_boost(path: &Path, query: &str) -> i32 {
 }
 
 /// 0-200, closer to scope root = higher.
-fn scope_proximity(path: &Path, scope: &Path) -> u32 {
-    let rel = path.strip_prefix(scope).unwrap_or(path);
-    let depth = rel.components().count();
+fn scope_proximity(path: &Path) -> u32 {
+    let depth = path.components().count();
     200u32.saturating_sub(depth as u32 * 20)
 }
 
 /// Context-aware proximity boost with cached package roots.
 fn context_proximity(
     match_path: &Path,
+    scope: &Path,
     ctx_parent: Option<&Path>,
     ctx_pkg_root: Option<&PathBuf>,
     pkg_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
@@ -192,9 +201,10 @@ fn context_proximity(
 
     // Same directory as context file
     if let Some(cp) = ctx_parent {
-        if match_path.parent() == Some(cp) {
+        let match_parent = match_path.parent().unwrap_or(match_path);
+        if match_parent == cp {
             score += 100;
-        } else if shared_prefix_depth(cp, match_path.parent().unwrap_or(match_path)) >= 2 {
+        } else if shared_prefix_depth(below(scope, cp), below(scope, match_parent)) >= 2 {
             score += 40;
         }
     }
@@ -301,10 +311,10 @@ fn exported_api_boost(m: &Hit) -> i32 {
 
 /// Penalize matches in test fixtures, mocks, stubs, etc. Returns 90 for a path
 /// with a fixture component, else 0.
-fn fixture_penalty(m: &Hit) -> i32 {
+fn fixture_penalty(path: &Path) -> i32 {
     // Anchor path matching to a PATH COMPONENT to avoid false positives like
     // `examples_parser.rs` being penalized because "examples" is a substring.
-    let has_fixture_component = m.path.components().any(|c| {
+    let has_fixture_component = path.components().any(|c| {
         c.as_os_str().to_str().is_some_and(|s| {
             let s = s.to_ascii_lowercase();
             matches!(
@@ -377,7 +387,7 @@ fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
     0
 }
 
-fn multi_word_boost(m: &Hit, query: &str) -> i32 {
+fn multi_word_boost(m: &Hit, path: &Path, query: &str) -> i32 {
     if !query.contains(' ') {
         return 0;
     }
@@ -395,7 +405,7 @@ fn multi_word_boost(m: &Hit, query: &str) -> i32 {
         clippy::disallowed_methods,
         reason = "by design: ranks by the words of a path, printing nothing"
     )]
-    let path_lower = m.path.to_string_lossy().to_ascii_lowercase();
+    let path_lower = path.to_string_lossy().to_ascii_lowercase();
     let text_lower = m.text.to_ascii_lowercase();
     let haystack = format!("{path_lower} {text_lower}");
 
@@ -498,6 +508,7 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 mod tests {
     use super::{retain_top_k, sort};
     use crate::types::{Hit, HitKind};
+    use std::collections::HashMap;
     use std::path::Path;
     use std::path::PathBuf;
     use std::time::SystemTime;
@@ -670,6 +681,92 @@ mod tests {
         );
     }
 
+    /// Where a project is checked out says nothing about its files. Each
+    /// rule that reads a path has the folder names it reads here, as the
+    /// scope's own name and as a folder above it.
+    #[test]
+    fn a_folder_above_the_scope_changes_no_score() {
+        let score_in = |scope: &str, file: &str, query: &str| {
+            let hit = make_match(&format!("{scope}/{file}"), "run()", None);
+            let now = SystemTime::now();
+            super::score(
+                &hit,
+                query,
+                Path::new(scope),
+                None,
+                None,
+                &mut HashMap::new(),
+                now,
+            )
+        };
+        let mut changed = Vec::new();
+        for (rule, file, query, folders) in [
+            (
+                "fixture_penalty",
+                "a.rs",
+                "go",
+                &[
+                    "mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes",
+                    "example", "examples",
+                ][..],
+            ),
+            (
+                "non_code_penalty",
+                "a.rs",
+                "go",
+                &["docs", "doc", "generated"],
+            ),
+            (
+                "non_code_penalty",
+                "a.md",
+                "go",
+                &["sample", "samples", "template", "templates"],
+            ),
+            ("is_vendor_path", "a.rs", "go", super::VENDOR_DIRS),
+            (
+                "is_test_file",
+                "a.rs",
+                "go",
+                &["test", "tests", "spec", "__tests__"],
+            ),
+            ("basename_boost", "a.rs", "go", &["go"]),
+            ("multi_word_boost", "a.rs", "go there", &["go", "there"]),
+        ] {
+            let elsewhere = score_in("/work/project", file, query);
+            for folder in folders {
+                for scope in [format!("/work/{folder}"), format!("/work/{folder}/project")] {
+                    if score_in(&scope, file, query) != elsewhere {
+                        changed.push((rule, scope));
+                    }
+                }
+            }
+        }
+        assert_eq!(changed, []);
+    }
+
+    /// Files of one project share the folders above it, which bring none of
+    /// them nearer to the context file.
+    #[test]
+    fn a_folder_above_the_scope_brings_no_file_near_the_context() {
+        let scope = Path::new("/home/work/project");
+        let context = scope.join("src/auth/controller.rs");
+        let hit = |file: &str| {
+            let path = scope.join(file);
+            make_match(path.to_str().unwrap(), "handleAuth();", None)
+        };
+        let mut matches = vec![hit("lib/pay/a.rs"), hit("src/auth/z/b.rs")];
+
+        sort(
+            &mut matches,
+            "handleAuth",
+            scope,
+            Some(&context),
+            SystemTime::now(),
+        );
+
+        assert_eq!(matches[0].path, scope.join("src/auth/z/b.rs"));
+    }
+
     // --- Unit tests for individual penalty/boost functions ---
 
     #[test]
@@ -708,12 +805,7 @@ mod tests {
     fn fixture_penalty_flags_fixture_component() {
         // A path with one or more fixture components returns the flat 90 penalty
         // (there is no longer a 200 cap — the max contributor is a single 90).
-        let m = make_match(
-            "/repo/src/fixtures/mock_stub_fake.ts",
-            "example fixture mock stub fake",
-            None,
-        );
-        let penalty = super::fixture_penalty(&m);
+        let penalty = super::fixture_penalty(Path::new("src/fixtures/mock_stub_fake.ts"));
         assert_eq!(
             penalty, 90,
             "a fixture-component path must return the flat 90 penalty, got {penalty}"
@@ -722,27 +814,21 @@ mod tests {
 
     #[test]
     fn fixture_penalty_zero_for_normal_code() {
-        let m = make_match(
-            "/repo/src/auth.ts",
-            "export function handleAuth() {",
-            Some("handleAuth"),
-        );
-        assert_eq!(super::fixture_penalty(&m), 0);
+        assert_eq!(super::fixture_penalty(Path::new("src/auth.ts")), 0);
     }
 
     #[test]
     fn fixture_penalty_examples_component_penalized() {
         // `examples/` as a path COMPONENT should be penalized.
-        let m = make_match("/repo/examples/demo.rs", "fn main() {}", None);
-        assert!(super::fixture_penalty(&m) > 0);
+        assert!(super::fixture_penalty(Path::new("examples/demo.rs")) > 0);
     }
 
     #[test]
     fn fixture_penalty_examples_substring_not_penalized() {
         // `examples_parser.rs` contains "examples" as a substring but NOT as a
         // standalone path component — must NOT be penalized.
-        let m = make_match("/repo/src/examples_parser.rs", "fn parse() {}", None);
-        assert_eq!(super::fixture_penalty(&m), 0);
+        let path = Path::new("src/examples_parser.rs");
+        assert_eq!(super::fixture_penalty(path), 0);
     }
 
     #[test]
@@ -826,8 +912,7 @@ mod tests {
         let doc_path = PathBuf::from("/repo/docs/guide.md");
         assert!(super::non_code_penalty(&doc_path) >= 0);
 
-        let fixture = make_match("/repo/fixtures/mock.ts", "mock data", None);
-        assert!(super::fixture_penalty(&fixture) >= 0);
+        assert!(super::fixture_penalty(Path::new("fixtures/mock.ts")) >= 0);
 
         let comment = make_match("/repo/src/lib.rs", "// TODO fix auth", None);
         assert!(super::incidental_text_penalty(&comment, "auth") >= 0);
