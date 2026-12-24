@@ -126,6 +126,23 @@ mod tests {
         assert_eq!(read_stripped_file(&bad, &cache).unwrap(), default);
     }
 
+    /// An import defines nothing, so a test file of `describe` blocks shows
+    /// whole, as a script without imports does.
+    #[test]
+    fn a_file_that_only_imports_shows_whole_in_the_signature_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OutlineCache::new();
+        for (file, import) in [
+            ("a_spec.rb", "require 'spec_helper'"),
+            ("a.test.ts", "import { it } from 'vitest'"),
+        ] {
+            let path = dir.path().join(file);
+            std::fs::write(&path, format!("{import}\n\nit('works')\n")).unwrap();
+            let view = read_signature_file(&path, &cache).unwrap();
+            assert!(view.ends_with("|it('works')"), "{view}");
+        }
+    }
+
     /// The signature and stripped views read a code file that is not UTF-8
     /// from its lossy text, as search and the default read do, and show a
     /// binary one as the default read does.
