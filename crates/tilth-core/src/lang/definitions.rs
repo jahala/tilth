@@ -179,7 +179,6 @@ impl Reader {
     /// holds it.
     fn leaves_to_function(self, row: &Row) -> bool {
         row.thing.is_binding()
-            && !row.has(Difference::NeverLocal)
             // A search finds a global wherever it is set. The code that sets
             // it runs in the function, so that is the code's scope.
             && !(self == Self::Search && row.thing == Thing::Global)
@@ -206,8 +205,6 @@ pub enum Difference {
     ListsAsType,
     /// It ranks at this weight.
     Weight(u16),
-    /// It is a definition in a function's body too.
-    NeverLocal,
     /// It nests what it holds as a module does (see
     /// [`Definitions::is_module`]).
     NestsAsModule,

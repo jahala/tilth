@@ -51,7 +51,7 @@ function inside() {}                        inside 100                  function
 
 // const_declaration
 function locals() {                         locals 100                  function locals                 Function locals
-const LOCAL_CONST = 1;                      LOCAL_CONST 80              const LOCAL_CONST               -
+const LOCAL_CONST = 1;                      -                           function locals                 -
 function nested() {}                        nested 100                  function nested                 -
 }                                           -                           function locals                 -
 
