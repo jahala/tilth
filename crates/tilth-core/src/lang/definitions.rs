@@ -508,6 +508,7 @@ mod tests {
                     (Lang::C, "preproc_def"),
                     (Lang::Java, "constant_declaration"),
                     (Lang::Go, "const_spec"),
+                    (Lang::Ruby, "assignment"),
                 ],
             ),
             (
@@ -545,7 +546,6 @@ mod tests {
                     (Lang::CSharp, "variable_declaration"),
                     (Lang::Go, "var_spec"),
                     (Lang::Python, "assignment"),
-                    (Lang::Ruby, "assignment"),
                 ],
             ),
         ] {
