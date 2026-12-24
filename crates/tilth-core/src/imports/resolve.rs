@@ -116,10 +116,11 @@ pub(crate) fn resolves_imports(lang: Lang) -> bool {
     spec(lang).imports.resolver.is_some()
 }
 
-/// Whether an import that tilth resolves can name `file`, of `lang`.
-pub(crate) fn can_be_imported(file: &Path, lang: Lang, manifests: &Manifests) -> bool {
+/// Whether what uses `file`, of `lang`, imports it, by an import that tilth
+/// resolves.
+pub(crate) fn reached_by_import(file: &Path, lang: Lang, manifests: &Manifests) -> bool {
     let resolver = spec(lang).imports.resolver.as_ref();
-    resolver.is_some_and(|resolver| (resolver.can_name)(file, manifests))
+    resolver.is_some_and(|resolver| (resolver.reached_by_import)(file, manifests))
 }
 
 #[cfg(test)]
@@ -146,10 +147,10 @@ mod tests {
         }
     }
     #[test]
-    fn each_language_tells_which_of_its_files_an_import_can_name() {
+    fn each_language_tells_which_of_its_files_are_reached_by_import() {
         let tmp = tempfile::tempdir().unwrap();
         write_tree(tmp.path(), &[("mod/go.mod", "module example.com/m\n")]);
-        for (file, lang, named) in [
+        for (file, lang, reached) in [
             ("a.rs", Lang::Rust, true),
             ("a.ts", Lang::TypeScript, true),
             ("a.tsx", Lang::Tsx, true),
@@ -166,8 +167,8 @@ mod tests {
             ("A.java", Lang::Java, false),
         ] {
             let path = tmp.path().join(file);
-            let can_be = can_be_imported(&path, lang, &Manifests::default());
-            assert_eq!(can_be, named, "{file}");
+            let by_import = reached_by_import(&path, lang, &Manifests::default());
+            assert_eq!(by_import, reached, "{file}");
         }
     }
 }

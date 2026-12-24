@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use crate::error::TilthError;
 use crate::imports::{
-    can_be_imported, declared_package, is_external, references, resolves_imports, Unit,
+    declared_package, is_external, reached_by_import, references, resolves_imports, Unit,
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
@@ -52,10 +52,11 @@ pub struct DepsResult {
     /// more than `MAX_EXPORTED_SYMBOLS` (see there for the order). Empty
     /// when every name was searched.
     pub unsearched: Vec<String>,
-    /// Whether an import tilth resolves can name the target, so a
-    /// dependent no import confirms is one found by name only. Where none
-    /// can (Go, Java, a C source file), nothing tells a dependent found by
-    /// name from a real one.
+    /// Whether what uses the target imports it, by an import tilth resolves,
+    /// so a dependent no import confirms is one found by name only. Where it
+    /// does not (Java, a Go test file, a C source file, whose header is what
+    /// others include), nothing tells a dependent found by name from a real
+    /// one.
     pub importable: bool,
 }
 
@@ -127,8 +128,10 @@ pub enum Link {
     ByName,
 }
 
-/// Analyse the dependency graph for `path` within `scope`, walking it as
-/// `config` says. The paths in the result are canonical.
+/// Analyse the dependency graph for `path`, a file of any kind, within
+/// `scope`, walking it as `config` says. A file in no language is not read:
+/// it has only the files that import it. The paths in the result are
+/// canonical.
 ///
 /// Phase 1: Extract exported symbols from the outline.
 /// Phase 2: Forward dependencies — what this file uses.
@@ -373,7 +376,7 @@ pub fn analyze_deps(
         skipped_large,
         exported_count,
         unsearched,
-        importable: lang.is_none_or(|lang| can_be_imported(path, lang, manifests)),
+        importable: lang.is_none_or(|lang| reached_by_import(path, lang, manifests)),
     })
 }
 
@@ -2232,7 +2235,7 @@ mod tests {
     }
 
     /// Each dependent of `target` under a tree of `files`, with whether it is
-    /// in the target's package, and whether an import can name the target.
+    /// in the target's package, and whether the target is `importable`.
     fn packages_of(files: &[(&str, &str)], target: &str) -> (Vec<(String, bool)>, bool) {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical::path(tmp.path()).unwrap();
@@ -2803,15 +2806,16 @@ mod tests {
         );
     }
 
-    /// An include names a header, so a C source file is one no import can
-    /// name, and its dependents can be told apart only through its header.
+    /// What calls a C source file's functions includes its header, so the
+    /// file that includes the source tells nothing of the others.
     #[test]
-    fn only_a_target_an_import_can_name_is_importable() {
+    fn only_a_target_reached_by_import_is_importable() {
         let importable =
             |file: &str| packages_of(&[(file, "int helper_call(void) { return 1; }\n")], file).1;
         assert!(importable("lib.h"));
         assert!(importable("lib.rs"));
         assert!(importable("lib.py"));
+        assert!(importable("lib.json"));
         assert!(!importable("lib.c"));
         assert!(!importable("lib.cpp"));
         assert!(!importable("lib.rb"));
