@@ -54,7 +54,7 @@ print(): void;                              print 50                    function
 
 // property_signature
 interface Page {                            Page 100                    interface Page                  Interface Page
-width: number;                              width 70                    interface Page                  Property width
+width: number;                              width 70                    property Page.width             Property width
 }                                           -                           interface Page                  -
 
 // type_alias_declaration
@@ -70,8 +70,8 @@ const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable
 var count = 1;                              count 40                    variable count                  Variable count
 
 // internal_module
-namespace Books {                           Books 70                    module Books                    -
-function inside() {}                        inside 100                  function Books.inside           -
+namespace Books {                           Books 70                    module Books                    Module Books
+function inside() {}                        inside 100                  function Books.inside           Function inside
 }                                           -                           module Books                    -
 
 // module
@@ -98,7 +98,7 @@ work();                                     -                           -       
 export { post };                            -                           -                               Export post
 
 // ambient_declaration
-declare function native(): void;            native 50                   -                               -
+declare function native(): void;            native 50                   function native                 Function native, bodiless
 
 // arrow_function
 const settle =                              settle 40                   variable settle                 Variable settle
@@ -148,8 +148,8 @@ export default class {                      -                           -       
 }                                           -                           -                               -
 
 // export_statement
-export namespace Loft {                     Loft 70                     export Loft                     Export namespace Loft {
-function above() {}                         above 100                   function Loft.above             -
+export namespace Loft {                     Loft 70                     export Loft                     Module Loft
+function above() {}                         above 100                   function Loft.above             Function above
 }                                           -                           module Loft                     -
 
 // export_statement

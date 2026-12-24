@@ -2,7 +2,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Statements,
@@ -26,7 +26,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("trait_declaration", Thing::Trait),
     Row::new("enum_declaration", Thing::Enum),
     Row::new("namespace_definition", Thing::Module),
-    Row::new("const_declaration", Thing::Constant).differs(&[Difference::NeverLocal]),
+    Row::new("const_declaration", Thing::Constant),
     Row::new("property_declaration", Thing::Property),
 ]);
 

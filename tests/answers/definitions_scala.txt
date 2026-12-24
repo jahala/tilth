@@ -5,34 +5,34 @@ work()                                      -                           function
 }                                           -                           function post                   -
 
 // class_definition
-class Ledger {                              Ledger 100                  -                               Class Ledger
+class Ledger {                              Ledger 100                  class Ledger                    Class Ledger
 }                                           -                           class Ledger                    -
 
 // object_definition
-object Books {                              Books 90                    -                               Module Books
-def open() =                                open 100                    object Books                    Function open
+object Books {                              Books 90                    object Books                    Module Books
+def open() =                                open 100                    function Books.open             Function open
 1                                           -                           function Books.open             -
 }                                           -                           object Books                    -
 
 // trait_definition
-trait Report {                              Report 100                  -                               Interface Report
+trait Report {                              Report 100                  trait Report                    Interface Report
 }                                           -                           trait Report                    -
 
 // function_declaration
-trait Audit {                               Audit 100                   -                               Interface Audit
-def check(                                  check 100                   trait Audit                     Function check
+trait Audit {                               Audit 100                   trait Audit                     Interface Audit
+def check(                                  check 100                   function Audit.check            Function check
 ): Unit                                     -                           function Audit.check            -
 }                                           -                           trait Audit                     -
 
 // type_definition
-type Money = Int                            -                           -                               TypeAlias Money
+type Money = Int                            Money 100                   type Money                      TypeAlias Money
 
 // enum_definition
-enum Side {                                 -                           -                               Enum Side
-case Left                                   -                           -                               -
-def turned() =                              turned 100                  -                               -
-1                                           -                           function turned                 -
-}                                           -                           -                               -
+enum Side {                                 Side 100                    enum Side                       Enum Side
+case Left                                   -                           enum Side                       -
+def turned() =                              turned 100                  function Side.turned            -
+1                                           -                           function Side.turned            -
+}                                           -                           enum Side                       -
 
 // import_declaration
 import shop.Till                            -                           -                               Import import shop.Till
@@ -41,31 +41,31 @@ import shop.Till                            -                           -       
 //> using dep "shop"                        -                           -                               -
 
 // val_definition
-val rate = 1                                rate 70                     -                               ImmutableVariable rate
+val rate = 1                                rate 70                     const rate                      ImmutableVariable rate
 
 // val_definition
 val (top, bottom) = pair                    -                           -                               ImmutableVariable (top, bottom)
 
 // var_definition
-var total = 1                               total 70                    -                               Variable total
+var total = 1                               total 70                    variable total                  Variable total
 
 // val_definition
-val limit =                                 limit 70                    -                               ImmutableVariable limit
+val limit =                                 limit 70                    const limit                     ImmutableVariable limit
 1                                           -                           const limit                     -
 
 // val_definition
 val (left, right) = pair                    -                           const limit                     -
 
 // var_definition
-var count =                                 count 70                    const limit                     -
+var count =                                 count 70                    variable count                  -
 1                                           -                           variable count                  -
 
 // val_definition
-def locals() = {                            locals 100                  const limit                     -
+def locals() = {                            locals 100                  function locals                 -
 val localVal =                              -                           function locals                 -
 1                                           -                           function locals                 -
 var localVar =                              -                           function locals                 -
 1                                           -                           function locals                 -
-def nested() =                              -                           function locals                 -
+def nested() =                              -                           function nested                 -
 1                                           -                           function nested                 -
 }                                           -                           function locals                 -

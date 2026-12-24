@@ -223,6 +223,7 @@ pub(super) mod tests {
                 qualifier: None,
                 head: None,
                 caller_range: None,
+                caller_is_callable: true,
                 in_test: false,
                 content: Arc::new(String::new()),
             })

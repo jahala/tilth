@@ -15,6 +15,9 @@ pub enum Thing {
     /// A function declared without a body: a trait's or an interface's
     /// method, an overload.
     Signature,
+    /// A function that makes a value of its type, where it has its type's
+    /// name: in Java, C# and C++.
+    Constructor,
     Class,
     Struct,
     Enum,
@@ -36,7 +39,13 @@ pub enum Thing {
     Global,
     Property,
     Field,
+    /// A macro that takes arguments.
     Macro,
+    /// A name a preprocessor replaces with its text: C's `#define LIMIT 1`.
+    /// It is a constant, a header's guard or a switch between compilers, and
+    /// in a C++ header of 3,000 lines the switches filled 79 of an outline's
+    /// first 100 rows. So an outline leaves it out.
+    Define,
     /// An `export` around a definition.
     Export,
 }
@@ -46,7 +55,7 @@ impl Thing {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Function | Self::Signature => "function",
+            Self::Function | Self::Signature | Self::Constructor => "function",
             Self::Class => "class",
             Self::Struct => "struct",
             Self::Enum => "enum",
@@ -63,7 +72,7 @@ impl Thing {
             Self::Global => "definition",
             Self::Property => "property",
             Self::Field => "field",
-            Self::Macro => "macro",
+            Self::Macro | Self::Define => "macro",
             Self::Export => "export",
         }
     }
@@ -80,9 +89,11 @@ impl Thing {
             | Self::Protocol
             | Self::Type => 100,
             Self::Impl | Self::Object => 90,
-            Self::Constant | Self::Static | Self::Macro => 80,
+            Self::Constant | Self::Static | Self::Macro | Self::Define => 80,
             Self::Module | Self::Value | Self::Property | Self::Field => 70,
-            Self::Global => 60,
+            // Well below the type it shares a name with, which can be in
+            // another file, and above its own declaration.
+            Self::Global | Self::Constructor => 60,
             // Below the body that implements it.
             Self::Signature | Self::Export => 50,
             Self::Variable => 40,
@@ -93,7 +104,9 @@ impl Thing {
     /// leaves out.
     const fn outlined(self) -> Option<OutlineKind> {
         Some(match self {
-            Self::Function | Self::Signature => OutlineKind::Function,
+            Self::Function | Self::Signature | Self::Constructor | Self::Macro => {
+                OutlineKind::Function
+            }
             Self::Class => OutlineKind::Class,
             Self::Struct => OutlineKind::Struct,
             Self::Enum => OutlineKind::Enum,
@@ -105,13 +118,13 @@ impl Thing {
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
             // The entry of an `export` is the definition it wraps.
-            Self::Field | Self::Macro | Self::Export => return None,
+            Self::Field | Self::Define | Self::Export => return None,
         })
     }
 
     /// Whether it binds a value to a name, which a function's body can do
     /// for itself alone.
-    const fn is_binding(self) -> bool {
+    pub(crate) const fn is_binding(self) -> bool {
         match self {
             Self::Constant
             | Self::Static
@@ -121,6 +134,7 @@ impl Thing {
             | Self::Property => true,
             Self::Function
             | Self::Signature
+            | Self::Constructor
             | Self::Class
             | Self::Struct
             | Self::Enum
@@ -133,6 +147,7 @@ impl Thing {
             | Self::Module
             | Self::Field
             | Self::Macro
+            | Self::Define
             | Self::Export => false,
         }
     }
@@ -164,7 +179,6 @@ impl Reader {
     /// holds it.
     fn leaves_to_function(self, row: &Row) -> bool {
         row.thing.is_binding()
-            && !row.has(Difference::NeverLocal)
             // A search finds a global wherever it is set. The code that sets
             // it runs in the function, so that is the code's scope.
             && !(self == Self::Search && row.thing == Thing::Global)
@@ -174,12 +188,17 @@ impl Reader {
 /// An answer that does not follow from the thing a row defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difference {
-    /// Symbol search does not find it.
+    /// Symbol search does not find it: the name is another row's to define.
     NotInSearch,
-    /// The scope of a line never names it.
+    /// The scope of a line never names it: the name is another row's to
+    /// define.
     NotInScope,
-    /// The outline does not list it.
+    /// The outline does not list it: the name is in another row's entry.
     NotInOutline,
+    /// In a type it is a field of the type, which the outline lists of none.
+    /// With the fields of its classes, a Python file of data models went from
+    /// 48 entries to 264.
+    FieldInType,
     /// The outline lists it as an entry of this kind.
     OutlinedAs(OutlineKind),
     /// The outline lists the types in it without their members, as it does
@@ -187,12 +206,12 @@ pub enum Difference {
     ListsAsType,
     /// It ranks at this weight.
     Weight(u16),
-    /// It is a definition in a function's body too.
-    NeverLocal,
     /// It nests what it holds as a module does (see
     /// [`Definitions::is_module`]).
     NestsAsModule,
-    /// At the top of a file it nests nothing, as a statement there.
+    /// At the top of a file it nests nothing, as a statement there. Its node
+    /// need not define a name: it is a Ruby assignment, a C++ declaration or
+    /// an Elixir call.
     FreeAtTop,
     /// It is the owner of the definitions in it, as a type is.
     Owns,
@@ -202,8 +221,7 @@ pub enum Difference {
 
 impl Difference {
     /// Of a row only the outline takes.
-    pub(crate) const ONLY_IN_OUTLINE: &'static [Self] =
-        &[Self::NotInSearch, Self::NotInScope, Self::FreeAtTop];
+    pub(crate) const ONLY_IN_OUTLINE: &'static [Self] = &[Self::NotInSearch, Self::NotInScope];
 }
 
 /// Reads the name a node defines, given the lines of its file. `None` when
@@ -301,6 +319,11 @@ impl Definition<'_> {
     /// The kind of its outline entry.
     pub(crate) fn outlined(&self) -> Option<OutlineKind> {
         self.row.outlined()
+    }
+
+    /// Whether it is a field when a type holds it.
+    pub(crate) fn is_field_in_type(&self) -> bool {
+        self.row.has(Difference::FieldInType)
     }
 
     /// Whether the outline lists the types in it with their members, as it
@@ -517,7 +540,14 @@ mod tests {
                     (Lang::Swift, "protocol_property_declaration"),
                 ],
             ),
-            (60, &[(Lang::Bash, "variable_assignment")]),
+            (
+                60,
+                &[
+                    (Lang::Bash, "variable_assignment"),
+                    (Lang::Java, "constructor_declaration"),
+                    (Lang::CSharp, "constructor_declaration"),
+                ],
+            ),
             (
                 50,
                 &[

@@ -1,8 +1,9 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Reader, Thing};
-use crate::lang::entries::{doc_comment, elide_middle};
+use crate::lang::entries::{doc_comment, elide_middle, last_row};
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
@@ -87,18 +88,36 @@ pub fn heading_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 /// Walk top-level children of the root node, extracting outline entries.
 #[must_use]
 pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Vec<OutlineEntry> {
-    let mut entries = Vec::new();
+    let mut entries = Entries::default();
     let mut cursor = root.walk();
 
     for child in root.children(&mut cursor) {
         if let Some(specifiers) = export_clause_entries(child, lines) {
-            entries.extend(specifiers);
+            entries.listed.extend(specifiers);
         } else {
             push_entries(child, root, lines, lang, 0, &mut entries);
         }
     }
 
-    entries
+    entries.listed
+}
+
+/// The entries of a file or a type, and the names they define.
+#[derive(Default)]
+struct Entries {
+    listed: Vec<OutlineEntry>,
+    names: HashSet<String>,
+}
+
+impl Entries {
+    /// Lists `entry`, which `node` defines. Python and Ruby define a name by
+    /// its first assignment: a later one sets it anew and is not listed.
+    fn push(&mut self, node: tree_sitter::Node, entry: OutlineEntry) {
+        let is_first = self.names.insert(entry.name.clone());
+        if is_first || node.kind() != "assignment" {
+            self.listed.push(entry);
+        }
+    }
 }
 
 /// Push the outline entry for `node`, a child of `parent`. A pass-through
@@ -111,7 +130,7 @@ fn push_entries(
     lines: &[&str],
     lang: Lang,
     depth: usize,
-    out: &mut Vec<OutlineEntry>,
+    out: &mut Entries,
 ) {
     if spec(lang).entries.groups.contains(&node.kind())
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
@@ -121,7 +140,7 @@ fn push_entries(
             push_entries(child, node, lines, lang, depth, out);
         }
     } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
-        out.push(entry);
+        out.push(node, entry);
     }
 }
 
@@ -157,6 +176,10 @@ fn node_to_entry(
             )
         });
     };
+    // Below the top, `node` is in a type.
+    if depth > 0 && definition.is_field_in_type() {
+        return None;
+    }
     let kind = definition.outlined()?;
     let holds_members = matches!(
         kind,
@@ -228,7 +251,7 @@ fn entry_of(
         kind,
         name,
         start_line: node.start_position().row as u32 + 1,
-        end_line: node.end_position().row as u32 + 1,
+        end_line: last_row(node) as u32 + 1,
         signature: (rules.signature)(node, kind, lines),
         children: Vec::new(),
         doc: (rules.doc)(node, lines),
@@ -287,18 +310,20 @@ fn collect_children(
     lang: Lang,
     depth: usize,
 ) -> Vec<OutlineEntry> {
-    let mut children = Vec::new();
+    let mut children = Entries::default();
     let mut cursor = node.walk();
 
     // Look for a body node first (C# uses `declaration_list` instead of
     // `*_body`/`*_block`, C/C++ classes and structs a `field_declaration_list`,
-    // and a Go interface keeps its methods in an `interface_type`)
+    // a PHP namespace a `compound_statement`, and a Go interface keeps its
+    // methods in an `interface_type`)
     let body = node.children(&mut cursor).find(|c| {
         let k = c.kind();
         k.contains("body")
             || k.contains("block")
             || k == "declaration_list"
             || k == "field_declaration_list"
+            || k == "compound_statement"
             || k == "interface_type"
     });
 
@@ -309,7 +334,7 @@ fn collect_children(
         push_entries(child, parent, lines, lang, depth, &mut children);
     }
 
-    children
+    children.listed
 }
 
 /// Get the text of a node, truncated to the first line.
@@ -524,6 +549,75 @@ mod markdown_helper_tests {
         let lines: Vec<&str> = src.lines().collect();
         let headings = collect_headings(&tree);
         assert_eq!(heading_text(headings[0], &lines), "Foo");
+    }
+}
+
+#[cfg(test)]
+mod macro_outline_tests {
+    use super::entries_of;
+    use crate::types::{Lang, OutlineKind};
+
+    /// A macro that takes arguments reads as a function, by the line that
+    /// opens it. C's plain `#define` is a guard or a switch more often than a
+    /// constant, and is left out.
+    #[test]
+    fn a_macro_with_arguments_is_listed_as_a_function() {
+        let c = "#ifndef A_H\n#define A_H\n#define SUM(a, b) \\\n  ((a) + \\\n   (b))\n#define ONE(a) do { a; } while (0)\n#endif\n";
+        let rust =
+            "macro_rules! entry {\n    () => {};\n    ($a:expr) => {\n        $a\n    };\n}\n";
+        for (lang, source, expected) in [
+            (
+                Lang::C,
+                c,
+                &[
+                    ("SUM", "#define SUM(a, b)", 3, 5),
+                    ("ONE", "#define ONE(a)", 6, 6),
+                ][..],
+            ),
+            (
+                Lang::Cpp,
+                c,
+                &[
+                    ("SUM", "#define SUM(a, b)", 3, 5),
+                    ("ONE", "#define ONE(a)", 6, 6),
+                ],
+            ),
+            (Lang::Rust, rust, &[("entry", "macro_rules! entry", 1, 6)]),
+        ] {
+            let entries = entries_of(source, lang);
+            assert!(entries.iter().all(|e| e.kind == OutlineKind::Function));
+            let listed: Vec<_> = entries
+                .iter()
+                .map(|e| {
+                    let signature = e.signature.as_deref().unwrap_or_default();
+                    (e.name.as_str(), signature, e.start_line, e.end_line)
+                })
+                .collect();
+            assert_eq!(listed, expected, "{lang:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod assignment_outline_tests {
+    use super::entries_of;
+    use crate::types::Lang;
+
+    /// As many as a file under the parser's size limit holds: comparing each
+    /// name with every entry before it took seconds.
+    #[test]
+    fn a_file_of_assignments_lists_each_name_once_where_it_is_first_set() {
+        const NAMES: u32 = 25_000;
+        let once: Vec<String> = (0..NAMES).map(|i| format!("A{i}=1")).collect();
+        let twice = [once.join("\n"), once.join("\n")].join("\n");
+        for lang in [Lang::Python, Lang::Ruby] {
+            let entries = entries_of(&twice, lang);
+            assert!(
+                entries.iter().map(|e| e.start_line).eq(1..=NAMES),
+                "{lang:?}: {}",
+                entries.len()
+            );
+        }
     }
 }
 
@@ -836,9 +930,9 @@ mod outline_tree_tests {
 
     #[test]
     fn cpp_outline_names_methods_namespaces_and_templates() {
-        // Classes list their in-class method definitions, a namespace lists
-        // what it holds, and templates and `extern "C"` blocks show the
-        // definition they wrap. Declarations without a body are not entries.
+        // Classes list their methods, defined or only declared, a namespace
+        // lists what it holds, and templates and `extern "C"` blocks show the
+        // definition they wrap. A prototype outside a class is no entry.
         use OutlineKind::{Class, Enum, Function, Module, Struct, TypeAlias};
         let expected = vec![
             leaf("ref", Function, 1, 1),
@@ -848,9 +942,11 @@ mod outline_tree_tests {
                 2,
                 9,
                 vec![
+                    leaf("Shape", Function, 4, 4),
                     leaf("~Shape", Function, 5, 5),
                     leaf("area", Function, 6, 6),
                     leaf("operator==", Function, 7, 7),
+                    leaf("sides", Function, 8, 8),
                 ],
             ),
             leaf("Shape", Function, 10, 10),
@@ -1418,7 +1514,7 @@ type (
             (
                 Lang::Php,
                 "<?php\nnamespace {\n  function f() {}\n}\n",
-                &["unnamed namespace"],
+                &["unnamed namespace", "f"],
             ),
             (
                 Lang::JavaScript,

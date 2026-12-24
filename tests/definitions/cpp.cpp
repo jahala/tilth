@@ -88,3 +88,16 @@ struct Nested { int inner; };
 template <class T>
 class Crate {
 };
+
+// function_definition
+struct Vault {
+Vault() {
+work();
+}
+~Vault() {}
+};
+
+// function_definition
+Vault::Vault(int size) {
+work();
+}

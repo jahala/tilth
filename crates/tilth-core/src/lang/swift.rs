@@ -1,6 +1,6 @@
 //! Swift language spec.
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
     Statements,
@@ -43,15 +43,13 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
-    Row::new("init_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
-    Row::new("deinit_declaration", Thing::Function)
-        .named(|_, _| Some("deinit".to_owned()))
-        .differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("init_declaration", Thing::Function),
+    Row::new("deinit_declaration", Thing::Function).named(|_, _| Some("deinit".to_owned())),
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
-    Row::new("typealias_declaration", Thing::Type).differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("typealias_declaration", Thing::Type),
     Row::new("property_declaration", Thing::Property),
-    Row::new("protocol_property_declaration", Thing::Property).differs(&[Difference::NotInScope]),
+    Row::new("protocol_property_declaration", Thing::Property),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {

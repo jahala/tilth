@@ -34,7 +34,7 @@ const FULL_MAX_MATCHES: usize = 100;
 struct TargetSites {
     /// Where every call site is.
     places: Vec<FileMatches>,
-    /// Every distinct definition a site sits in.
+    /// Every distinct function or type a site sits in, for the second hop.
     caller_names: HashSet<SymbolPath>,
     /// Every distinct owner a site's syntax names (see
     /// `CallerMatch::named_owner`), `None` for a site that names none.
@@ -84,7 +84,7 @@ fn collect_sites(
                     lines: vec![m.line],
                 }),
             }
-            if let Caller::Definition(path) = &m.caller {
+            if let (Caller::Definition(path), true) = (&m.caller, m.caller_is_callable) {
                 entry.caller_names.insert(path.clone());
             }
             entry
@@ -311,8 +311,9 @@ struct Hop2File {
 /// their bare names. `None` when the callers fan out past
 /// `IMPACT_FANOUT_THRESHOLD`, or when none is called.
 ///
-/// `caller_names` holds every caller of the target, not only the kept
-/// sites', so the fan-out check and the affected total count them all.
+/// `caller_names` holds every caller of the target that code may call, not
+/// only the kept sites', so the fan-out check and the affected total count
+/// them all.
 fn impact(
     caller_names: &HashSet<SymbolPath>,
     kept: &[CallerMatch],
@@ -558,6 +559,55 @@ mod tests {
             .collect();
         assert_eq!(rows, [("top".to_string(), 5, "mid")]);
         assert_eq!((impact.functions.found, impact.affected), (1, 2));
+    }
+
+    /// A variable whose value makes the call is its caller by name, but
+    /// `args()` in `other` calls something else: code calls no variable, only
+    /// one that holds the function the call is in, as `mid` does here.
+    #[test]
+    fn the_second_hop_follows_a_variable_only_into_its_function() {
+        for (file, source) in [
+            (
+                "a.py",
+                "args = target()\nmid = wrap(lambda: target())\ndef top():\n    mid()\ndef other(args):\n    args()\n",
+            ),
+            (
+                "a.js",
+                "const args = target();\nconst mid = wrap(() => target());\nfunction top() { mid(); }\nfunction other(args) { args(); }\n",
+            ),
+            (
+                "a.go",
+                "package a\nvar args = target()\nvar mid = wrap(func() { target() })\nfunc top() { mid() }\nfunc other(args func()) { args() }\n",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), source).unwrap();
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = callers_of("target", walk, 0, false);
+            assert!(out.contains("[caller: args]"), "{out}");
+            let hop = out.split_once("(2nd hop) --\n").expect("a second hop").1;
+            assert!(hop.contains("-> mid"), "{hop}");
+            assert!(!hop.contains("other"), "{hop}");
+            assert!(hop.contains("2 functions affected"), "{hop}");
+        }
+    }
+
+    /// Two types that define a method leave its calls unattributed. A type
+    /// with a property of the name defines no method, so `top` calls `run`.
+    #[test]
+    fn a_property_of_a_methods_name_leaves_the_second_hop_its_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.ts"),
+            "class Service {\n  run() {\n    target();\n  }\n}\ninterface Options {\n  run: boolean;\n}\nfunction top(s: Service) {\n  s.run();\n}\n",
+        )
+        .unwrap();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = callers_of("target", walk, 0, false);
+        assert!(
+            out.contains("top                  a.ts:10  -> run"),
+            "{out}"
+        );
     }
 
     /// The caller walk quit on a shared counter at 50 sites, so the header

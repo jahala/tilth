@@ -11,9 +11,9 @@ LIMIT=1                                     LIMIT 60                    definiti
 ROWS[0]=1                                   ROWS 60                     definition ROWS                 Variable ROWS
 
 # declaration_command
-export RATE="                               RATE 60                     -                               Variable RATE
+export RATE="                               RATE 60                     definition RATE                 Variable RATE
 1"                                          -                           definition RATE                 -
-declare SIDE=1                              SIDE 60                     -                               Variable SIDE
+declare SIDE=1                              SIDE 60                     definition SIDE                 Variable SIDE
 
 # declaration_command
 export BARE                                 -                           -                               Variable BARE
@@ -29,5 +29,5 @@ export sent_global=1                        sent_global 60              function
 }                                           -                           function locals                 -
 
 # declaration_command
-readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        -                               Variable FLOOR
+readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        definition FLOOR                Variable FLOOR
 declare -p                                  -                           -                               -

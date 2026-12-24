@@ -130,7 +130,7 @@ fn header_comments<'t>(
 
 /// The node a function's body starts at: its `body` field, or the child
 /// that holds the body in grammars without one (Kotlin's `function_body`,
-/// Elixir's `do_block`).
+/// Elixir's `do_block`, the first rule of Rust's `macro_rules!`).
 fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     if let Some(body) = node.child_by_field_name("body") {
         return Some(body);
@@ -138,7 +138,7 @@ fn function_body(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     let mut cursor = node.walk();
     let found = node
         .named_children(&mut cursor)
-        .find(|c| matches!(c.kind(), "function_body" | "do_block"));
+        .find(|c| matches!(c.kind(), "function_body" | "do_block" | "macro_rule"));
     found
 }
 
@@ -206,6 +206,17 @@ fn first_line_signature(node: tree_sitter::Node, lines: &[&str]) -> String {
     }
 }
 
+/// The last row `node` holds text on. A Rust line comment and a C `#define`
+/// end after their newline, at column 0 of the next row.
+pub(crate) fn last_row(node: tree_sitter::Node) -> usize {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
 /// The doc comment above `node`: the comment right before it, and the
 /// comments directly above that one, line after line. Line comments (`//`,
 /// `///`, `#`) are one node per line, so a doc written in them is several
@@ -226,16 +237,9 @@ pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<Str
             .and_then(|line| line.get(..start.column))
             .is_some_and(|before| before.trim().is_empty())
     };
-    // `above` ends on the line before `below` starts. A Rust line comment
-    // ends after its newline, at column 0 of the next line.
+    // `above` ends on the line before `below` starts.
     let touches = |above: tree_sitter::Node, below: tree_sitter::Node| {
-        let end = above.end_position();
-        let last_row = if end.column == 0 && end.row > above.start_position().row {
-            end.row - 1
-        } else {
-            end.row
-        };
-        last_row + 1 == below.start_position().row
+        last_row(above) + 1 == below.start_position().row
     };
     let nearest = node
         .prev_sibling()

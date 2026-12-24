@@ -184,9 +184,9 @@ pub struct SearchResult {
     pub places: Arc<[FileMatches]>,
     pub total_found: usize,
     pub definitions: usize,
-    /// The definitions in code files: `definitions` without the Markdown
-    /// headings that name the query.
-    pub code_definitions: usize,
+    /// The definitions the name can mean: `definitions` without the Markdown
+    /// headings that name the query, nor the constructors of a type it names.
+    pub candidates: usize,
     pub usages: usize,
     /// The usages are the lines that spell a qualified symbol query's text
     /// (`Engine::run`), so a call of its bare name through a receiver

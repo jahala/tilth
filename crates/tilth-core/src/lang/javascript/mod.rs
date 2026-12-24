@@ -63,7 +63,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     function_value("generator_function"),
 ]);
 
-/// A function written as a value.
+/// A function written as a value. The declaration or class field that binds it
+/// is a definition by its own row, so this one is a scope alone. A search and
+/// an outline have no row for what `res.send = function () {}` sets.
 pub(crate) const fn function_value(kind: &'static str) -> Row {
     Row::new(kind, Thing::Function)
         .named(function_value_name)
