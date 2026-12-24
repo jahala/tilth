@@ -4,6 +4,7 @@
 use std::cell::{LazyCell, OnceCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use tree_sitter::Node;
 
@@ -83,26 +84,7 @@ impl<'t> User<'t> {
                         names.extend(defined.along(after.iter().copied()));
                     }
                 }
-                Binding::Source { name } => {
-                    let module = parts(name);
-                    let Some((head, inner)) = module.split_first() else {
-                        continue;
-                    };
-                    let is_inner = |(name, inner): (&&str, &String)| name == inner;
-                    let after = self.after(head).filter(|after| {
-                        after.len() >= inner.len() && after.iter().zip(inner).all(is_inner)
-                    });
-                    for after in after {
-                        if let Some((first, rest)) = after[inner.len()..].split_first() {
-                            names.insert((*first).to_string());
-                            names.extend(defined.along(rest.iter().copied()));
-                        } else {
-                            // The module is used by itself, as what
-                            // `module.exports = View` makes of it.
-                            names.extend(defined.top.get(inner.last().unwrap_or(head)).cloned());
-                        }
-                    }
-                }
+                Binding::Source { name } => names.extend(self.reaches(name, &defined)),
                 Binding::Glob => match spec(self.parsed.lang()).imports.names_type {
                     Some(names_type) => names.extend(self.loads(&files, &defined, names_type)),
                     None => names.extend(self.takes_all(&defined)),
@@ -120,6 +102,30 @@ impl<'t> User<'t> {
 
     fn own(&self) -> &Defined {
         self.own.get_or_init(|| Defined::of([self.parsed]))
+    }
+
+    /// The names it writes after `module`, which stands for the files.
+    fn reaches(&self, module: &str, defined: &Defined) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let module = parts(module);
+        let Some((head, inner)) = module.split_first() else {
+            return names;
+        };
+        for after in self.after(head) {
+            let is_inner = after.iter().zip(inner).all(|(name, inner)| name == inner);
+            if after.len() < inner.len() || !is_inner {
+                continue;
+            }
+            if let Some((first, rest)) = after[inner.len()..].split_first() {
+                names.insert((*first).to_string());
+                names.extend(defined.along(rest.iter().copied()));
+            } else {
+                // The module is used by itself, as what
+                // `module.exports = View` makes of it.
+                names.extend(defined.top.get(inner.last().unwrap_or(head)).cloned());
+            }
+        }
+        names
     }
 
     /// The names it uses of files whose names all stand in it as its own do.
@@ -233,59 +239,48 @@ impl<'t> User<'t> {
 }
 
 impl Defined {
-    fn of(files: impl IntoIterator<Item = impl std::borrow::Borrow<Parsed>>) -> Self {
+    /// The names `files` define, but for what their functions hold.
+    fn of<'p>(files: impl IntoIterator<Item = &'p Parsed>) -> Self {
         let mut defined = Self::default();
         for parsed in files {
-            let parsed = parsed.borrow();
-            defined.collect(parsed.root(), parsed, &parsed.lines(), None, false);
-        }
-        defined
-    }
-
-    /// Adds what `node` holds, but for what a function does. `module` is the
-    /// module around it.
-    fn collect(
-        &mut self,
-        node: Node,
-        parsed: &Parsed,
-        lines: &[&str],
-        module: Option<&str>,
-        in_type: bool,
-    ) {
-        let lang = parsed.lang();
-        let defines = &spec(lang).defines;
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            let definition = defines.read(child, lines, Reader::Search);
-            let is_module = definition
-                .as_ref()
-                .is_some_and(|d| d.thing() == Thing::Module);
-            if let Some(definition) = &definition {
-                let is_member = in_type
-                    || definition.thing() == Thing::Field
-                    || definition_owner(child, lines, lang).as_deref() != module;
-                let names = if is_member {
-                    &mut self.members
-                } else {
-                    &mut self.top
-                };
-                if is_module {
-                    self.modules.extend(parts(&definition.name));
-                } else {
-                    names.insert(definition.name.clone());
+            let (lang, lines) = (parsed.lang(), parsed.lines());
+            let defines = &spec(lang).defines;
+            // Each node to look in, the module around it, and whether it is
+            // in a type.
+            let mut nodes: Vec<(Node, Option<Rc<str>>, bool)> = vec![(parsed.root(), None, false)];
+            while let Some((node, module, in_type)) = nodes.pop() {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    let (mut module, mut in_type) = (module.clone(), in_type);
+                    match defines.read(child, &lines, Reader::Search) {
+                        Some(definition) if definition.thing() == Thing::Module => {
+                            defined.modules.extend(parts(&definition.name));
+                            module = Some(definition.name.into());
+                        }
+                        definition => {
+                            if let Some(definition) = definition {
+                                let owner = definition_owner(child, &lines, lang);
+                                let is_member = in_type
+                                    || definition.thing() == Thing::Field
+                                    || owner.as_deref() != module.as_deref();
+                                let names = if is_member {
+                                    &mut defined.members
+                                } else {
+                                    &mut defined.top
+                                };
+                                names.insert(definition.name);
+                            }
+                            // One without a name, as C's can be, has fields.
+                            in_type |= defines.is_type(child, &lines);
+                        }
+                    }
+                    if !FUNCTION_KINDS.contains(&child.kind()) {
+                        nodes.push((child, module, in_type));
+                    }
                 }
             }
-            if FUNCTION_KINDS.contains(&child.kind()) {
-                continue;
-            }
-            let in_type = in_type || (!is_module && defines.is_type(child, lines));
-            let module = definition
-                .as_ref()
-                .filter(|_| is_module)
-                .map(|d| d.name.as_str())
-                .or(module);
-            self.collect(child, parsed, lines, module, in_type);
         }
+        defined
     }
 
     /// Whether `name` stands by itself for something of the files.
@@ -316,7 +311,7 @@ fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, V
     let mut nodes = vec![(parsed.root(), None)];
     while let Some((node, function)) = nodes.pop() {
         let is_function = FUNCTION_KINDS.contains(&node.kind());
-        let function = function.or(is_function.then_some(node.id()));
+        let function = function.or_else(|| is_function.then(|| node.id()));
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor);
         nodes.extend(children.map(|child| (child, function)));
@@ -374,7 +369,11 @@ fn is_name(node: Node) -> bool {
         | "property_identifier"
         | "shorthand_property_identifier_pattern"
         | "statement_identifier" => false,
-        "constant" | "crate" | "name" | "self" | "super" | "variable_name" | "word" => true,
+        "constant" | "crate" | "name" | "self" | "super" | "variable_name" => true,
+        // Any other word of a shell command is what it is given.
+        "word" => node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "command_name"),
         kind => kind.ends_with("identifier") && node.child_count() == 0,
     };
     let names_a_part = |parent: Node| {
@@ -532,7 +531,7 @@ mod tests {
         );
     }
 
-    /// CommonJS gives a module by `require`, whole or by some of its names,
+    /// A `require` gives a module whole or by some of its names,
     /// and a class as the module itself.
     #[test]
     fn javascript_names_are_those_the_import_binds_or_leads_to() {
@@ -638,16 +637,16 @@ mod tests {
     }
 
     #[test]
-    fn bash_names_are_the_functions_the_target_runs() {
+    fn bash_names_are_the_functions_run_and_the_variables_read() {
         let files = [
             (
                 "main.sh",
-                ". ./lib.sh\n. ./log.sh\n\nstart() { echo \"$1\"; }\n\nstart \"$(build all)\"\nprintf 'warn %s' \"$1\"\n",
+                ". ./lib.sh\n. ./log.sh\n\nstart() { echo \"$1\"; }\n\nstart \"$(build all)\"\necho warn \"$RATE\"\n",
             ),
             ("lib.sh", "build() { :; }\nstart() { :; }\nunused() { :; }\n"),
-            ("log.sh", "warn() { :; }\n"),
+            ("log.sh", "warn() { :; }\nRATE=2\n"),
         ];
-        assert_eq!(takes("main.sh", &files), ["lib.sh: build", "log.sh:"]);
+        assert_eq!(takes("main.sh", &files), ["lib.sh: build", "log.sh: RATE"]);
     }
 
     /// `each`, which the target defines, and `ring`, a method of a value, are

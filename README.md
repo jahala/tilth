@@ -131,15 +131,13 @@ See what a file uses and what uses it. This is worth a look before you rename or
 
 ```
 $ tilth recovery.go --deps
-# Deps: recovery.go — 6 local, 0 external, 5 dependents
+# Deps: recovery.go — 4 local, 0 external, 5 dependents
 
 ## Uses (local)
-context.go                     Abort, AbortWithStatus, Error, Next
+context.go                     Context
 debug.go                       IsDebugging
-fs.go                          Open
-gin.go                         New
+gin.go                         HandlerFunc
 internal/bytesconv/            BytesToString
-routergroup.go                 handle
 
 ## Used by
 gin.go:239                     Default              → Recovery (same package)
