@@ -7,7 +7,9 @@ use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::spec::{
+    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+};
 use crate::manifests::Manifests;
 use crate::types::Lang;
 
@@ -40,6 +42,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

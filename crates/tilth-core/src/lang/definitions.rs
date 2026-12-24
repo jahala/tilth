@@ -6,6 +6,7 @@
 use tree_sitter::Node;
 
 use crate::lang::treesitter::{extract_definition_name, in_function};
+use crate::types::OutlineKind;
 
 /// The thing a definition is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,26 @@ impl Thing {
         }
     }
 
+    /// The kind of entry it is in an outline. `None` for what an outline
+    /// leaves out.
+    const fn outlined(self) -> Option<OutlineKind> {
+        Some(match self {
+            Self::Function | Self::Signature => OutlineKind::Function,
+            Self::Class => OutlineKind::Class,
+            Self::Struct => OutlineKind::Struct,
+            Self::Enum => OutlineKind::Enum,
+            Self::Interface | Self::Trait | Self::Protocol => OutlineKind::Interface,
+            Self::Type => OutlineKind::TypeAlias,
+            Self::Impl | Self::Object | Self::Module => OutlineKind::Module,
+            Self::Constant | Self::Static => OutlineKind::Constant,
+            Self::Value => OutlineKind::ImmutableVariable,
+            Self::Variable | Self::Global => OutlineKind::Variable,
+            Self::Property => OutlineKind::Property,
+            // The entry of an `export` is the definition it wraps.
+            Self::Field | Self::Macro | Self::Export => return None,
+        })
+    }
+
     /// Whether it binds a value to a name, which a function's body can do
     /// for itself alone.
     const fn is_binding(self) -> bool {
@@ -124,6 +145,8 @@ pub enum Reader {
     Search,
     /// The scope of a line, which names the definition around it.
     Scope,
+    /// The outline, which lists the definitions of a file and their members.
+    Outline,
 }
 
 impl Reader {
@@ -133,6 +156,7 @@ impl Reader {
             Self::Search => row.thing != Thing::Export && !row.has(Difference::NotInSearch),
             // Code in a field's initializer is in the type.
             Self::Scope => row.thing != Thing::Field && !row.has(Difference::NotInScope),
+            Self::Outline => row.outlined().is_some() && !row.has(Difference::NotInOutline),
         }
     }
 
@@ -154,6 +178,13 @@ pub enum Difference {
     NotInSearch,
     /// The scope of a line never names it.
     NotInScope,
+    /// The outline does not list it.
+    NotInOutline,
+    /// The outline lists it as an entry of this kind.
+    OutlinedAs(OutlineKind),
+    /// The outline lists the types in it without their members, as it does
+    /// those in a type.
+    ListsAsType,
     /// It ranks at this weight.
     Weight(u16),
     /// It is a definition in a function's body too.
@@ -165,6 +196,14 @@ pub enum Difference {
     FreeAtTop,
     /// It is the owner of the definitions in it, as a type is.
     Owns,
+    /// It counts as a definition with a body, though it has none.
+    WithBody,
+}
+
+impl Difference {
+    /// Of a row only the outline takes.
+    pub(crate) const ONLY_IN_OUTLINE: &'static [Self] =
+        &[Self::NotInSearch, Self::NotInScope, Self::FreeAtTop];
 }
 
 /// Reads the name a node defines, given the lines of its file. `None` when
@@ -174,10 +213,13 @@ pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 /// What the nodes of one kind define. Several rows may share a kind: a node
 /// is of the first whose reader gives it a name.
 pub struct Row {
-    /// The node kind, or in Elixir the word a call starts with.
+    /// The node kind, or in Elixir the word a call or an attribute starts
+    /// with.
     pub kind: &'static str,
-    thing: Thing,
-    name: NameReader,
+    pub(crate) thing: Thing,
+    /// `None` where the name is in a field most grammars keep one in. Such a
+    /// node is a definition without a name too: `enum { LEFT }`.
+    name: Option<NameReader>,
     differs: &'static [Difference],
 }
 
@@ -186,14 +228,17 @@ impl Row {
         Self {
             kind,
             thing,
-            name: extract_definition_name,
+            name: None,
             differs: &[],
         }
     }
 
     /// The row with a name reader of its own.
     pub(crate) const fn named(self, name: NameReader) -> Self {
-        Self { name, ..self }
+        Self {
+            name: Some(name),
+            ..self
+        }
     }
 
     pub(crate) const fn differs(self, differs: &'static [Difference]) -> Self {
@@ -202,6 +247,18 @@ impl Row {
 
     fn has(&self, difference: Difference) -> bool {
         self.differs.contains(&difference)
+    }
+
+    fn name_of(&self, node: Node, lines: &[&str]) -> Option<String> {
+        self.name.unwrap_or(extract_definition_name)(node, lines)
+    }
+
+    fn outlined(&self) -> Option<OutlineKind> {
+        let own = self.differs.iter().find_map(|difference| match difference {
+            Difference::OutlinedAs(kind) => Some(*kind),
+            _ => None,
+        });
+        own.or_else(|| self.thing.outlined())
     }
 
     fn weight(&self) -> u16 {
@@ -240,6 +297,30 @@ impl Definition<'_> {
     pub fn is_local(&self) -> bool {
         self.reader.leaves_to_function(self.row) && in_function(self.node)
     }
+
+    /// The kind of its outline entry.
+    pub(crate) fn outlined(&self) -> Option<OutlineKind> {
+        self.row.outlined()
+    }
+
+    /// Whether the outline lists the types in it with their members, as it
+    /// does those of a file.
+    pub(crate) fn lists_as_module(&self) -> bool {
+        self.row.thing == Thing::Module && !self.row.has(Difference::ListsAsType)
+    }
+
+    /// Whether it declares a function without a body, so a call that names
+    /// it runs another definition. One node kind is a method with and
+    /// without a body, in Java, C#, PHP and Go.
+    pub(crate) fn is_bodiless(&self) -> bool {
+        match self.row.thing {
+            Thing::Signature => !self.row.has(Difference::WithBody),
+            _ => {
+                self.node.kind() == "method_declaration"
+                    && self.node.child_by_field_name("body").is_none()
+            }
+        }
+    }
 }
 
 /// What a node is looked up by, given the lines of its file.
@@ -262,12 +343,17 @@ impl Definitions {
         Self { key, rows }
     }
 
+    /// What `node` is looked up by.
+    pub(crate) fn key_of<'a>(&self, node: Node<'a>, lines: &[&'a str]) -> &'a str {
+        (self.key)(node, lines)
+    }
+
     fn rows_of<'a>(
         &self,
         node: Node<'a>,
         lines: &[&'a str],
     ) -> impl Iterator<Item = &'static Row> + 'a {
-        let key = (self.key)(node, lines);
+        let key = self.key_of(node, lines);
         self.rows.iter().filter(move |row| row.kind == key)
     }
 
@@ -280,10 +366,24 @@ impl Definitions {
         lines: &[&str],
         reader: Reader,
     ) -> Option<Definition<'t>> {
+        self.read_or(node, lines, reader, || None)
+    }
+
+    /// [`Self::read`], where `unnamed` names a definition the source gives no
+    /// name.
+    pub(crate) fn read_or<'t>(
+        &self,
+        node: Node<'t>,
+        lines: &[&str],
+        reader: Reader,
+        unnamed: impl Fn() -> Option<String>,
+    ) -> Option<Definition<'t>> {
         self.rows_of(node, lines)
             .filter(|row| reader.takes(row))
             .find_map(|row| {
-                (row.name)(node, lines).map(|name| Definition {
+                let name = row.name_of(node, lines);
+                let name = name.or_else(|| row.name.is_none().then(&unnamed).flatten())?;
+                Some(Definition {
                     name,
                     node,
                     row,
@@ -297,7 +397,7 @@ impl Definitions {
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
         self.rows_of(node, lines)
             .filter(|row| row.has(Difference::Owns))
-            .find_map(|row| (row.name)(node, lines))
+            .find_map(|row| row.name_of(node, lines))
     }
 
     /// Whether `node` is a module, a definition with a name that does not
@@ -320,9 +420,7 @@ impl Definitions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
     use crate::lang::spec::spec;
-    use crate::lang::treesitter::{BODILESS_MEMBER_KINDS, NAMESPACE_KINDS};
     use crate::types::Lang;
 
     /// Each language that looks a node up by its kind, its grammar, and its
@@ -338,33 +436,6 @@ mod tests {
         grammar.id_for_node_kind(kind, true) != 0
     }
 
-    type Kinds = Vec<(Lang, &'static str)>;
-
-    /// The kinds each grammar has of `kinds`.
-    fn listed(kinds: &[&'static str]) -> Kinds {
-        let of_grammar = |(lang, grammar, _)| {
-            let mut found: Kinds = kinds.iter().map(|kind| (lang, *kind)).collect();
-            found.retain(|(_, kind)| has_kind(&grammar, kind));
-            found
-        };
-        by_kind().flat_map(of_grammar).collect()
-    }
-
-    /// The kinds of the rows that define a `thing`.
-    fn defining(thing: Thing) -> Kinds {
-        let of_rows = |(lang, _, rows): (_, _, &'static [Row])| {
-            let of_thing = rows.iter().filter(move |row| row.thing == thing);
-            of_thing.map(move |row| (lang, row.kind))
-        };
-        by_kind().flat_map(of_rows).collect()
-    }
-
-    /// What `kinds` holds and `others` does not.
-    fn beyond(mut kinds: Kinds, others: &Kinds) -> Kinds {
-        kinds.retain(|kind| !others.contains(kind));
-        kinds
-    }
-
     /// A misspelled kind would match no node and fail silently.
     #[test]
     fn every_row_is_of_a_node_kind_of_its_grammar() {
@@ -374,39 +445,6 @@ mod tests {
                 assert!(has_kind(&grammar, row.kind), "{lang:?} has no {}", row.kind);
             }
         }
-    }
-
-    /// `NAMESPACE_KINDS` serves the outline until it reads the table. It
-    /// holds one kind more: Python's `module` is the root of a file.
-    #[test]
-    fn the_namespace_kinds_are_the_rows_of_a_module() {
-        let (listed, modules) = (listed(NAMESPACE_KINDS), defining(Thing::Module));
-        assert_eq!(beyond(modules.clone(), &listed), []);
-        assert_eq!(beyond(listed, &modules), [(Lang::Python, "module")]);
-    }
-
-    #[test]
-    fn the_elixir_function_words_are_the_rows_of_a_function() {
-        let rows = spec(Lang::Elixir).defines.rows.iter();
-        let functions = rows.filter(|row| row.thing == Thing::Function);
-        let words: Vec<&str> = functions.map(|row| row.kind).collect();
-        assert_eq!(words, ELIXIR_FUNCTION_TARGETS);
-    }
-
-    /// `BODILESS_MEMBER_KINDS` holds kinds that are bodiless in every
-    /// grammar. These have a body in another grammar, or declare data too.
-    #[test]
-    fn the_bodiless_member_kinds_are_the_rows_of_a_signature() {
-        let (listed, signatures) = (listed(BODILESS_MEMBER_KINDS), defining(Thing::Signature));
-        assert_eq!(beyond(listed.clone(), &signatures), []);
-        assert_eq!(
-            beyond(signatures, &listed),
-            [
-                (Lang::Scala, "function_declaration"),
-                (Lang::Cpp, "field_declaration"),
-                (Lang::Cpp, "declaration"),
-            ]
-        );
     }
 
     #[test]
@@ -499,7 +537,8 @@ mod tests {
             ),
         ] {
             for &(lang, kind) in kinds {
-                let weights: Vec<u16> = rows(lang, kind).map(Row::weight).collect();
+                let mut weights: Vec<u16> = rows(lang, kind).map(Row::weight).collect();
+                weights.dedup();
                 assert_eq!(weights, [weight], "{lang:?} {kind}");
             }
         }

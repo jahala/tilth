@@ -8,7 +8,8 @@ use crate::lang::import_rules::{
     ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
+    TestRules,
 };
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
@@ -20,12 +21,14 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
+    Row::new("constructor_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
     Row::new("class_declaration", Thing::Class),
-    Row::new("record_declaration", Thing::Class),
-    Row::new("annotation_type_declaration", Thing::Class),
+    Row::new("record_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
+    Row::new("annotation_type_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
-    Row::new("constant_declaration", Thing::Constant).differs(&[Difference::NotInScope]),
+    Row::new("constant_declaration", Thing::Constant)
+        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
     Row::new("field_declaration", Thing::Field),
 ]);
 
@@ -43,6 +46,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule {
         letters: &['$'],
@@ -57,6 +61,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["import_declaration"],
         query: "(import_declaration) @statement",
         max_depth: Some(1),
         read: dotted_import,

@@ -5,7 +5,8 @@ mod imports;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
+    TestRules,
 };
 use crate::lang::treesitter::assigned_name;
 use crate::test_structure::called_tests;
@@ -65,7 +66,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_definition", Thing::Class),
     Row::new("assignment", Thing::Variable)
         .named(assigned)
-        .differs(&[Difference::NotInScope]),
+        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
 ]);
 
 /// The plain name an assignment binds: `self.x = 1` sets an attribute, and
@@ -88,6 +89,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::PythonSegment(STDLIB_MODULES),
     manifests: &["pyproject.toml", "setup.py"],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: imports::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::Python),

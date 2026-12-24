@@ -2,13 +2,14 @@
 
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     compact, module_by_stem, source_by_shape, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
 use crate::lang::spec::{
-    LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
+    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
+    TestRules,
 };
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
@@ -28,8 +29,9 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
+    Row::new("constructor_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
     Row::new("class_declaration", Thing::Class),
-    Row::new("record_declaration", Thing::Class),
+    Row::new("record_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
     Row::new("struct_declaration", Thing::Struct),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
@@ -53,6 +55,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
@@ -64,6 +67,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["using_directive"],
         query: "(using_directive) @statement",
         max_depth: None,
         read: read_using,

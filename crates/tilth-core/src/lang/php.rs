@@ -7,7 +7,7 @@ use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Statements,
 };
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: (name) @callee)\n",
@@ -41,6 +41,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,
@@ -52,6 +53,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        // The `use` of a trait in a class names no module.
+        outlined: &["namespace_use_declaration", "use_declaration"],
         query: "(namespace_use_declaration) @statement",
         max_depth: None,
         read: read_use,

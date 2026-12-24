@@ -2,7 +2,8 @@
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::javascript::{exported, function_value, CALLEE_QUERY, SIBLINGS};
-use crate::lang::spec::{LangSpec, OutlineWords, StdlibRule, StripFamily};
+use crate::lang::spec::{EntryRules, LangSpec, OutlineWords, StdlibRule, StripFamily};
+use crate::types::OutlineKind;
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
 /// function's signature is local to it.
@@ -18,8 +19,11 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class", Thing::Class),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
-    Row::new("type_alias_declaration", Thing::Type).differs(&[Difference::Weight(50)]),
-    Row::new("internal_module", Thing::Module),
+    Row::new("type_alias_declaration", Thing::Type).differs(&[
+        Difference::Weight(50),
+        Difference::OutlinedAs(OutlineKind::Interface),
+    ]),
+    Row::new("internal_module", Thing::Module).differs(&[Difference::NotInOutline]),
     Row::new("module", Thing::Module),
     Row::new("lexical_declaration", Thing::Variable),
     Row::new("variable_declaration", Thing::Variable),
@@ -42,6 +46,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: crate::lang::javascript::imports::IMPORTS,
     names: crate::lang::javascript::NAMES,
     strip_family: Some(StripFamily::JsTs),

@@ -2,3 +2,8 @@
 # files from the checkout (the prompts, its own sources for the schema
 # test), so a CRLF checkout on Windows would build a different binary.
 * text=auto eol=lf
+
+# Samples a test reads, in every language tilth parses. The code here is Rust:
+# GitHub took the samples for its languages, and its code scan tried to build
+# a Swift project.
+tests/definitions/** -linguist-detectable

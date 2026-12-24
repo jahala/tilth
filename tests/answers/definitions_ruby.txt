@@ -1,52 +1,52 @@
-                                            search                      scope
+                                            search                      scope                           outline
 # method
-def post                                    post 100                    function post
-work                                        -                           function post
-end                                         -                           function post
+def post                                    post 100                    function post                   Function post
+work                                        -                           function post                   -
+end                                         -                           function post                   -
 
 # singleton_method
-def self.pages                              pages 100                   function pages
-work                                        -                           function pages
-end                                         -                           function pages
+def self.pages                              pages 100                   function pages                  Function pages
+work                                        -                           function pages                  -
+end                                         -                           function pages                  -
 
 # class
-class Ledger                                Ledger 100                  class Ledger
-def open                                    open 100                    function Ledger.open
-work                                        -                           function Ledger.open
-end                                         -                           function Ledger.open
-end                                         -                           class Ledger
+class Ledger                                Ledger 100                  class Ledger                    Class Ledger
+def open                                    open 100                    function Ledger.open            Function open
+work                                        -                           function Ledger.open            -
+end                                         -                           function Ledger.open            -
+end                                         -                           class Ledger                    -
 
 # class
-class Shop::Till                            Till 100                    class Shop::Till
-end                                         -                           class Shop::Till
+class Shop::Till                            Till 100                    class Shop::Till                Class Shop::Till
+end                                         -                           class Shop::Till                -
 
 # module
-module Books                                Books 70                    module Books
-def inside                                  inside 100                  function Books.inside
-end                                         -                           function Books.inside
-end                                         -                           module Books
+module Books                                Books 70                    module Books                    Module Books
+def inside                                  inside 100                  function Books.inside           Function inside
+end                                         -                           function Books.inside           -
+end                                         -                           module Books                    -
 
 # assignment
-LIMIT = 1                                   LIMIT 40                    -
-LIMIT = 2                                   -                           -
-lower = 1                                   -                           -
-Shop::RATE = 1                              -                           -
+LIMIT = 1                                   LIMIT 40                    -                               -
+LIMIT = 2                                   -                           -                               -
+lower = 1                                   -                           -                               -
+Shop::RATE = 1                              -                           -                               -
 
 # assignment
-class Purse                                 Purse 100                   class Purse
-COINS = 1                                   COINS 40                    class Purse
-end                                         -                           class Purse
+class Purse                                 Purse 100                   class Purse                     Class Purse
+COINS = 1                                   COINS 40                    class Purse                     -
+end                                         -                           class Purse                     -
 
 # assignment
-DEEP = [                                    DEEP 40                     -
-begin                                       -                           -
-class Deep                                  Deep 100                    class Deep
-end                                         -                           class Deep
-end                                         -                           -
-]                                           -                           -
+DEEP = [                                    DEEP 40                     -                               -
+begin                                       -                           -                               -
+class Deep                                  Deep 100                    class Deep                      -
+end                                         -                           class Deep                      -
+end                                         -                           -                               -
+]                                           -                           -                               -
 
 # method
-def locals                                  locals 100                  function locals
-local_name = 1                              -                           function locals
-nested = 2                                  -                           function locals
-end                                         -                           function locals
+def locals                                  locals 100                  function locals                 Function locals
+local_name = 1                              -                           function locals                 -
+nested = 2                                  -                           function locals                 -
+end                                         -                           function locals                 -

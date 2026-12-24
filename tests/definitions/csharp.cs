@@ -54,3 +54,13 @@ void Locals() {
 int localVar = 1;
 }
 }
+
+// constructor_declaration
+class Vault {
+Vault() {
+Work();
+}
+}
+
+// using_directive
+using System;

@@ -2,7 +2,7 @@
 
 use crate::lang::definitions::Definitions;
 use crate::lang::import_rules::ImportRules;
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Docker",
@@ -15,6 +15,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: Definitions::by_kind(&[]),
+    entries: EntryRules::COMMON,
     imports: ImportRules::NONE,
     names: NameRule::PLAIN,
     strip_family: None,

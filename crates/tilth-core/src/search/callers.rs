@@ -13,7 +13,7 @@ use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
 use crate::lang::outline::outline_language;
-use crate::lang::treesitter::{compiled_query, is_bodiless_declaration};
+use crate::lang::treesitter::compiled_query;
 use crate::lang::{detect_file_type, detect_file_type_with_content};
 use crate::parsed::Parsed;
 use crate::search::scope::SymbolPath;
@@ -336,7 +336,7 @@ fn owners_in_tree(
     loop {
         let node = cursor.node();
         if let Some(definition) = super::scope::definition(node, lines, lang) {
-            if names.contains(&definition.name) && !is_bodiless_declaration(node) {
+            if names.contains(&definition.name) && !definition.is_bodiless() {
                 if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
                     owners.push((definition.name, owner));
                 }

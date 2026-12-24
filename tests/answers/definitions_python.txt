@@ -1,31 +1,40 @@
-                                            search                      scope
+                                            search                      scope                           outline
 # function_definition
-def post():                                 post 100                    function post
-    work()                                  -                           function post
+def post():                                 post 100                    function post                   Function post
+    work()                                  -                           function post                   -
 
 # class_definition
-class Ledger:                               Ledger 100                  class Ledger
-    def open(self):                         open 100                    class Ledger
-        work()                              -                           function Ledger.open
+class Ledger:                               Ledger 100                  class Ledger                    Class Ledger
+    def open(self):                         open 100                    class Ledger                    Function open
+        work()                              -                           function Ledger.open            -
 
 # assignment
-LIMIT = 1                                   LIMIT 40                    -
-LIMIT = 2                                   -                           -
-a, b = pair                                 -                           -
-post.name = 1                               -                           -
+LIMIT = 1                                   LIMIT 40                    -                               -
+LIMIT = 2                                   -                           -                               -
+a, b = pair                                 -                           -                               -
+post.name = 1                               -                           -                               -
 
 # assignment
-class Purse:                                Purse 100                   class Purse
-    coins: int = 1                          coins 40                    class Purse
-    size: int                               size 40                     class Purse
+class Purse:                                Purse 100                   class Purse                     Class Purse
+    coins: int = 1                          coins 40                    class Purse                     -
+    size: int                               size 40                     class Purse                     -
 
 # decorated_definition
-@wrap                                       -                           -
-def sent():                                 sent 100                    function sent
-    work()                                  -                           function sent
+@wrap                                       -                           -                               -
+def sent():                                 sent 100                    function sent                   Function sent
+    work()                                  -                           function sent                   -
 
 # assignment
-def locals():                               locals 100                  function locals
-    local_name = 1                          -                           function locals
-    def nested():                           nested 100                  function locals
-        work()                              -                           function nested
+def locals():                               locals 100                  function locals                 Function locals
+    local_name = 1                          -                           function locals                 -
+    def nested():                           nested 100                  function locals                 -
+        work()                              -                           function nested                 -
+
+# import_statement
+import shop                                 -                           -                               Import import shop
+
+# import_from_statement
+from shop import till                       -                           -                               Import from shop import till
+
+# future_import_statement
+from __future__ import annotations          -                           -                               Import from __future__ import annotations

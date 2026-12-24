@@ -1,11 +1,13 @@
 //! Kotlin language spec.
 
-use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     declared_name, module_by_stem, source_by_shape, ImportRules, Members, Package, Statements,
 };
 use crate::lang::java::dotted_import;
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::spec::{
+    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -17,6 +19,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Class),
     Row::new("object_declaration", Thing::Object),
     Row::new("property_declaration", Thing::Property),
+    // A syntax error after `val x` can leave the `x` alone at the root.
+    Row::new("variable_declaration", Thing::Variable).differs(Difference::ONLY_IN_OUTLINE),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -30,6 +34,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
@@ -45,6 +50,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 
 const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["import"],
         query: "(import) @statement",
         max_depth: Some(1),
         read: dotted_import,

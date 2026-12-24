@@ -1,9 +1,6 @@
-use crate::lang::definitions::Reader;
-use crate::lang::elixir::ELIXIR_FUNCTION_TARGETS;
+use crate::lang::definitions::{Reader, Thing};
 use crate::lang::treesitter::{
-    extract_definition_name, extract_impl_type, is_bodiless_declaration, is_or_body_of,
-    is_type_reference, node_text_simple, NodeTextMode, BODILESS_MEMBER_KINDS, NAMESPACE_KINDS,
-    PASS_THROUGH_KINDS,
+    is_or_body_of, is_type_reference, node_text_simple, NodeTextMode, PASS_THROUGH_KINDS,
 };
 use std::path::Path;
 
@@ -97,45 +94,41 @@ pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Ve
     let mut cursor = root.walk();
 
     for child in root.children(&mut cursor) {
-        if lang == Lang::Go {
-            if let Some(specs) = go_declaration_entries(child, lines) {
-                entries.extend(specs);
-                continue;
-            }
+        if let Some(specifiers) = export_clause_entries(child, lines) {
+            entries.extend(specifiers);
+        } else {
+            push_entries(child, root, lines, lang, 0, &mut entries);
         }
-        if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) {
-            if let Some(specifiers) = export_clause_entries(child, lines) {
-                entries.extend(specifiers);
-                continue;
-            }
-        }
-        push_entries(child, lines, lang, 0, &mut entries);
     }
 
     entries
 }
 
-/// Push the outline entry for `node`. A pass-through wrapper (`#ifdef`,
-/// `extern "C" { ... }`, `template <...>`) has no entry of its own: the
-/// entries of what it wraps take its place.
+/// Push the outline entry for `node`, a child of `parent`. A pass-through
+/// wrapper (`#ifdef`, `extern "C" { ... }`, `template <...>`) or a group of the
+/// language (Go's `const ( ... )`) has no entry of its own: the entries of what
+/// it holds take its place.
 fn push_entries(
     node: tree_sitter::Node,
+    parent: tree_sitter::Node,
     lines: &[&str],
     lang: Lang,
     depth: usize,
     out: &mut Vec<OutlineEntry>,
 ) {
-    if is_or_body_of(node, node.parent(), PASS_THROUGH_KINDS) {
+    if spec(lang).entries.groups.contains(&node.kind())
+        || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
+    {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            push_entries(child, lines, lang, depth, out);
+            push_entries(child, node, lines, lang, depth, out);
         }
     } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
         out.push(entry);
     }
 }
 
-/// Convert a tree-sitter node to an `OutlineEntry` based on its kind.
+/// The entry of `node`: a definition, an import or an `export`.
 fn node_to_entry(
     node: tree_sitter::Node,
     lines: &[&str],
@@ -148,230 +141,125 @@ fn node_to_entry(
     if !node.is_named() || is_type_reference(node) {
         return None;
     }
-    let kind_str = node.kind();
-    let start_line = node.start_position().row as u32 + 1;
-    let end_line = node.end_position().row as u32 + 1;
+    if matches!(node.kind(), "export_statement" | "decorated_definition") {
+        return wrapper_entry(node, lines, lang, depth);
+    }
 
-    let kind = match kind_str {
-        // `export` and Python decorators modify the declaration they wrap,
-        // which is the entry. An `export` shares the declaration's line, so
-        // the entry's range covers it. A decorated entry keeps the
-        // `def`/`class` line as its first line, the line every view prints
-        // for it. An `export` of no declaration (`export * from …`,
-        // `export default <expr>`) is an entry of its own.
-        "export_statement" | "decorated_definition" => {
-            let mut cursor = node.walk();
-            let inner = node
-                .children(&mut cursor)
-                .find_map(|child| node_to_entry(child, lines, lang, depth));
-            if kind_str == "decorated_definition" {
-                return inner;
-            }
-            if let Some(inner) = inner {
-                return Some(OutlineEntry {
-                    start_line,
-                    ..inner
-                });
-            }
-            OutlineKind::Export
-        }
-
-        // Elixir: all definitions are `call` nodes distinguished by target identifier
-        "call" if lang == Lang::Elixir => {
-            return elixir_call_to_entry(node, lines, lang, depth);
-        }
-
-        // Elixir: @type, @typep, @opaque are unary_operator nodes
-        "unary_operator" if lang == Lang::Elixir => {
-            return elixir_attr_to_entry(node, lines);
-        }
-
-        // Bash: an assignment, or the `export`, `declare` or `readonly` of
-        // one. A `local` sits in a function body, which holds no entries.
-        "variable_assignment" | "declaration_command" if lang == Lang::Bash => {
-            OutlineKind::Variable
-        }
-
-        _ => entry_kind(kind_str)?,
+    let spec = spec(lang);
+    let unnamed = || Some(unnamed(node, lines));
+    let defines = &spec.defines;
+    let Some(definition) = defines.read_or(node, lines, Reader::Outline, unnamed) else {
+        let imports = spec.imports.statements.outlined();
+        return imports.contains(&defines.key_of(node, lines)).then(|| {
+            entry_of(
+                node,
+                OutlineKind::Import,
+                node_text(node, lines),
+                lines,
+                lang,
+            )
+        });
     };
-
-    let name = entry_name(node, kind, lines, lang)?;
-    let signature = match kind {
-        OutlineKind::Function => Some(extract_signature(node, lines)),
-        OutlineKind::Property => Some(first_line_signature(node, lines)),
-        _ => None,
-    };
-
-    // Collect children for classes, impls, modules, traits/interfaces
-    let is_namespace = NAMESPACE_KINDS.contains(&kind_str);
-    let children = if matches!(
+    let kind = definition.outlined()?;
+    let holds_members = matches!(
         kind,
         OutlineKind::Class | OutlineKind::Struct | OutlineKind::Module | OutlineKind::Interface
-    ) && depth < 1
-    {
-        // Namespaces are transparent wrappers — don't consume a depth level,
-        // so classes inside namespaces still collect their methods.
-        let child_depth = if is_namespace { depth } else { depth + 1 };
-        collect_children(node, lines, lang, child_depth)
+    );
+    let children = if holds_members && depth < 1 {
+        // The types in a module list their members, those in a type do not.
+        let is_module = definition.lists_as_module();
+        collect_children(node, lines, lang, if is_module { depth } else { depth + 1 })
     } else {
         Vec::new()
     };
-
-    // Extract doc comment if present
-    let doc = extract_doc(node, lines);
-
+    let bodiless = definition.is_bodiless();
+    let keyword = if definition.thing() == Thing::Impl {
+        "impl "
+    } else {
+        ""
+    };
+    let name = bound_pattern(node, lines).unwrap_or(definition.name);
+    let name = (spec.entries.name)(name, node, lines)?;
     Some(OutlineEntry {
-        kind,
-        name,
-        start_line,
-        end_line,
-        signature,
         children,
-        doc,
-        bodiless: is_bodiless_declaration(node),
-        local_name: None,
+        bodiless,
+        ..entry_of(node, kind, format!("{keyword}{name}"), lines, lang)
     })
 }
 
-/// The kind of entry a node of `node_kind` is, where its kind alone tells.
-fn entry_kind(node_kind: &str) -> Option<OutlineKind> {
-    let kind = match node_kind {
-        // Functions, with or without a body: a trait or interface lists the
-        // methods it declares, as a class lists the methods it defines.
-        "function_declaration"
-        | "function_definition"
-        | "function_item"
-        | "generator_function_declaration"
-        | "method_definition"
-        | "method_declaration"
-        | "constructor_declaration"
-        | "init_declaration"
-        | "deinit_declaration"
-        | "method"
-        | "singleton_method" => OutlineKind::Function,
-        _ if BODILESS_MEMBER_KINDS.contains(&node_kind) => OutlineKind::Function,
+/// The entry of an `export` or a decorated definition: the declaration it
+/// wraps. An `export` shares the declaration's line, so the entry's range
+/// covers it. A decorated entry keeps the `def`/`class` line as its first
+/// line, the line every view prints for it. An `export` of no declaration
+/// (`export * from …`, `export default <expr>`) is an entry of its own.
+fn wrapper_entry(
+    node: tree_sitter::Node,
+    lines: &[&str],
+    lang: Lang,
+    depth: usize,
+) -> Option<OutlineEntry> {
+    let mut cursor = node.walk();
+    let inner = node
+        .children(&mut cursor)
+        .find_map(|child| node_to_entry(child, lines, lang, depth));
+    if node.kind() != "export_statement" {
+        return inner;
+    }
+    let start_line = node.start_position().row as u32 + 1;
+    let covering = inner.map(|inner| OutlineEntry {
+        start_line,
+        ..inner
+    });
+    covering.or_else(|| {
+        // The outline prints `export` before the name.
+        let text = node_text(node, lines);
+        let name = text.strip_prefix("export ").unwrap_or(&text).to_owned();
+        Some(entry_of(node, OutlineKind::Export, name, lines, lang))
+    })
+}
 
-        // `class` is Ruby's, and the JS/TS class expression of an
-        // `export default class { ... }`.
-        "class_declaration"
-        | "class_definition"
-        | "abstract_class_declaration"
-        | "class"
-        | "class_specifier" => OutlineKind::Class,
-        "struct_item" | "struct_declaration" | "struct_specifier" | "union_specifier" => {
-            OutlineKind::Struct
-        }
-        "interface_declaration"
-        | "type_alias_declaration"
-        | "trait_item"
-        | "trait_declaration"
-        | "trait_definition"
-        | "protocol_declaration" => OutlineKind::Interface,
-        "type_item"
-        | "type_definition"
-        | "typealias_declaration"
-        | "alias_declaration"
-        | "associated_type" => OutlineKind::TypeAlias,
-        "enum_item" | "enum_declaration" | "enum_definition" | "enum_specifier" => {
-            OutlineKind::Enum
-        }
-
-        // Rust impl blocks, Scala and Kotlin objects, and namespaces.
-        "impl_item"
-        | "object_declaration"
-        | "object_definition"
-        | "mod_item"
-        | "module"
-        | "namespace_declaration"
-        | "namespace_definition"
-        | "file_scoped_namespace_declaration" => OutlineKind::Module,
-
-        "const_item" | "const_declaration" | "static_item" => OutlineKind::Constant,
-        "val_definition" => OutlineKind::ImmutableVariable,
-        "lexical_declaration" | "variable_declaration" | "var_definition" => OutlineKind::Variable,
-        "property_declaration" | "protocol_property_declaration" | "property_signature" => {
-            OutlineKind::Property
-        }
-
-        "import_statement"
-        | "import_from_statement"
-        | "future_import_statement"
-        | "import_declaration"
-        | "import"
-        | "use_declaration"
-        | "namespace_use_declaration"
-        | "use_item"
-        | "using_directive" => OutlineKind::Import,
-
-        _ => return None,
-    };
-    Some(kind)
+/// The entry of `kind` called `name` that `node` is, without members.
+fn entry_of(
+    node: tree_sitter::Node,
+    kind: OutlineKind,
+    name: String,
+    lines: &[&str],
+    lang: Lang,
+) -> OutlineEntry {
+    let rules = &spec(lang).entries;
+    OutlineEntry {
+        kind,
+        name,
+        start_line: node.start_position().row as u32 + 1,
+        end_line: node.end_position().row as u32 + 1,
+        signature: (rules.signature)(node, kind, lines),
+        children: Vec::new(),
+        doc: (rules.doc)(node, lines),
+        bodiless: false,
+        local_name: None,
+    }
 }
 
 /// What starts the name of an entry the source gives none: `unnamed enum`.
 pub(crate) const UNNAMED: &str = "unnamed ";
 
-/// The name of the entry of `kind` for `node`: the one the language's name
-/// reader gives it, as in symbol search, or what the source has in place of
-/// one. `None` for a Bash `declare -p`, which declares nothing.
-fn entry_name(
-    node: tree_sitter::Node,
-    kind: OutlineKind,
-    lines: &[&str],
-    lang: Lang,
-) -> Option<String> {
-    let extract_name = |node| {
-        let defined = spec(lang).defines.read(node, lines, Reader::Search);
-        defined
-            .map(|definition| definition.name)
-            // Search finds no constructor and no associated type.
-            .or_else(|| extract_definition_name(node, lines))
-    };
-    match node.kind() {
-        _ if kind == OutlineKind::Import => Some(node_text(node, lines)),
-        // The outline prints `export` before the name.
-        "export_statement" => {
-            let text = node_text(node, lines);
-            Some(text.strip_prefix("export ").unwrap_or(&text).to_string())
-        }
-        "impl_item" => extract_impl_type(node, lines).map(|name| format!("impl {name}")),
-        "deinit_declaration" => Some("deinit".into()),
-        // The first name of `export FOO=bar BAZ`.
-        "declaration_command" => {
-            let mut cursor = node.walk();
-            let name = node
-                .children(&mut cursor)
-                .find_map(|child| match child.kind() {
-                    "variable_assignment" => extract_name(child),
-                    "variable_name" => Some(node_text(child, lines)),
-                    _ => None,
-                });
-            name
-        }
-        node_kind => bound_pattern(node)
-            .map(|pattern| {
-                // A formatter ends a wrapped pattern's last line with a comma.
-                let text = statement_on_one_line(pattern, lines).replace(", }", " }");
-                elide_middle(&text)
-            })
-            .or_else(|| extract_name(node))
-            // A syntax error after Kotlin's `val x` leaves `x` alone in its
-            // declaration.
-            .or_else(|| {
-                let only = node.named_child(0)?;
-                (only.kind() == "identifier").then(|| node_text(only, lines))
-            })
-            .or_else(|| {
-                // A definition's kind starts with its keyword: `enum_specifier`.
-                let keyword = node_kind.split('_').next()?;
-                Some(format!("{UNNAMED}{keyword}"))
-            }),
+/// What the entry of `node`, a definition the source gives no name, is called.
+fn unnamed(node: tree_sitter::Node, lines: &[&str]) -> String {
+    // A syntax error after Kotlin's `val x` leaves `x` alone in its
+    // declaration.
+    if let Some(only) = node.named_child(0).filter(|n| n.kind() == "identifier") {
+        return node_text(only, lines);
     }
+    // A definition's kind starts with its keyword: `enum_specifier`.
+    let kind = node.kind();
+    let keyword = kind.split_once('_').map_or(kind, |(keyword, _)| keyword);
+    format!("{UNNAMED}{keyword}")
 }
 
 /// The pattern a variable or property declaration binds in place of one
-/// name: `{ a, b }` in JavaScript, `(a, b)` in Swift, Scala and Kotlin.
-fn bound_pattern(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
+/// name, as written on one line: `{ a, b }` in JavaScript, `(a, b)` in Swift,
+/// Scala and Kotlin.
+fn bound_pattern(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     let mut cursor = node.walk();
     let bound = node
         .child_by_field_name("pattern")
@@ -388,7 +276,11 @@ fn bound_pattern(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     let is_pattern = matches!(bound.kind(), "identifiers" | "multi_variable_declaration")
         || bound.kind().ends_with("pattern")
             && bound.child_by_field_name("bound_identifier").is_none();
-    is_pattern.then_some(bound)
+    is_pattern.then(|| {
+        // A formatter ends a wrapped pattern's last line with a comma.
+        let text = statement_on_one_line(bound, lines).replace(", }", " }");
+        elide_middle(&text)
+    })
 }
 
 /// Collect child entries from a class/struct/impl body.
@@ -402,23 +294,39 @@ fn collect_children(
     let mut cursor = node.walk();
 
     // Look for a body node first (C# uses `declaration_list` instead of
-    // `*_body`/`*_block`, C/C++ classes and structs a `field_declaration_list`)
+    // `*_body`/`*_block`, C/C++ classes and structs a `field_declaration_list`,
+    // and a Go interface keeps its methods in an `interface_type`)
     let body = node.children(&mut cursor).find(|c| {
         let k = c.kind();
         k.contains("body")
             || k.contains("block")
             || k == "declaration_list"
             || k == "field_declaration_list"
+            || k == "interface_type"
     });
 
     let parent = body.unwrap_or(node);
     let mut cursor2 = parent.walk();
 
     for child in parent.children(&mut cursor2) {
-        push_entries(child, lines, lang, depth, &mut children);
+        push_entries(child, parent, lines, lang, depth, &mut children);
     }
 
     children
+}
+
+/// The signature of the entry of `kind` that `node` is. Only functions and
+/// properties have one.
+pub(crate) fn signature_of(
+    node: tree_sitter::Node,
+    kind: OutlineKind,
+    lines: &[&str],
+) -> Option<String> {
+    match kind {
+        OutlineKind::Function => Some(extract_signature(node, lines)),
+        OutlineKind::Property => Some(first_line_signature(node, lines)),
+        _ => None,
+    }
 }
 
 /// A function's signature: its name, parameters and return type, on one
@@ -622,7 +530,7 @@ fn node_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 /// `node` is no doc. The comments above the nearest touch the one below
 /// them: a blank line ends the doc. The nearest may sit a blank line above
 /// `node`, as a `/** */` block often does in JavaScript.
-fn extract_doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     let is_comment = |n: tree_sitter::Node| {
         let kind = n.kind();
         kind.contains("comment") || kind.contains("doc")
@@ -717,17 +625,6 @@ fn clean_comment_text(text: &str) -> String {
     parts.join(" ")
 }
 
-// ---------------------------------------------------------------------------
-// Go-specific outline helpers
-// ---------------------------------------------------------------------------
-
-/// Split a Go `type`, `const` or `var` declaration into one entry per spec.
-///
-/// The declaration carries no name of its own: each name sits on a spec
-/// inside it. A grouped block (`const ( ... )`) holds one spec per member, so
-/// every spec becomes its own entry with its own line range. `type` and
-/// `const` groups hold their specs directly; `var` groups wrap them in a
-/// `var_spec_list`. Returns `None` for any other node.
 /// One `Export` entry per specifier of an export clause:
 /// `export { readPlan as parsePlan, readNode }` and the re-export
 /// `export { x } from "./y"`. Each is named as it is exported, carries the
@@ -747,7 +644,7 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
     let start_line = node.start_position().row as u32 + 1;
     let end_line = node.end_position().row as u32 + 1;
     let signature = statement_on_one_line(node, lines);
-    let doc = extract_doc(node, lines);
+    let doc = doc_comment(node, lines);
 
     let mut entries = Vec::new();
     let mut cursor = clause.walk();
@@ -809,397 +706,6 @@ fn statement_on_one_line(node: tree_sitter::Node, lines: &[&str]) -> String {
         }
     }
     parts.join(" ")
-}
-
-fn go_declaration_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<OutlineEntry>> {
-    let container = match node.kind() {
-        "type_declaration" | "const_declaration" => node,
-        "var_declaration" => {
-            let mut cursor = node.walk();
-            let list = node
-                .named_children(&mut cursor)
-                .find(|c| c.kind() == "var_spec_list");
-            list.unwrap_or(node)
-        }
-        _ => return None,
-    };
-
-    let mut cursor = container.walk();
-    let grouped = container.children(&mut cursor).any(|c| c.kind() == "(");
-
-    let mut entries = Vec::new();
-    let mut cursor = container.walk();
-    for spec in container.named_children(&mut cursor) {
-        let kind = match spec.kind() {
-            "const_spec" => OutlineKind::Constant,
-            "var_spec" => OutlineKind::Variable,
-            "type_alias" => OutlineKind::TypeAlias,
-            "type_spec" => match spec.child_by_field_name("type").map(|t| t.kind()) {
-                Some("struct_type") => OutlineKind::Struct,
-                Some("interface_type") => OutlineKind::Interface,
-                _ => OutlineKind::TypeAlias,
-            },
-            _ => continue,
-        };
-
-        // A spec may bind several names (`var a, b int`). The blank `_`
-        // binds nothing, so a spec of only blanks is no definition.
-        let mut name_cursor = spec.walk();
-        let names: Vec<String> = spec
-            .children_by_field_name("name", &mut name_cursor)
-            .filter(tree_sitter::Node::is_named)
-            .map(|n| node_text(n, lines))
-            .filter(|n| n != "_")
-            .collect();
-        if names.is_empty() {
-            continue;
-        }
-
-        // In a group, a member's comment sits directly above the member. A
-        // single declaration's comment sits above its keyword.
-        let doc = go_doc(if grouped { spec } else { node }, lines);
-
-        // An interface lists the methods it declares, as one in another
-        // language does. A struct's fields are no entries.
-        let children = match (kind, spec.child_by_field_name("type")) {
-            (OutlineKind::Interface, Some(body)) => collect_children(body, lines, Lang::Go, 1),
-            _ => Vec::new(),
-        };
-
-        entries.push(OutlineEntry {
-            kind,
-            name: names.join(", "),
-            start_line: spec.start_position().row as u32 + 1,
-            end_line: spec.end_position().row as u32 + 1,
-            signature: None,
-            children,
-            doc,
-            bodiless: false,
-            local_name: None,
-        });
-    }
-
-    Some(entries)
-}
-
-/// The doc comment directly above a Go spec or declaration. A comment that
-/// trails code on its own line documents that code, so it is no doc for the
-/// next member (`A = 1 // note` above `B = 2`).
-fn go_doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let prev = node.prev_sibling()?;
-    let start = prev.start_position();
-    let before = lines.get(start.row)?.get(..start.column)?;
-    if before.trim().is_empty() {
-        extract_doc(node, lines)
-    } else {
-        None
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Elixir-specific outline helpers
-// ---------------------------------------------------------------------------
-
-/// Convert an Elixir `call` node to an outline entry.
-///
-/// In the Elixir tree-sitter grammar, `defmodule`, `def`, `defp`, `defstruct`,
-/// etc. are all `call` nodes whose `target` field is an identifier like `"def"`.
-fn elixir_call_to_entry(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    lang: Lang,
-    depth: usize,
-) -> Option<OutlineEntry> {
-    let target = node.child_by_field_name("target")?;
-    let keyword = node_text(target, lines);
-    let start_line = node.start_position().row as u32 + 1;
-    let end_line = node.end_position().row as u32 + 1;
-
-    let (kind, name, signature) = match keyword.as_str() {
-        "defmodule" => {
-            let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Module, name, None)
-        }
-        kw if ELIXIR_FUNCTION_TARGETS.contains(&kw) => {
-            let name = elixir_func_name(node, lines)?;
-            let sig = extract_signature(node, lines);
-            (OutlineKind::Function, name, Some(sig))
-        }
-        "defstruct" | "defexception" => (OutlineKind::Struct, keyword.clone(), None),
-        "defprotocol" => {
-            let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Interface, name, None)
-        }
-        "defimpl" => {
-            let name = elixir_first_arg_text(node, lines)?;
-            (OutlineKind::Module, format!("impl {name}"), None)
-        }
-        "use" | "import" | "alias" | "require" => {
-            let text = node_text(node, lines);
-            (OutlineKind::Import, text, None)
-        }
-        _ => return None,
-    };
-
-    // Collect children for modules, protocols, impls
-    let children = if matches!(kind, OutlineKind::Module | OutlineKind::Interface) && depth < 1 {
-        elixir_collect_children(node, lines, lang, depth + 1)
-    } else {
-        Vec::new()
-    };
-
-    // Extract @doc / @moduledoc from previous sibling
-    let doc = elixir_extract_doc(node, lines);
-
-    Some(OutlineEntry {
-        kind,
-        name,
-        start_line,
-        end_line,
-        signature,
-        children,
-        doc,
-        bodiless: false,
-        local_name: None,
-    })
-}
-
-/// Convert an Elixir `unary_operator` node (`@type`, `@typep`, `@opaque`) to an outline entry.
-fn elixir_attr_to_entry(node: tree_sitter::Node, lines: &[&str]) -> Option<OutlineEntry> {
-    let operand = node.child_by_field_name("operand")?;
-    if operand.kind() != "call" {
-        return None;
-    }
-    let target = operand.child_by_field_name("target")?;
-    let attr_name = node_text(target, lines);
-    let start_line = node.start_position().row as u32 + 1;
-    let end_line = node.end_position().row as u32 + 1;
-    match attr_name.as_str() {
-        "type" | "typep" | "opaque" => {
-            let name = elixir_type_name(operand, lines)?;
-            let sig = node_text(node, lines);
-            Some(OutlineEntry {
-                kind: OutlineKind::TypeAlias,
-                name,
-                start_line,
-                end_line,
-                signature: Some(sig),
-                children: Vec::new(),
-                doc: None,
-                bodiless: false,
-                local_name: None,
-            })
-        }
-        "callback" | "macrocallback" => {
-            let name = elixir_callback_name(operand, lines)?;
-            let sig = node_text(node, lines);
-            Some(OutlineEntry {
-                kind: OutlineKind::Function,
-                name,
-                start_line,
-                end_line,
-                signature: Some(sig),
-                children: Vec::new(),
-                doc: None,
-                bodiless: true,
-                local_name: None,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// Extract the first argument text from an Elixir call node.
-/// For `defmodule Foo.Bar do ... end`, returns `"Foo.Bar"`.
-fn elixir_first_arg_text(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let args = super::treesitter::elixir_arguments(node)?;
-    let mut cursor = args.walk();
-    for child in args.children(&mut cursor) {
-        if child.is_named() {
-            return Some(node_text(child, lines));
-        }
-    }
-    None
-}
-
-/// Extract function name from an Elixir `def`/`defp` call node.
-///
-/// For `def greet(name) do ... end`, the AST is:
-///   call[target=def] → arguments → call[target=greet] → arguments → ...
-/// For `def greet(name), do: ...` (keyword form), same structure.
-fn elixir_func_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let args = super::treesitter::elixir_arguments(node)?;
-    let mut cursor = args.walk();
-    for child in args.children(&mut cursor) {
-        if !child.is_named() {
-            continue;
-        }
-        return super::treesitter::elixir_extract_func_head_name(child, lines);
-    }
-    None
-}
-
-/// Extract type name from an Elixir `@type` call.
-/// For `@type t :: %{...}`, the call operand is `type t :: %{...}`,
-/// and we extract `t` from the first argument.
-fn elixir_type_name(call: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let args = super::treesitter::elixir_arguments(call)?;
-    let mut cursor = args.walk();
-    for child in args.children(&mut cursor) {
-        if !child.is_named() {
-            continue;
-        }
-        // `type t :: ...` → binary_operator with left=identifier
-        if child.kind() == "binary_operator" {
-            if let Some(left) = child.child_by_field_name("left") {
-                // left may be a call like `t()` or an identifier `t`
-                if left.kind() == "call" {
-                    if let Some(target) = left.child_by_field_name("target") {
-                        return Some(node_text(target, lines));
-                    }
-                }
-                return Some(node_text(left, lines));
-            }
-        }
-        // Bare identifier
-        if child.kind() == "identifier" {
-            return Some(node_text(child, lines));
-        }
-    }
-    None
-}
-
-/// Extract callback name from an Elixir `@callback` call.
-/// For `@callback handle_event(event :: term()) :: :ok`, the call operand is
-/// `callback handle_event(...) :: :ok`. The arguments contain a `binary_operator`
-/// with `::`, whose left side is a `call` with target = the callback name.
-fn elixir_callback_name(call: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let args = super::treesitter::elixir_arguments(call)?;
-    let mut cursor = args.walk();
-    for child in args.children(&mut cursor) {
-        if !child.is_named() {
-            continue;
-        }
-        if child.kind() == "binary_operator" {
-            // `handle_event(...) :: return_type` → left is the function head
-            if let Some(left) = child.child_by_field_name("left") {
-                return super::treesitter::elixir_extract_func_head_name(left, lines);
-            }
-        }
-        // Bare callback without return type spec (unlikely but handle it)
-        return super::treesitter::elixir_extract_func_head_name(child, lines);
-    }
-    None
-}
-
-/// Collect child entries from an Elixir module/protocol/impl `do_block`.
-///
-/// This intentionally includes `use`/`alias`/`import`/`require` as import entries
-/// inside module outlines. In Elixir these are structural — `use GenServer` injects
-/// callbacks, `alias Foo.Bar` affects name resolution — so they provide useful
-/// context alongside function definitions.
-fn elixir_collect_children(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    lang: Lang,
-    depth: usize,
-) -> Vec<OutlineEntry> {
-    let mut children = Vec::new();
-    let mut cursor = node.walk();
-
-    // Find the do_block child
-    let Some(do_block) = node.children(&mut cursor).find(|c| c.kind() == "do_block") else {
-        return children;
-    };
-
-    let mut cursor2 = do_block.walk();
-    for child in do_block.children(&mut cursor2) {
-        if let Some(entry) = node_to_entry(child, lines, lang, depth) {
-            children.push(entry);
-        }
-    }
-
-    children
-}
-
-/// Extract @doc or @moduledoc text from the previous sibling of an Elixir definition.
-///
-/// In Elixir, `@doc "text"` is a `unary_operator` node. We check if the
-/// previous sibling is such a node and extract the string content.
-fn elixir_extract_doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let prev = node.prev_sibling()?;
-    if prev.kind() != "unary_operator" {
-        return None;
-    }
-    let operand = prev.child_by_field_name("operand")?;
-    if operand.kind() != "call" {
-        return None;
-    }
-    let target = operand.child_by_field_name("target")?;
-    let attr = node_text(target, lines);
-    if attr != "doc" && attr != "moduledoc" {
-        return None;
-    }
-    // Get the doc argument — use tree-sitter node types to handle all forms:
-    //   `@doc "text"`           → string node
-    //   `@doc """heredoc"""`    → string node (multi-line)
-    //   `@doc ~S"""sigil"""`    → sigil node
-    //   `@doc ~s"""sigil"""`    → sigil node
-    //   `@doc false`            → boolean node (suppress docs)
-    let args = super::treesitter::elixir_arguments(operand)?;
-    let mut cursor = args.walk();
-    for child in args.children(&mut cursor) {
-        if !child.is_named() {
-            continue;
-        }
-        match child.kind() {
-            // `@doc false` suppresses documentation
-            "boolean" => return None,
-            // Regular string (`"text"`, `"""heredoc"""`) or sigil (`~S"""..."""`, `~s"""..."""`)
-            "string" | "sigil" => {
-                return elixir_extract_doc_string(child, lines);
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Extract the first meaningful line from an Elixir doc string or sigil node.
-///
-/// For single-line strings (`"text"`), returns the content without quotes.
-/// For heredocs/sigils (`"""..."""`, `~S"""..."""`), returns the first
-/// non-empty content line. Uses tree-sitter source lines rather than
-/// fragile string trimming.
-fn elixir_extract_doc_string(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let start_row = node.start_position().row;
-    let end_row = node.end_position().row;
-
-    if start_row == end_row {
-        // Single-line: `"text"` or `~s"text"` — strip delimiters and sigil prefix
-        let mut text = node_text(node, lines);
-        // Strip sigil prefix (~s, ~S, etc.) if present
-        if text.starts_with('~') && text.len() >= 2 {
-            text = text[2..].to_string();
-        }
-        let trimmed = text.trim_matches('"').trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        return Some(trimmed.to_string());
-    }
-
-    // Multi-line (heredoc or sigil): scan interior lines for first non-empty content
-    for row in (start_row + 1)..end_row {
-        if row >= lines.len() {
-            break;
-        }
-        let line = lines[row].trim();
-        if !line.is_empty() && line != "\"\"\"" {
-            return Some(line.to_string());
-        }
-    }
-    None
 }
 
 /// The module an import statement names, read from its text: `std::fs` for
@@ -2340,6 +1846,49 @@ type (
     fn a_kotlin_value_keeps_its_name_when_what_follows_does_not_parse() {
         let src = "val spec by suite { a\n  run(, b = object : Base";
         assert_eq!(names(src, Lang::Kotlin), ["spec"]);
+    }
+
+    /// Where a file does not parse, its root can hold a part of a statement.
+    #[test]
+    fn a_part_of_a_broken_statement_is_an_entry() {
+        let kotlin = "val spec by suite { a\n  run(, b = object : Base";
+        let expected = [leaf("spec", OutlineKind::Variable, 1, 1)];
+        assert_eq!(tree(entries_of(kotlin, Lang::Kotlin)), expected);
+
+        let csharp = "for (Row row; row < at(t, at(t, ref c";
+        let expected = [leaf("row", OutlineKind::Variable, 1, 1)];
+        assert_eq!(tree(entries_of(csharp, Lang::CSharp)), expected);
+
+        let javascript = "import (\nfunction f() {\n";
+        let expected = [leaf("import", OutlineKind::Import, 1, 1)];
+        assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
+
+        // Without its end, the function reads as a value.
+        let javascript = "export default function f() {";
+        let expected = [leaf(&javascript[7..], OutlineKind::Export, 1, 1)];
+        assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
+    }
+
+    /// The grammar calls a module's name an `alias` too.
+    #[test]
+    fn an_elixir_module_name_is_no_import() {
+        let src = "Shop.Ledger\nalias Shop.Till\n";
+        assert_eq!(names(src, Lang::Elixir), ["alias Shop.Till"]);
+    }
+
+    #[test]
+    fn a_go_spec_outside_a_declaration_is_no_entry() {
+        let half_typed = "var (\n\ta()\n\tb = f(g(c, d, e]h,";
+        assert_eq!(names(half_typed, Lang::Go), [""; 0]);
+        assert_eq!(names("var (\n\tw = 1\n\tt = 2\n)\n", Lang::Go), ["w", "t"]);
+    }
+
+    #[test]
+    fn an_elixir_attribute_may_stand_apart_from_its_sign() {
+        let src = "@ type t :: atom\n@ doc \"Runs.\"\ndef run, do: 1\n";
+        assert_eq!(names(src, Lang::Elixir), ["t", "run"]);
+        let run = entries_of(src, Lang::Elixir).remove(1);
+        assert_eq!(run.doc.as_deref(), Some("Runs."));
     }
 
     #[test]

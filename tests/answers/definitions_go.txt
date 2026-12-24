@@ -1,48 +1,70 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_declaration
-func post() {                               post 100                    function post
-work()                                      -                           function post
-}                                           -                           function post
+func post() {                               post 100                    function post                   Function post
+work()                                      -                           function post                   -
+}                                           -                           function post                   -
 
 // method_declaration
-func (l *Ledger) open() {                   open 100                    function Ledger.open
-work()                                      -                           function Ledger.open
-}                                           -                           function Ledger.open
+func (l *Ledger) open() {                   open 100                    function Ledger.open            Function open
+work()                                      -                           function Ledger.open            -
+}                                           -                           function Ledger.open            -
 
 // type_spec
-type Ledger struct {                        Ledger 100                  -
-total int                                   total 70                    -
-}                                           -                           -
+type Ledger struct {                        Ledger 100                  -                               Struct Ledger
+total int                                   total 70                    -                               -
+}                                           -                           -                               -
 
 // field_declaration
-type Purse struct {                         Purse 100                   -
-coins, notes int                            coins 70, notes 70          -
-Ledger                                      -                           -
-}                                           -                           -
+type Purse struct {                         Purse 100                   -                               Struct Purse
+coins, notes int                            coins 70, notes 70          -                               -
+Ledger                                      -                           -                               -
+}                                           -                           -                               -
 
 // method_elem
-type Audit interface {                      Audit 100                   -
-check()                                     check 50                    -
-}                                           -                           -
+type Audit interface {                      Audit 100                   -                               Interface Audit
+check()                                     check 50                    -                               Function check, bodiless
+}                                           -                           -                               -
 
 // type_alias
-type Money = int                            Money 100                   -
+type Money = int                            Money 100                   -                               TypeAlias Money
 
 // const_spec
-const LIMIT = 1                             LIMIT 80                    -
+const LIMIT = 1                             LIMIT 80                    -                               Constant LIMIT
 
 // const_spec
-const (                                     -                           -
-Left = 1                                    Left 80                     -
-Right = 2                                   Right 80                    -
-)                                           -                           -
+const (                                     -                           -                               -
+Left = 1                                    Left 80                     -                               Constant Left
+Right = 2                                   Right 80                    -                               Constant Right
+)                                           -                           -                               -
 
 // var_spec
-var count, floor int                        count 40, floor 40          -
+var count, floor int                        count 40, floor 40          -                               Variable count, floor
 
 // var_spec
-func locals() {                             locals 100                  function locals
-const localConst = 1                        -                           function locals
-var localVar = 1                            -                           function locals
-type localType int                          -                           function locals
-}                                           -                           function locals
+func locals() {                             locals 100                  function locals                 Function locals
+const localConst = 1                        -                           function locals                 -
+var localVar = 1                            -                           function locals                 -
+type localType int                          -                           function locals                 -
+}                                           -                           function locals                 -
+
+// type_spec
+type Side int                               Side 100                    -                               TypeAlias Side
+
+// type_spec
+type (                                      -                           -                               -
+Till struct{}                               Till 100                    -                               Struct Till
+Printer interface {                         Printer 100                 -                               Interface Printer
+print()                                     print 50                    -                               Function print, bodiless
+}                                           -                           -                               -
+_ struct{}                                  _ 100                       -                               -
+)                                           -                           -                               -
+
+// var_spec
+var (                                       -                           -                               -
+ceiling = 1                                 ceiling 40                  -                               Variable ceiling
+_ Audit = nil                               _ 40                        -                               -
+_, lone = 1, 2                              _ 40, lone 40               -                               Variable lone
+)                                           -                           -                               -
+
+// import_declaration
+import "fmt"                                -                           -                               Import import "fmt"

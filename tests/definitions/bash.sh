@@ -26,3 +26,7 @@ declare local_too=1
 declare -g kept_global=1
 export sent_global=1
 }
+
+# declaration_command
+readonly FLOOR=1 CEILING=2
+declare -p

@@ -53,3 +53,11 @@ function locals() {
 const LOCAL_CONST = 1;
 function nested() {}
 }
+
+// use_declaration
+class Counter {
+use Report;
+}
+
+// namespace_use_declaration
+use Books\Shelf;

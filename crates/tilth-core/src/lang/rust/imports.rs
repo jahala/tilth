@@ -13,6 +13,7 @@ use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["use_declaration"],
         query: "[(use_declaration) (mod_item)] @statement",
         max_depth: None,
         read,

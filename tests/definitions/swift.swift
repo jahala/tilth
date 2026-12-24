@@ -57,3 +57,26 @@ let localLet =
 func nested() {
 }
 }
+
+// init_declaration
+class Vault {
+init() {
+work()
+}
+}
+
+// deinit_declaration
+class Till {
+deinit {
+work()
+}
+}
+
+// typealias_declaration
+typealias Money = Int
+
+// property_declaration
+let (left, right) = pair
+
+// import_declaration
+import Shop

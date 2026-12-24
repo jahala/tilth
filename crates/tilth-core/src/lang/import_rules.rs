@@ -106,6 +106,9 @@ pub(crate) enum Statements {
     /// several modules, span lines, or carry an alias or modifier that is
     /// not part of the module.
     Tree {
+        /// The node kinds, or in Elixir the words, an outline lists as
+        /// imports.
+        outlined: &'static [&'static str],
         /// Matches the nodes that can be a statement.
         query: &'static str,
         /// The deepest level below the root a match may start at, for a
@@ -116,6 +119,17 @@ pub(crate) enum Statements {
         /// that is no import after all adds none.
         read: fn(Node, &str, &mut Vec<Reference>),
     },
+}
+
+impl Statements {
+    /// What an outline lists as an import. An include or a sourced script is
+    /// none.
+    pub(crate) fn outlined(&self) -> &'static [&'static str] {
+        match self {
+            Self::Tree { outlined, .. } => outlined,
+            Self::None | Self::Lines => &[],
+        }
+    }
 }
 
 /// How a language's imports find what they name on disk.

@@ -63,3 +63,18 @@ const LOCAL_CONST: u8 = 1;
 static LOCAL_STATIC: u8 = 1;
 fn nested() {}
 }
+
+// associated_type
+trait Shelf {
+type Item;
+}
+
+// impl_item
+impl Ledger {
+}
+
+// const_item
+const _: () = ();
+
+// use_declaration
+use std::fmt;

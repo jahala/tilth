@@ -116,7 +116,8 @@ crates/tilth-core/src/
 │   │                    have a file of their own
 │   ├── definitions.rs   Definitions, the table in which a language says what
 │   │                    its nodes define; Thing, what a definition is, with
-│   │                    its label and weight; Reader, who asks
+│   │                    its label, its weight and its kind of outline entry;
+│   │                    Reader, who asks
 │   ├── import_rules.rs  ImportRules, how a language's files name other
 │   │                    modules, share a package and pass names on; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
@@ -124,7 +125,8 @@ crates/tilth-core/src/
 │   ├── treesitter.rs    extract_definition_name, the kinds that nest,
 │   │                    compiled_query (the compiled-`Query` cache)
 │   └── outline.rs       outline_language(Lang) → tree_sitter::Language;
-│                        node_to_entry walker (the bulk of this file);
+│                        node_to_entry, which builds an outline entry from
+│                        what definitions.rs says a node defines;
 │                        parse_markdown / heading_level / heading_text
 │                        helpers shared by markdown outline + search defs
 │
@@ -1314,8 +1316,7 @@ which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
 outside the languages' own files and that one dispatch. The test lists
 the items that still name a language, with the rule each holds: besides
-`Lang::ALL`, those of the outline and of the diff, whose definitions #544
-moves next.
+`Lang::ALL`, the diff's rule that a Rust `impl` is named by its trait too.
 
 So a new language is its own file and the lines that point at it:
 
@@ -1329,27 +1330,31 @@ So a new language is its own file and the lines that point at it:
   the keywords that parse as calls, how a member names its own object
   (`SiblingRules`), its `StripFamily`, where its tests are (`TestRules`:
   the names of test files, tests inside application files, the cases of a
-  test file), the words its outline prints (`OutlineWords`), and its
+  test file), how its definitions read as outline entries (`EntryRules`:
+  nodes that only group definitions, the name, the doc comment and the
+  signature), the words its outline prints (`OutlineWords`), and its
   `ImportRules`. An answer most languages share has a name, as
-  `TestRules::BY_DIRECTORY` and `OutlineWords::COMMON` do.
+  `TestRules::BY_DIRECTORY`, `EntryRules::COMMON` and
+  `OutlineWords::COMMON` do.
 - List what its nodes define as the rows of its `Definitions`, one per
   node kind of the grammar, each with the `Thing` it defines ("What a
-  node defines" below). Add a source to `tests/definitions/` with a
-  heading for each row, and list it in
-  `src/mcp/pinned_tests/definitions.rs`; the pinned answer shows what
-  search and scope say of each line.
+  node defines" below). Search, the scope of a line and the outline all
+  read these rows. Add a source to `tests/definitions/` with a heading for
+  each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
+  pinned answer shows what the three say of each line.
 - State the import rules in the same file, or in `lang/<lang>/imports.rs`
   where they would bury the table entry. `statements` is the query that
-  finds an import statement and the function that reads one into
-  `Reference`s; `is_line` and `is_external` judge a line and a source by
-  their text, and `source_in` finds the module in a statement's text;
-  `resolver` finds the files or the package an import names, and says
-  which files an import can name; `module_name` is the name an import
-  gives a file; `package` reads the package a file declares and says
-  where the files that share it are; `reexports` says how a file passes
-  on names it takes; `private_names` are those no other build package can
-  name. A part the language lacks is `None`, and `ImportRules::NONE` is a
-  language whose imports tilth does not read.
+  finds an import statement, the function that reads one into
+  `Reference`s, and the node kinds an outline lists as imports; `is_line`
+  and `is_external` judge a line and a source by their text, and
+  `source_in` finds the module in a statement's text; `resolver` finds the
+  files or the package an import names, and says which files an import can
+  name; `module_name` is the name an import gives a file; `package` reads
+  the package a file declares and says where the files that share it are;
+  `reexports` says how a file passes on names it takes; `private_names`
+  are those no other build package can name. A part the language lacks is
+  `None`, and `ImportRules::NONE` is a language whose imports tilth does
+  not read.
 - Add the arm to `lang::spec::spec`. Every field of a spec must be given,
   so the build fails until each is decided.
 - Add the language's rows to the table tests in `imports/mod.rs` and
@@ -1374,31 +1379,41 @@ Dockerfile and Make.
 Each language lists what its nodes define once, in its `Definitions`
 (`lang::definitions`). A `Row` is a node kind and the `Thing` a node of
 that kind defines: a function, a class, a field. The name printed in a
-label and the ranking weight follow from the thing, in one `match` each.
-A row whose name is not where `extract_definition_name` looks has a name
-reader of its own (`Row::named`), which also says when a node of its kind
-defines nothing. Several rows may share a kind: a node is of the first
-whose reader gives it a name. Elixir's definitions are all `call` nodes,
-so its table looks a call up by the word it starts with
+label, the ranking weight and the kind of an outline entry follow from the
+thing, in one `match` each. A row whose name is not where
+`extract_definition_name` looks has a name reader of its own
+(`Row::named`), which also says when a node of its kind defines nothing.
+Several rows may share a kind: a node is of the first whose reader gives
+it a name, as a Go `type_spec` is a struct, an interface or another type
+by what it holds. Elixir's definitions are all `call` nodes or attributes,
+so its table looks one up by the word it starts with, `def` or `@type`
 (`Definitions::keyed`).
 
-Two readers ask `Definitions::read` what a node defines, and `Reader`
-says which things each takes. Symbol search skips an `export`, since the
-definition it wraps is found by itself. The scope of a line, which labels
-usages and callers, skips a field, since code in its initializer is in
-the type. An answer that does not follow from the thing is a `Difference`
-in the row it holds for: `NotInScope` on a C struct, `Weight(50)` on a
-TypeScript `type`. The outline takes its names from the table too, so an
-entry has the name search finds it by, but which nodes are entries is
-still a list of its own, in `outline::entry_kind` (#544).
+Three readers ask what a node defines, and `Reader` says which things each
+takes. Symbol search skips an `export`, since the definition it wraps is
+found by itself. The scope of a line, which labels usages and callers,
+skips a field, since code in its initializer is in the type. The outline
+skips fields and macros, and puts the definition an `export` wraps in its
+place. An answer that does not follow from the thing is a `Difference` in
+the row it holds for: `NotInScope` on a C struct, `Weight(50)` on a
+TypeScript `type`, `ONLY_IN_OUTLINE` on a Java constructor.
+
+The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
+to be searched by, and is an entry all the same. What else an entry says is
+the outline's, or the language's where languages differ (`EntryRules`): a
+Go group is a list of entries, and an Elixir `@doc` is a doc comment. An
+import defines nothing. Its node kinds stand in the language's
+`ImportRules`, since the query there also matches what no outline lists as
+an import: a Rust `mod`, a JavaScript `require`.
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in
 `tests/answers/`.
 
-Beside the table, `WRAPPER_KINDS`, `TYPE_KINDS`, `NAMESPACE_KINDS`,
-`PASS_THROUGH_KINDS` and `FUNCTION_KINDS` in `lang::treesitter` say how
-definitions nest.
+Beside the table, `WRAPPER_KINDS`, `TYPE_KINDS`, `PASS_THROUGH_KINDS` and
+`FUNCTION_KINDS` in `lang::treesitter` say how definitions nest. They hold
+kinds that define nothing: a Python `decorated_definition`, a Kotlin
+`companion_object`, a closure.
 
 `.h` is the one extension two languages share. C's spec claims it and
 says when a header is C++ (`by_content`). `detect_file_type` reads it as
@@ -2072,7 +2087,8 @@ Concrete "if you wanted to change X, edit Y":
 
 - **Add a new language.** `Lang` arm and `Lang::ALL` entry in
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
-  definition kinds, queries, tests, words, `ImportRules`) → its arm in
+  definitions, queries, tests, outline entries and words, `ImportRules`) →
+  its arm in
   `lang::spec::spec`. No shared code changes: a test fails when it names
   a language (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in

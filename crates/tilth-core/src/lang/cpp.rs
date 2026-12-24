@@ -1,10 +1,10 @@
 //! C++ language spec.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
-use crate::lang::treesitter::{
-    extract_definition_name, is_bodiless_declaration, PASS_THROUGH_KINDS,
+use crate::lang::spec::{
+    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
+use crate::lang::treesitter::{declares_function, extract_definition_name, PASS_THROUGH_KINDS};
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -61,17 +61,21 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
     Row::new("field_declaration", Thing::Signature)
         .named(member_function)
-        .differs(&[Difference::NotInScope]),
+        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
     Row::new("field_declaration", Thing::Field),
     Row::new("declaration", Thing::Signature)
         .named(member)
-        .differs(&[Difference::NotInScope, Difference::FreeAtTop]),
+        .differs(&[
+            Difference::NotInScope,
+            Difference::NotInOutline,
+            Difference::FreeAtTop,
+        ]),
 ]);
 
 /// The name of a member function declared in its class (`int run();`), whose
 /// kind is a data member's too.
 fn member_function(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    is_bodiless_declaration(node)
+    declares_function(node)
         .then(|| extract_definition_name(node, lines))
         .flatten()
 }
@@ -96,6 +100,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
+    entries: EntryRules::COMMON,
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

@@ -10,6 +10,7 @@ use crate::lang::import_rules::{
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &["import_declaration"],
         query: "(import_declaration) @statement",
         max_depth: None,
         read,

@@ -12,6 +12,11 @@ use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
+        outlined: &[
+            "import_statement",
+            "import_from_statement",
+            "future_import_statement",
+        ],
         query: "[(import_statement) (import_from_statement) (future_import_statement)] @statement",
         max_depth: None,
         read,

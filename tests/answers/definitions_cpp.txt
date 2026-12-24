@@ -1,86 +1,91 @@
-                                            search                      scope
+                                            search                      scope                           outline
 // function_definition
-int *post() {                               post 100                    function post
-work();                                     -                           function post
-}                                           -                           function post
+int *post() {                               post 100                    function post                   Function post
+work();                                     -                           function post                   -
+}                                           -                           function post                   -
 
 // function_definition
-int Ledger::open() {                        open 100                    function Ledger.open
-work();                                     -                           function Ledger.open
-}                                           -                           function Ledger.open
+int Ledger::open() {                        open 100                    function Ledger.open            Function open
+work();                                     -                           function Ledger.open            -
+}                                           -                           function Ledger.open            -
 
 // class_specifier
-class Ledger {                              Ledger 100                  -
-int total;                                  total 70                    -
-};                                          -                           -
+class Ledger {                              Ledger 100                  -                               Class Ledger
+int total;                                  total 70                    -                               -
+};                                          -                           -                               -
 
 // struct_specifier
-struct Purse {                              Purse 100                   -
-};                                          -                           -
+struct Purse {                              Purse 100                   -                               Struct Purse
+};                                          -                           -                               -
 
 // field_declaration
-struct Bank {                               Bank 100                    -
-int coins, notes;                           coins 70, notes 70          -
-int count();                                count 50                    -
-virtual int close() = 0;                    close 50                    -
-};                                          -                           -
+struct Bank {                               Bank 100                    -                               Struct Bank
+int coins, notes;                           coins 70, notes 70          -                               -
+int count();                                count 50                    -                               -
+virtual int close() = 0;                    close 50                    -                               -
+};                                          -                           -                               -
 
 // declaration
-struct Till {                               Till 100                    -
-Till();                                     Till 50                     -
-template <class T> void ring(T t);          ring 50                     -
-};                                          -                           -
+struct Till {                               Till 100                    -                               Struct Till
+Till();                                     Till 50                     -                               -
+template <class T> void ring(T t);          ring 50                     -                               -
+};                                          -                           -                               -
 
 // union_specifier
-union Word {                                Word 100                    -
-char byte;                                  byte 70                     -
-};                                          -                           -
+union Word {                                Word 100                    -                               Struct Word
+char byte;                                  byte 70                     -                               -
+};                                          -                           -                               -
 
 // enum_specifier
-enum Side {                                 Side 100                    -
-LEFT                                        -                           -
-};                                          -                           -
+enum Side {                                 Side 100                    -                               Enum Side
+LEFT                                        -                           -                               -
+};                                          -                           -                               -
 
 // type_definition
-typedef int money;                          money 100                   -
+typedef int money;                          money 100                   -                               TypeAlias money
 
 // alias_declaration
-using Coin = int;                           Coin 100                    -
+using Coin = int;                           Coin 100                    -                               TypeAlias Coin
 
 // namespace_definition
-namespace books {                           books 70                    module books
-void inside() {                             inside 100                  function books.inside
-}                                           -                           function books.inside
-}                                           -                           module books
+namespace books {                           books 70                    module books                    Module books
+void inside() {                             inside 100                  function books.inside           Function inside
+}                                           -                           function books.inside           -
+}                                           -                           module books                    -
 
 // preproc_def
-#define LIMIT 1                             LIMIT 80                    -
+#define LIMIT 1                             LIMIT 80                    -                               -
 
 // preproc_function_def
-#define SUM(a, b) a + b                     SUM 80                      -
+#define SUM(a, b) a + b                     SUM 80                      -                               -
 
 // declaration
-int prototype(int a);                       -                           -
-int global = 1;                             -                           -
+int prototype(int a);                       -                           -                               -
+int global = 1;                             -                           -                               -
 
 // declaration
-struct Bill {                               Bill 100                    -
-struct Deep {                               Deep 100                    -
-};                                          -                           -
-} bill;                                     -                           -
+struct Bill {                               Bill 100                    -                               -
+struct Deep {                               Deep 100                    -                               -
+};                                          -                           -                               -
+} bill;                                     -                           -                               -
 
 // linkage_specification
-extern "C" {                                -                           -
-void linked() {}                            linked 100                  function linked
-}                                           -                           -
+extern "C" {                                -                           -                               -
+void linked() {}                            linked 100                  function linked                 Function linked
+}                                           -                           -                               -
 
 // linkage_specification
-extern "C" void linked_one() {              linked_one 100              -
-work();                                     -                           function linked_one
-}                                           -                           function linked_one
+extern "C" void linked_one() {              linked_one 100              -                               Function linked_one
+work();                                     -                           function linked_one             -
+}                                           -                           function linked_one             -
 
 // function_definition
-void locals() {                             locals 100                  function locals
-int local_var = 1;                          -                           function locals
-struct Nested { int inner; };               Nested 100                  function locals
-}                                           -                           function locals
+void locals() {                             locals 100                  function locals                 Function locals
+int local_var = 1;                          -                           function locals                 -
+struct Nested { int inner; };               Nested 100                  function locals                 -
+}                                           -                           function locals                 -
+
+// template_declaration
+template <class T>                          -                           -                               -
+class Crate {                               Crate 100                   -                               Class Crate
+};                                          -                           -                               -
