@@ -1,17 +1,20 @@
-//! A crate's modules use only the modules below them.
+//! Modules use only the modules below them.
 //!
 //! `PROGRAM` is the order of the program's modules. The test reads the
-//! production code of every module `src/lib.rs` declares and fails on a path
-//! that does not go down the order, and on a module the order does not name.
-//! `main.rs` is a crate of its own above the library, so the compiler holds
-//! it there.
+//! production code of every module each crate declares and fails on a path
+//! that does not go down an order, and on a module the order does not name.
+//! `main.rs` is a crate of its own above the program's library, so the
+//! compiler holds it there.
 
-use crate::source::{files, production, Token, ROOT};
+use crate::source::{files, production, File, Token};
 
-/// A crate's modules, a line of them at a time, from the bottom up. A module
-/// uses those of the lines before its own; those of one line do not use each
-/// other.
+/// The modules of a crate, or of a folder of one, a line of them at a time,
+/// from the bottom up. A module uses those of the lines before its own; those
+/// of one line do not use each other.
 type Order = &'static [&'static [&'static str]];
+
+/// The file that declares an ordered folder's modules: `lib.rs` or `mod.rs`.
+const ROOT: &str = "the root";
 
 /// What several tools share stands below them all, and a tool on the first line
 /// of tools its uses allow.
@@ -37,12 +40,20 @@ const PROGRAM: Order = &[
     &[ROOT],
 ];
 
-/// The root file of each crate with an order.
-const CRATES: &[(&str, Order)] = &[("src/lib.rs", PROGRAM)];
+/// The orders of each crate, by its root file: the path of each ordered folder
+/// from there, empty for the crate itself, and the order of its modules.
+const CRATES: &[(&str, &[(&[&str], Order)])] = &[("src/lib.rs", &[(&[], PROGRAM)])];
 
-/// What `code` names at the crate's root: `a` and `b` of `crate::{a::f, b}`,
-/// and `a` of a `super::a` whose `super` is the root.
-fn named_at_root<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
+/// A path from the crate's root, and the line that names it.
+struct Named {
+    path: Vec<String>,
+    line: usize,
+}
+
+/// Every path from the crate's root that `code`, of the module at `home`,
+/// names: `a::f` and `b` of `crate::{a::f, b}`, and `a::f` of a `super::a::f`
+/// whose `super` is the root.
+fn named(code: &[Token], home: &[String]) -> Vec<Named> {
     let mut names = Vec::new();
     let mut supers = 0;
     for (at, token) in code.iter().enumerate() {
@@ -51,55 +62,105 @@ fn named_at_root<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
             "::" => continue,
             _ => supers = 0,
         }
-        let is_root = token.text == "crate" || (supers > 0 && supers == token.depth);
-        let after = match &code[at + 1..] {
-            [colons, after @ ..] if is_root && colons.text == "::" => after,
-            _ => continue,
-        };
-        let mut open = 0;
-        let mut starts = true;
-        for token in after {
-            match token.text {
-                "{" => open += 1,
-                "}" => open -= 1,
-                "," => starts = open == 1,
-                _ if starts => {
-                    names.push(token);
-                    starts = false;
-                }
-                _ => {}
+        let base = match token.text {
+            "crate" => Some(0),
+            // More than one `super` starts at the last of them.
+            "super" if code.get(at + 2).is_none_or(|next| next.text != "super") => {
+                token.depth.checked_sub(supers)
             }
-            if open == 0 {
-                break;
+            _ => None,
+        };
+        // A module inside the file is the file's own.
+        let Some(start) = base.and_then(|depth| home.get(..depth)) else {
+            continue;
+        };
+        if let [colons, tree @ ..] = &code[at + 1..] {
+            if colons.text == "::" {
+                leaves(tree, start, &mut names);
             }
         }
     }
     names
 }
 
-/// Each way the crate whose root file is `root_file` breaks its order.
-fn faults(root_file: &str, order: Order) -> Vec<String> {
+/// Adds the path to each leaf of the `use` tree, or the one path, that `tree`
+/// begins with, each below `start`.
+fn leaves(tree: &[Token], start: &[String], names: &mut Vec<Named>) {
+    let mut path = start.to_vec();
+    // How much of `path` leads to each open brace.
+    let mut open: Vec<usize> = Vec::new();
+    let mut expects_name = true;
+    let mut line = 0;
+    for token in tree {
+        match token.text {
+            "::" => expects_name = true,
+            "{" if expects_name => {
+                open.push(path.len());
+                expects_name = true;
+            }
+            "," | "}" if !open.is_empty() => {
+                if open.last().is_some_and(|&len| path.len() > len) {
+                    names.push(Named {
+                        path: path.clone(),
+                        line,
+                    });
+                }
+                if token.text == "}" {
+                    open.pop();
+                }
+                let Some(&len) = open.last() else { return };
+                path.truncate(len);
+                expects_name = true;
+            }
+            word if expects_name
+                && word.starts_with(|c: char| c.is_alphabetic() || "_*".contains(c)) =>
+            {
+                path.push(word.to_owned());
+                line = token.line;
+                expects_name = false;
+            }
+            // `as` and the name after it.
+            _ if !open.is_empty() => {}
+            _ => break,
+        }
+    }
+    names.push(Named { path, line });
+}
+
+/// The module of `folder` that `path` leads into, [`ROOT`] for `folder`
+/// itself and `None` outside it.
+fn module_in<'p>(folder: &[&str], path: &'p [String]) -> Option<&'p str> {
+    let (above, below) = path.split_at_checked(folder.len())?;
+    (above == folder).then(|| below.first().map_or(ROOT, String::as_str))
+}
+
+/// Each way the modules of `folder`, in the crate of `files`, break their
+/// order.
+fn faults(files: &[File], folder: &[&str], order: Order) -> Vec<String> {
     let line_of = |module: &str| order.iter().position(|line| line.contains(&module));
-    let files = files(root_file);
     let mut faults = Vec::new();
-    for file in &files {
-        let module = file.module.as_str();
-        for token in named_at_root(&file.code()) {
+    let mut modules = Vec::new();
+    for file in files {
+        let Some(module) = module_in(folder, &file.module) else {
+            continue;
+        };
+        if file.module.len() <= folder.len() + 1 {
+            modules.push(module);
+        }
+        for named in named(&file.code(), &file.module) {
+            let Some(used) = module_in(folder, &named.path) else {
+                continue;
+            };
             // What is no module of the order is an item of the root.
-            let used = line_of(token.text).map_or(ROOT, |_| token.text);
+            let used = line_of(used).map_or(ROOT, |_| used);
             let goes_down = line_of(module).is_none_or(|own| line_of(used) < Some(own));
             if used != module && !goes_down {
-                let (path, line, name) = (file.path.display(), token.line, token.text);
-                faults.push(format!("{path}:{line}: {module} -> crate::{name}"));
+                let (file, line, path) = (file.path.display(), named.line, named.path.join("::"));
+                faults.push(format!("{file}:{line}: {module} -> crate::{path}"));
             }
         }
     }
     let ordered: Vec<&str> = order.concat();
-    let modules: Vec<&str> = files
-        .iter()
-        .filter(|file| file.depth <= 1)
-        .map(|file| file.module.as_str())
-        .collect();
     for module in modules.iter().filter(|m| !ordered.contains(m)) {
         faults.push(format!("{module} is not in the order"));
     }
@@ -112,18 +173,22 @@ fn faults(root_file: &str, order: Order) -> Vec<String> {
 
 #[test]
 fn every_module_uses_only_modules_below_it() {
-    for &(root_file, order) in CRATES {
-        let faults = faults(root_file, order);
-        assert!(
-            faults.is_empty(),
-            "the modules of {root_file} break their order:\n{}",
-            faults.join("\n")
-        );
+    let mut broken = String::new();
+    for (root_file, orders) in CRATES {
+        let files = files(root_file);
+        for (folder, order) in *orders {
+            let faults = faults(&files, folder, order);
+            if !faults.is_empty() {
+                let folder = folder.join("::");
+                broken += &format!("\n{root_file} {folder}\n{}\n", faults.join("\n"));
+            }
+        }
     }
+    assert!(broken.is_empty(), "modules break their order:\n{broken}");
 }
 
 #[test]
-fn every_path_to_the_root_is_seen() {
+fn every_path_from_the_root_is_seen() {
     let source = "\
         use crate::one;\n\
         use crate::{two::{x, y as z}, three, four::*};\n\
@@ -132,8 +197,10 @@ fn every_path_to_the_root_is_seen() {
         mod inner {\n\
             use super::own;\n\
             use super::super::nine;\n\
+            mod deeper { use super::inner; }\n\
         }\n\
         fn g() { println!(\"{}\", crate::ten::f(self::own::f(), super::eleven)); }\n\
+        fn h() { for t in crate::thirteen::T { one::two(t, three) } }\n\
         // crate::comment\n\
         const TEXT: &str = \"crate::text\";\n\
         #[cfg(test)]\n\
@@ -141,17 +208,30 @@ fn every_path_to_the_root_is_seen() {
         mod tests { use crate::tests; }\n\
         #[cfg(test)]\n\
         use crate::tests;\n\
-        use crate::twelve;\n";
-    let code = production(source, 1);
-    let names: Vec<&str> = named_at_root(&code)
+        pub(crate) use crate::twelve::{self, {a::b}};\n";
+    let paths: Vec<String> = named(&production(source, 1), &["home".to_owned()])
         .iter()
-        .map(|token| token.text)
+        .map(|named| named.path.join("::"))
         .collect();
     assert_eq!(
-        names,
+        paths,
         [
-            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve"
+            "one",
+            "two::x",
+            "two::y",
+            "three",
+            "four::*",
+            "five::f",
+            "six",
+            "seven::f",
+            "eight::T",
+            "home::own",
+            "nine",
+            "ten::f",
+            "eleven",
+            "thirteen::T",
+            "twelve::self",
+            "twelve::a::b",
         ]
     );
 }

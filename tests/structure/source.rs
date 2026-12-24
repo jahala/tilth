@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 use tilth_core::lang::outline::outline_language;
 use tilth_core::Lang;
 
-/// The module that is a crate's root file.
-pub const ROOT: &str = "lib";
-
 /// A word or sign of a file's code.
 pub struct Token<'a> {
     pub text: &'a str,
@@ -22,16 +19,14 @@ pub struct Token<'a> {
 pub struct File {
     /// Relative to the repository.
     pub path: PathBuf,
-    /// How many modules deep its top level is.
-    pub depth: usize,
-    /// The module at the crate's root that holds it, [`ROOT`] for the root.
-    pub module: String,
+    /// The path of its module from the crate's root, empty for the root.
+    pub module: Vec<String>,
     source: String,
 }
 
 impl File {
     pub fn code(&self) -> Vec<Token<'_>> {
-        production(&self.source, self.depth)
+        production(&self.source, self.module.len())
     }
 }
 
@@ -87,13 +82,12 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
 /// of every module its production code declares, at any depth.
 pub fn files(root_file: &str) -> Vec<File> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |path: PathBuf, depth, module: &str| {
+    let read = |path: PathBuf, module| {
         let source = std::fs::read_to_string(repository.join(&path))
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         File {
             path,
-            depth,
-            module: module.to_owned(),
+            module,
             source,
         }
     };
@@ -101,7 +95,7 @@ pub fn files(root_file: &str) -> Vec<File> {
     let mut files = Vec::new();
     // Each file with the directory of its modules.
     let mut found = vec![(
-        read(root_file.to_path_buf(), 0, ROOT),
+        read(root_file.to_path_buf(), Vec::new()),
         root_file.with_file_name(""),
     )];
     while let Some((file, dir)) = found.pop() {
@@ -113,8 +107,9 @@ pub fn files(root_file: &str) -> Vec<File> {
             } else {
                 dir.join("mod.rs")
             };
-            let module = if file.depth == 0 { name } else { &file.module };
-            found.push((read(path, file.depth + 1, module), dir));
+            let mut module = file.module.clone();
+            module.push(name.to_owned());
+            found.push((read(path, module), dir));
         }
         files.push(file);
     }
