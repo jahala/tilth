@@ -420,7 +420,7 @@ impl Definitions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::spec::spec;
+    use crate::lang::table::spec;
     use crate::types::Lang;
 
     /// Each language that looks a node up by its kind, its grammar, and its

@@ -16,14 +16,13 @@ use crate::config::Config;
 use crate::error::{path_error, Error, QueryFault};
 use crate::scope::{Fallback, Scope};
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::detect_file_type;
-use tilth_core::lang::outline::{outline_entries, outline_language};
-use tilth_core::lang::treesitter::decorated_definition_line;
+use tilth_core::lang::{detect_file_type, is_test_file, outline_language};
+use tilth_core::outline::outline_entries;
 use tilth_core::search::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
-use tilth_core::search::callers::{find_callers_batch, Caller, CallerMatch};
-use tilth_core::search::scope;
+use tilth_core::search::callers::{find_callers_batch, CallerMatch};
+use tilth_core::search::scope::{self, decorated_definition_line, Caller};
 use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::types::{is_test_file, FileType, Lang, OutlineEntry, OutlineKind};
+use tilth_core::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use tilth_core::{shown, Parsed};
 
 /// One question to [`grok`], as both doors ask it.

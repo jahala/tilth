@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use crate::lang::cpp::has_cpp_syntax;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     module_by_stem, source_by_shape, ImportRules, Reference, Resolver, Statements, Target,
@@ -78,6 +77,121 @@ fn header_lang(path: &Path, content: &str) -> Lang {
     }
 }
 
+/// A token of C or C++ source, as far as [`has_cpp_syntax`] needs one.
+#[derive(Clone, Copy, PartialEq)]
+enum Token<'a> {
+    Ident(&'a str),
+    /// A string literal, so its words are not read as code.
+    Str,
+    Punct(u8),
+}
+
+/// Split C/C++ source into tokens, skipping comments and the insides of
+/// character literals. Each token carries whether it starts its line.
+fn tokens(src: &str) -> Vec<(Token<'_>, bool)> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut line_start = true;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line_start = true;
+            i += 1;
+        } else if b.is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i..].starts_with(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                i += 1;
+            }
+            i += 2;
+        } else if b == b'"' || b == b'\'' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b && bytes[i] != b'\n' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            if b == b'"' {
+                out.push((Token::Str, line_start));
+            }
+            line_start = false;
+            i += 1;
+        } else if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            out.push((Token::Ident(&src[start..i]), line_start));
+            line_start = false;
+        } else {
+            if b.is_ascii() {
+                out.push((Token::Punct(b), line_start));
+            }
+            line_start = false;
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether C/C++ source holds syntax only C++ has: a class with a body or a
+/// base list, a namespace, a template, an access specifier, or a `::` scope
+/// outside a C23 attribute list (`[[gnu::cold, gnu::unused]]`). C++ keywords
+/// used as C identifiers (`struct list *new`) and words in comments or
+/// strings do not count. Neither does `extern "C" { ... }`: a portable C
+/// header wraps itself in one for C++ includers, and the code inside is C.
+fn has_cpp_syntax(src: &str) -> bool {
+    use Token::{Ident, Punct};
+    let toks = tokens(src);
+    let at = |i: usize| toks.get(i).map(|t| t.0);
+    // How deep the walk is inside `[[ ... ]]`, by bracket.
+    let mut attribute_depth = 0usize;
+    for (i, &(tok, line_start)) in toks.iter().enumerate() {
+        match tok {
+            Punct(b'[') if attribute_depth > 0 => attribute_depth += 1,
+            Punct(b'[') if at(i + 1) == Some(Punct(b'[')) => attribute_depth = 1,
+            Punct(b']') if attribute_depth > 0 => attribute_depth -= 1,
+            _ => {}
+        }
+        let Ident(word) = tok else { continue };
+        let cpp = match word {
+            "class" => {
+                matches!(at(i + 1), Some(Ident(_)))
+                    && toks[i + 2..]
+                        .iter()
+                        .map(|t| t.0)
+                        .find(|t| {
+                            matches!(t, Punct(b'{' | b':' | b';' | b'(' | b')' | b'=' | b'}'))
+                        })
+                        .is_some_and(|t| matches!(t, Punct(b'{' | b':')))
+            }
+            "namespace" => {
+                at(i + 1) == Some(Punct(b'{'))
+                    || (matches!(at(i + 1), Some(Ident(_))) && at(i + 2) == Some(Punct(b'{')))
+            }
+            "template" => at(i + 1) == Some(Punct(b'<')),
+            "public" | "private" | "protected" => {
+                line_start && at(i + 1) == Some(Punct(b':')) && at(i + 2) != Some(Punct(b':'))
+            }
+            // `a::b`, but not a C23 attribute `[[gnu::unused]]`.
+            _ => {
+                attribute_depth == 0
+                    && at(i + 1) == Some(Punct(b':'))
+                    && at(i + 2) == Some(Punct(b':'))
+                    && matches!(at(i + 3), Some(Ident(_) | Punct(b'~')))
+            }
+        };
+        if cpp {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_external(source: &str) -> bool {
     !source.starts_with('"')
 }
@@ -94,7 +208,7 @@ fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Ta
 /// `struct point;` (line 3), a prototype (line 9) and a bodiless
 /// `struct point` used as a return type (line 17). The include guard wraps the
 /// type definitions, as it does in a header. Shared by the C tests in
-/// `lang::outline`, `search::symbol` and `search::scope`.
+/// `outline`, `search::symbol` and `search::scope`.
 #[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub const C_DEFINITIONS_FIXTURE: &str = "#ifndef SHAPES_H

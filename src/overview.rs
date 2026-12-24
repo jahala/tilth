@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use crate::format::{self, noun};
 use crate::git::{Git, GitError};
-use tilth_core::lang::detect_file_type;
-use tilth_core::lang::spec::spec;
+use tilth_core::lang::table::spec;
+use tilth_core::lang::{detect_file_type, test_convention, test_dir};
 use tilth_core::search::walk::{base_walk_builder, WalkConfig};
 use tilth_core::shown;
-use tilth_core::types::{test_convention, test_dir, FileType, Lang};
+use tilth_core::types::{FileType, Lang};
 use tilth_core::Unit;
 
 /// How many directories the `dirs:` line lists before it counts the rest.
@@ -418,7 +418,7 @@ fn common_dir_prefix(mods: &[(String, usize)]) -> String {
 // ---------------------------------------------------------------------------
 
 fn lang_display_name(lang: Lang) -> &'static str {
-    tilth_core::lang::spec::spec(lang).display
+    tilth_core::lang::table::spec(lang).display
 }
 
 // ---------------------------------------------------------------------------

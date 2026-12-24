@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::format;
-use tilth_core::lang::outline::extract_import_source;
-use tilth_core::lang::spec::spec;
+use tilth_core::imports::extract_import_source;
+use tilth_core::lang::table::spec;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 use tilth_core::{Import, Outline, Parsed};
 

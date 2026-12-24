@@ -3,7 +3,7 @@
 /// so heading hierarchy + section spans drop out of the AST instead of
 /// requiring a hand-rolled fence-aware ATX scan. Fenced code blocks are
 /// `fenced_code_block` nodes and never produce false-positive headings.
-use tilth_core::lang::outline::{heading_level, heading_text, parse_markdown};
+use tilth_core::outline::{heading_level, heading_text, parse_markdown};
 
 pub fn outline(content: &str, max_lines: usize) -> String {
     let Some(tree) = parse_markdown(content) else {

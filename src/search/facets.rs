@@ -115,7 +115,7 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
 /// Whether a match is test code: its file is a test file below `scope`, or
 /// its line holds a test marker, as an in-source test's lines do.
 fn is_test_match(m: &Hit, scope: &Path) -> bool {
-    if tilth_core::types::is_test_file(&m.path, scope) {
+    if tilth_core::lang::is_test_file(&m.path, scope) {
         return true;
     }
     let text = &m.text;

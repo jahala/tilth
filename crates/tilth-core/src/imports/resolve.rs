@@ -5,35 +5,10 @@ use std::path::{Path, PathBuf};
 use super::references;
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{Reference, Target};
-use crate::lang::spec::spec;
-use crate::lang::{detect_file_type, refine_lang};
+use crate::lang::table::spec;
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
-use crate::types::{FileType, Lang};
-
-/// The local units a code file's imports name (see [`resolve_units`]),
-/// read through `cache`'s parsed tree so an outlined read does not parse
-/// the file a second time. A Rust file's `mod` declarations count as
-/// imports of their files. Returns empty for non-code files, files with no
-/// imports, or when all imports are external.
-#[must_use]
-pub fn resolve_related_units(file_path: &Path, cache: &crate::cache::OutlineCache) -> Vec<Unit> {
-    // The path alone says whether a file is code, so a log or data file of
-    // any size is never read just to find it names no imports.
-    let FileType::Code(lang) = detect_file_type(file_path) else {
-        return Vec::new();
-    };
-    if let Some(parsed) = cache.parsed(file_path) {
-        return resolve_units(file_path, &parsed);
-    }
-    // The cache holds no tree for this file (no grammar, or over its size
-    // cap): read it and parse here.
-    let Ok(Some(content)) = crate::source::read_source(file_path) else {
-        return Vec::new();
-    };
-    let lang = refine_lang(lang, file_path, &content);
-    Parsed::new(content, lang).map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
-}
+use crate::types::Lang;
 
 /// The local files the imports of `parsed`, the text of `file_path`,
 /// resolve to, each once, in the order they are named. A Rust file's `mod`
@@ -151,26 +126,6 @@ pub(crate) fn can_be_imported(file: &Path, lang: Lang, manifests: &Manifests) ->
 mod tests {
     use super::*;
     use crate::test_imports::{related, write_tree};
-
-    /// A pipe names no imports, and looking for them never blocks on one
-    /// that has no writer, whether its name says code or not.
-    #[cfg(unix)]
-    #[test]
-    fn a_pipe_never_blocks_the_imports_lookup() {
-        use crate::test_readers::{make_pipe, unless_blocked_on};
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["main.rs", "server.log"] {
-            let pipe = dir.path().join(name);
-            make_pipe(&pipe);
-            let cache = crate::cache::OutlineCache::new();
-            let related = unless_blocked_on(&pipe, || resolve_related_units(&pipe, &cache));
-            assert_eq!(
-                related.expect("the imports lookup blocked on a pipe"),
-                Vec::<Unit>::new(),
-                "{name}"
-            );
-        }
-    }
 
     /// Hot-file counting aggregates the importers of one file by its path, so
     /// each spelling of it must resolve to the same one, with no `..` left.

@@ -12,11 +12,11 @@ use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use crate::types::Skip;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::search::callers::{find_callers_batch, Caller};
-use tilth_core::search::scope::{self, Holder};
+use tilth_core::lang::{detect_file_type_with_content, is_test_file};
+use tilth_core::search::callers::find_callers_batch;
+use tilth_core::search::scope::{self, Caller, Holder};
 use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::types::{is_test_file, FileType, Lang, OutlineKind};
+use tilth_core::types::{FileType, Lang, OutlineKind};
 use tilth_core::Parsed;
 
 #[derive(Debug, PartialEq, Eq)]

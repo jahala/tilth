@@ -516,7 +516,7 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> T
 mod tests {
     use std::path::Path;
 
-    use tilth_core::lang::outline::outline_language;
+    use tilth_core::lang::outline_language;
     use tilth_core::types::Lang;
 
     /// What the printer may take from the read module: the answer's types,
@@ -566,7 +566,7 @@ mod tests {
     /// under them. A glob import shows as `*`.
     fn names_from_read(code: &str) -> Vec<&str> {
         let rust = outline_language(Lang::Rust).unwrap();
-        let tree = tilth_core::parsed::tree(&rust, code).unwrap();
+        let tree = tilth_core::parser::tree(&rust, code).unwrap();
         let text = |node: tree_sitter::Node| &code[node.byte_range()];
         let mut names = Vec::new();
         let mut nodes = vec![tree.root_node()];

@@ -11,7 +11,7 @@ use crate::types::Lang;
 /// Ruby's bare identifiers, every C++, Swift and Scala name), the spec's
 /// `callee_filter` rejects the rest.
 pub(super) fn callee_query_str(lang: Lang) -> Option<&'static str> {
-    crate::lang::spec::spec(lang).callee_query
+    crate::lang::table::spec(lang).callee_query
 }
 
 #[cfg(test)]
