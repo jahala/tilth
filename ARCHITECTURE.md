@@ -1374,15 +1374,15 @@ So a new language is its own file and the lines that point at it:
   `LangSpec`: extensions and file names (which `detect_file_type`
   reads), whether other languages compile to it, the tree-sitter grammar
   (or `None` to skip outlines), what its nodes define (`Definitions`),
-  the callee query with its filter and the keywords that parse as calls, how a member names its own object
-  (`SiblingRules`), its `StripFamily`, where its tests are (`TestRules`:
-  the names of test files, tests inside application files, the cases of a
-  test file), how its definitions read as outline entries (`EntryRules`:
-  nodes that only group definitions, the name, the doc comment and the
-  signature), the words its outline prints (`OutlineWords`), and its
-  `ImportRules`. An answer most languages share has a name, as
-  `TestRules::BY_DIRECTORY`, `EntryRules::COMMON` and
-  `OutlineWords::COMMON` do.
+  the callee query with its filter and the keywords that parse as calls,
+  how a member names its own object (`SiblingRules`), its `StripFamily`,
+  where its tests are (`TestRules`: the names of test files, tests
+  inside application files, the cases of a test file), how its
+  definitions read as outline entries (`EntryRules`: nodes that only
+  group definitions, the name, the doc comment and the signature), the
+  words its outline prints (`OutlineWords`), and its `ImportRules`. An
+  answer most languages share has a name, as `TestRules::BY_DIRECTORY`,
+  `EntryRules::COMMON` and `OutlineWords::COMMON` do.
 - List what its nodes define as the rows of its `Definitions`, one per
   node kind of the grammar, each with the `Thing` it defines ("What a
   node defines" below). Search, the scope of a line and the outline all
