@@ -60,7 +60,7 @@ src/
     mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
     tools/
       mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
-      args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given; a wrong type or range is refused, naming the argument and what was sent.
+      args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given (only text to write may be ""); a wrong type or range is refused, naming the argument and what was sent.
       definitions.rs   JSON schema definitions for every MCP tool (tilth_search/read/list/deps/grok/diff/write).
       unknown.rs       Takes: the argument names each tool and tilth_write entry takes, read from the schemas. Refuses any other, naming the nearest it takes.
       search.rs        tool_search — symbol/content/regex/callers dispatch, multi-symbol support.
