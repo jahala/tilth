@@ -98,7 +98,7 @@ work();                                     -                           -       
 export { post };                            -                           -                               Export post
 
 // ambient_declaration
-declare function native(): void;            native 50                   -                               -
+declare function native(): void;            native 50                   function native                 -
 
 // arrow_function
 const settle =                              settle 40                   variable settle                 Variable settle

@@ -75,7 +75,7 @@ void linked() {}                            linked 100                  function
 }                                           -                           -                               -
 
 // linkage_specification
-extern "C" void linked_one() {              linked_one 100              -                               Function linked_one
+extern "C" void linked_one() {              linked_one 100              function linked_one             Function linked_one
 work();                                     -                           function linked_one             -
 }                                           -                           function linked_one             -
 
