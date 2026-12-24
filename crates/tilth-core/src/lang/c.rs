@@ -5,7 +5,8 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::entries::signature_of;
 use crate::lang::import_rules::{
     after_include, header_name, line_of, module_by_stem, source_by_shape, text, Binding, Import,
     ImportRules, Reference, Resolver, Statements, Target,
@@ -13,8 +14,9 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
+use crate::lang::treesitter::{extract_definition_name, first_line};
 use crate::manifests::Manifests;
-use crate::types::Lang;
+use crate::types::{Lang, OutlineKind};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -25,14 +27,31 @@ const CALLEE_QUERY: &str = concat!(
 /// `struct point` with no body.
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
-    Row::new("struct_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("union_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("enum_specifier", Thing::Enum).differs(&[Difference::NotInScope]),
-    Row::new("type_definition", Thing::Type).differs(&[Difference::NotInScope]),
-    Row::new("preproc_def", Thing::Macro).differs(&[Difference::NotInScope]),
-    Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
+    Row::new("struct_specifier", Thing::Struct),
+    Row::new("union_specifier", Thing::Struct),
+    Row::new("enum_specifier", Thing::Enum),
+    Row::new("type_definition", Thing::Type),
+    Row::new("preproc_def", Thing::Define),
+    Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Field),
 ]);
+
+/// The entry rules of C and C++.
+pub(crate) const ENTRIES: EntryRules = EntryRules {
+    signature,
+    ..EntryRules::COMMON
+};
+
+/// A macro reads by its parameters: the text it stands for starts on their
+/// line.
+fn signature(node: Node, kind: OutlineKind, lines: &[&str]) -> Option<String> {
+    if node.kind() != "preproc_function_def" {
+        return signature_of(node, kind, lines);
+    }
+    let name = extract_definition_name(node, lines)?;
+    let parameters = first_line(node.child_by_field_name("parameters")?, lines);
+    Some(format!("#define {name}{parameters}"))
+}
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "C",
@@ -45,7 +64,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: ENTRIES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

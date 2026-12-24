@@ -2,7 +2,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, module_by_stem, source_by_shape, text, Binding, Import, ImportRules, Reference,
     Statements,
@@ -29,9 +29,9 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Function),
-    Row::new("constructor_declaration", Thing::Function).differs(Difference::ONLY_IN_OUTLINE),
+    Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
-    Row::new("record_declaration", Thing::Class).differs(&[Difference::NotInOutline]),
+    Row::new("record_declaration", Thing::Class),
     Row::new("struct_declaration", Thing::Struct),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),

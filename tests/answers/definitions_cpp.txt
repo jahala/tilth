@@ -10,42 +10,42 @@ work();                                     -                           function
 }                                           -                           function Ledger.open            -
 
 // class_specifier
-class Ledger {                              Ledger 100                  -                               Class Ledger
-int total;                                  total 70                    -                               -
-};                                          -                           -                               -
+class Ledger {                              Ledger 100                  class Ledger                    Class Ledger
+int total;                                  total 70                    class Ledger                    -
+};                                          -                           class Ledger                    -
 
 // struct_specifier
-struct Purse {                              Purse 100                   -                               Struct Purse
-};                                          -                           -                               -
+struct Purse {                              Purse 100                   struct Purse                    Struct Purse
+};                                          -                           struct Purse                    -
 
 // field_declaration
-struct Bank {                               Bank 100                    -                               Struct Bank
-int coins, notes;                           coins 70, notes 70          -                               -
-int count();                                count 50                    -                               -
-virtual int close() = 0;                    close 50                    -                               -
-};                                          -                           -                               -
+struct Bank {                               Bank 100                    struct Bank                     Struct Bank
+int coins, notes;                           coins 70, notes 70          struct Bank                     -
+int count();                                count 50                    function Bank.count             Function count, bodiless
+virtual int close() = 0;                    close 50                    function Bank.close             Function close, bodiless
+};                                          -                           struct Bank                     -
 
 // declaration
-struct Till {                               Till 100                    -                               Struct Till
-Till();                                     Till 50                     -                               -
-template <class T> void ring(T t);          ring 50                     -                               -
-};                                          -                           -                               -
+struct Till {                               Till 100                    struct Till                     Struct Till
+Till();                                     Till 50                     function Till.Till              Function Till, bodiless
+template <class T> void ring(T t);          ring 50                     function Till.ring              Function ring, bodiless
+};                                          -                           struct Till                     -
 
 // union_specifier
-union Word {                                Word 100                    -                               Struct Word
-char byte;                                  byte 70                     -                               -
-};                                          -                           -                               -
+union Word {                                Word 100                    struct Word                     Struct Word
+char byte;                                  byte 70                     struct Word                     -
+};                                          -                           struct Word                     -
 
 // enum_specifier
-enum Side {                                 Side 100                    -                               Enum Side
-LEFT                                        -                           -                               -
-};                                          -                           -                               -
+enum Side {                                 Side 100                    enum Side                       Enum Side
+LEFT                                        -                           enum Side                       -
+};                                          -                           enum Side                       -
 
 // type_definition
-typedef int money;                          money 100                   -                               TypeAlias money
+typedef int money;                          money 100                   type money                      TypeAlias money
 
 // alias_declaration
-using Coin = int;                           Coin 100                    -                               TypeAlias Coin
+using Coin = int;                           Coin 100                    type Coin                       TypeAlias Coin
 
 // namespace_definition
 namespace books {                           books 70                    module books                    Module books
@@ -54,20 +54,20 @@ void inside() {                             inside 100                  function
 }                                           -                           module books                    -
 
 // preproc_def
-#define LIMIT 1                             LIMIT 80                    -                               -
+#define LIMIT 1                             LIMIT 80                    macro LIMIT                     -
 
 // preproc_function_def
-#define SUM(a, b) a + b                     SUM 80                      -                               -
+#define SUM(a, b) a + b                     SUM 80                      macro SUM                       Function SUM
 
 // declaration
 int prototype(int a);                       -                           -                               -
 int global = 1;                             -                           -                               -
 
 // declaration
-struct Bill {                               Bill 100                    -                               -
-struct Deep {                               Deep 100                    -                               -
-};                                          -                           -                               -
-} bill;                                     -                           -                               -
+struct Bill {                               Bill 100                    struct Bill                     -
+struct Deep {                               Deep 100                    struct Bill.Deep                -
+};                                          -                           struct Bill.Deep                -
+} bill;                                     -                           struct Bill                     -
 
 // linkage_specification
 extern "C" {                                -                           -                               -
@@ -75,17 +75,30 @@ void linked() {}                            linked 100                  function
 }                                           -                           -                               -
 
 // linkage_specification
-extern "C" void linked_one() {              linked_one 100              -                               Function linked_one
+extern "C" void linked_one() {              linked_one 100              function linked_one             Function linked_one
 work();                                     -                           function linked_one             -
 }                                           -                           function linked_one             -
 
 // function_definition
 void locals() {                             locals 100                  function locals                 Function locals
 int local_var = 1;                          -                           function locals                 -
-struct Nested { int inner; };               Nested 100                  function locals                 -
+struct Nested { int inner; };               Nested 100                  struct Nested                   -
 }                                           -                           function locals                 -
 
 // template_declaration
 template <class T>                          -                           -                               -
-class Crate {                               Crate 100                   -                               Class Crate
-};                                          -                           -                               -
+class Crate {                               Crate 100                   class Crate                     Class Crate
+};                                          -                           class Crate                     -
+
+// function_definition
+struct Vault {                              Vault 100                   struct Vault                    Struct Vault
+Vault() {                                   Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -
+~Vault() {}                                 -                           function Vault.~Vault           Function ~Vault
+};                                          -                           struct Vault                    -
+
+// function_definition
+Vault::Vault(int size) {                    Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -

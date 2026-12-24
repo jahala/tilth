@@ -11,7 +11,8 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    extract_definition_name, node_text_simple, NodeTextMode, DECORATOR_KINDS, TYPE_KINDS,
+    extract_definition_name, node_text_simple, NodeTextMode, DECORATOR_KINDS, PASS_THROUGH_KINDS,
+    TYPE_KINDS, WRAPPER_KINDS,
 };
 use crate::parsed::Parsed;
 use crate::types::Lang;
@@ -558,10 +559,38 @@ fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     }
 }
 
+/// The definition that starts on `row` in `wrapper`, a node that defines
+/// nothing itself and stands for what it holds: `var x = 1` in Go, `export
+/// X=1` in Bash, `template <...>`. `None` for any other node.
+fn wrapped_on<'t>(
+    row: usize,
+    wrapper: tree_sitter::Node<'t>,
+    lines: &[&str],
+    lang: Lang,
+) -> Option<tree_sitter::Node<'t>> {
+    let wraps = [WRAPPER_KINDS, PASS_THROUGH_KINDS, spec(lang).entries.groups];
+    if !wraps.iter().any(|kinds| kinds.contains(&wrapper.kind()))
+        || definition(wrapper, lines, lang).is_some()
+    {
+        return None;
+    }
+    let mut cursor = wrapper.walk();
+    let mut on_row = wrapper
+        .named_children(&mut cursor)
+        .filter(|child| child.start_position().row == row);
+    on_row.find_map(|child| match definition(child, lines, lang) {
+        Some(_) => Some(child),
+        None => wrapped_on(row, child, lines, lang),
+    })
+}
+
 /// Find the nearest enclosing definition for `(path, line)` by re-parsing
 /// the file with tree-sitter (cached on `OutlineCache`). AST-correct across
 /// every language tilth supports — replaces parsing the rendered outline
 /// string back into structured data.
+///
+/// A line that starts a definition is in it, one a wrapper opens too: Go's
+/// `var app = make()`, C++'s `template <class T> class Crate {`.
 ///
 /// Returns `None` if the file isn't a code file, the parse fails, or `line`
 /// sits at the top level outside any definition.
@@ -581,10 +610,17 @@ pub fn enclosing_definition_at(
         return None;
     }
 
-    let point = tree_sitter::Point { row, column: 0 };
-    let target = parsed.root().descendant_for_point_range(point, point)?;
+    // The node of the line's first character. At a point alone, Scala and
+    // Swift answer the empty semicolon that ends the statement before it.
+    let [start, end] = [0, 1].map(|column| tree_sitter::Point { row, column });
+    let target = parsed.root().descendant_for_point_range(start, end)?;
+    let lang = parsed.lang();
+    let node = target
+        .parent()
+        .and_then(|wrapper| wrapped_on(row, wrapper, &lines, lang))
+        .unwrap_or(target);
 
-    let (_, thing, path) = walk_to_enclosing_definition(target, &lines, parsed.lang())?;
+    let (_, thing, path) = walk_to_enclosing_definition(node, &lines, lang)?;
     Some(EnclosingScope {
         kind: thing.label(),
         path,

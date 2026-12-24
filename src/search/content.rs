@@ -198,7 +198,7 @@ fn search_capped(
         places: places.into(),
         total_found: total,
         definitions: 0,
-        code_definitions: 0,
+        candidates: 0,
         usages: total,
         usages_by_qualified_text: false,
         facet_totals: FacetTotals::default(),

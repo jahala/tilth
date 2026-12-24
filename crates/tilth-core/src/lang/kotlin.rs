@@ -19,7 +19,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Class),
     Row::new("object_declaration", Thing::Object),
     Row::new("property_declaration", Thing::Property),
-    // A syntax error after `val x` can leave the `x` alone at the root.
+    // Each property holds one, and the property defines the name. A syntax
+    // error after `val x` can leave the `x` alone at the root.
     Row::new("variable_declaration", Thing::Variable).differs(Difference::ONLY_IN_OUTLINE),
 ]);
 

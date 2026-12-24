@@ -8,9 +8,9 @@ class Bank {                                Bank 100                    class Ba
 void open() {                               open 100                    function Bank.open              Function open
 work();                                     -                           function Bank.open              -
 }                                           -                           function Bank.open              -
-Bank() {                                    -                           class Bank                      Function Bank
-work();                                     -                           class Bank                      -
-}                                           -                           class Bank                      -
+Bank() {                                    Bank 60                     function Bank.Bank              Function Bank
+work();                                     -                           function Bank.Bank              -
+}                                           -                           function Bank.Bank              -
 }                                           -                           class Bank                      -
 
 // field_declaration
@@ -19,11 +19,11 @@ int coins, notes;                           coins 70, notes 70          class Pu
 }                                           -                           class Purse                     -
 
 // record_declaration
-record Line(int amount) {                   Line 100                    class Line                      -
+record Line(int amount) {                   Line 100                    class Line                      Class Line
 }                                           -                           class Line                      -
 
 // annotation_type_declaration
-@interface Audited {                        Audited 100                 class Audited                   -
+@interface Audited {                        Audited 100                 class Audited                   Class Audited
 }                                           -                           class Audited                   -
 
 // interface_declaration
@@ -33,7 +33,7 @@ void check();                               check 100                   function
 
 // constant_declaration
 interface Limits {                          Limits 100                  interface Limits                Interface Limits
-int LIMIT = 1;                              LIMIT 80                    interface Limits                -
+int LIMIT = 1;                              LIMIT 80                    const Limits.LIMIT              Constant LIMIT
 }                                           -                           interface Limits                -
 
 // enum_declaration
@@ -51,9 +51,9 @@ class Nested {}                             -                           class Ou
 
 // constructor_declaration
 class Vault {                               Vault 100                   class Vault                     Class Vault
-Vault() {                                   -                           class Vault                     Function Vault
-work();                                     -                           class Vault                     -
-}                                           -                           class Vault                     -
+Vault() {                                   Vault 60                    function Vault.Vault            Function Vault
+work();                                     -                           function Vault.Vault            -
+}                                           -                           function Vault.Vault            -
 }                                           -                           class Vault                     -
 
 // import_declaration

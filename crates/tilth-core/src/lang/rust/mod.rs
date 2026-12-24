@@ -106,15 +106,16 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_item", Thing::Function),
     Row::new("function_signature_item", Thing::Signature),
     Row::new("struct_item", Thing::Struct),
-    Row::new("union_item", Thing::Struct).differs(&[Difference::NotInOutline]),
+    Row::new("union_item", Thing::Struct),
     Row::new("enum_item", Thing::Enum),
     Row::new("trait_item", Thing::Trait),
     Row::new("type_item", Thing::Type),
-    Row::new("associated_type", Thing::Type).differs(Difference::ONLY_IN_OUTLINE),
-    // Search lists an `impl` by its trait.
+    Row::new("associated_type", Thing::Type),
+    // An `impl` defines no name. It adds to a type defined elsewhere, and
+    // search lists it by its trait.
     Row::new("impl_item", Thing::Impl)
         .named(extract_impl_type)
-        .differs(&[Difference::NotInSearch, Difference::NotInScope]),
+        .differs(Difference::ONLY_IN_OUTLINE),
     Row::new("mod_item", Thing::Module),
     Row::new("const_item", Thing::Constant),
     Row::new("static_item", Thing::Static),

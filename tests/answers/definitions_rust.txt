@@ -15,7 +15,7 @@ total: u8,                                  total 70                    struct L
 }                                           -                           struct Ledger                   -
 
 // union_item
-union Word {                                Word 100                    struct Word                     -
+union Word {                                Word 100                    struct Word                     Struct Word
 byte: u8,                                   byte 70                     struct Word                     -
 }                                           -                           struct Word                     -
 
@@ -54,7 +54,7 @@ fn open() {}                                open 100                    function
 }                                           -                           module books                    -
 
 // macro_definition
-macro_rules! entry {                        entry 80                    macro entry                     -
+macro_rules! entry {                        entry 80                    macro entry                     Function entry
 () => {};                                   -                           macro entry                     -
 }                                           -                           macro entry                     -
 
@@ -67,7 +67,7 @@ fn nested() {}                              nested 100                  function
 
 // associated_type
 trait Shelf {                               Shelf 100                   trait Shelf                     Interface Shelf
-type Item;                                  -                           trait Shelf                     TypeAlias Item
+type Item;                                  Item 100                    type Shelf.Item                 TypeAlias Item
 }                                           -                           trait Shelf                     -
 
 // impl_item

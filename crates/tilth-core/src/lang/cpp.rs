@@ -1,10 +1,10 @@
 //! C++ language spec.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+use crate::lang::spec::{LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules};
+use crate::lang::treesitter::{
+    declared_name, declares_function, extract_definition_name, PASS_THROUGH_KINDS,
 };
-use crate::lang::treesitter::{declares_function, extract_definition_name, PASS_THROUGH_KINDS};
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -49,28 +49,40 @@ fn is_member(node: tree_sitter::Node) -> bool {
 }
 
 const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_definition", Thing::Constructor).named(constructor),
     Row::new("function_definition", Thing::Function),
-    Row::new("class_specifier", Thing::Class).differs(&[Difference::NotInScope]),
-    Row::new("struct_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("union_specifier", Thing::Struct).differs(&[Difference::NotInScope]),
-    Row::new("enum_specifier", Thing::Enum).differs(&[Difference::NotInScope]),
-    Row::new("type_definition", Thing::Type).differs(&[Difference::NotInScope]),
-    Row::new("alias_declaration", Thing::Type).differs(&[Difference::NotInScope]),
+    Row::new("class_specifier", Thing::Class),
+    Row::new("struct_specifier", Thing::Struct),
+    Row::new("union_specifier", Thing::Struct),
+    Row::new("enum_specifier", Thing::Enum),
+    Row::new("type_definition", Thing::Type),
+    Row::new("alias_declaration", Thing::Type),
     Row::new("namespace_definition", Thing::Module),
-    Row::new("preproc_def", Thing::Macro).differs(&[Difference::NotInScope]),
-    Row::new("preproc_function_def", Thing::Macro).differs(&[Difference::NotInScope]),
-    Row::new("field_declaration", Thing::Signature)
-        .named(member_function)
-        .differs(&[Difference::NotInScope, Difference::NotInOutline]),
+    Row::new("preproc_def", Thing::Define),
+    Row::new("preproc_function_def", Thing::Macro),
+    Row::new("field_declaration", Thing::Signature).named(member_function),
     Row::new("field_declaration", Thing::Field),
     Row::new("declaration", Thing::Signature)
         .named(member)
-        .differs(&[
-            Difference::NotInScope,
-            Difference::NotInOutline,
-            Difference::FreeAtTop,
-        ]),
+        .differs(&[Difference::FreeAtTop]),
 ]);
+
+/// The name of a constructor. A destructor and a conversion have no return
+/// type either, and a name of another kind; a macro such as `TEST(a, b) {}`
+/// reads as one outside any class.
+fn constructor(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    if node.child_by_field_name("type").is_some() {
+        return None;
+    }
+    let name = node
+        .child_by_field_name("declarator")
+        .filter(|declarator| declarator.kind() == "function_declarator")?
+        .child_by_field_name("declarator")?;
+    let of_a_class = name.kind() == "qualified_identifier" || is_member(node);
+    (of_a_class && declared_name(name).kind() == "identifier")
+        .then(|| extract_definition_name(node, lines))
+        .flatten()
+}
 
 /// The name of a member function declared in its class (`int run();`), whose
 /// kind is a data member's too.
@@ -106,7 +118,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: crate::lang::c::ENTRIES,
     imports: crate::lang::c::IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::CppC),

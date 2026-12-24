@@ -103,11 +103,11 @@ const DEFINES: Definitions = Definitions::keyed(
         function("defdelegate"),
         structure("defstruct"),
         structure("defexception"),
-        attribute("@type", Thing::Type).named(type_name),
-        attribute("@typep", Thing::Type).named(type_name),
-        attribute("@opaque", Thing::Type).named(type_name),
-        attribute("@callback", Thing::Signature).named(callback_name),
-        attribute("@macrocallback", Thing::Signature).named(callback_name),
+        Row::new("@type", Thing::Type).named(type_name),
+        Row::new("@typep", Thing::Type).named(type_name),
+        Row::new("@opaque", Thing::Type).named(type_name),
+        Row::new("@callback", Thing::Signature).named(callback_name),
+        Row::new("@macrocallback", Thing::Signature).named(callback_name),
     ],
 );
 
@@ -127,12 +127,6 @@ const fn structure(word: &'static str) -> Row {
         Difference::FreeAtTop,
         Difference::Weight(80),
     ])
-}
-
-/// An attribute that defines a name, where most (`@doc`) say something of the
-/// definition below them.
-const fn attribute(word: &'static str, thing: Thing) -> Row {
-    Row::new(word, thing).differs(Difference::ONLY_IN_OUTLINE)
 }
 
 /// A protocol and an implementation are modules too.
