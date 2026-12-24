@@ -60,13 +60,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_definition", Thing::Module),
     Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
-    Row::new("field_declaration", Thing::Signature)
-        .named(member_function)
-        .differs(&[Difference::NotInOutline]),
+    Row::new("field_declaration", Thing::Signature).named(member_function),
     Row::new("field_declaration", Thing::Field),
     Row::new("declaration", Thing::Signature)
         .named(member)
-        .differs(&[Difference::NotInOutline, Difference::FreeAtTop]),
+        .differs(&[Difference::FreeAtTop]),
 ]);
 
 /// The name of a constructor. A destructor and a conversion have no return

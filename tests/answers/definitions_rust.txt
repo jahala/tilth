@@ -15,7 +15,7 @@ total: u8,                                  total 70                    struct L
 }                                           -                           struct Ledger                   -
 
 // union_item
-union Word {                                Word 100                    struct Word                     -
+union Word {                                Word 100                    struct Word                     Struct Word
 byte: u8,                                   byte 70                     struct Word                     -
 }                                           -                           struct Word                     -
 

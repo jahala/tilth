@@ -46,7 +46,7 @@ case Left;                                  -                           enum Sid
 
 // namespace_definition
 namespace Books {                           Books 70                    module Books                    Module Books
-function inside() {}                        inside 100                  function Books.inside           -
+function inside() {}                        inside 100                  function Books.inside           Function inside
 }                                           -                           module Books                    -
 
 // const_declaration

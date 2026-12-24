@@ -33,7 +33,7 @@ void check();                               check 100                   function
 
 // constant_declaration
 interface Limits {                          Limits 100                  interface Limits                Interface Limits
-int LIMIT = 1;                              LIMIT 80                    const Limits.LIMIT              -
+int LIMIT = 1;                              LIMIT 80                    const Limits.LIMIT              Constant LIMIT
 }                                           -                           interface Limits                -
 
 // enum_declaration

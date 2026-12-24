@@ -23,7 +23,7 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
         Difference::Weight(50),
         Difference::OutlinedAs(OutlineKind::Interface),
     ]),
-    Row::new("internal_module", Thing::Module).differs(&[Difference::NotInOutline]),
+    Row::new("internal_module", Thing::Module),
     Row::new("module", Thing::Module),
     Row::new("lexical_declaration", Thing::Variable),
     Row::new("variable_declaration", Thing::Variable),
@@ -34,6 +34,13 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     function_value("function_expression"),
     function_value("generator_function"),
 ]);
+
+/// The entry rules of TypeScript. A `namespace` is read as an expression, a
+/// statement of its own, and a `declare` stands before what it declares.
+pub(crate) const ENTRIES: EntryRules = EntryRules {
+    groups: &["ambient_declaration", "expression_statement"],
+    ..EntryRules::COMMON
+};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TypeScript",
@@ -46,7 +53,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: ENTRIES,
     imports: crate::lang::javascript::imports::IMPORTS,
     names: crate::lang::javascript::NAMES,
     strip_family: Some(StripFamily::JsTs),

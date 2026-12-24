@@ -173,11 +173,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("module", Thing::Module),
     Row::new("assignment", Thing::Constant)
         .named(assigned)
-        .differs(&[
-            Difference::NotInOutline,
-            Difference::Weight(40),
-            Difference::FreeAtTop,
-        ]),
+        .differs(&[Difference::Weight(40), Difference::FreeAtTop]),
 ]);
 
 /// The plain constant an assignment binds: a lowercase name is a local of the

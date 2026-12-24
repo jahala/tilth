@@ -106,7 +106,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_item", Thing::Function),
     Row::new("function_signature_item", Thing::Signature),
     Row::new("struct_item", Thing::Struct),
-    Row::new("union_item", Thing::Struct).differs(&[Difference::NotInOutline]),
+    Row::new("union_item", Thing::Struct),
     Row::new("enum_item", Thing::Enum),
     Row::new("trait_item", Thing::Trait),
     Row::new("type_item", Thing::Type),

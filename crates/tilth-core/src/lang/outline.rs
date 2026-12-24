@@ -124,7 +124,12 @@ fn push_entries(
             push_entries(child, node, lines, lang, depth, out);
         }
     } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
-        out.push(entry);
+        // Python and Ruby define a name by its first assignment. A later one
+        // sets it anew.
+        let rebinds = node.kind() == "assignment" && out.iter().any(|e| e.name == entry.name);
+        if !rebinds {
+            out.push(entry);
+        }
     }
 }
 
@@ -160,6 +165,10 @@ fn node_to_entry(
             )
         });
     };
+    // Below the top, `node` is in a type.
+    if depth > 0 && definition.is_field_in_type() {
+        return None;
+    }
     let kind = definition.outlined()?;
     let holds_members = matches!(
         kind,
@@ -306,13 +315,15 @@ fn collect_children(
 
     // Look for a body node first (C# uses `declaration_list` instead of
     // `*_body`/`*_block`, C/C++ classes and structs a `field_declaration_list`,
-    // and a Go interface keeps its methods in an `interface_type`)
+    // a PHP namespace a `compound_statement`, and a Go interface keeps its
+    // methods in an `interface_type`)
     let body = node.children(&mut cursor).find(|c| {
         let k = c.kind();
         k.contains("body")
             || k.contains("block")
             || k == "declaration_list"
             || k == "field_declaration_list"
+            || k == "compound_statement"
             || k == "interface_type"
     });
 
@@ -1409,9 +1420,9 @@ mod outline_tree_tests {
 
     #[test]
     fn cpp_outline_names_methods_namespaces_and_templates() {
-        // Classes list their in-class method definitions, a namespace lists
-        // what it holds, and templates and `extern "C"` blocks show the
-        // definition they wrap. Declarations without a body are not entries.
+        // Classes list their methods, defined or only declared, a namespace
+        // lists what it holds, and templates and `extern "C"` blocks show the
+        // definition they wrap. A prototype outside a class is no entry.
         use OutlineKind::{Class, Enum, Function, Module, Struct, TypeAlias};
         let expected = vec![
             leaf("ref", Function, 1, 1),
@@ -1421,9 +1432,11 @@ mod outline_tree_tests {
                 2,
                 9,
                 vec![
+                    leaf("Shape", Function, 4, 4),
                     leaf("~Shape", Function, 5, 5),
                     leaf("area", Function, 6, 6),
                     leaf("operator==", Function, 7, 7),
+                    leaf("sides", Function, 8, 8),
                 ],
             ),
             leaf("Shape", Function, 10, 10),
@@ -1988,7 +2001,7 @@ type (
             (
                 Lang::Php,
                 "<?php\nnamespace {\n  function f() {}\n}\n",
-                &["unnamed namespace"],
+                &["unnamed namespace", "f"],
             ),
             (
                 Lang::JavaScript,

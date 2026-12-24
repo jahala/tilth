@@ -195,6 +195,10 @@ pub enum Difference {
     NotInScope,
     /// The outline does not list it.
     NotInOutline,
+    /// In a type it is a field of the type, which the outline lists of none.
+    /// With the fields of its classes, a Python file of data models went from
+    /// 48 entries to 264.
+    FieldInType,
     /// The outline lists it as an entry of this kind.
     OutlinedAs(OutlineKind),
     /// The outline lists the types in it without their members, as it does
@@ -316,6 +320,11 @@ impl Definition<'_> {
     /// The kind of its outline entry.
     pub(crate) fn outlined(&self) -> Option<OutlineKind> {
         self.row.outlined()
+    }
+
+    /// Whether it is a field when a type holds it.
+    pub(crate) fn is_field_in_type(&self) -> bool {
+        self.row.has(Difference::FieldInType)
     }
 
     /// Whether the outline lists the types in it with their members, as it
