@@ -757,10 +757,10 @@ The biggest production-only file in the subsystem. Three layers stacked:
    facet, and gives the line of each match; only the first matches in
    display order are kept whole: each file's are merged into a running
    top N as it arrives. The display
-   order (`display_order`: rank, then code definitions, doc-heading
-   definitions, usages) ends on path and line, so it is total, and a
-   match in the overall top N is in its own file's top N; the bound
-   loses nothing. `FacetTotals` are summed from the per-file counts,
+   order (`display_order`: rank, then code definitions, those in test
+   files, doc-heading definitions, usages) ends on path and line, so it
+   is total, and a match in the overall top N is in its own file's top
+   N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
    `skipped`, by why: too large, or minified (`Skip`). A file too large
    is always named; a minified one only when nothing was found, since it
@@ -870,7 +870,10 @@ because the renderer suppresses facet headers on zero totals).
 integer score. A hit starts at ten times its `Hit::weight` (a usage
 weighs 0, a heading 30, an impl 80); an exact match adds 500, a file
 under 200 lines 50; a test file loses 120 unless the query looks like a
-test query, and a vendored path loses 200. The named boosts and penalties add the rest:
+test query, and a vendored path loses 200. A rule that reads a path reads
+the part below the scope (`below`), as `is_test_file` does: the folders
+above it say where the project is checked out. The named boosts and
+penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
@@ -886,6 +889,11 @@ test query, and a vendored path loses 200. The named boosts and penalties add th
 - `scope_proximity` and `context_proximity` — closer-to-the-edited-file
   matches outrank distant ones (the MCP `context` argument feeds this).
 - `recency` — recently-modified files outrank stale ones.
+
+The score alone does not decide a symbol search. A definition in a test file
+comes after every one in the code, whatever they score
+(`stratum_for_display` in `symbol.rs`): what the code only declares weighs 50
+and a test's body 100, and that is worth more than the 120 a test file loses.
 
 ### Faceting and truncation (`facets.rs`, `truncate.rs`, `src/strip.rs`)
 
@@ -1503,7 +1511,7 @@ the overview's language counts stay path-only.
 
 `lang::package_root(path)` walks up looking for known manifests
 (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, etc.) and is
-used by both ranking (`scope_proximity`) and faceting
+used by both ranking (`context_proximity`) and faceting
 (`is_same_package`). It's also what the MCP server uses at startup to
 resolve a project root from its launch directory.
 
