@@ -1873,6 +1873,13 @@ type (
     }
 
     #[test]
+    fn a_go_spec_outside_a_declaration_is_no_entry() {
+        let half_typed = "var (\n\ta()\n\tb = f(g(c, d, e]h,";
+        assert_eq!(names(half_typed, Lang::Go), [""; 0]);
+        assert_eq!(names("var (\n\tw = 1\n\tt = 2\n)\n", Lang::Go), ["w", "t"]);
+    }
+
+    #[test]
     fn an_elixir_attribute_may_stand_apart_from_its_sign() {
         let src = "@ type t :: atom\n@ doc \"Runs.\"\ndef run, do: 1\n";
         assert_eq!(names(src, Lang::Elixir), ["t", "run"]);

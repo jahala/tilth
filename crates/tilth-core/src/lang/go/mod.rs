@@ -138,13 +138,22 @@ const ENTRIES: EntryRules = EntryRules {
 };
 
 /// The names a spec binds, as one: `a, b` of `var a, b int`. The blank `_`
-/// binds nothing, so a spec of blanks alone is no entry.
+/// binds nothing, so a spec of blanks alone is no entry. Nor is one outside a
+/// declaration, which a syntax error leaves behind.
 fn spec_names(name: String, node: Node, lines: &[&str]) -> Option<String> {
     if !matches!(
         node.kind(),
         "type_spec" | "type_alias" | "const_spec" | "var_spec"
     ) {
         return Some(name);
+    }
+    let holder = node.parent()?;
+    let declaration = match holder.kind() {
+        "var_spec_list" => holder.parent()?,
+        _ => holder,
+    };
+    if !ENTRIES.groups.contains(&declaration.kind()) {
+        return None;
     }
     let mut cursor = node.walk();
     let names: Vec<&str> = node
