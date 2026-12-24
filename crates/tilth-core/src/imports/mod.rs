@@ -10,7 +10,7 @@ pub use resolve::{resolve_related_files, resolve_units, Unit};
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::import_rules::{source_by_shape, Binding, Import, ModDecl, Reference, Statements};
+use crate::lang::import_rules::{source_by_shape, Import, ModDecl, Reference, Statements};
 use crate::lang::outline_language;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
@@ -33,19 +33,17 @@ pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
 
 /// Every module `parsed` imports, one [`Import`] per module, in source order.
 ///
-/// In Go, Rust, Python, JavaScript, TypeScript, Scala, Elixir, Java,
-/// Kotlin, PHP, C# and Swift, statements come from the syntax tree, so an
-/// import-shaped line inside a string is not one and an alias is not part
-/// of a source. A JavaScript or TypeScript re-export (`export … from "m"`)
+/// Statements come from the syntax tree, so an import-shaped line inside a
+/// string or a comment is not one, and an alias or a comment is not part of a
+/// source. A JavaScript or TypeScript re-export (`export … from "m"`)
 /// imports `m` too, and so does a `require("m")` call anywhere in the
 /// file, unless the file declares a function `require` in a scope around
 /// the call. A Rust `mod m;` is no statement; see
-/// [`rust_mod_declarations`]. In C,
-/// C++ and Bash, where an import is one line naming one file, each line
-/// `is_import_line` accepts gives one import, its source read by
-/// `extract_import_source`. A statement that does not spell its module
-/// out, such as a shell `source "$dir/lib.sh"`, gives none. Languages without
-/// imports tilth reads give none.
+/// [`rust_mod_declarations`]. In C and C++ an `#include` or `#import` is an
+/// import, and in Bash a `source` or `.` command. A statement that does not
+/// spell its module out, such as a shell `source "$dir/lib.sh"` or a C
+/// `#include CONFIG_H`, gives none. Languages without imports tilth reads
+/// give none.
 #[must_use]
 pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
     only_imports(references(parsed))
@@ -73,7 +71,6 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
     let mut out = Vec::new();
     match spec(lang).imports.statements {
         Statements::None => {}
-        Statements::Lines => out.extend(line_imports(content, lang)),
         Statements::Tree {
             query,
             max_depth,
@@ -101,25 +98,6 @@ fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec
     out
 }
 
-/// One import per line `is_import_line` accepts.
-fn line_imports(content: &str, lang: Lang) -> impl Iterator<Item = Reference> + '_ {
-    content
-        .lines()
-        .zip(1..)
-        .filter(move |(line, _)| is_import_line(line, lang))
-        .map(move |(text, line)| {
-            Reference::from(Import {
-                source: extract_import_source(text, Some(lang)),
-                line,
-                start_line: line,
-                end_line: line,
-                // An include, and a sourced script, make every name the file
-                // declares visible.
-                bindings: vec![Binding::Glob],
-            })
-        })
-}
-
 /// The module an import statement names, read from its text: `std::fs` for
 /// `use std::fs;`, `react` for `import X from "react"`, `collections` for
 /// `from collections import X`. Without a `lang`, the statement's own form
@@ -132,7 +110,10 @@ pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
     source_in(text.trim().trim_end_matches(';')).to_string()
 }
 
-/// Whether `line` opens an import statement of `lang`.
+/// Whether `line` opens an import statement of `lang`. It is judged by its
+/// text alone, so a line inside a string or a comment may pass, and a
+/// JavaScript `require` call or a Bash `source` after another command on the
+/// line does not; [`extract_imports`] reads the syntax tree.
 #[must_use]
 pub fn is_import_line(line: &str, lang: Lang) -> bool {
     (spec(lang).imports.is_line)(line.trim_start())
@@ -154,6 +135,7 @@ pub(crate) fn declared_package(parsed: &Parsed) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::import_rules::Binding;
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, sources};
 
@@ -191,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn line_languages_give_one_import_per_line() {
+    fn an_include_and_a_sourced_script_are_imports() {
         let bash = "source ./lib.sh\nsource \"$DIR/x.sh\"\n";
         assert_eq!(sources(bash, Lang::Bash), ["./lib.sh"]);
         let c = "#include \"util.h\"\n#include <stdio.h>\n";
