@@ -14,7 +14,9 @@ use crate::imports::{
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
-use crate::lang::{detect_file_type, detect_file_type_with_content, is_test_file, manifest_root};
+use crate::lang::{
+    detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
+};
 use crate::manifests::Manifests;
 use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
@@ -155,34 +157,31 @@ pub fn analyze_deps(
     // this one value, so each is found and read once.
     let manifests = &Manifests::default();
 
-    let text = crate::source::read_source(path).map_err(|e| TilthError::IoError {
-        path: path.clone(),
-        source: e,
-    })?;
-    let code = text.and_then(
-        |content| match detect_file_type_with_content(path, &content) {
-            FileType::Code(lang) => Some((content, lang)),
-            _ => None,
-        },
-    );
-
-    let Some((content, lang)) = code else {
-        // A file that is not code, a binary one included, has no deps.
-        return Ok(DepsResult {
-            target: path.clone(),
-            uses_local: Vec::new(),
-            uses_external: Vec::new(),
-            used_by: Vec::new(),
-            skipped_large: Vec::new(),
-            exported_count: 0,
-            unsearched: Vec::new(),
-            importable: false,
-        });
+    // Any file can be imported. Only one in a language is read, for its own
+    // imports and the names it defines: another may be a picture or an archive.
+    let lang = match detect_file_type(path) {
+        FileType::Code(lang) => Some(lang),
+        _ => None,
     };
+    let unreadable = |source| TilthError::IoError {
+        path: path.clone(),
+        source,
+    };
+    if path.is_dir() {
+        return Err(unreadable(std::io::ErrorKind::IsADirectory.into()));
+    }
+    let text = if lang.is_some() {
+        crate::source::read_source(path).map_err(unreadable)?
+    } else {
+        None
+    };
+    let parsed = lang.zip(text).and_then(|(lang, content)| {
+        let lang = refine_lang(lang, path, &content);
+        Parsed::new(content, lang)
+    });
 
     // ── Phase 1: Extract exported symbols ────────────────────────────────────
 
-    let parsed = Parsed::new(content, lang);
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     // The names only declared here, without a body: an interface's or a
@@ -200,7 +199,9 @@ pub fn analyze_deps(
         }
     }
     let declared_only: HashSet<&str> = declared.difference(&bodied).copied().collect();
-    let all_names = exported_names(&entries, lang);
+    let all_names = parsed
+        .as_ref()
+        .map_or_else(Vec::new, |parsed| exported_names(&entries, parsed.lang()));
     let exported_count = all_names.len();
 
     // The files that import this one. What their import statements name
@@ -249,11 +250,12 @@ pub fn analyze_deps(
     // `#[path]`).
     let private_names = parsed
         .as_ref()
-        .zip(spec(lang).imports.private_names)
-        .map_or_else(HashSet::new, |(parsed, names)| {
-            names(parsed.root(), parsed.text())
-        });
-    let own_package = manifest_root(path, &[lang]);
+        .and_then(|parsed| {
+            let names = spec(parsed.lang()).imports.private_names?;
+            Some(names(parsed.root(), parsed.text()))
+        })
+        .unwrap_or_default();
+    let own_package = manifest_root(path, lang.as_slice());
     // The names the target declares at its top level, which an import of
     // all of them binds: a call can be written through one, `Engine.start(e)`.
     let top_level: HashSet<&str> = entries
@@ -278,7 +280,7 @@ pub fn analyze_deps(
                 importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
             let other_package = !private_names.is_empty()
                 && !declares_target
-                && manifest_root(&dep_path, &[lang]) != own_package;
+                && manifest_root(&dep_path, lang.as_slice()) != own_package;
             let mut calls: Vec<Call> = sites
                 .into_iter()
                 .filter(|(name, _)| !(other_package && private_names.contains(name)))
@@ -335,7 +337,10 @@ pub fn analyze_deps(
         dependent.via = importer.via;
     }
 
-    if let Some(package) = parsed.as_ref().and_then(declared_package) {
+    let declared = parsed
+        .as_ref()
+        .and_then(|parsed| Some((parsed.lang(), declared_package(parsed)?)));
+    if let Some((lang, package)) = declared {
         for dependent in found_by_path.values_mut() {
             dependent.same_package = in_package(&dependent.path, path, lang, &package);
             if dependent.same_package {
@@ -368,7 +373,7 @@ pub fn analyze_deps(
         skipped_large,
         exported_count,
         unsearched,
-        importable: can_be_imported(path, lang, manifests),
+        importable: lang.is_none_or(|lang| can_be_imported(path, lang, manifests)),
     })
 }
 
@@ -905,27 +910,34 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
 }
 
 /// The words an import of `path` contains one of: its module's name, and
-/// its file stem, by which a file beside a package's entry file can import
-/// it (`./index`). An import that names a package never names a file.
+/// what an import that names the file itself spells of it. That is its name
+/// up to the first dot, as TypeScript names `types.d.ts` by `./types.js`. A
+/// file of a language whose imports name packages is named by the others,
+/// which spell all of it.
 fn module_stems(path: &Path, manifests: &Manifests) -> Vec<String> {
     let names_packages = import_rules_of(path)
         .and_then(|rules| rules.package.as_ref())
         .is_some_and(|package| matches!(package.members, Members::Directory { .. }));
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|_| !names_packages);
+    let spelled = if names_packages {
+        path.file_name()
+    } else {
+        path.file_prefix()
+    };
     let mut stems: Vec<String> = module_name(path, manifests)
         .into_iter()
-        .chain(stem.map(str::to_string))
+        .chain(spelled.and_then(|s| s.to_str()).map(str::to_string))
         .collect();
     stems.dedup();
     stems
 }
 
-/// The name an import gives `path`'s module (`ImportRules::module_name`).
+/// The name an import gives `path`'s module (`ImportRules::module_name`), and
+/// the whole name of a file in no language.
 fn module_name(path: &Path, manifests: &Manifests) -> Option<String> {
-    (import_rules_of(path)?.module_name)(path, manifests)
+    match import_rules_of(path) {
+        Some(rules) => (rules.module_name)(path, manifests),
+        None => path.file_name()?.to_str().map(str::to_string),
+    }
 }
 
 /// The import rules of the language `path` names.
@@ -1530,9 +1542,10 @@ mod tests {
     /// A package's entry file is named in imports by its directory. The
     /// entry stem itself (`mod`, `index`, `__init__`) is a word nearly every
     /// big file holds, as in `mod tests {}`, so it made every big file a
-    /// skipped importer.
+    /// skipped importer. So is the stem of a file that is not code: an import
+    /// spells its whole name.
     #[test]
-    fn a_big_file_is_listed_only_when_it_names_the_package() {
+    fn a_big_file_is_listed_only_when_it_names_the_target() {
         let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
         let pad = |line: &str| format!("{line}\n").repeat(limit / line.len() + 1);
         let cases = [
@@ -1556,6 +1569,27 @@ mod tests {
                 "big.py",
                 "# __init__",
                 "import pkg",
+            ),
+            (
+                "conf/data.json",
+                "{}",
+                "big.js",
+                "// data",
+                "import data from './conf/data.json';",
+            ),
+            (
+                "lib/table.inc",
+                "1, 2, 3,\n",
+                "big.c",
+                "// table",
+                "#include \"lib/table.inc\"",
+            ),
+            (
+                "lib/types.d.ts",
+                "export declare function target(): void;\n",
+                "big.ts",
+                "// d",
+                "import { target as t } from './lib/types.js';",
             ),
         ];
         for (entry, source, big, entry_word, import) in cases {
@@ -2375,6 +2409,154 @@ mod tests {
             .map(|d| shown_unit(&d.unit, root))
             .collect();
         (local, result.uses_external)
+    }
+
+    #[test]
+    fn a_file_of_any_kind_has_the_files_that_import_it() {
+        for (target, content, importer, import) in [
+            (
+                "data.json",
+                "{}",
+                "use.js",
+                "import d from \"./data.json\";",
+            ),
+            ("style.css", "a {}", "use.js", "import \"./style.css\";"),
+            (
+                "logo.png",
+                "\0PNG",
+                "use.tsx",
+                "import l from \"./logo.png\";",
+            ),
+            ("shape.hh", "struct S {};", "m.cc", "#include \"shape.hh\""),
+            ("table.inc", "1, 2,", "m.cpp", "#include \"table.inc\""),
+            ("part.c", "int a;", "all.c", "#include \"part.c\""),
+            // A Go import names a package, and any other the file.
+            ("main.go", "package main", "use.js", "import \"./main.go\";"),
+            ("defaults", "a=1", "run.sh", ". ./defaults"),
+            (".env", "a=1", "run.sh", "source ./.env"),
+            ("gen.in", "", "lib.rs", "#[path = \"gen.in\"]\nmod gen;"),
+            // A JavaScript specifier names the TypeScript it is built from.
+            ("esm.mts", "", "use.ts", "import \"./esm.mjs\";"),
+            ("types.d.ts", "", "use.ts", "import \"./types.js\";"),
+            ("types.d.mts", "", "use.ts", "import \"./types.mjs\";"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), target, content);
+            write(tmp.path(), importer, &format!("{import}\n"));
+            write(tmp.path(), "go.mod", "module example.com/widget\n");
+            write(tmp.path(), "other.js", "import \"./elsewhere.json\";\n");
+            assert_eq!(uses_of(tmp.path(), importer).0, [target]);
+            assert_eq!(
+                links_of(tmp.path(), target),
+                [(importer.to_string(), true, None)],
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_over_the_size_cap_has_the_files_that_import_it() {
+        let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "data.json", &" ".repeat(limit + 1));
+        write(tmp.path(), "use.js", "import \"./data.json\";\n");
+        assert_eq!(
+            links_of(tmp.path(), "data.json"),
+            [("use.js".to_string(), true, None)]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_code_has_the_files_that_import_it_through_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "data.json", "{}");
+        write(
+            tmp.path(),
+            "a.js",
+            "module.exports = require('./data.json');\n",
+        );
+        write(tmp.path(), "b.js", "const data = require('./a');\n");
+        assert_eq!(
+            links_of(tmp.path(), "data.json"),
+            [
+                ("a.js".to_string(), true, None),
+                ("b.js".to_string(), true, Some("a.js".to_string())),
+            ]
+        );
+    }
+
+    /// A file in `lang` that imports, its text, and the other files of its
+    /// tree, for a language whose imports tilth resolves. Where an import
+    /// spells a file's path, it names one of every language and of none.
+    fn importing(lang: Lang) -> Option<(&'static str, String, Vec<String>)> {
+        let owned = |files: &[&str]| files.iter().map(|&f| f.to_owned()).collect();
+        let endings = Lang::ALL.iter().filter_map(|&l| spec(l).extensions.first());
+        let endings = endings.chain(&["json", "min.css", "d.ts"]).enumerate();
+        // A name of its own each, so no other line spells it.
+        let mut every: Vec<String> = endings.map(|(i, e)| format!("f{i}x.{e}")).collect();
+        every.extend(["Makefile", "defaults", ".env"].map(str::to_owned));
+        let by_path = |file, line: fn(&str) -> String| {
+            let text = every.iter().map(|path| line(path)).collect();
+            Some((file, text, every.clone()))
+        };
+        match lang {
+            Lang::JavaScript => by_path("main.js", |path| format!("import \"./{path}\";\n")),
+            Lang::TypeScript => by_path("main.ts", |path| format!("import \"./{path}\";\n")),
+            Lang::Tsx => by_path("main.tsx", |path| format!("import \"./{path}\";\n")),
+            Lang::C => by_path("main.c", |path| format!("#include \"{path}\"\n")),
+            Lang::Cpp => by_path("main.cpp", |path| format!("#include \"{path}\"\n")),
+            Lang::Bash => by_path("main.sh", |path| format!(". ./{path}\n")),
+            Lang::Rust => by_path("main.rs", |path| format!("#[path = \"{path}\"]\nmod m;\n")),
+            Lang::Python => Some((
+                "main.py",
+                "import a\nfrom pkg import b, c\n".to_owned(),
+                owned(&["a.py", "pkg/__init__.py", "pkg/b.py"]),
+            )),
+            Lang::Go => Some((
+                "main.go",
+                "package main\n\nimport \"example.com/widget/pkg\"\n".to_owned(),
+                owned(&["pkg/a.go", "pkg/b.go"]),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The two answers never contradict each other: a file that one says it
+    /// uses has that one among its dependents.
+    #[test]
+    fn a_file_another_uses_has_that_one_as_a_dependent() {
+        for &lang in Lang::ALL {
+            let case = importing(lang);
+            assert_eq!(case.is_some(), resolves_imports(lang), "{lang:?}");
+            let Some((importer, text, named)) = case else {
+                continue;
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), "go.mod", "module example.com/widget\n");
+            write(tmp.path(), importer, &text);
+            for file in &named {
+                write(tmp.path(), file, "");
+            }
+            let uses = uses_of(tmp.path(), importer).0;
+            for file in &named {
+                let used = uses
+                    .iter()
+                    .any(|unit| unit == file || (unit.ends_with('/') && file.starts_with(unit)));
+                assert!(used, "{importer} does not use {file}: {uses:?}");
+                assert_eq!(
+                    links_of(tmp.path(), file),
+                    [(importer.to_owned(), true, None)],
+                    "{file}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_is_no_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        assert!(analyze_deps(tmp.path(), tmp.path(), &bloom, WalkConfig::default()).is_err());
     }
 
     /// #314: TypeScript's ESM output keeps the specifier it was given, so
