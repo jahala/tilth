@@ -111,7 +111,7 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: sourced_path,
     resolver: Some(Resolver {
         target: sourced_file,
-        can_name: |_, _| true,
+        reached_by_import: |_, _| true,
     }),
     module_name: module_by_stem,
     package: None,

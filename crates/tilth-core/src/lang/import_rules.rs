@@ -132,8 +132,8 @@ pub(crate) struct Resolver {
     /// What a reference in the file at this path names. `None` when that is
     /// not the project's, or not there.
     pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
-    /// Whether an import can name the file of the language at this path.
-    pub(crate) can_name: fn(&Path, &Manifests) -> bool,
+    /// Whether what uses the file of the language at this path imports it.
+    pub(crate) reached_by_import: fn(&Path, &Manifests) -> bool,
 }
 
 /// What a reference names on disk.

@@ -21,7 +21,10 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     is_line: |line| line.starts_with("import "),
     is_external: |_| true,
     source_in: source_by_shape,
-    resolver: Some(Resolver { target, can_name }),
+    resolver: Some(Resolver {
+        target,
+        reached_by_import,
+    }),
     module_name,
     package: Some(Package {
         declared: |root, src| declared_name(root, "package_clause", src),
@@ -92,9 +95,9 @@ fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<T
     (!files.is_empty()).then_some(Target::Package { dir, files })
 }
 
-/// Whether an import can name the package `file` is part of: a package of a
+/// Whether an import names the package `file` is part of: a package of a
 /// module, which holds no test file.
-fn can_name(file: &Path, manifests: &Manifests) -> bool {
+fn reached_by_import(file: &Path, manifests: &Manifests) -> bool {
     file.file_name().is_some_and(is_package_file)
         && file
             .parent()
