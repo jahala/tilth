@@ -14,7 +14,7 @@ crates/tilth-core/src/
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
     spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
-    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the declared package and its files, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of.
     treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
@@ -27,7 +27,9 @@ crates/tilth-core/src/
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
     siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
-    deps.rs            File-level dependency analysis: analyze_deps() → DepsResult.
+    deps/
+      mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
+      names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
