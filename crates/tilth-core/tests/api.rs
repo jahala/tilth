@@ -578,9 +578,12 @@ fn names_in_the_readme() -> BTreeSet<String> {
 #[test]
 fn the_readme_and_this_file_name_every_root_export_and_nothing_else() {
     let exports = names_used(include_str!("../src/lib.rs"), "pub use ");
-    assert_eq!(names_in_the_readme(), exports, "the README's table");
-    assert_eq!(
-        names_used(include_str!("api.rs"), "use tilth_core"),
-        exports
-    );
+    let used_here = names_used(include_str!("api.rs"), "use tilth_core");
+    for (place, names) in [("README.md", names_in_the_readme()), ("api.rs", used_here)] {
+        let in_one: Vec<&String> = exports.symmetric_difference(&names).collect();
+        assert!(
+            in_one.is_empty(),
+            "in lib.rs or {place}, not both: {in_one:?}"
+        );
+    }
 }
