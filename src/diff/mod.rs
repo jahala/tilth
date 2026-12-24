@@ -141,10 +141,11 @@ pub struct Gap {
     pub changed: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DiffSymbol {
-    pub entry: tilth_core::types::OutlineEntry,
     pub identity: SymbolIdentity,
+    pub span: Span,
+    pub signature: Option<String>,
     /// The enclosing types and modules as shown, such as
     /// `<Foo as fmt::Display>`. Empty at top level.
     pub parent: String,
