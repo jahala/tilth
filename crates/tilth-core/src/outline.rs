@@ -608,9 +608,10 @@ mod assignment_outline_tests {
     #[test]
     fn a_file_of_assignments_lists_each_name_once_where_it_is_first_set() {
         const NAMES: u32 = 25_000;
-        let once: String = (0..NAMES).map(|i| format!("A{i}=1\n")).collect();
+        let once: Vec<String> = (0..NAMES).map(|i| format!("A{i}=1")).collect();
+        let twice = [once.join("\n"), once.join("\n")].join("\n");
         for lang in [Lang::Python, Lang::Ruby] {
-            let entries = entries_of(&once.repeat(2), lang);
+            let entries = entries_of(&twice, lang);
             assert!(
                 entries.iter().map(|e| e.start_line).eq(1..=NAMES),
                 "{lang:?}: {}",
