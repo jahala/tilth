@@ -17,6 +17,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# A new push to a pull request ends the run of the push before it. Any other
+# run has a group of its own, and nothing ends it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Fail fast if any version in the release disagrees with the tag. tilth and
   # tilth-core move in lockstep: the crate versions equal the tag, and tilth
@@ -25,6 +31,7 @@ jobs:
   # versions are checked against tilth's own.
   version-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.versions.outputs.version }}
     steps:
@@ -90,6 +97,7 @@ jobs:
             cross: false
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
@@ -162,6 +170,7 @@ jobs:
             os: windows-latest
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
 
     defaults:
       run:
@@ -194,6 +203,7 @@ jobs:
     needs: smoke
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write # softprops/action-gh-release uploads release assets
     steps:
@@ -215,6 +225,7 @@ jobs:
     needs: github-release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
       - run: rustup toolchain install --no-self-update
@@ -233,6 +244,7 @@ jobs:
     needs: github-release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Trusted publishing (OIDC): no NPM_TOKEN needed; provenance is automatic.
     permissions:
       id-token: write
