@@ -1358,9 +1358,12 @@ in that language's file, and shared code reads it from the table
 `lang::table::spec` hands out: it asks what the language answers, never
 which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
-outside the languages' own files and that one dispatch. The test lists
+outside the languages' own files and that one dispatch, and on a string
+that is one of a language's extensions or file names. The test lists
 the items that still name a language, with the rule each holds: besides
-`Lang::ALL`, the diff's rule that a Rust `impl` is named by its trait too.
+`Lang::ALL`, the diff's rule that a Rust `impl` is named by its trait too,
+and the ranking's list of files in which a line that opens with `#` is a
+comment.
 
 So a new language is its own file and the lines that point at it:
 
@@ -1369,17 +1372,17 @@ So a new language is its own file and the lines that point at it:
   every variant.
 - Write `lang/<lang>.rs`, declared in `lang/mod.rs`, with its
   `LangSpec`: extensions and file names (which `detect_file_type`
-  reads), the tree-sitter grammar (or `None` to skip outlines),
-  what its nodes define (`Definitions`), the callee query with its filter and
-  the keywords that parse as calls, how a member names its own object
-  (`SiblingRules`), its `StripFamily`, where its tests are (`TestRules`:
-  the names of test files, tests inside application files, the cases of a
-  test file), how its definitions read as outline entries (`EntryRules`:
-  nodes that only group definitions, the name, the doc comment and the
-  signature), the words its outline prints (`OutlineWords`), and its
-  `ImportRules`. An answer most languages share has a name, as
-  `TestRules::BY_DIRECTORY`, `EntryRules::COMMON` and
-  `OutlineWords::COMMON` do.
+  reads), whether other languages compile to it, the tree-sitter grammar
+  (or `None` to skip outlines), what its nodes define (`Definitions`),
+  the callee query with its filter and the keywords that parse as calls,
+  how a member names its own object (`SiblingRules`), its `StripFamily`,
+  where its tests are (`TestRules`: the names of test files, tests
+  inside application files, the cases of a test file), how its
+  definitions read as outline entries (`EntryRules`: nodes that only
+  group definitions, the name, the doc comment and the signature), the
+  words its outline prints (`OutlineWords`), and its `ImportRules`. An
+  answer most languages share has a name, as `TestRules::BY_DIRECTORY`,
+  `EntryRules::COMMON` and `OutlineWords::COMMON` do.
 - List what its nodes define as the rows of its `Definitions`, one per
   node kind of the grammar, each with the `Thing` it defines ("What a
   node defines" below). Search, the scope of a line and the outline all

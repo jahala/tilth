@@ -11,23 +11,11 @@ use tilth_core::lang::spec::StripFamily;
 use tilth_core::lang::table::spec;
 use tilth_core::types::FileType;
 
-/// Detect the stripping comment-syntax family for a file.
-///
-/// Routes through `detect_file_type` → `spec(lang).strip_family` for every
-/// extension the detector recognises. The `.mjs` / `.cjs` extensions are
-/// JavaScript that `detect_file_type` does not classify (it treats them as
-/// non-code), so they are mapped to the JS/TS family here to preserve the
-/// historical strip behavior for those files.
+/// The comment syntax of the language `path`'s ending names, where stripping
+/// knows it. A file without an ending, such as `.bashrc`, is not stripped.
 fn detect_lang(path: &Path) -> Option<StripFamily> {
-    if path.extension().is_some() {
-        if let FileType::Code(lang) = detect_file_type(path) {
-            if let Some(family) = spec(lang).strip_family {
-                return Some(family);
-            }
-        }
-    }
-    match path.extension()?.to_str()? {
-        "mjs" | "cjs" => Some(StripFamily::JsTs),
+    match detect_file_type(path) {
+        FileType::Code(lang) if path.extension().is_some() => spec(lang).strip_family,
         _ => None,
     }
 }
@@ -249,9 +237,11 @@ mod tests {
     #[test]
     fn js_console_log_stripped() {
         let content = "function foo() {\n  console.log('hi');\n  console.error('bad');\n}\n";
-        let skip = strip_noise(content, &path("ts"), Some((1, 4)));
-        assert!(skip.contains(&2)); // console.log
-        assert!(!skip.contains(&3)); // console.error kept
+        for ending in ["ts", "mjs", "cts"] {
+            let skip = strip_noise(content, &path(ending), Some((1, 4)));
+            assert!(skip.contains(&2)); // console.log
+            assert!(!skip.contains(&3)); // console.error kept
+        }
     }
 
     #[test]

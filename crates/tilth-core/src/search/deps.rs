@@ -2458,6 +2458,28 @@ mod tests {
     }
 
     #[test]
+    fn a_module_file_that_imports_and_calls_a_file_is_its_dependent() {
+        let export = "export function alpha() {}\n";
+        let import = "import { alpha } from \"./u.js\";\nalpha();\n";
+        let require = "const { alpha } = require(\"./u.js\");\nalpha();\n";
+        for (importer, target, exports, takes) in [
+            ("e.mjs", "u.js", export, import),
+            ("e.cjs", "u.js", ALPHA, require),
+            ("e.mts", "u.ts", export, import),
+            ("e.cts", "u.ts", export, require),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), target, exports);
+            write(tmp.path(), importer, takes);
+            assert_eq!(
+                dependents_of(tmp.path(), target),
+                [(importer.to_string(), vec!["alpha".to_string()], None)]
+            );
+            assert_eq!(uses_of(tmp.path(), importer).0, [target]);
+        }
+    }
+
+    #[test]
     fn a_target_over_the_size_cap_has_the_files_that_import_it() {
         let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
         let tmp = tempfile::tempdir().unwrap();

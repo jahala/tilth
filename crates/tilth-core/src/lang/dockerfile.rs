@@ -6,9 +6,10 @@ use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Docker",
-    extensions: &[],
+    extensions: &["Dockerfile"],
     filenames: &["Dockerfile", "Containerfile"],
     by_content: None,
+    compile_target: false,
     grammar: None,
     callee_query: None,
     siblings: None,

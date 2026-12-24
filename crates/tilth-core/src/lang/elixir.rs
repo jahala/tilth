@@ -308,6 +308,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["ex", "exs"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_elixir::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
+use tilth_core::lang::detect_file_type;
+use tilth_core::types::FileType;
+
 use crate::error::Error;
 use crate::search::{Find, Guess, Names};
 
@@ -194,26 +197,21 @@ fn looks_like_filename(query: &str) -> bool {
             return true;
         }
     }
-    // Known extensionless filenames
-    matches!(
-        query,
-        "README"
-            | "LICENSE"
-            | "Makefile"
-            | "GNUmakefile"
-            | "Dockerfile"
-            | "Containerfile"
-            | "Vagrantfile"
-            | "Rakefile"
-            | "Gemfile"
-            | "Procfile"
-            | "Justfile"
-            | "Taskfile"
-            | "CHANGELOG"
-            | "CONTRIBUTING"
-            | "AUTHORS"
-            | "CODEOWNERS"
-    )
+    // A name without an extension: one a language gives its files, or one many
+    // projects have.
+    matches!(detect_file_type(Path::new(query)), FileType::Code(_))
+        || matches!(
+            query,
+            "README"
+                | "LICENSE"
+                | "Procfile"
+                | "Justfile"
+                | "Taskfile"
+                | "CHANGELOG"
+                | "CONTRIBUTING"
+                | "AUTHORS"
+                | "CODEOWNERS"
+        )
 }
 
 /// Does the pattern contain regex metacharacters?
@@ -377,6 +375,22 @@ mod tests {
             classify("/src/", &scope),
             Ok(Classified::Search(Find::Regex(_)))
         ));
+    }
+
+    #[test]
+    fn a_file_named_without_an_ending_is_read_where_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["README", "Makefile", "rakefile", "Podfile", ".bashrc"] {
+            assert!(
+                !matches!(classify(name, dir.path()), Ok(Classified::Read(_))),
+                "{name}"
+            );
+            std::fs::write(dir.path().join(name), "").unwrap();
+            assert!(
+                matches!(classify(name, dir.path()), Ok(Classified::Read(_))),
+                "{name}"
+            );
+        }
     }
 
     /// `/pattern/flags` is a regex with inline flags. `/week/i` used to fall

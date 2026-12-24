@@ -6,9 +6,10 @@ use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Make",
-    extensions: &[],
-    filenames: &["Makefile", "GNUmakefile"],
+    extensions: &["mk"],
+    filenames: &["Makefile", "makefile", "GNUmakefile"],
     by_content: None,
+    compile_target: false,
     grammar: None,
     callee_query: None,
     siblings: None,

@@ -173,6 +173,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["go"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_go::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {
