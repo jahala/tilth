@@ -336,6 +336,8 @@ struct Imported {
     line: Option<u32>,
     /// The item of the target it names, or a member of one.
     names_item: bool,
+    /// What it names is a type of the target.
+    names_type: bool,
 }
 
 impl Exports<'_> {
@@ -377,11 +379,7 @@ impl Exports<'_> {
             .occurrences(&references)
             .into_iter()
             .partition(|at| names_type(at.node, parsed.text()));
-        let own: HashSet<&str> = declared
-            .iter()
-            .filter(|at| file.is_own(at))
-            .map(|at| at.word)
-            .collect();
+        let own: Vec<Own> = declared.iter().filter_map(|at| file.own(at)).collect();
         let loads_target = importer_bindings.contains(&Binding::Glob);
         Some(file.reading(&named, &own, sites, loads_target))
     }
@@ -397,6 +395,7 @@ impl Exports<'_> {
             bindings: bindings.to_vec(),
             line: None,
             names_item: false,
+            names_type: false,
         }]
     }
 
@@ -413,13 +412,23 @@ impl Exports<'_> {
         if import.bindings == [Binding::Glob] && source.last().is_some_and(|last| last == "_") {
             source.pop();
         }
+        let named = || self.items.iter().filter(|i| i.is_named_by(&source, rules));
         Some(Imported {
-            names_item: self.items.iter().any(|i| i.is_named_by(&source, rules)),
+            names_item: named().next().is_some(),
+            names_type: named().any(|i| i.is_type() && i.package.len() + 1 == source.len()),
             source,
             bindings: import.bindings.clone(),
             line: Some(import.start_line),
         })
     }
+}
+
+/// A type of a file's own by a name a type of the target has.
+struct Own<'t> {
+    word: &'t str,
+    /// Where the plain name means it: the whole file, but for a type's
+    /// parameter only what declares it.
+    seen_in: Range<usize>,
 }
 
 /// The nodes that declare a parameter for a type, in the grammars that have one.
@@ -439,10 +448,11 @@ fn bound_name(binding: &Binding) -> Option<&str> {
 
 impl<'t> File<'t> {
     /// Each place that spells a name a type of the target may go by here: its
-    /// own, or one that an import gives it. An import's own words are none.
+    /// own, or one that an import gives it. An import's own words are none,
+    /// and neither is what an import takes from inside a type.
     fn occurrences(&self, references: &[Reference]) -> Vec<Occurrence<'t>> {
         let types = self.exports.items.iter().filter(|item| item.is_type());
-        let imported = self.imports.iter().filter(|import| import.names_item);
+        let imported = self.imports.iter().filter(|import| import.names_type);
         let bound = imported.flat_map(|import| import.bindings.iter().filter_map(bound_name));
         let words: HashSet<&str> = types.map(|item| item.word.as_str()).chain(bound).collect();
         let root = self.rules.package.as_ref().and_then(|package| package.root);
@@ -475,27 +485,33 @@ impl<'t> File<'t> {
         found
     }
 
-    /// Whether the name at `at`, which names no type there, is given to a
-    /// type of the file's own: a definition's, or a type parameter's.
-    fn is_own(&self, at: &Occurrence) -> bool {
+    /// The type of the file's own that the name at `at`, which names no type
+    /// there, is given to: a definition, or a parameter for a type.
+    fn own(&self, at: &Occurrence<'t>) -> Option<Own<'t>> {
         if !at.written.is_plain() {
-            return false;
-        }
-        let parent = at.node.parent();
-        if parent.is_some_and(|parent| TYPE_PARAMETER_KINDS.contains(&parent.kind())) {
-            return true;
+            return None;
         }
         let around = walk_to_enclosing_definition(at.node, &self.lines, self.parsed.lang());
-        around.is_some_and(|(node, thing, path)| {
-            let continues = self.rules.package.as_ref().map(|package| package.continues);
-            // One part of a type that the target holds another part of.
-            let is_the_targets = || {
-                let package = self.packages_around(node).next();
-                let mut items = self.exports.items.iter();
-                continues.is_some_and(|continues| continues(node, self.parsed.text()))
-                    && items.any(|i| i.word == at.word && Some(&i.package) == package.as_ref())
-            };
-            thing.is_type() && path.name == at.word && !is_the_targets()
+        let parent = at.node.parent();
+        if parent.is_some_and(|parent| TYPE_PARAMETER_KINDS.contains(&parent.kind())) {
+            let holder = around.map_or_else(|| self.parsed.root(), |(node, ..)| node);
+            return Some(Own {
+                word: at.word,
+                seen_in: holder.byte_range(),
+            });
+        }
+        let (node, thing, path) = around?;
+        let continues = self.rules.package.as_ref().map(|package| package.continues);
+        // One part of a type that the target holds another part of.
+        let is_the_targets = || {
+            let package = self.packages_around(node).next();
+            let mut items = self.exports.items.iter();
+            continues.is_some_and(|continues| continues(node, self.parsed.text()))
+                && items.any(|i| i.word == at.word && Some(&i.package) == package.as_ref())
+        };
+        (thing.is_type() && path.name == at.word && !is_the_targets()).then(|| Own {
+            word: at.word,
+            seen_in: self.parsed.root().byte_range(),
         })
     }
 
@@ -507,19 +523,19 @@ impl<'t> File<'t> {
     }
 
     /// The type of the target that the name at `at` means, how it is tied to
-    /// it, and the import that does. `own` are the names of the file's own
-    /// types.
+    /// it, and the import that does. `own` are the file's own types.
     fn meaning(
         &self,
         at: &Occurrence<'t>,
-        own: &HashSet<&str>,
+        own: &[Own],
     ) -> Option<(&'t Item, Meaning, Option<&Imported>)> {
         let Written {
             before,
             from_root,
             next,
         } = &at.written;
-        if at.written.is_plain() && own.contains(at.word) {
+        let is_own = |own: &Own| own.word == at.word && own.seen_in.contains(&at.node.start_byte());
+        if at.written.is_plain() && own.iter().any(is_own) {
             return None;
         }
         let mut types = self.exports.items.iter().filter(|item| item.is_type());
@@ -590,11 +606,12 @@ impl<'t> File<'t> {
     fn reading(
         &self,
         named: &[Occurrence<'t>],
-        own: &HashSet<&str>,
+        own: &[Own],
         sites: &[(String, CallerMatch)],
         loads_target: bool,
     ) -> Reading {
-        let mut meanings: HashMap<(&str, Option<&str>), Meaning> = HashMap::new();
+        // By a word and what follows it, on each line and in the whole file.
+        let mut meanings: HashMap<(&str, Option<&str>, Option<u32>), Meaning> = HashMap::new();
         let mut import_lines: Vec<u32> = self
             .imports
             .iter()
@@ -611,10 +628,12 @@ impl<'t> File<'t> {
                 Some((_, meaning, _)) => meaning,
             };
             // A name can be written two ways, and one of them says more.
-            let known = meanings.entry((at.word, at.written.next));
-            known
-                .and_modify(|known| *known = meaning.min(*known))
-                .or_insert(meaning);
+            let line = at.node.start_position().row as u32 + 1;
+            for place in [Some(line), None] {
+                let word = (at.word, at.written.next, place);
+                let known = meanings.entry(word).or_insert(meaning);
+                *known = meaning.min(*known);
+            }
             if let Some((item, _, import)) = found {
                 import_lines.extend(import.and_then(|import| import.line));
                 let link = match meaning {
@@ -624,7 +643,7 @@ impl<'t> File<'t> {
                 let call = Call {
                     caller: self.scope_of(at.node),
                     name: item.name.clone(),
-                    line: at.node.start_position().row as u32 + 1,
+                    line,
                     link,
                 };
                 uses.push((call, meaning));
@@ -634,13 +653,13 @@ impl<'t> File<'t> {
             .iter()
             .map(|(name, m)| {
                 let is_bare = m.qualifier.is_none() && m.head.as_ref() == Some(name);
-                let through = m
-                    .qualifier
-                    .as_deref()
-                    .map(|word| (word, Some(name.as_str())));
-                let known = through
-                    .and_then(|key| meanings.get(&key))
-                    .or_else(|| meanings.get(&(name, None)));
+                // A call can stand on a later line than what it is written
+                // through, but its own name stands on its line.
+                let through = m.qualifier.as_deref().and_then(|word| {
+                    let on = |line| meanings.get(&(word, Some(name.as_str()), line));
+                    on(Some(m.line)).or_else(|| on(None))
+                });
+                let known = through.or_else(|| meanings.get(&(name, None, Some(m.line))));
                 match known {
                     Some(meaning) => *meaning,
                     None if is_bare => self.meaning_of_bare(name, &mut import_lines),
@@ -648,13 +667,16 @@ impl<'t> File<'t> {
                 }
             })
             .collect();
-        let shown: HashSet<(&Caller, &str)> = sites
-            .iter()
-            .map(|(name, m)| (&m.caller, name.as_str()))
-            .collect();
+        // A call that says as much of the name shows the use of it too.
+        let mut shown: HashMap<(&Caller, &str), Meaning> = HashMap::new();
+        for ((name, m), &meaning) in sites.iter().zip(&calls) {
+            let known = shown.entry((&m.caller, name)).or_insert(meaning);
+            *known = meaning.min(*known);
+        }
         let mut seen = HashSet::new();
-        uses.retain(|(one, _)| {
-            !shown.contains(&(&one.caller, one.name.as_str()))
+        uses.retain(|(one, meaning)| {
+            let call = shown.get(&(&one.caller, one.name.as_str()));
+            call.is_none_or(|call| call > meaning)
                 && seen.insert((one.caller.clone(), one.name.clone()))
         });
         import_lines.sort_unstable();
@@ -933,7 +955,7 @@ mod tests {
     fn a_kotlin_name_means_the_type_its_imports_and_its_package_give_it() {
         let target = (
             "Till.kt",
-            "package x.y\n\nclass Till {\n  companion object { val MAX = 1 }\n}\nfun ring() = 1\n",
+            "package x.y\n\nclass Till {\n  companion object { val MAX = 1 }\n}\nfun ring() = 1\nfun B.toll() = 1\n",
         );
         let all = "package a\nimport x.y.Till\n\nclass A(val a: Till) : Till() {\n  fun f(b: List<Till>): Till? = null\n  \
                    fun g() = Till.MAX\n  fun h() = Till::class\n  fun i(o: Any) = o is Till\n  \
@@ -953,6 +975,16 @@ mod tests {
                         (9, "Till", Imports),
                         (10, "Till", Imports),
                     ],
+                ),
+                (
+                    "Function.kt",
+                    "package a\nimport x.y.ring\nimport x.y.Till.Companion.MAX\nfun f() = ring() + MAX\n",
+                    &[(4, "ring", Imports)],
+                ),
+                (
+                    "Extension.kt",
+                    "package a\nimport x.y.toll\nfun B.f() = toll()\n",
+                    &[(3, "toll", Imports)],
                 ),
                 (
                     "Alias.kt",
@@ -1029,7 +1061,7 @@ mod tests {
     fn a_scala_name_means_the_type_its_imports_and_its_packages_give_it() {
         let target = (
             "Till.scala",
-            "package x.y\n\nclass Till\nobject Till { val Max = 1 }\n",
+            "package x.y\n\nclass Till\nobject Till { val Max = 1; def ring() = 1 }\n",
         );
         let all = "package a\nimport x.y.Till\n\nclass A(a: Till) extends Till {\n  def f(b: List[Till]): Till = ???\n  \
                    def g = Till.Max\n  def h(o: Any) = o match { case t: Till => 1 }\n  def i = new Till\n  \
@@ -1065,6 +1097,16 @@ mod tests {
                     "PackageImport.scala",
                     "package a\nimport x.y\nclass A(a: y.Till)\n",
                     &[(3, "Till", Imports)],
+                ),
+                (
+                    "BothWrittenOut.scala",
+                    "package a\nobject A {\n  def f = x.y.Till(1)\n  def g = z.Till(1)\n  \
+                     def h = x.y.Till.ring()\n  def i = z.Till.ring()\n}\n",
+                    &[
+                        (3, "Till", Imports),
+                        (5, "Till", Imports),
+                        (5, "ring", Imports),
+                    ],
                 ),
                 (
                     "Inner.scala",
@@ -1149,6 +1191,11 @@ mod tests {
                     "WrittenOut.cs",
                     "namespace A;\nclass A : X.Y.Till {}\nclass B : global::X.Y.Till {}\n",
                     &[(2, "Till", Imports), (3, "Till", Imports)],
+                ),
+                (
+                    "MethodOfThatName.cs",
+                    "using X.Y;\nclass A { void F(B b) { b.Till(); var m = Till.Max; } }\n",
+                    &[(2, "Till", Imports)],
                 ),
                 ("Nothing.cs", "namespace A;\nclass A : Till {}\n", &[]),
                 ("Outer.cs", "namespace X;\nclass A : Till {}\n", &[]),
@@ -1307,6 +1354,11 @@ mod tests {
                     &[],
                 ),
                 ("Parameter.swift", "func f<Till>(a: Till) {}\n", &[]),
+                (
+                    "ParameterOfAnother.swift",
+                    "class A<Till> {\n  var a: Till?\n}\nfunc f(a: Till) {}\n",
+                    &[(4, "Till", ByName)],
+                ),
                 (
                     "Unread.swift",
                     "// Till\nlet a = \"Till\"\nfunc f() { b.Tills() }\n",
