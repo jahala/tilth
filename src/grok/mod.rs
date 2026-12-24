@@ -883,18 +883,16 @@ mod tests {
         print::print(answer, &request)
     }
 
+    /// The outline's entry of an empty function, made into this one.
     fn make_entry(kind: OutlineKind, name: &str, start: u32, end: u32) -> OutlineEntry {
-        OutlineEntry {
-            kind,
-            name: name.to_string(),
-            start_line: start,
-            end_line: end,
-            signature: None,
-            children: Vec::new(),
-            doc: None,
-            bodiless: false,
-            local_name: None,
-        }
+        let parsed = Parsed::new("fn f() {}\n".to_string(), Lang::Rust).unwrap();
+        let mut entry = outline_entries(&parsed).remove(0);
+        entry.kind = kind;
+        entry.name = name.to_string();
+        entry.start_line = start;
+        entry.end_line = end;
+        entry.signature = None;
+        entry
     }
 
     // -- parse_target_spec -----------------------------------------------

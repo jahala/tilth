@@ -72,6 +72,7 @@ pub enum FileType {
 
 /// A single entry in a code outline.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct OutlineEntry {
     /// What it is.
     pub kind: OutlineKind,
@@ -144,6 +145,7 @@ pub enum TestKind {
 
 /// One suite or case found in a test file, in source order with its nesting.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TestEntry {
     /// The test's title: the call's first string argument, quotes stripped.
     pub name: String,

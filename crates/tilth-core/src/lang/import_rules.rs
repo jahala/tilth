@@ -182,6 +182,7 @@ impl From<PathBuf> for Target {
 /// `Import`, on the line that names it, and carries the lines of the
 /// statement it sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Import {
     /// The module as the file spells it, without an alias: `example.com/m/core`,
     /// `crate::seams::git`, `json`, `./core`, `"util.h"`. A path that starts at
