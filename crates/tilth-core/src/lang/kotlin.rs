@@ -56,7 +56,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        bodies: &["function_body", "getter", "setter"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),

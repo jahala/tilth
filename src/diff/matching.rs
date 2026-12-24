@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::lang::outline_language;
-use tilth_core::outline::walk_top_level;
+use tilth_core::outline::{header_end, walk_top_level};
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 
 use super::{ChangeType, DiffSymbol, Edit, MatchConfidence, Span, SymbolChange, SymbolIdentity};
@@ -37,7 +37,7 @@ pub(crate) fn build_diff_symbols(content: &str, lang: Lang) -> Vec<DiffSymbol> {
     }
     let mut out = Vec::new();
     build_symbols_recursive(&entries, &lines, lang, &Parent::default(), &mut out);
-    apply_headers(&mut out, &nodes, content.as_bytes());
+    apply_headers(&mut out, &nodes, content.as_bytes(), lang);
     out
 }
 
@@ -536,13 +536,13 @@ fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, sour
 /// Replace each function's outline signature with its full header from the
 /// syntax tree, and key it by the header's tokens. A function whose node is
 /// not found keeps its outline signature.
-fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &[u8]) {
+fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &[u8], lang: Lang) {
     for symbol in symbols {
         if symbol.identity.kind != OutlineKind::Function || symbol.signature.is_none() {
             continue;
         }
         let node = DeclarationNodes::for_span(&nodes.functions, symbol.span);
-        if let Some(header) = node.and_then(|n| Header::of(n, source)) {
+        if let Some(header) = node.and_then(|n| Header::of(n, source, lang)) {
             symbol.signature = Some(header.display);
             symbol.signature_key = header.key;
         }
@@ -559,10 +559,9 @@ struct Header {
 }
 
 impl Header {
-    fn of(node: tree_sitter::Node, source: &[u8]) -> Option<Self> {
-        let end = body_start(node).unwrap_or_else(|| node.end_byte());
+    fn of(node: tree_sitter::Node, source: &[u8], lang: Lang) -> Option<Self> {
         let mut tokens: Vec<Range<usize>> = Vec::new();
-        header_tokens(node, end, &mut tokens);
+        header_tokens(node, header_end(node, lang), &mut tokens);
         #[expect(
             clippy::disallowed_methods,
             reason = "by design: a token's bytes in text that is already UTF-8, cut where tree-sitter cuts"
@@ -570,8 +569,7 @@ impl Header {
         let text = |r: &Range<usize>| std::str::from_utf8(&source[r.clone()]).unwrap_or("");
 
         // A comma before a closing bracket is a trailing comma, which
-        // formatters add when they break a list over lines. A header that
-        // ends in `:` (Python) ends at its block opener.
+        // formatters add when they break a list over lines.
         let mut kept: Vec<Range<usize>> = Vec::with_capacity(tokens.len());
         for (i, token) in tokens.iter().enumerate() {
             let closes_next = tokens
@@ -581,9 +579,6 @@ impl Header {
                 continue;
             }
             kept.push(token.clone());
-        }
-        if kept.last().is_some_and(|t| text(t) == ":") {
-            kept.pop();
         }
         if kept.is_empty() {
             return None;
@@ -611,48 +606,15 @@ impl Header {
     }
 }
 
-/// Where a function's body starts, or `None` for a declaration with none.
-/// A C++ constructor's initializer list starts its body, and so does the
-/// `end` that closes a Ruby method with an empty one.
-fn body_start(node: tree_sitter::Node) -> Option<usize> {
-    let mut cursor = node.walk();
-    let initializers = node
-        .children(&mut cursor)
-        .find(|child| child.kind() == "field_initializer_list");
-    if let Some(list) = initializers {
-        return Some(list.start_byte());
-    }
-    if let Some(body) = node.child_by_field_name("body") {
-        return Some(body.start_byte());
-    }
-    let body = node.children(&mut cursor).find(|child| {
-        let kind = child.kind();
-        !kind.contains("comment")
-            && (kind.contains("body")
-                || kind.contains("block")
-                || kind == "compound_statement"
-                || kind == "arrow_expression_clause")
-    });
-    if let Some(body) = body {
-        return Some(body.start_byte());
-    }
-    let closing_end = node
-        .child(node.child_count().checked_sub(1)?)
-        .filter(|last| {
-            last.kind() == "end" && matches!(node.kind(), "method" | "singleton_method")
-        });
-    closing_end.map(|end| end.start_byte())
-}
-
 /// The byte ranges of the leaf tokens of `node` before `end`, without
 /// comments, and without the optional `|` or `&` that may open a TypeScript
 /// union or intersection type (`| string | number`).
-fn header_tokens(node: tree_sitter::Node, end: usize, out: &mut Vec<Range<usize>>) {
-    if node.start_byte() >= end || node.kind().contains("comment") {
+fn header_tokens(node: tree_sitter::Node, end: tree_sitter::Point, out: &mut Vec<Range<usize>>) {
+    if node.start_position() >= end || node.kind().contains("comment") {
         return;
     }
     if node.child_count() == 0 {
-        if node.start_byte() < node.end_byte() && node.end_byte() <= end {
+        if node.start_byte() < node.end_byte() && node.end_position() <= end {
             out.push(node.byte_range());
         }
         return;
@@ -1078,6 +1040,43 @@ mod tests {
             let (old, new) = (f.old_sig.as_deref().unwrap(), f.new_sig.as_deref().unwrap());
             assert!(!old.contains('\n') && !new.contains('\n'), "{old} / {new}");
             assert_ne!(old, new);
+        }
+    }
+
+    /// What only opens a body, or closes a declaration without one, is no
+    /// part of a signature: a function that gains a body keeps its own.
+    #[test]
+    fn a_header_ends_where_the_outline_says() {
+        let cases: &[(Lang, &str, &str, &str)] = &[
+            (
+                Lang::Scala,
+                "class A {\n  def f(a: Int): Int = a\n}\n",
+                "class A {\n  def f(a: Int): Int = { a }\n}\n",
+                "def f(a: Int): Int",
+            ),
+            (
+                Lang::Ruby,
+                "def f(a = {}); end\n",
+                "def f(a = {}); a; end\n",
+                "def f(a = {})",
+            ),
+            (
+                Lang::Java,
+                "class A {\n  int f(int a);\n}\n",
+                "class A {\n  int f(int a) { return a; }\n}\n",
+                "int f(int a)",
+            ),
+        ];
+        for &(lang, old, new, signature) in cases {
+            let changes = changes_for(lang, old, new);
+            let f = changes.iter().find(|c| c.name == "f").unwrap();
+            assert!(
+                matches!(f.change, ChangeType::Edited(Edit::Body)),
+                "{lang:?}: {f:#?}"
+            );
+            for shown in [&f.old_sig, &f.new_sig] {
+                assert_eq!(shown.as_deref(), Some(signature), "{lang:?}");
+            }
         }
     }
 

@@ -83,7 +83,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        bodies: &["accessor_list", "arrow_expression_clause"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: Some(StripFamily::JavaKotlinCSharp),
