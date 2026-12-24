@@ -250,11 +250,10 @@ src/
 │   │                    from memory or a stream
 │   └── outline/
 │       ├── mod.rs       Dispatch by FileType
-│       ├── code.rs      Tree-sitter outline for code
+│       ├── code.rs      Tree-sitter outline for code, tests included
 │       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
 │       ├── structured.rs JSON/YAML/TOML "keys" view
 │       ├── tabular.rs   CSV/TSV head/tail + column count
-│       ├── test_file.rs Test-suite outline, rendered over test_entries
 │       └── fallback.rs  Last-resort head/tail
 │
 ├── deps/            File-level deps (`tilth_deps`, `--deps`)
@@ -783,7 +782,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
      three nesting levels down, so declarations nested deeper are
      locals. Only real nesting counts: `WRAPPER_KINDS` (`export`,
      decorators, `declare`), namespaces and modules, pass-through nodes
-     (`#ifdef`, `extern "C"`, templates), a statement at the top of a
+     (`#ifdef`, `extern "C"`, templates, and the `ERROR` around what a
+     grammar could not read), a statement at the top of a
      file that defines nothing (`if`, `try`, `with`), and the body of a
      type (`Definitions::is_type`) are free. A
      variable declared in a function body (`Definition::is_local`) is
@@ -1213,9 +1213,10 @@ answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
 
 A view prints as one `print::Printed`: lines of the file (`full`,
-`stripped`, `signature`, the ranges), an outline, the whole file or else its
-outline, a directory's listing, or a line no budget shortens (an empty
-file, a binary, an error). `Printed::fit` cuts each to a budget: the longest
+`stripped`, `signature`, the ranges), an outline, the whole file or else
+another view (its outline, or its start), a directory's listing, or a line
+no budget shortens (an empty file, a binary, an error). `Printed::fit` cuts
+each to a budget: the longest
 prefix that fits, between a head and a last line that print under any
 budget, so a larger budget shows every line or entry a smaller one did.
 Nothing cuts a read after it.
@@ -1239,6 +1240,13 @@ above, that line also names the file. The share never shrinks as the budget
 grows (a unit test holds it). When not even the floors fit, whole files are
 left out from the end and one last line names them, as the `paths` of the
 next call; the first file always stays.
+
+A view that would hold nothing of a file is no view of it. That is an
+outline or a signature view of nothing but imports
+(`outline::lists_entries`), and a stripped view of comments alone. The file
+then shows whole where it fits the budget (`[full]`), else from its first
+line on (`[start of file]`), cut and closed as any lines are
+(`Body::Unoutlined`). A test keeps this for every language and every view.
 
 A small file gets its outline (`FileAnswer::add_outline`) only when the
 read, or the batch, does not fit its budget whole, so a small file that fits
@@ -1294,18 +1302,19 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    at `Config::full_size_cap` (`TILTH_FULL_SIZE_CAP`, 2 MB by default),
    which reaches `answer_file` as its `full_cap` argument; above
    the cap, returns the outline with a banner explaining how to
-   override. From this step on the file is read whole, up to the length
+   override; a file without one shows its first and last lines there. From this step on the file is read whole, up to the length
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
    (with `format::hashlines` when the request asks for anchors, the
    text as it is otherwise). Without `--full`, a file over the caller's
-   budget shows its outline instead.
+   budget shows its outline instead, or its start when it has none.
 9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
    `FileType`: a code file's rows (`code::Rows`) over the `Outline`
    cached by `OutlineCache::outline`, so a repeated read parses nothing,
    or text for anything else, cached in
-   `OutlineCache::text_outline` under its line cap. A test file with test structure is
-   outlined by it. OGATE returns the full view instead when the outline
+   `OutlineCache::text_outline` under its line cap. A test file's suites
+   and tests are rows among its entries. A code file with neither shows as
+   above. OGATE returns the full view instead when the outline
    at full detail saves too little. `outline::shown` then shows a code
    outline with docs and signatures while they fit 15% of the file
    (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
@@ -1340,13 +1349,15 @@ read that waits on a pipe is `tilth diff --patch`, which may be handed
 one.
 
 The signature and stripped views reshape only code. Any other file,
-and a binary one, gets its default view.
+and an empty or a binary one, gets its default view. A signature view
+holds the lines that name a suite or a test too.
 
 The `outline/` submodule dispatches on `FileType` through
 `outline::View`, the one mapping from file type to view:
 
 - `code.rs` — `Rows`: a `tilth_core::Outline`'s entries as rows up to
-  a cap, formatted as `[start-end] symbol_name signature`.
+  a cap, formatted as `[start-end] symbol_name signature`. The suites and
+  tests that calls name are rows too, each under the entry that holds it.
 - `markdown.rs` — ATX headings outline via tree-sitter-md `section`
   walk (no manual fence pre-pass; the grammar handles fenced and
   indented code blocks).
@@ -1354,8 +1365,6 @@ The `outline/` submodule dispatches on `FileType` through
   shapes).
 - `tabular.rs`: CSV/TSV header + first/last few rows, rendered from
   the text's `Ends`.
-- `test_file.rs` — describe/it grouping for test files, rendered over
-  `tilth_core::test_entries`.
 - `fallback.rs`: last-resort head/tail and the log view, rendered from
   the text's `Ends`.
 

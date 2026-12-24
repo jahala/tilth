@@ -129,8 +129,9 @@ enum Body {
         cap: u64,
         outline: FileOutline,
     },
-    /// A file small enough to show whole where it fits, and its outline
-    /// where a smart view does not: see [`FileAnswer::add_outline`].
+    /// A file small enough to show whole where it fits. Where it does not,
+    /// a smart view shows its outline (see [`FileAnswer::add_outline`]), and
+    /// without one the start of it.
     Small {
         whole: Whole,
         outline: Option<Outlined>,
@@ -141,10 +142,13 @@ enum Body {
         outline: Outlined,
         whole: Option<Whole>,
     },
+    /// A code file with nothing for the view it was to show in: whole where
+    /// it fits, else the start of it.
+    Unoutlined(Whole),
     /// A code file's text and what it declares, for the signature view.
     Signature {
         text: String,
-        outline: Option<Arc<tilth_core::Outline>>,
+        outline: Arc<tilth_core::Outline>,
     },
     /// A code file's text without its byte-order mark, and the lines the
     /// stripped view leaves out.
@@ -332,8 +336,10 @@ impl FileAnswer {
         let file_type = detect_file_type_with_content(path, &whole.text);
         let text = strip_bom(&whole.text);
         let code = declared(cache, path, file_type, text);
-        let of = FileOutline::of(path, file_type, text, usize::MAX, code);
-        *outline = Some(Outlined::of(file_type, of));
+        *outline = FileOutline::of(file_type, usize::MAX, code, || {
+            outline::generate(path, file_type, text, usize::MAX).into()
+        })
+        .map(|outline| Outlined::of(file_type, outline));
     }
 }
 
@@ -388,12 +394,13 @@ fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnsw
 
 /// The whole text of `path` by the rule of [`into_text`], and the file's
 /// length, for a view that reshapes the whole file. `None` for a file with
-/// no text to reshape: a binary file, or a pipe, socket or device, which
-/// [`default_view`] shows. It opens and fails the way [`answer_file`] does.
+/// no text to reshape: an empty or a binary file, or a pipe, socket or
+/// device, which [`default_view`] shows. It opens and fails the way
+/// [`answer_file`] does.
 ///
 /// [`into_text`]: tilth_core::source::into_text
 fn read_text(path: &Path) -> Result<Option<(String, u64)>, Error> {
-    let Some(mut file) = open_file(path)? else {
+    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
         return Ok(None);
     };
     let bytes = file.read_all().map_err(|e| path_error(path, e))?;
@@ -585,16 +592,25 @@ fn answer_file(
         // anchors must match what `tilth_write` reads from disk.
         let text = strip_bom(&whole.text);
         let code = declared(cache, path, file_type, text);
-        let outline = outline_of(cache, path, mtime, file_type, text, capped, code);
+        let max_lines = outline::max_lines(capped);
+        let outline = FileOutline::of(file_type, max_lines, code, || {
+            cache.text_outline(path, mtime, max_lines, |max_lines| {
+                outline::generate(path, file_type, text, max_lines)
+            })
+        });
 
         // Guard: a full read of a very large file. Its outline + warning instead
         // of dumping megabytes that would blow up the MCP client's timeout/memory.
         if let Some(cap) = over_cap {
+            let outline = outline.unwrap_or_else(|| FileOutline::ends_of(text));
             break 'body Body::OverCap { cap, outline };
         }
-        Body::Large {
-            outline: Outlined::of(file_type, outline),
-            whole: Some(whole),
+        match outline {
+            Some(outline) => Body::Large {
+                outline: Outlined::of(file_type, outline),
+                whole: Some(whole),
+            },
+            None => Body::Unoutlined(whole),
         }
     };
     Ok(FileAnswer { head, body })
@@ -611,27 +627,6 @@ fn declared(
         FileType::Code(lang) => cache.outline(path, text, lang),
         _ => None,
     }
-}
-
-/// The outline of `text`, the file at `path`: a code file's from `code`,
-/// what `text` declares, and any other's from `cache`.
-fn outline_of(
-    cache: &OutlineCache,
-    path: &Path,
-    mtime: std::time::SystemTime,
-    file_type: FileType,
-    text: &str,
-    capped: bool,
-    code: Option<Arc<tilth_core::Outline>>,
-) -> FileOutline {
-    let max_lines = outline::max_lines(capped);
-    if let FileType::Code(_) = file_type {
-        return FileOutline::of(path, file_type, text, max_lines, code);
-    }
-    let outline = cache.text_outline(path, mtime, max_lines, |max_lines| {
-        outline::generate(path, file_type, text, max_lines)
-    });
-    FileOutline::Text(outline)
 }
 
 /// The local imports of `path` that the "Related:" hint names, when it is
@@ -1155,6 +1150,8 @@ pub(crate) mod tests {
     use super::*;
     use print::empty_view;
     use std::fmt::Write as _;
+    use tilth_core::lang::table::spec;
+    use tilth_core::Lang;
 
     /// `path` read whole in `view` within `budget`, through the request
     /// both doors build, with no hint.
@@ -2754,6 +2751,147 @@ pub(crate) mod tests {
             )),
             "{last}"
         );
+    }
+
+    /// A line of each language that names another file, and one that runs
+    /// something and declares nothing.
+    fn undeclaring(lang: Lang) -> [&'static str; 2] {
+        match lang {
+            Lang::Rust => ["use crate::shop;", "open_the_till!();"],
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                ["import './shop';", "openTheTill();"]
+            }
+            Lang::Python => ["import shop", "open_the_till()"],
+            Lang::Go => ["import \"shop\"", "openTheTill()"],
+            Lang::Java => ["import shop.Till;", "openTheTill();"],
+            Lang::Scala | Lang::Kotlin => ["import shop.Till", "openTheTill()"],
+            Lang::C | Lang::Cpp => ["#include \"shop.h\"", "OPEN_THE_TILL();"],
+            Lang::Ruby => ["require 'shop'", "open_the_till"],
+            Lang::Php => ["<?php use Shop\\Till;", "open_the_till();"],
+            Lang::Swift => ["import Shop", "openTheTill()"],
+            Lang::CSharp => ["using Shop;", "OpenTheTill();"],
+            Lang::Elixir => ["import Shop", "open_the_till()"],
+            Lang::Bash => ["source ./shop.sh", "open_the_till"],
+            Lang::Dockerfile => ["FROM shop", "RUN open-the-till"],
+            Lang::Make => ["include shop.mk", "$(call open-the-till)"],
+        }
+    }
+
+    /// No view of a file that holds more than imports is a heading alone or
+    /// its imports alone, and one that leaves lines out says how to read them.
+    #[test]
+    fn a_file_that_declares_nothing_shows_its_text_in_every_view() {
+        let views = [
+            View::Auto { anchors: false },
+            View::Full {
+                cap: 1_000,
+                anchors: false,
+            },
+            View::Signature,
+            View::Stripped,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for &lang in Lang::ALL {
+            let [import, call] = undeclaring(lang);
+            let path = dir
+                .path()
+                .join("shop")
+                .with_extension(spec(lang).extensions[0]);
+            for calls in [40, 2_000] {
+                let source = format!("{import}\n{}", format!("{call}\n").repeat(calls));
+                std::fs::write(&path, source).unwrap();
+                let cache = OutlineCache::new();
+                for view in views {
+                    for budget in [Some(200), Some(24_000), None] {
+                        let out = read_whole(&path, view, budget, &cache).unwrap();
+                        let shown = out.lines().filter(|line| line.ends_with(call)).count();
+                        assert!(shown > 0, "{lang:?} in {budget:?}:\n{out}");
+                        assert!(
+                            shown == calls || out.contains("section"),
+                            "{lang:?} in {budget:?}:\n{out}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The start of a file is no whole file, and its heading says so; in a
+    /// batch its closing line names the file.
+    #[test]
+    fn a_file_without_an_outline_is_shown_whole_or_as_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("till.js");
+        std::fs::write(&path, "openTheTill();\n".repeat(2_000)).unwrap();
+        let cache = OutlineCache::new();
+        let auto = View::Auto { anchors: false };
+        for view in [auto, View::Signature] {
+            let whole = read_whole(&path, view, None, &cache).unwrap();
+            assert!(header_of(&whole).ends_with("[full]"), "{whole}");
+            assert_eq!(whole.matches("openTheTill").count(), 2_000);
+            let start = read_whole(&path, view, Some(300), &cache).unwrap();
+            assert!(header_of(&start).ends_with("[start of file]"), "{start}");
+            assert!(start.ends_with("-2000\"."), "{start}");
+        }
+        let paths = vec![path.clone(), path.clone()];
+        let budget = Some(600);
+        let batch = Request::Batch {
+            paths,
+            view: auto,
+            budget,
+            deadline: None,
+        };
+        let batch = read(&batch, &cache).unwrap();
+        let of = format!(" lines of {} left out", tilth_core::shown::path(&path));
+        assert_eq!(batch.matches(&of).count(), 2, "{batch}");
+    }
+
+    /// A test file whose tests are calls shows them where they stand among
+    /// what it declares, by its outline and by its lines.
+    #[test]
+    fn a_test_file_shows_its_tests_among_its_definitions() {
+        let case = |n| {
+            format!(
+                "    it 'opens {n}' do\n{}    end\n",
+                "      ring\n".repeat(200)
+            )
+        };
+        let cases: String = (0..20).map(case).collect();
+        let source = format!(
+            "require 'shop'\n\nmodule Shop\n  describe Till do\n{cases}  end\n\n  def helper\n  end\nend\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("till_spec.rb");
+        std::fs::write(&path, source).unwrap();
+        let cache = OutlineCache::new();
+        let auto = View::Auto { anchors: false };
+        let outline = read_whole(&path, auto, None, &cache).unwrap();
+        let rows: Vec<&str> = outline.lines().skip(2).collect();
+        assert_eq!(
+            rows[..5],
+            [
+                "[1-]   imports: shop",
+                "[3-4049]     mod Shop",
+                "  [4-4045]     suite: describe(\"Till\")",
+                "    [5-206]      test: it(\"opens 0\")",
+                "    [207-408]    test: it(\"opens 1\")",
+            ]
+        );
+        assert_eq!(rows[23], "  [4047-4048]  fn helper");
+        assert!(outline.contains("section: \"5-206\""), "{outline}");
+
+        let signature = read_whole(&path, View::Signature, None, &cache).unwrap();
+        let lines = signature.lines().skip(2);
+        let lines: Vec<&str> = lines.map(|line| line.split_once('|').unwrap().1).collect();
+        assert_eq!(
+            lines[..3],
+            ["require 'shop'", "module Shop", "  describe Till do"]
+        );
+        assert_eq!(
+            (lines[3], lines[23]),
+            ("    it 'opens 0' do", "  def helper")
+        );
+        assert_eq!(lines.len(), 24);
     }
 
     /// A view that is not made of entries names no lines to read, though its

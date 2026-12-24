@@ -4,7 +4,7 @@ use crate::format;
 use tilth_core::imports::extract_import_source;
 use tilth_core::lang::table::spec;
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
-use tilth_core::{Import, Outline, Parsed};
+use tilth_core::{Import, Outline, Parsed, TestEntry, TestKind};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,10 +34,10 @@ pub fn outline(content: &str, lang: Lang, max_lines: usize) -> String {
 pub struct Rows<'a> {
     outline: &'a Outline,
     pub(super) list: Vec<Row<'a>>,
-    /// The index and range of the first two entries of more than one line
+    /// The index and range of the first two rows of more than one line
     /// without members: a container's range holds its members' too.
     pub(super) examples: Vec<(usize, (u32, u32))>,
-    /// Whether the rows stopped at the cap with entries left over.
+    /// Whether the rows stopped at the cap with some left over.
     pub(super) capped: bool,
     /// The outline at [`Detail::Full`].
     pub(super) full: String,
@@ -52,82 +52,39 @@ pub(super) enum Row<'a> {
         entry: &'a OutlineEntry,
         depth: usize,
     },
+    /// A suite or a case of a test file, likewise.
+    Test { test: &'a TestEntry, depth: usize },
+}
+
+impl Row<'_> {
+    /// Its first and last line, and its depth.
+    fn place(&self) -> ((u32, u32), usize) {
+        match self {
+            Self::Imports(statements) => {
+                let start = statements[0].start_line;
+                ((start, start), 0)
+            }
+            Self::Entry { entry, depth } => ((entry.start_line, entry.end_line), *depth),
+            Self::Test { test, depth } => ((test.start_line, test.end_line), *depth),
+        }
+    }
 }
 
 impl<'a> Rows<'a> {
     /// The rows of `outline`, at most `max_lines` of them.
     pub fn new(outline: &'a Outline, max_lines: usize) -> Self {
+        let mut list = with_tests(entry_rows(&outline.entries), &outline.tests);
+        let capped = list.len() > max_lines;
+        list.truncate(max_lines);
         let mut rows = Self {
             outline,
-            list: Vec::new(),
-            examples: Vec::new(),
-            capped: false,
+            examples: examples(&list),
+            list,
+            capped,
             full: String::new(),
         };
-        let mut statements = Vec::new();
-        // The export clause last shown: its specifiers' entries share it, and
-        // the clause shows once.
-        let mut last_clause = None;
-        for entry in &outline.entries {
-            if rows.at_cap(max_lines) {
-                break;
-            }
-            if let (OutlineKind::Export, Some(clause)) = (entry.kind, &entry.signature) {
-                let key = (entry.start_line, entry.end_line, clause);
-                if last_clause == Some(key) {
-                    continue;
-                }
-                last_clause = Some(key);
-            }
-            if entry.kind == OutlineKind::Import {
-                statements.push(entry);
-                continue;
-            }
-            if !statements.is_empty() {
-                rows.list
-                    .push(Row::Imports(std::mem::take(&mut statements)));
-            }
-            // A namespace's members show as top-level entries do, with their
-            // own members; any other entry's members show alone.
-            let namespace = entry.kind == OutlineKind::Module && !entry.children.is_empty();
-            for member in rows.push(entry, 0) {
-                if rows.at_cap(max_lines) {
-                    break;
-                }
-                let nested = rows.push(member, 1);
-                if !namespace {
-                    continue;
-                }
-                for inner in nested {
-                    if rows.at_cap(max_lines) {
-                        break;
-                    }
-                    rows.push(inner, 2);
-                }
-            }
-        }
-        if !statements.is_empty() {
-            rows.list.push(Row::Imports(statements));
-        }
         rows.full = rows.render(Detail::Full);
         rows
-    }
-
-    /// Whether the rows reached `max_lines`, which leaves the next entry out.
-    fn at_cap(&mut self, max_lines: usize) -> bool {
-        self.capped = self.list.len() >= max_lines;
-        self.capped
-    }
-
-    /// Add `entry` as a row at `depth`, and return its members.
-    fn push(&mut self, entry: &'a OutlineEntry, depth: usize) -> &'a [OutlineEntry] {
-        let members = &entry.children;
-        if self.examples.len() < 2 && entry.start_line < entry.end_line && members.is_empty() {
-            let range = (entry.start_line, entry.end_line);
-            self.examples.push((self.list.len(), range));
-        }
-        self.list.push(Row::Entry { entry, depth });
-        members
     }
 
     /// Each row's text at `detail`.
@@ -137,6 +94,7 @@ impl<'a> Rows<'a> {
                 format_imports(statements, &self.outline.imports, self.outline.lang)
             }
             Row::Entry { entry, depth } => format_entry(entry, *depth, self.outline.lang, detail),
+            Row::Test { test, depth } => format_test(test, *depth),
         })
     }
 
@@ -144,6 +102,86 @@ impl<'a> Rows<'a> {
     pub fn render(&self, detail: Detail) -> String {
         self.lines(detail).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// The rows of `entries` and of their members, in the order of the file.
+fn entry_rows(entries: &[OutlineEntry]) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    let mut statements = Vec::new();
+    // The export clause last shown: its specifiers' entries share it, and
+    // the clause shows once.
+    let mut last_clause = None;
+    for entry in entries {
+        if let (OutlineKind::Export, Some(clause)) = (entry.kind, &entry.signature) {
+            let key = (entry.start_line, entry.end_line, clause);
+            if last_clause == Some(key) {
+                continue;
+            }
+            last_clause = Some(key);
+        }
+        if entry.kind == OutlineKind::Import {
+            statements.push(entry);
+            continue;
+        }
+        if !statements.is_empty() {
+            rows.push(Row::Imports(std::mem::take(&mut statements)));
+        }
+        rows.push(Row::Entry { entry, depth: 0 });
+        // A namespace's members show as top-level entries do, with their own
+        // members; any other entry's members show alone.
+        let namespace = entry.kind == OutlineKind::Module;
+        for member in &entry.children {
+            rows.push(Row::Entry {
+                entry: member,
+                depth: 1,
+            });
+            let nested = member.children.iter().filter(|_| namespace);
+            rows.extend(nested.map(|entry| Row::Entry { entry, depth: 2 }));
+        }
+    }
+    if !statements.is_empty() {
+        rows.push(Row::Imports(statements));
+    }
+    rows
+}
+
+/// `rows` with a row for each of `tests` in its place among them, one level
+/// deeper than the entry that holds it.
+fn with_tests<'a>(mut rows: Vec<Row<'a>>, tests: &'a [TestEntry]) -> Vec<Row<'a>> {
+    if tests.is_empty() {
+        return rows;
+    }
+    let depth_around = |test: &TestEntry| {
+        let places = rows.iter().map(Row::place);
+        let holders =
+            places.filter(|&((start, end), _)| start <= test.start_line && test.end_line <= end);
+        holders.map(|(_, depth)| depth + 1).max().unwrap_or(0)
+    };
+    let tests: Vec<Row> = tests
+        .iter()
+        .map(|test| Row::Test {
+            test,
+            depth: depth_around(test) + usize::from(test.depth),
+        })
+        .collect();
+    rows.extend(tests);
+    rows.sort_by_key(|row| row.place().0 .0);
+    rows
+}
+
+/// See [`Rows::examples`].
+fn examples(rows: &[Row]) -> Vec<(usize, (u32, u32))> {
+    let deeper_next = |at: usize, depth| rows.get(at + 1).is_some_and(|row| row.place().1 > depth);
+    let has_members = |at: usize, depth| match &rows[at] {
+        Row::Entry { entry, .. } => !entry.children.is_empty() || deeper_next(at, depth),
+        _ => deeper_next(at, depth),
+    };
+    let places = rows.iter().map(Row::place).enumerate();
+    places
+        .filter(|&(at, ((start, end), depth))| start < end && !has_members(at, depth))
+        .map(|(at, (range, _))| (at, range))
+        .take(2)
+        .collect()
 }
 
 /// The modules an import summary names before it says how many more there are.
@@ -192,14 +230,31 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
     format!("[{}-]   imports: {condensed}", statements[0].start_line)
 }
 
+/// The lines `start` to `end` as an outline names them.
+fn format_range(start: u32, end: u32) -> String {
+    if start == end {
+        format!("[{start}]")
+    } else {
+        format!("[{start}-{end}]")
+    }
+}
+
+/// Format a suite or a case as the call that names it.
+fn format_test(test: &TestEntry, indent: usize) -> String {
+    let prefix = "  ".repeat(indent);
+    let range = format_range(test.start_line, test.end_line);
+    let label = match test.kind {
+        TestKind::Suite => "suite",
+        TestKind::Case => "test",
+    };
+    let TestEntry { callee, name, .. } = test;
+    format!("{prefix}{range:<12} {label}: {callee}(\"{name}\")")
+}
+
 /// Format a single outline entry with optional indentation.
 fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail) -> String {
     let prefix = "  ".repeat(indent);
-    let range = if entry.start_line == entry.end_line {
-        format!("[{}]", entry.start_line)
-    } else {
-        format!("[{}-{}]", entry.start_line, entry.end_line)
-    };
+    let range = format_range(entry.start_line, entry.end_line);
 
     let word = spec(lang).words.of(entry);
     // An `impl Store` and an `import Plug.Conn` start with their word.

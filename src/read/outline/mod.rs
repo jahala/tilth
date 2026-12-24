@@ -3,12 +3,11 @@ pub mod fallback;
 pub mod markdown;
 pub mod structured;
 pub mod tabular;
-pub mod test_file;
 
 use std::path::Path;
 use std::sync::Arc;
 
-use tilth_core::types::FileType;
+use tilth_core::types::{FileType, Lang, OutlineKind};
 use tilth_core::Parsed;
 
 use code::Detail;
@@ -28,26 +27,37 @@ pub(crate) fn max_lines(capped: bool) -> usize {
     }
 }
 
-/// Generate a smart view based on file type: [`FileOutline::of`] at full
-/// detail, a code file's from a parse of `content`.
+/// The outline of `content`, the file at `path`, by its file type, listing at
+/// most `max_lines` entries at full detail. A code file without a tree shows
+/// as a file of unknown type does.
 pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
-    let code = match file_type {
-        FileType::Code(lang) => Parsed::new(content.to_owned(), lang)
-            .map(|parsed| Arc::new(tilth_core::Outline::of(&parsed, path))),
-        _ => None,
+    let text = match View::of(file_type) {
+        View::Code(lang) => match Parsed::new(content.to_owned(), lang) {
+            Some(parsed) => {
+                let outline = tilth_core::Outline::of(&parsed, path);
+                return code::Rows::new(&outline, max_lines).full;
+            }
+            None => EndsView::Other.outline_of_text(content),
+        },
+        View::Markdown => markdown::outline(content, max_lines),
+        View::Structured => structured::outline(path, content, max_lines),
+        View::Ends(view) => view.outline_of_text(content),
     };
-    String::from(
-        FileOutline::of(path, file_type, content, max_lines, code)
-            .view()
-            .text(),
-    )
+    with_omission_note(text, max_lines)
+}
+
+/// Whether `outline` lists anything of its file but its imports, without
+/// which it is no view of the file.
+pub(super) fn lists_entries(outline: &tilth_core::Outline) -> bool {
+    let mut entries = outline.entries.iter();
+    !outline.tests.is_empty() || entries.any(|entry| entry.kind != OutlineKind::Import)
 }
 
 /// What [`generate`] makes a file type's outline from: the whole text, or
 /// only its first and last lines. The one mapping from file type to view,
 /// so a text in memory and a file streamed from disk get the same view.
 pub(crate) enum View {
-    Code,
+    Code(Lang),
     Markdown,
     Structured,
     Ends(EndsView),
@@ -56,7 +66,7 @@ pub(crate) enum View {
 impl View {
     pub(crate) fn of(file_type: FileType) -> Self {
         match file_type {
-            FileType::Code(_) => Self::Code,
+            FileType::Code(lang) => Self::Code(lang),
             FileType::Markdown => Self::Markdown,
             FileType::StructuredData => Self::Structured,
             FileType::Log => Self::Ends(EndsView::Log),
@@ -116,30 +126,28 @@ pub enum FileOutline {
 }
 
 impl FileOutline {
-    /// The outline of `content`, the file at `path`, listing at most
-    /// `max_lines` entries. A code file's comes from `code`, what it
-    /// declares; without that (no grammar, or no parse) it shows as a file
-    /// of unknown type does.
-    pub fn of(
-        path: &Path,
+    /// The outline of a file, listing at most `max_lines` entries: a code
+    /// file's from `code`, what it declares, and any other's as `written`.
+    /// `None` where it would show nothing of the file: a code file without a
+    /// tree or with imports alone, and any other whose outline is empty.
+    pub(crate) fn of(
         file_type: FileType,
-        content: &str,
         max_lines: usize,
         code: Option<Arc<tilth_core::Outline>>,
-    ) -> Self {
-        let text = match View::of(file_type) {
-            View::Code => match code {
-                Some(outline) if outline.tests.is_empty() => {
-                    return Self::Code { outline, max_lines };
-                }
-                Some(outline) => test_file::outline(&outline.tests, max_lines),
-                None => EndsView::Other.outline_of_text(content),
-            },
-            View::Markdown => markdown::outline(content, max_lines),
-            View::Structured => structured::outline(path, content, max_lines),
-            View::Ends(view) => view.outline_of_text(content),
-        };
-        Self::Text(with_omission_note(text, max_lines).into())
+        written: impl FnOnce() -> Arc<str>,
+    ) -> Option<Self> {
+        if let FileType::Code(_) = file_type {
+            let outline = code.filter(|outline| lists_entries(outline))?;
+            return Some(Self::Code { outline, max_lines });
+        }
+        let text = written();
+        (!text.trim().is_empty()).then_some(Self::Text(text))
+    }
+
+    /// The first and last lines of `content`, for a file that must show as
+    /// an outline and has none.
+    pub(crate) fn ends_of(content: &str) -> Self {
+        Self::Text(EndsView::Other.outline_of_text(content).into())
     }
 
     /// The outline as [`shown`] takes it.
@@ -232,7 +240,13 @@ pub fn shown(head: &str, outline: &Outline, byte_len: u64, budget: u64) -> Strin
         return view;
     }
     let names: Vec<String> = rows.lines(Detail::Names).collect();
-    fit::rows(head, &names, budget, |kept| closing(Detail::Names, kept))
+    // Suites and cases have no signature or doc to leave out.
+    let detail = if names.join("\n") == rows.full {
+        Detail::Full
+    } else {
+        Detail::Names
+    };
+    fit::rows(head, &names, budget, |kept| closing(detail, kept))
 }
 
 /// The line that closes an outline: what it `left_out`, then how to read
@@ -384,16 +398,11 @@ mod tests {
     /// A capped code outline says so in its one closing line.
     #[test]
     fn a_capped_code_outline_says_so_in_its_closing_line() {
-        let file_type = tilth_core::types::FileType::Code(Lang::Rust);
         let src = functions(150);
-        let declared = declared("fake.rs", &src, Lang::Rust);
-        let outline = super::FileOutline::of(
-            Path::new("fake.rs"),
-            file_type,
-            &src,
-            super::OUTLINE_CAP,
-            Some(std::sync::Arc::new(declared)),
-        );
+        let outline = super::FileOutline::Code {
+            outline: std::sync::Arc::new(declared("fake.rs", &src, Lang::Rust)),
+            max_lines: super::OUTLINE_CAP,
+        };
         let view = shown("# fake.rs", &outline.view(), src.len() as u64, u64::MAX);
         let closing: Vec<&str> = view.lines().filter(|line| line.starts_with('>')).collect();
         assert_eq!(
