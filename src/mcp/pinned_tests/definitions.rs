@@ -173,8 +173,9 @@ fn definition_answers_match_their_files() {
 #[test]
 fn every_row_has_a_heading_in_its_source() {
     let mut unpinned = Vec::new();
-    for (lang, file, _) in SOURCES {
-        let text = source(file);
+    for &lang in Lang::ALL {
+        let sources = SOURCES.iter().filter(|(of, ..)| *of == lang);
+        let text: String = sources.map(|(_, file, _)| source(file)).collect();
         let headings: Vec<&str> = text.lines().filter_map(heading).collect();
         for row in spec(lang).defines.rows {
             if !headings.contains(&row.kind) {
