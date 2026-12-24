@@ -66,6 +66,11 @@ work()                                      -                           function
 }                                           -                           function Vault.init             -
 }                                           -                           class Vault                     -
 
+// init_declaration
+protocol Safe {                             Safe 100                    protocol Safe                   Interface Safe
+init(size: Int)                             init 50                     function Safe.init              Function init, bodiless
+}                                           -                           protocol Safe                   -
+
 // deinit_declaration
 class Till {                                Till 100                    class Till                      Class Till
 deinit {                                    deinit 100                  function Till.deinit            Function deinit

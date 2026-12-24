@@ -215,8 +215,6 @@ pub enum Difference {
     FreeAtTop,
     /// It is the owner of the definitions in it, as a type is.
     Owns,
-    /// It counts as a definition with a body, though it has none.
-    WithBody,
 }
 
 impl Difference {
@@ -333,16 +331,9 @@ impl Definition<'_> {
     }
 
     /// Whether it declares a function without a body, so a call that names
-    /// it runs another definition. One node kind is a method with and
-    /// without a body, in Java, C#, PHP and Go.
+    /// it runs another definition.
     pub(crate) fn is_bodiless(&self) -> bool {
-        match self.row.thing {
-            Thing::Signature => !self.row.has(Difference::WithBody),
-            _ => {
-                self.node.kind() == "method_declaration"
-                    && self.node.child_by_field_name("body").is_none()
-            }
-        }
+        self.row.thing == Thing::Signature
     }
 }
 
@@ -553,6 +544,7 @@ mod tests {
                 &[
                     (Lang::Rust, "function_signature_item"),
                     (Lang::Go, "method_elem"),
+                    (Lang::Scala, "function_declaration"),
                 ],
             ),
             (

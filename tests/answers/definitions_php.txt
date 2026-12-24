@@ -32,7 +32,7 @@ const LIMIT = 1;                            LIMIT 80                    const LI
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit
-function check();                           check 100                   function Audit.check            Function check, bodiless
+function check();                           check 50                    function Audit.check            Function check, bodiless
 }                                           -                           interface Audit                 -
 
 // trait_declaration

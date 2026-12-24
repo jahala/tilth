@@ -94,9 +94,13 @@ const DEFINES: Definitions = Definitions::keyed(
         Row::new("defimpl", Thing::Impl)
             .named(module_name)
             .differs(MODULE),
+        head("def"),
         function("def"),
+        head("defp"),
         function("defp"),
+        head("defmacro"),
         function("defmacro"),
+        head("defmacrop"),
         function("defmacrop"),
         function("defguard"),
         function("defguardp"),
@@ -117,6 +121,14 @@ const fn function(word: &'static str) -> Row {
     Row::new(word, Thing::Function)
         .named(head_name)
         .differs(&[Difference::Owns, Difference::FreeAtTop])
+}
+
+/// A head alone: a function of a protocol, or the one that gives a function
+/// with several clauses its defaults.
+const fn head(word: &'static str) -> Row {
+    Row::new(word, Thing::Signature)
+        .named(head_without_body)
+        .differs(&[Difference::FreeAtTop])
 }
 
 /// A struct is the module around it (`%MyModule{}`) and has no name of its
@@ -206,6 +218,15 @@ fn module_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 /// The name a function's head gives it.
 fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     first_argument(node).and_then(|head| name_of_head(head, lines))
+}
+
+/// The name of a head with no body, neither `do ... end` nor `, do: ...`.
+fn head_without_body(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let has_block = node.children(&mut cursor).any(|c| c.kind() == "do_block");
+    (!has_block && arguments(node)?.named_child_count() == 1)
+        .then(|| head_name(node, lines))
+        .flatten()
 }
 
 /// The word of a call that has arguments.

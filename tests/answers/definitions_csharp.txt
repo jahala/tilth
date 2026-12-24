@@ -25,7 +25,7 @@ record Line(int Amount);                    Line 100                    class Li
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit
-void Check();                               Check 100                   function Audit.Check            Function Check, bodiless
+void Check();                               Check 50                    function Audit.Check            Function Check, bodiless
 }                                           -                           interface Audit                 -
 
 // enum_declaration

@@ -11,6 +11,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
+use crate::lang::treesitter::declared_without_body;
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
 
@@ -20,6 +21,7 @@ const SIBLING_QUERY: &str = concat!(
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method_declaration", Thing::Signature).named(declared_without_body),
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),

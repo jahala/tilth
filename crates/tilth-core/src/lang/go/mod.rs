@@ -13,7 +13,9 @@ use crate::lang::spec::{
     TestRules,
 };
 use crate::lang::test_calls::called_tests;
-use crate::lang::treesitter::{compiled_query, extract_definition_name, first_line};
+use crate::lang::treesitter::{
+    compiled_query, declared_without_body, extract_definition_name, first_line,
+};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -98,7 +100,10 @@ const TESTS: TestRules = TestRules {
 /// sits on a spec inside it, and a grouped block (`const ( ... )`) holds one
 /// spec per member.
 const DEFINES: Definitions = Definitions::by_kind(&[
+    // A body in assembly is not in the file.
+    Row::new("function_declaration", Thing::Signature).named(declared_without_body),
     Row::new("function_declaration", Thing::Function),
+    Row::new("method_declaration", Thing::Signature).named(declared_without_body),
     Row::new("method_declaration", Thing::Function),
     Row::new("method_elem", Thing::Signature),
     Row::new("type_spec", Thing::Struct)

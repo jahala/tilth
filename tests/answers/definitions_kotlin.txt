@@ -16,7 +16,7 @@ work()                                      -                           function
 
 // class_declaration
 interface Audit {                           Audit 100                   class Audit                     Class Audit
-fun check()                                 check 100                   function Audit.check            Function check
+fun check()                                 check 50                    function Audit.check            Function check, bodiless
 }                                           -                           class Audit                     -
 
 // object_declaration

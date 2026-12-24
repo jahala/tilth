@@ -8,6 +8,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
 };
+use crate::lang::treesitter::declared_without_body;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -43,6 +44,7 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
+    Row::new("init_declaration", Thing::Signature).named(declared_without_body),
     Row::new("init_declaration", Thing::Function),
     Row::new("deinit_declaration", Thing::Function).named(|_, _| Some("deinit".to_owned())),
     Row::new("class_declaration", Thing::Class),

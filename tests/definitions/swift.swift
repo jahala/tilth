@@ -65,6 +65,11 @@ work()
 }
 }
 
+// init_declaration
+protocol Safe {
+init(size: Int)
+}
+
 // deinit_declaration
 class Till {
 deinit {

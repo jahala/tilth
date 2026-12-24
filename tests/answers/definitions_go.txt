@@ -9,6 +9,12 @@ func (l *Ledger) open() {                   open 100                    function
 work()                                      -                           function Ledger.open            -
 }                                           -                           function Ledger.open            -
 
+// function_declaration
+func add(a int) int                         add 50                      function add                    Function add, bodiless
+
+// method_declaration
+func (l *Ledger) sub(a int)                 sub 50                      function Ledger.sub             Function sub, bodiless
+
 // type_spec
 type Ledger struct {                        Ledger 100                  struct Ledger                   Struct Ledger
 total int                                   total 70                    struct Ledger                   -

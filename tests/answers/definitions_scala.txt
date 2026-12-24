@@ -20,7 +20,7 @@ trait Report {                              Report 100                  trait Re
 
 // function_declaration
 trait Audit {                               Audit 100                   trait Audit                     Interface Audit
-def check(                                  check 100                   function Audit.check            Function check
+def check(                                  check 50                    function Audit.check            Function check, bodiless
 ): Unit                                     -                           function Audit.check            -
 }                                           -                           trait Audit                     -
 

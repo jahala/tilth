@@ -8,6 +8,7 @@ use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
+use crate::lang::treesitter::declared_without_body;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -15,6 +16,7 @@ const CALLEE_QUERY: &str = concat!(
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("function_declaration", Thing::Signature).named(declared_without_body),
     Row::new("function_declaration", Thing::Function),
     Row::new("class_declaration", Thing::Class),
     Row::new("object_declaration", Thing::Object),

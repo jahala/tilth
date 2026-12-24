@@ -377,8 +377,7 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
-    Row::new("function_declaration", Thing::Signature)
-        .differs(&[Difference::Weight(100), Difference::WithBody]),
+    Row::new("function_declaration", Thing::Signature),
     Row::new("class_definition", Thing::Class),
     Row::new("trait_definition", Thing::Trait),
     Row::new("enum_definition", Thing::Enum),

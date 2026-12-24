@@ -28,7 +28,7 @@ record Line(int amount) {                   Line 100                    class Li
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit
-void check();                               check 100                   function Audit.check            Function check, bodiless
+void check();                               check 50                    function Audit.check            Function check, bodiless
 }                                           -                           interface Audit                 -
 
 // constant_declaration
