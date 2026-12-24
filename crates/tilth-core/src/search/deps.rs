@@ -13,7 +13,7 @@ use crate::imports::{
     can_be_imported, declared_package, is_external, references, resolves_imports, Unit,
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
-use crate::lang::outline::outline_entries;
+use crate::lang::outline::{outline_entries, UNNAMED};
 use crate::lang::spec::spec;
 use crate::lang::{detect_file_type, detect_file_type_with_content, manifest_root};
 use crate::manifests::Manifests;
@@ -220,8 +220,7 @@ pub fn analyze_deps(
     all_names.sort();
     all_names.dedup();
 
-    // Filter placeholder / noise names
-    all_names.retain(|n| !is_placeholder_name(n));
+    all_names.retain(|n| !is_noise_name(n));
 
     let exported_count = all_names.len();
 
@@ -933,23 +932,14 @@ fn collect_symbol_names(entry: &crate::types::OutlineEntry, out: &mut Vec<String
     }
 }
 
-/// Returns true if the name is a noise/placeholder that should be excluded
-/// from the reverse-dependency search.
-fn is_placeholder_name(name: &str) -> bool {
-    if name == "<anonymous>" {
-        return true;
-    }
-    if name.starts_with('<') {
-        return true;
-    }
-    if name.starts_with("impl ") {
-        return true;
-    }
-    // Single-character names are too generic (e.g. `T`, `E`, `f`)
-    if name.chars().count() == 1 {
-        return true;
-    }
-    false
+/// Whether an entry's name is none another file can use: an unnamed entry's,
+/// a destructuring pattern, an operator (`<<`) or an `impl` block's. A name of
+/// one character (`T`, `f`) is too generic to search for.
+fn is_noise_name(name: &str) -> bool {
+    name.starts_with(['<', '{', '('])
+        || name.starts_with(UNNAMED)
+        || name.starts_with("impl ")
+        || name.chars().count() == 1
 }
 
 /// Returns true if the import source is a standard library module.
@@ -1544,6 +1534,31 @@ mod tests {
                 [root.join(format!("named_{big}"))],
                 "{entry}"
             );
+        }
+    }
+
+    #[test]
+    fn an_entry_no_file_can_name_is_no_export() {
+        let cases = [
+            (
+                "a.js",
+                "export const { x, y } = value;\nexport default class {}\nexport function run() {}\n",
+            ),
+            (
+                "a.cpp",
+                "enum { limit = 4 };\nnamespace {}\nint run() { return limit; }\n",
+            ),
+            ("a.swift", "let (x, y) = pair\nfunc run() {}\n"),
+            ("a.rb", "def <<(item)\nend\n\ndef run\nend\n"),
+        ];
+        for (file, source) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = canonical::path(tmp.path()).unwrap();
+            write(&root, file, source);
+            let bloom = crate::index::bloom::BloomFilterCache::new();
+            let result =
+                analyze_deps(&root.join(file), &root, &bloom, WalkConfig::default()).unwrap();
+            assert_eq!(result.exported_count, 1, "{file}");
         }
     }
 
