@@ -24,6 +24,7 @@ record Line(int amount) {                   Line 100                    class Li
 
 // annotation_type_declaration
 @interface Audited {                        Audited 100                 interface Audited               Interface Audited
+int LEVEL = 1;                              LEVEL 80                    const Audited.LEVEL             Constant LEVEL
 }                                           -                           interface Audited               -
 
 // interface_declaration

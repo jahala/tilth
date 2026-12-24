@@ -10,7 +10,7 @@ use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{has_child, is_bodiless};
+use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -24,6 +24,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Enum).when(is_enum),
     Row::new("class_declaration", Thing::Class),
     Row::new("object_declaration", Thing::Object),
+    // A companion without a name is the class's own.
+    Row::new("companion_object", Thing::Object).named(extract_definition_name),
     Row::new("property_declaration", Thing::Property),
     // Each property holds one, and the property defines the name. A syntax
     // error after `val x` can leave the `x` alone at the root.

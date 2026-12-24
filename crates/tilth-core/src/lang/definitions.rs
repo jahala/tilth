@@ -127,6 +127,36 @@ impl Thing {
         })
     }
 
+    /// Whether it holds other definitions as its members: a type or a module.
+    pub(crate) const fn holds_members(self) -> bool {
+        match self {
+            Self::Class
+            | Self::Actor
+            | Self::Struct
+            | Self::Enum
+            | Self::Interface
+            | Self::Trait
+            | Self::Protocol
+            | Self::Impl
+            | Self::Extension
+            | Self::Object
+            | Self::Module => true,
+            Self::Function
+            | Self::Signature
+            | Self::Constructor
+            | Self::Type
+            | Self::Constant
+            | Self::Static
+            | Self::Variable
+            | Self::Global
+            | Self::Property
+            | Self::Field
+            | Self::Macro
+            | Self::Define
+            | Self::Export => false,
+        }
+    }
+
     /// Whether it binds a value to a name, which a function's body can do
     /// for itself alone.
     pub(crate) const fn is_binding(self) -> bool {
@@ -215,7 +245,8 @@ pub enum Difference {
     /// need not define a name: it is a Ruby assignment, a C++ declaration or
     /// an Elixir call.
     FreeAtTop,
-    /// It is the owner of the definitions in it, as a type is.
+    /// It is the owner of the definitions in it, though its thing holds no
+    /// members.
     Owns,
 }
 
@@ -303,6 +334,7 @@ impl Row {
 pub struct Definition<'t> {
     pub name: String,
     node: Node<'t>,
+    defines: &'t Definitions,
     row: &'static Row,
     reader: Reader,
 }
@@ -323,8 +355,9 @@ impl Definition<'_> {
     /// reader. This walks up the tree, which starts at the root for each
     /// step, so a search compares the name first.
     #[must_use]
-    pub fn is_local(&self) -> bool {
-        self.reader.leaves_to_function(self.row) && in_function(self.node)
+    pub fn is_local(&self, lines: &[&str]) -> bool {
+        self.reader.leaves_to_function(self.row)
+            && in_function(self.node, |node| self.defines.is_type(node, lines))
     }
 
     /// The kind of its outline entry.
@@ -385,7 +418,7 @@ impl Definitions {
     /// function is one too (see [`Definition::is_local`]).
     #[must_use]
     pub fn read<'t>(
-        &self,
+        &'t self,
         node: Node<'t>,
         lines: &[&str],
         reader: Reader,
@@ -396,7 +429,7 @@ impl Definitions {
     /// [`Self::read`], where `unnamed` names a definition the source gives no
     /// name.
     pub(crate) fn read_or<'t>(
-        &self,
+        &'t self,
         node: Node<'t>,
         lines: &[&str],
         reader: Reader,
@@ -408,17 +441,26 @@ impl Definitions {
         Some(Definition {
             name,
             node,
+            defines: self,
             row,
             reader,
         })
     }
 
-    /// The name of `node`, when it owns the definitions in it although its
-    /// kind is no type's (see [`Difference::Owns`]).
+    /// The name of `node`, when it owns the definitions in it: a type, a
+    /// module, or a definition whose row says so.
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
         self.row_of(node, lines)
-            .filter(|row| row.has(Difference::Owns))
+            .filter(|row| row.thing.holds_members() || row.has(Difference::Owns))
             .and_then(|row| row.name_of(node, lines))
+    }
+
+    /// Whether `node` is a type or a module, whose members are definitions of
+    /// their own and sit no level deeper than it.
+    #[must_use]
+    pub fn is_type(&self, node: Node, lines: &[&str]) -> bool {
+        self.row_of(node, lines)
+            .is_some_and(|row| row.thing.holds_members())
     }
 
     /// Whether `node` is a module, a definition with a name that does not

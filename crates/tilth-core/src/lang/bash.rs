@@ -37,7 +37,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 /// The variable an assignment sets, unless `local`, `declare` or `typeset`
 /// declares it in a function: a plain `VAR=1` there sets a global.
 fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let local = is_local_declaration(node.parent(), lines) && in_function(node);
+    let local = is_local_declaration(node.parent(), lines) && in_function(node, |_| false);
     (!local)
         .then(|| extract_definition_name(node, lines))
         .flatten()

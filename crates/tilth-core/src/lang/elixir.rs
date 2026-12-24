@@ -85,11 +85,7 @@ const DEFINES: Definitions = Definitions::keyed(
         // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[
-                Difference::Owns,
-                Difference::Weight(100),
-                Difference::ListsAsType,
-            ]),
+            .differs(&[Difference::Weight(100), Difference::ListsAsType]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),
@@ -138,15 +134,13 @@ const fn head(word: &'static str) -> Row {
 /// own, so it goes by the word that defines it. That word names a macro
 /// (`Kernel.defstruct`), whose definition ranks above each use of it.
 const fn structure(word: &'static str) -> Row {
-    Row::new(word, Thing::Struct).named(keyword).differs(&[
-        Difference::Owns,
-        Difference::FreeAtTop,
-        Difference::Weight(80),
-    ])
+    Row::new(word, Thing::Struct)
+        .named(keyword)
+        .differs(&[Difference::FreeAtTop, Difference::Weight(80)])
 }
 
 /// A protocol and an implementation are modules too.
-const MODULE: &[Difference] = &[Difference::Owns, Difference::NestsAsModule];
+const MODULE: &[Difference] = &[Difference::NestsAsModule];
 
 /// The word a call or an attribute starts with: `def`, `@type`. Any other node
 /// has none, and not its kind either: a module's name is an `alias` node.

@@ -23,6 +23,7 @@ record Line(int amount) {
 
 // annotation_type_declaration
 @interface Audited {
+int LEVEL = 1;
 }
 
 // interface_declaration

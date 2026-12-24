@@ -181,15 +181,7 @@ fn node_to_entry(
         return None;
     }
     let kind = definition.outlined()?;
-    let holds_members = matches!(
-        kind,
-        OutlineKind::Class
-            | OutlineKind::Struct
-            | OutlineKind::Enum
-            | OutlineKind::Module
-            | OutlineKind::Interface
-    );
-    let children = if holds_members && depth < 1 {
+    let children = if definition.thing().holds_members() && depth < 1 {
         // The types in a module list their members, those in a type do not.
         let is_module = definition.lists_as_module();
         collect_children(node, lines, lang, if is_module { depth } else { depth + 1 })

@@ -6,7 +6,7 @@ mod imports;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::entries::doc_comment;
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
@@ -104,12 +104,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("method_elem", Thing::Signature),
-    Row::new("type_spec", Thing::Struct)
-        .when(|node| defines_type(node, "struct_type"))
-        .differs(&[Difference::Owns]),
-    Row::new("type_spec", Thing::Interface)
-        .when(|node| defines_type(node, "interface_type"))
-        .differs(&[Difference::Owns]),
+    Row::new("type_spec", Thing::Struct).when(|node| defines_type(node, "struct_type")),
+    Row::new("type_spec", Thing::Interface).when(|node| defines_type(node, "interface_type")),
     Row::new("type_spec", Thing::Type),
     Row::new("type_alias", Thing::Type),
     Row::new("const_spec", Thing::Constant),

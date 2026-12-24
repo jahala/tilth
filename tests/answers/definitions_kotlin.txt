@@ -42,9 +42,9 @@ object Books {                              Books 90                    object B
 
 // companion_object
 class Bank {                                Bank 100                    class Bank                      Class Bank
-companion object Vault {                    -                           class Bank                      -
+companion object Vault {                    Vault 90                    object Bank.Vault               Module Vault
 fun close() {}                              close 100                   function Vault.close            -
-}                                           -                           class Bank                      -
+}                                           -                           object Bank.Vault               -
 }                                           -                           class Bank                      -
 
 // property_declaration
