@@ -176,10 +176,6 @@ fn node_to_entry(
             )
         });
     };
-    // Below the top, `node` is in a type.
-    if depth > 0 && definition.is_field_in_type() {
-        return None;
-    }
     let kind = definition.outlined()?;
     let children = if definition.thing().holds_members() && depth < 1 {
         // The types in a module list their members, those in a type do not.
