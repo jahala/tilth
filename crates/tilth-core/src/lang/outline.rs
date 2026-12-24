@@ -97,30 +97,31 @@ pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Ve
         if let Some(specifiers) = export_clause_entries(child, lines) {
             entries.extend(specifiers);
         } else {
-            push_entries(child, lines, lang, 0, &mut entries);
+            push_entries(child, root, lines, lang, 0, &mut entries);
         }
     }
 
     entries
 }
 
-/// Push the outline entry for `node`. A pass-through wrapper (`#ifdef`,
-/// `extern "C" { ... }`, `template <...>`) or a group of the language (Go's
-/// `const ( ... )`) has no entry of its own: the entries of what it holds take
-/// its place.
+/// Push the outline entry for `node`, a child of `parent`. A pass-through
+/// wrapper (`#ifdef`, `extern "C" { ... }`, `template <...>`) or a group of the
+/// language (Go's `const ( ... )`) has no entry of its own: the entries of what
+/// it holds take its place.
 fn push_entries(
     node: tree_sitter::Node,
+    parent: tree_sitter::Node,
     lines: &[&str],
     lang: Lang,
     depth: usize,
     out: &mut Vec<OutlineEntry>,
 ) {
     if spec(lang).entries.groups.contains(&node.kind())
-        || is_or_body_of(node, node.parent(), PASS_THROUGH_KINDS)
+        || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
     {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            push_entries(child, lines, lang, depth, out);
+            push_entries(child, node, lines, lang, depth, out);
         }
     } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
         out.push(entry);
@@ -308,7 +309,7 @@ fn collect_children(
     let mut cursor2 = parent.walk();
 
     for child in parent.children(&mut cursor2) {
-        push_entries(child, lines, lang, depth, &mut children);
+        push_entries(child, parent, lines, lang, depth, &mut children);
     }
 
     children
