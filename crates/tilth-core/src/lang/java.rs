@@ -11,6 +11,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
+use crate::lang::treesitter::is_bodiless;
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
 
@@ -20,11 +21,12 @@ const SIBLING_QUERY: &str = concat!(
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
+    Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
     Row::new("class_declaration", Thing::Class),
     Row::new("record_declaration", Thing::Class),
-    Row::new("annotation_type_declaration", Thing::Class),
+    Row::new("annotation_type_declaration", Thing::Interface),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
     Row::new("constant_declaration", Thing::Constant),
@@ -46,7 +48,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["pom.xml", "build.gradle"],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        // The members of an enum, after its constants.
+        groups: &["enum_body_declarations"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule {
         letters: &['$'],

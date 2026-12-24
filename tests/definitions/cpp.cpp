@@ -30,6 +30,14 @@ Till();
 template <class T> void ring(T t);
 };
 
+// declaration
+template <> struct Shelf<int> {
+Shelf();
+~Shelf();
+explicit operator bool() const;
+DECLARE_CALL(find, int(int));
+};
+
 // union_specifier
 union Word {
 char byte;

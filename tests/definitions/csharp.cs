@@ -21,6 +21,7 @@ struct Purse {
 
 // record_declaration
 record Line(int Amount);
+record struct Coin(int Worth);
 
 // interface_declaration
 interface Audit {
@@ -36,6 +37,16 @@ Left
 class Limits {
 int coins, notes;
 }
+
+// variable_declaration
+class Rates {
+const
+int LEFT = 1, RIGHT = 2;
+event Sent Changed;
+}
+
+// variable_declaration
+var top = 1;
 
 // property_declaration
 class Page {

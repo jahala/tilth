@@ -18,6 +18,23 @@ interface Audit {
 fun check()
 }
 
+// class_declaration
+fun interface Check {
+}
+
+// class_declaration
+enum class Side {
+LEFT;
+fun turned() {
+}
+}
+
+// class_declaration
+annotation class Audited
+
+// class_declaration
+data class Line(val amount: Int)
+
 // object_declaration
 object Books {
 }

@@ -9,6 +9,15 @@ work()
 end
 end
 
+# def
+defmodule Heads do
+def sum(a, b \\ 1)
+def sum(a, b), do: a + b
+defp less(a) when a > 1
+defmacro more(a)
+defmacrop most
+end
+
 # defp
 defmodule Bank1 do
 defp close, do: 1

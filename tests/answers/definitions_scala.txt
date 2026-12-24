@@ -20,7 +20,7 @@ trait Report {                              Report 100                  trait Re
 
 // function_declaration
 trait Audit {                               Audit 100                   trait Audit                     Interface Audit
-def check(                                  check 100                   function Audit.check            Function check
+def check(                                  check 50                    function Audit.check            Function check, bodiless
 ): Unit                                     -                           function Audit.check            -
 }                                           -                           trait Audit                     -
 
@@ -30,7 +30,7 @@ type Money = Int                            Money 100                   type Mon
 // enum_definition
 enum Side {                                 Side 100                    enum Side                       Enum Side
 case Left                                   -                           enum Side                       -
-def turned() =                              turned 100                  function Side.turned            -
+def turned() =                              turned 100                  function Side.turned            Function turned
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 
@@ -41,24 +41,24 @@ import shop.Till                            -                           -       
 //> using dep "shop"                        -                           -                               -
 
 // val_definition
-val rate = 1                                rate 70                     const rate                      ImmutableVariable rate
+val rate = 1                                rate 70                     property rate                   ImmutableVariable rate
 
 // val_definition
 val (top, bottom) = pair                    -                           -                               ImmutableVariable (top, bottom)
 
 // var_definition
-var total = 1                               total 70                    variable total                  Variable total
+var total = 1                               total 70                    property total                  Variable total
 
 // val_definition
-val limit =                                 limit 70                    const limit                     ImmutableVariable limit
-1                                           -                           const limit                     -
+val limit =                                 limit 70                    property limit                  ImmutableVariable limit
+1                                           -                           property limit                  -
 
 // val_definition
-val (left, right) = pair                    -                           const limit                     -
+val (left, right) = pair                    -                           property limit                  -
 
 // var_definition
-var count =                                 count 70                    variable count                  -
-1                                           -                           variable count                  -
+var count =                                 count 70                    property count                  -
+1                                           -                           property count                  -
 
 // val_definition
 def locals() = {                            locals 100                  function locals                 -

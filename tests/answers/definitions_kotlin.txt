@@ -15,9 +15,26 @@ work()                                      -                           function
 }                                           -                           class Ledger                    -
 
 // class_declaration
-interface Audit {                           Audit 100                   class Audit                     Class Audit
-fun check()                                 check 100                   function Audit.check            Function check
-}                                           -                           class Audit                     -
+interface Audit {                           Audit 100                   interface Audit                 Interface Audit
+fun check()                                 check 50                    function Audit.check            Function check, bodiless
+}                                           -                           interface Audit                 -
+
+// class_declaration
+fun interface Check {                       Check 100                   interface Check                 Interface Check
+}                                           -                           interface Check                 -
+
+// class_declaration
+enum class Side {                           Side 100                    enum Side                       Enum Side
+LEFT;                                       -                           enum Side                       -
+fun turned() {                              turned 100                  function Side.turned            Function turned
+}                                           -                           function Side.turned            -
+}                                           -                           enum Side                       -
+
+// class_declaration
+annotation class Audited                    Audited 100                 class Audited                   Class Audited
+
+// class_declaration
+data class Line(val amount: Int)            Line 100                    class Line                      Class Line
 
 // object_declaration
 object Books {                              Books 90                    object Books                    Module Books
@@ -25,9 +42,9 @@ object Books {                              Books 90                    object B
 
 // companion_object
 class Bank {                                Bank 100                    class Bank                      Class Bank
-companion object Vault {                    -                           class Bank                      -
+companion object Vault {                    Vault 90                    object Bank.Vault               Module Vault
 fun close() {}                              close 100                   function Vault.close            -
-}                                           -                           class Bank                      -
+}                                           -                           object Bank.Vault               -
 }                                           -                           class Bank                      -
 
 // property_declaration

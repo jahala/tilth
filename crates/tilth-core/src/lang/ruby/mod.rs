@@ -177,7 +177,7 @@ const DEFINES: Definitions = Definitions::keyed(
         Row::new("module", Thing::Module),
         Row::new("assignment", Thing::Constant)
             .named(assigned)
-            .differs(&[Difference::Weight(40), Difference::FreeAtTop]),
+            .differs(&[Difference::FreeAtTop]),
     ],
 );
 

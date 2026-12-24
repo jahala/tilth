@@ -133,14 +133,15 @@ crates/tilth-core/src/
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
 │   │                    its nodes define; Thing, what a definition is, with
-│   │                    its label, its weight and its kind of outline entry;
+│   │                    its label, its weight, its kind of outline entry and
+│   │                    whether it holds members;
 │   │                    Reader, who asks
 │   ├── import_rules.rs  ImportRules, how a language's files name other
 │   │                    modules, share a package and pass names on; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Generated / minified detection
-│   └── treesitter.rs    extract_definition_name, the kinds that nest,
-│                        compiled_query (the compiled-`Query` cache)
+│   └── treesitter.rs    extract_definition_name, the kinds that wrap
+│                        definitions, compiled_query (the compiled-`Query` cache)
 │
 └── index/           Pre-computed indexes used by the relational-query paths
     ├── mod.rs
@@ -771,8 +772,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
      `spec(lang).defines` (see "What a node defines" below). It holds
      what a language declares without code of its own too: a field of a
      class or struct, a property or constant a type declares, a C++
-     member function declared in its class, and a Python or Ruby name
-     bound by assignment at module or class level. Such an assignment
+     member function declared in its class, a Python or Ruby name
+     bound by assignment at module or class level, and a JavaScript
+     member set to a function. A Python or Ruby assignment
      defines its name only when its target is a plain name (a Ruby
      constant), and only at its first binding in its scope
      (`treesitter::rebinds`). Fields and properties weigh 70, below the
@@ -782,7 +784,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
      decorators, `declare`), namespaces and modules, pass-through nodes
      (`#ifdef`, `extern "C"`, templates), a statement at the top of a
      file that defines nothing (`if`, `try`, `with`), and the body of a
-     `TYPE_KINDS` node are free (Python's root `module` is no type). A
+     type (`Definitions::is_type`) are free. A
      variable declared in a function body (`Definition::is_local`) is
      never a definition; in Bash only `local`, `declare` and `typeset`
      make one local, and a flag with `g` in it (`-g`, `-gA`) makes it
@@ -824,8 +826,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
    line, range and name are one hit, counted once: a C `typedef struct
    Foo { … } Foo;` is two grammar nodes of one definition. `enrich` labels each usage with its
    enclosing definition via `scope::enclosing_definition_at`. The `stratum_for_display`
-   sort key in `symbol.rs` ensures real code defs (weight ≥60) outrank
-   doc-heading defs (weight 30) when the display cap is binding.
+   sort key in `symbol.rs` puts code defs of any weight above
+   doc-heading defs, so the display cap never drops one for a heading.
 
 Both markdown paths (`read/outline/markdown.rs` for outlines and
 `find_defs_markdown_buf` for search defs) share the same parser and
@@ -1396,8 +1398,8 @@ So a new language is its own file and the lines that point at it:
   words its outline prints (`OutlineWords`), and its `ImportRules`. An
   answer most languages share has a name, as `TestRules::BY_DIRECTORY`,
   `EntryRules::COMMON` and `OutlineWords::COMMON` do.
-- List what its nodes define as the rows of its `Definitions`, one per
-  node kind of the grammar, each with the `Thing` it defines ("What a
+- List what its nodes define as the rows of its `Definitions`, each a
+  node kind of the grammar with the `Thing` it defines ("What a
   node defines" below). Search, the scope of a line and the outline all
   read these rows. Add a source to `tests/definitions/` with a heading for
   each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
@@ -1441,12 +1443,19 @@ Each language lists what its nodes define once, in its `Definitions`
 (`lang::definitions`). A `Row` is a node kind and the `Thing` a node of
 that kind defines: a function, a class, a field. The name printed in a
 label, the ranking weight and the kind of an outline entry follow from the
-thing, in one `match` each. A row whose name is not where
+thing, in one `match` each. So does whether it holds other definitions as
+its members (`Thing::holds_members`), which makes it their owner and the
+scope their names are in. One thing has one label and one weight in every
+language: a function without a body is a `Thing::Signature` and ranks below
+the body that implements it, whether a Rust trait, a Java interface or an
+Elixir function head declares it. A row whose name is not where
 `extract_definition_name` looks has a name reader of its own
 (`Row::named`), which also says when a node of its kind defines nothing.
-Several rows may share a kind: a node is of the first whose reader gives
-it a name, as a Go `type_spec` is a struct, an interface or another type
-by what it holds. Elixir's definitions are all `call` nodes or attributes,
+Several rows may share a kind. `Row::when` says which of its nodes a row is
+for, and a node is of the first row that is for it: a Go `type_spec` is a
+struct, an interface or another type by what it holds, a Kotlin
+`class_declaration` a class, an interface or an enum by its keyword, and a
+Python assignment a field where it stands in a class. Elixir's definitions are all `call` nodes or attributes,
 so its table looks one up by the word it starts with, `def` or `@type`
 (`Definitions::keyed`).
 
@@ -1460,36 +1469,41 @@ takes arguments as a function, and skips C's plain `#define`, most often a
 switch or a header's guard (`Thing::Define`).
 
 An answer that does not follow from the thing is a `Difference` in the row it
-holds for, such as `Weight(50)` on a TypeScript `type`. A row that keeps a
+holds for. A `Weight` of a row's own needs a fact about the language beside
+it: Elixir keeps two, since its `defmodule` holds functions as a class does
+and its `defstruct` is a macro. A row that keeps a
 definition from a reader (`NotInSearch`, `NotInScope`, `NotInOutline`) states
 a fact of the language: the name is another row's to define. A Rust `impl`
 adds to a type defined elsewhere, a shell's `export X=1` holds the assignment
 that defines `X`, and a JavaScript function value is found by the declaration
-that binds it. An assignment in a Python class is a field there
-(`FieldInType`), so the outline skips it.
+that binds it, or by the assignment that sets it: `res.send = function () {}`
+defines `send`, and `module.exports = function () {}` defines no name.
 
 A constructor of Java, C# or C++ has its type's name. It is a
 `Thing::Constructor`, a function that ranks below the type, so a call in it
 belongs to `Bank.Bank` and a search for `Bank` answers with the class first.
+In a C++ class body, `MACRO(x);` parses as a constructor's declaration
+does. A name without a type is one only when it is the class's own.
 
 The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
 to be searched by, and is an entry all the same. What else an entry says is
 the outline's, or the language's where languages differ (`EntryRules`): a
-Go group is a list of entries, as is the statement around a Python assignment
+Go group is a list of entries, as is the statement around an assignment
 or a TypeScript `namespace`, and an Elixir `@doc` is a doc comment. Python and
 Ruby define a name by its first assignment, so a later one is no entry. An
-import defines nothing. Its node kinds, or in Elixir and Ruby the words that begin it, stand in the
-language's `ImportRules`, since the query there also matches what no outline lists as
-an import: a Rust `mod`, a JavaScript `require`.
+import defines nothing. Its node kinds, or in Elixir and Ruby the words it
+starts with, stand in the language's `ImportRules`, since the query there also
+matches what no outline lists as an import: a Rust `mod`, a JavaScript
+`require`. The word before an entry's name is the language's
+(`OutlineWords::of`), and grok's sibling list prints the same one.
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in
 `tests/answers/`.
 
-Beside the table, `WRAPPER_KINDS`, `TYPE_KINDS`, `PASS_THROUGH_KINDS` and
-`FUNCTION_KINDS` in `lang::treesitter` say how definitions nest. They hold
-kinds that define nothing: a Python `decorated_definition`, a Kotlin
-`companion_object`, a closure.
+Beside the table, `WRAPPER_KINDS`, `PASS_THROUGH_KINDS` and `FUNCTION_KINDS`
+in `lang::treesitter` say how definitions nest. They hold kinds that define
+nothing: a Python `decorated_definition`, C's `#ifdef`, a closure.
 
 `.h` is the one extension two languages share. C's spec claims it and
 says when a header is C++ (`by_content`). `detect_file_type` reads it as

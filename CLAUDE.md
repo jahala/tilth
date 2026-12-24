@@ -13,11 +13,11 @@ crates/tilth-core/src/
     mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
     spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
-    definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight and outline kind follow from it), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
+    definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the declared package and its files, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of.
-    treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap, nest or hold definitions. compiled_query(): the one compiled-Query cache.
+    treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/

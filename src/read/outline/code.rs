@@ -201,21 +201,13 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         format!("[{}-{}]", entry.start_line, entry.end_line)
     };
 
-    let words = &spec(lang).words;
-    let kind_label = match entry.kind {
-        OutlineKind::Function => words.function,
-        OutlineKind::Class => "class",
-        OutlineKind::Struct => "struct",
-        OutlineKind::Interface => words.interface,
-        OutlineKind::TypeAlias => "type",
-        OutlineKind::Enum => "enum",
-        OutlineKind::Constant => "const",
-        OutlineKind::ImmutableVariable => "val",
-        OutlineKind::Variable => words.variable,
-        OutlineKind::Export => "export",
-        OutlineKind::Property => "prop",
-        OutlineKind::Module => words.module,
-        OutlineKind::Import => "import",
+    let word = spec(lang).words.of(entry);
+    // An `impl Store` and an `import Plug.Conn` start with their word.
+    let after_word = entry.name.strip_prefix(word);
+    let title = if after_word.is_some_and(|rest| rest.starts_with(' ')) {
+        entry.name.clone()
+    } else {
+        format!("{word} {}", entry.name)
     };
 
     // An export clause renders as written, once for all its specifiers.
@@ -228,7 +220,7 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         (Detail::Full, _) => {}
         (Detail::Signatures, Some(signature)) => return format!("{prefix}{range:<12} {signature}"),
         (Detail::Signatures | Detail::Names, _) => {
-            return format!("{prefix}{range:<12} {kind_label} {}", entry.name);
+            return format!("{prefix}{range:<12} {title}");
         }
     }
 
@@ -246,7 +238,7 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         format!("  // {truncated}")
     });
 
-    format!("{prefix}{range:<12} {kind_label} {}{sig}{doc}", entry.name)
+    format!("{prefix}{range:<12} {title}{sig}{doc}")
 }
 
 /// Fallback when tree-sitter grammar isn't available: the unknown-type view.
@@ -308,14 +300,26 @@ type UserId = String
         for (lang, source, rows) in [
             (
                 Lang::Rust,
-                "mod m {\n    fn f() {}\n}\ntrait T {}\n",
-                &["mod m", "fn f", "interface T"][..],
+                "mod m {\n    fn f() {}\n}\ntrait T {}\nimpl T for S {}\n",
+                &["mod m", "fn f", "trait T", " impl S"][..],
             ),
             (Lang::TypeScript, "let v = 1;\n", &["let v"]),
             (
                 Lang::Go,
                 "package p\n\nvar v = 1\n\nfunc f() {}\n",
                 &["var v", "fn f"],
+            ),
+            (Lang::Python, "v = 1\n", &["var v"]),
+            (Lang::Bash, "v=1\n", &["var v"]),
+            (
+                Lang::Swift,
+                "protocol P {}\nextension S {}\n",
+                &["protocol P", "extension S"],
+            ),
+            (
+                Lang::Elixir,
+                "defprotocol P do\nend\ndefmodule M do\n  import Shop.Till\nend\n",
+                &["protocol P", " import Shop.Till"],
             ),
             (
                 Lang::Kotlin,
@@ -537,8 +541,10 @@ fun main() {
             outline.contains("imports:"),
             "should have collapsed imports"
         );
-        // Interface (shown as class since Kotlin grammar uses class_declaration)
-        assert!(outline.contains("class Drawable"), "should have Drawable");
+        assert!(
+            outline.contains("interface Drawable"),
+            "should have Drawable"
+        );
         // Data class
         assert!(outline.contains("class Point"), "should have Point");
         // Regular class with methods
@@ -561,7 +567,7 @@ fun main() {
             "should have register method"
         );
         // Enum class
-        assert!(outline.contains("class Color"), "should have Color enum");
+        assert!(outline.contains("enum Color"), "should have Color enum");
         // Top-level functions
         assert!(
             outline.contains("fun isPalindrome"),

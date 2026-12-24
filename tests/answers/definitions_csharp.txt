@@ -22,10 +22,11 @@ struct Purse {                              Purse 100                   struct P
 
 // record_declaration
 record Line(int Amount);                    Line 100                    class Line                      Class Line
+record struct Coin(int Worth);              Coin 100                    struct Coin                     Struct Coin
 
 // interface_declaration
 interface Audit {                           Audit 100                   interface Audit                 Interface Audit
-void Check();                               Check 100                   function Audit.Check            Function Check, bodiless
+void Check();                               Check 50                    function Audit.Check            Function Check, bodiless
 }                                           -                           interface Audit                 -
 
 // enum_declaration
@@ -35,8 +36,18 @@ Left                                        -                           enum Sid
 
 // variable_declaration
 class Limits {                              Limits 100                  class Limits                    Class Limits
-int coins, notes;                           coins 40, notes 40          variable Limits.coins           -
+int coins, notes;                           coins 70, notes 70          class Limits                    -
 }                                           -                           class Limits                    -
+
+// variable_declaration
+class Rates {                               Rates 100                   class Rates                     Class Rates
+const                                       -                           class Rates                     -
+int LEFT = 1, RIGHT = 2;                    LEFT 80, RIGHT 80           const Rates.LEFT                -
+event Sent Changed;                         Changed 70                  class Rates                     -
+}                                           -                           class Rates                     -
+
+// variable_declaration
+var top = 1;                                top 40                      variable top                    -
 
 // property_declaration
 class Page {                                Page 100                    class Page                      Class Page

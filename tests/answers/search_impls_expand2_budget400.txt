@@ -2,7 +2,7 @@
 
 ## File overview: core/router.rs (5 lines)
 [1-]   imports: crate::core::context::Context
-[3-5]        interface Router
+[3-5]        trait Router
   [4]          fn route
              fn route(&self, ctx: &Context);
 
@@ -41,7 +41,7 @@
 ### core/engine.rs:5 [usage in struct Engine]
   [1-]   imports: crate::core::context::Context, crate::core::router::Router
 -> [4-6]        struct Engine
-  [8-131]      mod impl Engine
+  [8-131]      impl Engine
     [10-130]     fn run
 
 ### core/engine.rs:2 [usage]
@@ -49,4 +49,4 @@
 
 ... truncated: 1 expansion left out (budget: 400). Raise budget, or narrow with scope.
 
-(~360 tokens)
+(~358 tokens)

@@ -9,7 +9,7 @@ use tilth_core::lang::table::spec;
 use tilth_core::lang::treesitter::{
     declared_name, decorators_start, extract_definition_name, extract_impl_trait,
     extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
-    rebinds, NodeTextMode, PASS_THROUGH_KINDS, TYPE_KINDS, WRAPPER_KINDS,
+    rebinds, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS,
 };
 use tilth_core::search::walk::Walk;
 
@@ -583,11 +583,12 @@ fn walk_for_definitions(
         let definition = defines.read(n, lines, Reader::Search);
         definition.map(|definition| definition.name)
     };
+    let is_type = |n: tree_sitter::Node| defines.is_type(n, lines);
 
     let query = wanted.name;
     if let Some(definition) = defines_name(node, lines, query, defines) {
-        if !definition.is_local()
-            && !rebinds(node, &definition.name, lines, binds)
+        if !definition.is_local(lines)
+            && !rebinds(node, &definition.name, lines, binds, is_type)
             && owned_as_wanted(node, &definition.name, lines, lang, wanted, path, found)
         {
             let row = name_row(node);
@@ -707,8 +708,7 @@ fn adds_nesting(
         || defines.is_module(node, lines)
         || (defines.is_module(parent, lines) && is_body_of(node, parent))
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
-        // Python's file root is a `module`, a type kind, but a root is no type.
-        || (TYPE_KINDS.contains(&parent.kind()) && !at_top);
+        || defines.is_type(parent, lines);
     !free
 }
 
@@ -770,7 +770,7 @@ fn defines_name<'t>(
     node: tree_sitter::Node<'t>,
     lines: &[&str],
     query: &str,
-    defines: &Definitions,
+    defines: &'t Definitions,
 ) -> Option<Definition<'t>> {
     let mut definition = defines.read(node, lines, Reader::Search)?;
     if last_segment(&definition.name) == query {

@@ -5,15 +5,15 @@ work                                        -                           function
 }                                           -                           function post                   -
 
 # variable_assignment
-LIMIT=1                                     LIMIT 60                    definition LIMIT                Variable LIMIT
+LIMIT=1                                     LIMIT 60                    variable LIMIT                  Variable LIMIT
 
 # variable_assignment
-ROWS[0]=1                                   ROWS 60                     definition ROWS                 Variable ROWS
+ROWS[0]=1                                   ROWS 60                     variable ROWS                   Variable ROWS
 
 # declaration_command
-export RATE="                               RATE 60                     definition RATE                 Variable RATE
-1"                                          -                           definition RATE                 -
-declare SIDE=1                              SIDE 60                     definition SIDE                 Variable SIDE
+export RATE="                               RATE 60                     variable RATE                   Variable RATE
+1"                                          -                           variable RATE                   -
+declare SIDE=1                              SIDE 60                     variable SIDE                   Variable SIDE
 
 # declaration_command
 export BARE                                 -                           -                               Variable BARE
@@ -29,5 +29,5 @@ export sent_global=1                        sent_global 60              function
 }                                           -                           function locals                 -
 
 # declaration_command
-readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        definition FLOOR                Variable FLOOR
+readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        variable FLOOR                  Variable FLOOR
 declare -p                                  -                           -                               -

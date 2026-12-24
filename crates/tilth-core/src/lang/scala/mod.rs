@@ -10,6 +10,7 @@ use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
 };
+use crate::types::OutlineKind;
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -377,15 +378,17 @@ const SIBLING_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
-    Row::new("function_declaration", Thing::Signature)
-        .differs(&[Difference::Weight(100), Difference::WithBody]),
+    Row::new("function_declaration", Thing::Signature),
     Row::new("class_definition", Thing::Class),
     Row::new("trait_definition", Thing::Trait),
     Row::new("enum_definition", Thing::Enum),
     Row::new("type_definition", Thing::Type),
     Row::new("object_definition", Thing::Object),
-    Row::new("val_definition", Thing::Value),
-    Row::new("var_definition", Thing::Variable).differs(&[Difference::Weight(70)]),
+    // An outline says which of the two it is, in Scala's own word.
+    Row::new("val_definition", Thing::Property)
+        .differs(&[Difference::OutlinedAs(OutlineKind::ImmutableVariable)]),
+    Row::new("var_definition", Thing::Property)
+        .differs(&[Difference::OutlinedAs(OutlineKind::Variable)]),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -417,7 +420,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     words: OutlineWords {
         function: "def",
         interface: "trait",
-        variable: "var",
         module: "object",
+        ..OutlineWords::COMMON
     },
 };

@@ -10,6 +10,7 @@ use crate::lang::import_rules::{
     ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::treesitter::is_bodiless;
 use crate::manifests::Manifests;
 use crate::parser::{self, plain_text};
 
@@ -24,6 +25,7 @@ const CALLEE_QUERY: &str = concat!(
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
+    Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("class_declaration", Thing::Class),
     Row::new("interface_declaration", Thing::Interface),
