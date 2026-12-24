@@ -452,11 +452,7 @@ fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> Text<'static> {
 fn signature(head: &Head, text: &str, outline: Option<&tilth_core::Outline>) -> Text<'static> {
     let mut numbers = Vec::new();
     let mut body = String::new();
-    let declares = |outline: &&tilth_core::Outline| {
-        let mut entries = outline.entries.iter();
-        entries.any(|entry| entry.kind != OutlineKind::Import)
-    };
-    if let Some(outline) = outline.filter(declares) {
+    if let Some(outline) = outline {
         let lines: Vec<&str> = text.lines().collect();
         declared(&outline.entries, &mut numbers);
         numbers.retain(|&number| (1..=head.lines).contains(&number));
