@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -15,7 +15,7 @@ use tilth_core::search::walk::Walk;
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult};
+use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
@@ -87,9 +87,9 @@ struct Wanted<'a> {
     owner: Option<&'a str>,
 }
 
-/// Match `text` as a whole word. A boundary is asserted only next to a word
-/// character: `\b` cannot follow the `!` of Ruby's `save!`.
-pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, Error> {
+/// The regex for `text` as a whole word. A boundary is asserted only next to
+/// a word character: `\b` cannot follow the `!` of Ruby's `save!`.
+pub(crate) fn word_pattern(text: &str) -> String {
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let start = if is_word(text.chars().next()) {
         r"\b"
@@ -101,8 +101,12 @@ pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, Erro
     } else {
         ""
     };
-    let word_pattern = format!("{start}{}{end}", regex_syntax::escape(text));
-    RegexMatcher::new(&word_pattern).map_err(|e| Error::InvalidQuery {
+    format!("{start}{}{end}", regex_syntax::escape(text))
+}
+
+/// Match `text` as a whole word (see [`word_pattern`]).
+pub(crate) fn word_matcher(query: &str, text: &str) -> Result<RegexMatcher, Error> {
+    RegexMatcher::new(&word_pattern(text)).map_err(|e| Error::InvalidQuery {
         query: query.to_string(),
         reason: QueryFault::Syntax(e.to_string()),
     })
@@ -136,8 +140,9 @@ fn search_capped(
         .map(|f| f.definitions)
         .sum();
     let mut merged = walked.kept;
-    let mut skipped_large = walked.skipped_large;
-    skipped_large.sort();
+    let mut skipped = walked.skipped;
+    skipped.too_large.sort();
+    skipped.minified.sort();
     let mut other_owners = walked.other_owners;
     if definitions > 0 {
         other_owners.clear();
@@ -169,9 +174,9 @@ fn search_capped(
         usages: total - definitions,
         usages_by_qualified_text: owner.is_some(),
         facet_totals,
-        skipped_large,
+        skipped,
         past_line_bound: Vec::new(),
-        skipped_for: name.to_string(),
+        held: vec![name.to_string()],
         other_owners,
         // A definition spells the bare name, and a usage spells it too.
         hits: word_matcher(query, name)?,
@@ -191,8 +196,7 @@ struct Walked {
     /// The first `keep` matches in display order.
     kept: Vec<Hit>,
     per_file: Vec<FileCount>,
-    /// Files skipped for size although they hold the query.
-    skipped_large: Vec<PathBuf>,
+    skipped: Skipped,
     /// Definitions of a qualified query's name that other owners hold.
     other_owners: Vec<OtherOwner>,
 }
@@ -200,8 +204,8 @@ struct Walked {
 /// What one file adds to a symbol search.
 enum Scan {
     Matches(FileDefs),
-    /// Over the size cap, and the query occurs in it.
-    TooLarge,
+    /// Not searched, and the name occurs in it.
+    Skipped(Skip),
 }
 
 /// The matches found in one file, definitions first, and the definitions
@@ -229,7 +233,7 @@ fn walk_scope(
     let found: Mutex<Walked> = Mutex::new(Walked {
         kept: Vec::new(),
         per_file: Vec::new(),
-        skipped_large: Vec::new(),
+        skipped: Skipped::default(),
         other_owners: Vec::new(),
     });
 
@@ -253,12 +257,15 @@ fn walk_scope(
                     return ignore::WalkState::Continue
                 }
                 Scan::Matches(found) => (found.matches, found.others),
-                Scan::TooLarge => {
-                    found
+                Scan::Skipped(why) => {
+                    let skipped = &mut found
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .skipped_large
-                        .push(path.to_path_buf());
+                        .skipped;
+                    match why {
+                        Skip::TooLarge => skipped.too_large.push(path.to_path_buf()),
+                        Skip::Minified => skipped.minified.push(path.to_path_buf()),
+                    }
                     return ignore::WalkState::Continue;
                 }
             };
@@ -315,6 +322,15 @@ fn walk_scope(
 /// to a keyword heuristic for code without a grammar.
 fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     let none = || Scan::Matches(FileDefs::default());
+    // A file may define `name` without spelling the qualified text, so a
+    // file skipped is named when it holds the bare name.
+    let skipped = |why| {
+        if tilth_core::source::file_mentions(path, &[wanted.name]) {
+            Scan::Skipped(why)
+        } else {
+            none()
+        }
+    };
     let query = wanted.query;
     // Skip files that look minified by filename — `.min.js`, `app-min.css`.
     if path
@@ -322,21 +338,15 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         .and_then(|n| n.to_str())
         .is_some_and(tilth_core::lang::detection::is_minified_by_name)
     {
-        return none();
+        return skipped(Skip::Minified);
     }
 
     // Skip oversized files — avoid tree-sitter parsing multi-MB minified
-    // bundles — but say so when one holds the query.
+    // bundles.
     let file_size = match std::fs::metadata(path) {
         Ok(meta) => {
             if meta.len() > tilth_core::source::MAX_FILE_SIZE {
-                // A file may define `name` without spelling the qualified
-                // text, so a file skipped for size is named when it holds
-                // the bare name.
-                if tilth_core::source::file_mentions(path, &[wanted.name]) {
-                    return Scan::TooLarge;
-                }
-                return none();
+                return skipped(Skip::TooLarge);
             }
             meta.len()
         }
@@ -364,7 +374,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
     if file_size >= tilth_core::lang::detection::MINIFIED_CHECK_THRESHOLD
         && tilth_core::lang::detection::is_minified_by_content(content.as_bytes())
     {
-        return none();
+        return skipped(Skip::Minified);
     }
 
     let (file_lines, mtime) = file_metadata(path);

@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use thiserror::Error;
+use tilth_core::search::scope::split_qualified;
 use tilth_core::{shown, TilthError};
 
 use crate::exit::Exit;
-use crate::format::noun;
+use crate::format::{names_phrase, noun, skipped_notes};
+use crate::types::Skipped;
 
 /// Why a query failed. Its `Display` is what the user reads.
 #[derive(Debug, Error)]
@@ -20,6 +22,19 @@ pub enum Error {
     #[error("not found: {}{}", shown::path(path), did_you_mean(suggestion.as_deref()))]
     NotFound {
         path: PathBuf,
+        suggestion: Option<String>,
+    },
+    /// No file a search read under `scope` defines `query`, but the `skipped`
+    /// ones hold its name.
+    #[error(
+        "not found in the files searched: {query}{}{}",
+        skipped_lines(query, skipped, scope),
+        suggestion.as_ref().map_or_else(String::new, |s| format!("\ndid you mean: {s}"))
+    )]
+    NotSearched {
+        query: String,
+        skipped: Skipped,
+        scope: PathBuf,
         suggestion: Option<String>,
     },
     /// The file at `path` has no definition around `line`.
@@ -82,6 +97,13 @@ pub enum SectionFault {
     PastEnd { lines: usize },
 }
 
+/// A line for each kind of file in `skipped`, which hold `query`'s name.
+fn skipped_lines(query: &str, skipped: &Skipped, scope: &Path) -> String {
+    let held = names_phrase([split_qualified(query).1]);
+    let notes = skipped_notes(skipped, &held, scope);
+    notes.iter().map(|note| format!("\n> {note}")).collect()
+}
+
 fn did_you_mean(suggestion: Option<&str>) -> String {
     suggestion.map_or_else(String::new, |s| format!(" — did you mean: {s}"))
 }
@@ -119,7 +141,9 @@ impl Error {
     pub fn exit(&self) -> Exit {
         match self {
             Self::Io { .. } => Exit::Failed,
-            Self::NotFound { .. } | Self::NoDefinitionAt { .. } => Exit::Missing,
+            Self::NotFound { .. } | Self::NotSearched { .. } | Self::NoDefinitionAt { .. } => {
+                Exit::Missing
+            }
             Self::InvalidSection { reason, .. } => reason.exit(),
             Self::InvalidQuery { reason, .. } => reason.exit(),
             Self::NoGrammar { .. } | Self::IsDirectory { .. } => Exit::Refused,

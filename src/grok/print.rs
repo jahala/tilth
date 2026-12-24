@@ -12,6 +12,7 @@ use crate::fit::{counted, left_out};
 use crate::format::{and_more, names_phrase, noun, rel, skipped_files_note};
 use crate::search::callers::matched_by_name_note;
 use crate::search::window;
+use crate::types::Skip;
 use tilth_core::types::OutlineKind;
 
 /// Print `answer`, the answer to `request`, as compact markdown, its paths
@@ -51,15 +52,22 @@ impl Page<'_> {
         if let Some(fallback) = &self.request.fallback {
             let _ = write!(out, "{fallback}");
         }
-        self.definition(&mut out);
+        // The walk looked for the target's bare name, whatever qualified it.
+        let held = names_phrase([self.answer.target.name.as_str()]);
+        let skipped = &self.answer.skipped_large;
+        let skipped = skipped_files_note(Skip::TooLarge, skipped, &held, self.scope());
+        // With no caller to show, the file that may hold one comes first.
+        let (first, last) = if self.answer.callers.is_empty() && self.answer.tests.is_empty() {
+            (skipped, None)
+        } else {
+            (None, skipped)
+        };
+        self.definition(&mut out, first.as_deref());
         self.callees(&mut out);
         self.callers(&mut out);
         self.siblings(&mut out);
         self.tests(&mut out);
-        // The walk looked for the target's bare name, whatever qualified it.
-        let held = names_phrase([self.answer.target.name.as_str()]);
-        let skipped = &self.answer.skipped_large;
-        if let Some(note) = skipped_files_note(skipped, &held, self.scope()) {
+        if let Some(note) = last {
             let _ = writeln!(out, "\n\n> {note}");
         }
         if !self.left.is_empty() {
@@ -79,9 +87,9 @@ impl Page<'_> {
         (shown, held + self.answer.capped(step))
     }
 
-    /// The header, the ambiguity note, the signature, the first line of the
-    /// doc and the bodies.
-    fn definition(&self, out: &mut String) {
+    /// The header, the `skipped` files' note, the ambiguity note, the
+    /// signature, the first line of the doc and the bodies.
+    fn definition(&self, out: &mut String, skipped: Option<&str>) {
         let target = &self.answer.target;
         let path = rel(&target.path, self.scope());
         let _ = writeln!(
@@ -89,6 +97,9 @@ impl Page<'_> {
             "# grok: {} [{path}:{}]",
             target.name, target.start_line
         );
+        if let Some(note) = skipped {
+            let _ = writeln!(out, "\n> {note}");
+        }
         let others = target.other_def_count;
         if others > 0 {
             let _ = writeln!(
@@ -358,6 +369,22 @@ mod tests {
         answer.total_siblings = 17;
         let out = print(&answer, &request(u64::MAX));
         assert!(out.contains("... and 16 more"));
+    }
+
+    #[test]
+    fn a_skipped_file_leads_when_no_caller_or_test_was_found() {
+        let note = "> 1 file over 500 KB contains `f` and was not searched: huge.rs\n";
+        let mut alone = bare();
+        alone.skipped_large = vec!["/r/huge.rs".into()];
+        let out = print(&alone, &request(1));
+        assert!(
+            out.starts_with(&format!("# grok: f [a.rs:1]\n\n{note}")),
+            "{out}"
+        );
+        assert_eq!(out.matches(note).count(), 1, "{out}");
+        let out = print(&answer(0), &request(u64::MAX));
+        assert!(out.ends_with(&format!("\n{note}")), "{out}");
+        assert_eq!(out.matches(note).count(), 1, "{out}");
     }
 
     /// A longer prefix can print shorter, since it takes from the counts of

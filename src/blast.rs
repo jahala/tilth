@@ -10,6 +10,7 @@ use crate::diff::matching::{build_diff_symbols, match_symbols};
 use crate::diff::{ChangeType, BLAST_STOP_AFTER};
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
 use crate::timeout::{SpawnFailure, TimeLimit};
+use crate::types::Skip;
 use tilth_core::index::bloom::BloomFilterCache;
 use tilth_core::lang::detect_file_type_with_content;
 use tilth_core::search::callers::{find_callers_batch, Caller};
@@ -420,7 +421,7 @@ fn format_callers(callers: &Callers) -> String {
     }
 
     let names = names_phrase(touched.iter().map(String::as_str));
-    if let Some(sentence) = skipped_files_note(skipped_large, &names, scope) {
+    if let Some(sentence) = skipped_files_note(Skip::TooLarge, skipped_large, &names, scope) {
         let _ = writeln!(out, "> {sentence}");
     }
     out

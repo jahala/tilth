@@ -1,7 +1,7 @@
 use std::fmt::{Display, Write};
 use std::path::{Path, PathBuf};
 
-use crate::types::{estimate_tokens, ViewMode};
+use crate::types::{estimate_tokens, Skip, Skipped, ViewMode};
 use tilth_core::{shown, Unit};
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
@@ -61,23 +61,42 @@ pub(crate) fn names_phrase<'a>(names: impl IntoIterator<Item = &'a str>) -> Stri
 /// How many files a note names before it counts the rest.
 pub(crate) const FILES_SHOWN: usize = 5;
 
-/// The sentence that names the files a walk skipped for size although they
-/// contain `held`, relative to `scope`: "1 file over 500 KB contains `run`
-/// and was not searched: big.rs". `None` when there are none. Each caller
-/// sets the sentence in its own output.
-pub(crate) fn skipped_files_note(skipped: &[PathBuf], held: &str, scope: &Path) -> Option<String> {
-    if skipped.is_empty() {
+/// The sentence that names the files a walk skipped for the reason `why`
+/// although they contain `held`, relative to `scope`: "1 file over 500 KB
+/// contains `run` and was not searched: big.rs". `None` when there are none.
+/// Each caller sets the sentence in its own output.
+pub(crate) fn skipped_files_note(
+    why: Skip,
+    skipped: &[PathBuf],
+    held: &str,
+    scope: &Path,
+) -> Option<String> {
+    let count = skipped.len();
+    if count == 0 {
         return None;
     }
-    let files = capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN);
-    let (count, contains, was) = match skipped.len() {
-        1 => ("1 file".to_string(), "contains", "was"),
-        n => (format!("{n} files"), "contain", "were"),
+    let file = noun(count, "file", "files");
+    let kind = match why {
+        Skip::TooLarge => format!("{file} over {}", tilth_core::source::max_file_size_label()),
+        Skip::Minified => format!("minified {file}"),
     };
     Some(format!(
-        "{count} over {} {contains} {held} and {was} not searched: {files}",
-        tilth_core::source::max_file_size_label(),
+        "{count} {kind} {} {held} and {} not searched: {}",
+        noun(count, "contains", "contain"),
+        noun(count, "was", "were"),
+        capped_list(skipped.iter().map(|p| rel(p, scope)), FILES_SHOWN),
     ))
+}
+
+/// A sentence for each reason `skipped` has files for.
+pub(crate) fn skipped_notes(skipped: &Skipped, held: &str, scope: &Path) -> Vec<String> {
+    [
+        (Skip::TooLarge, &skipped.too_large),
+        (Skip::Minified, &skipped.minified),
+    ]
+    .into_iter()
+    .filter_map(|(why, files)| skipped_files_note(why, files, held, scope))
+    .collect()
 }
 
 /// Build the standard header line:
