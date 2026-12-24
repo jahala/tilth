@@ -15,40 +15,6 @@ pub const WRAPPER_KINDS: &[&str] = &[
     "declaration_command",
 ];
 
-/// Type-like nodes whose body holds members: classes, structs, traits,
-/// interfaces, impls, objects and modules. Their body adds no nesting of its
-/// own, and a member's enclosing scope is qualified by the nearest one.
-pub const TYPE_KINDS: &[&str] = &[
-    "class_declaration",
-    "class_definition",
-    "abstract_class_declaration",
-    "class",
-    "class_specifier",
-    "struct_specifier",
-    "union_specifier",
-    "struct_item",
-    "struct_declaration",
-    "record_declaration",
-    "impl_item",
-    "interface_declaration",
-    "trait_item",
-    "trait_declaration",
-    "trait_definition",
-    "protocol_declaration",
-    "object_declaration",
-    "object_definition",
-    "companion_object",
-    "type_declaration",
-    "enum_item",
-    "enum_declaration",
-    "enum_definition",
-    "module",
-    "mod_item",
-    "internal_module",
-    "namespace_definition",
-    "namespace_declaration",
-];
-
 /// Nodes that decorate the definition after them and sit beside it in the
 /// tree: Python and TypeScript-member decorators, Rust attributes. (A Java
 /// annotation or a TypeScript class decorator is inside its declaration.)
@@ -113,13 +79,16 @@ pub const FUNCTION_KINDS: &[&str] = &[
 ];
 
 /// Whether the nearest function or type around `node` is a function.
-pub(crate) fn in_function(node: tree_sitter::Node) -> bool {
+pub(crate) fn in_function(
+    node: tree_sitter::Node,
+    is_type: impl Fn(tree_sitter::Node) -> bool,
+) -> bool {
     let mut parent = node.parent();
     while let Some(p) = parent {
         if FUNCTION_KINDS.contains(&p.kind()) {
             return true;
         }
-        if TYPE_KINDS.contains(&p.kind()) {
+        if is_type(p) {
             return false;
         }
         parent = p.parent();
@@ -278,19 +247,20 @@ pub fn assigned_name(node: tree_sitter::Node, lines: &[&str], target: &str) -> O
 /// declare a name by assigning it, so its first binding in a scope is its
 /// definition and a later one is a use. The scope is the nearest enclosing
 /// function or type, else the file; a nested function or type is a scope of
-/// its own and is not searched. Only an assignment rebinds.
+/// its own and is not searched. Only an assignment rebinds. `is_type` says
+/// whether a node is a type.
 #[must_use]
 pub fn rebinds(
     node: tree_sitter::Node,
     name: &str,
     lines: &[&str],
     binds: impl Fn(tree_sitter::Node) -> Option<String>,
+    is_type: impl Fn(tree_sitter::Node) -> bool,
 ) -> bool {
     if node.kind() != "assignment" {
         return false;
     }
-    let opens_scope =
-        |n: tree_sitter::Node| FUNCTION_KINDS.contains(&n.kind()) || TYPE_KINDS.contains(&n.kind());
+    let opens_scope = |n: tree_sitter::Node| FUNCTION_KINDS.contains(&n.kind()) || is_type(n);
     let mut scope = node;
     while let Some(parent) = scope.parent() {
         scope = parent;
@@ -414,6 +384,19 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
     }
 
     None
+}
+
+/// Whether function `node` is declared without a body. Kotlin's grammar gives
+/// the body no field.
+pub(crate) fn is_bodiless(node: tree_sitter::Node) -> bool {
+    node.child_by_field_name("body").is_none() && !has_child(node, "function_body")
+}
+
+/// Whether `node` holds a node or a token of `kind`.
+pub(crate) fn has_child(node: tree_sitter::Node, kind: &str) -> bool {
+    let mut cursor = node.walk();
+    let found = node.children(&mut cursor).any(|c| c.kind() == kind);
+    found
 }
 
 /// Controls how [`node_text_simple`] renders a node that spans multiple lines.
@@ -725,7 +708,7 @@ mod tests {
             .iter()
             .map(|&a| {
                 let name = binds(a).expect("a plain name");
-                let rebound = rebinds(a, &name, &lines, binds);
+                let rebound = rebinds(a, &name, &lines, binds, |n| n.kind() == "class_definition");
                 (a.start_position().row + 1, name, rebound)
             })
             .collect();

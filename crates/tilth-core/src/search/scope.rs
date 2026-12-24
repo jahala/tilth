@@ -11,8 +11,7 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    extract_definition_name, node_text_simple, NodeTextMode, DECORATOR_KINDS, PASS_THROUGH_KINDS,
-    TYPE_KINDS, WRAPPER_KINDS,
+    node_text_simple, NodeTextMode, DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS,
 };
 use crate::parsed::Parsed;
 use crate::types::Lang;
@@ -97,15 +96,14 @@ pub(super) fn definition<'t>(
     spec(lang)
         .defines
         .read(node, lines, Reader::Scope)
-        .filter(|definition| !definition.is_local())
+        .filter(|definition| !definition.is_local(lines))
 }
 
 /// The name of the type or module that owns definition `node`, if any: the
-/// nearest enclosing class, struct, trait, interface, module or Rust `impl`
-/// (by its type), a Go method's receiver type, the class a C++ member
-/// defined outside it names (`int B::run()`), or a definition whose row says
-/// it owns what it holds. This is the owner a qualified name such as `B::run`
-/// or `Context.reset` names.
+/// nearest enclosing one (a Rust `impl` by its type), a Go method's receiver
+/// type, the class a C++ member defined outside it names (`int B::run()`),
+/// or a definition whose row says it owns what it holds. This is the owner a
+/// qualified name such as `B::run` or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
     if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {
@@ -114,19 +112,15 @@ pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> 
     let defines = &spec(lang).defines;
     let mut parent = node.parent();
     while let Some(p) = parent {
-        if TYPE_KINDS.contains(&p.kind()) {
-            let name = if p.kind() == "impl_item" {
-                p.child_by_field_name("type")
-                    .and_then(|t| base_type_name(t, lines))
-            } else {
-                extract_definition_name(p, lines)
-            };
-            if name.is_some() {
-                return name;
-            }
-        }
-        if let Some(name) = defines.owner(p, lines) {
-            return Some(name);
+        // The table names an `impl` by its type as written: `Store<T>`.
+        let name = if p.kind() == "impl_item" {
+            p.child_by_field_name("type")
+                .and_then(|t| base_type_name(t, lines))
+        } else {
+            defines.owner(p, lines)
+        };
+        if name.is_some() {
+            return name;
         }
         parent = p.parent();
     }

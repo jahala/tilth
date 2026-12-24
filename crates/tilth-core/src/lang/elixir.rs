@@ -12,7 +12,7 @@ use crate::lang::import_rules::{
 };
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::test_calls::called_tests;
-use crate::lang::treesitter::{first_line, node_text_simple, NodeTextMode};
+use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -81,22 +81,24 @@ fn is_keyword(name: &str) -> bool {
 const DEFINES: Definitions = Definitions::keyed(
     word,
     &[
+        // A module is Elixir's unit of code, as a class is elsewhere, so it
+        // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[
-                Difference::Owns,
-                Difference::Weight(100),
-                Difference::ListsAsType,
-            ]),
+            .differs(&[Difference::Weight(100), Difference::ListsAsType]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),
         Row::new("defimpl", Thing::Impl)
             .named(module_name)
             .differs(MODULE),
+        head("def"),
         function("def"),
+        head("defp"),
         function("defp"),
+        head("defmacro"),
         function("defmacro"),
+        head("defmacrop"),
         function("defmacrop"),
         function("defguard"),
         function("defguardp"),
@@ -119,18 +121,26 @@ const fn function(word: &'static str) -> Row {
         .differs(&[Difference::Owns, Difference::FreeAtTop])
 }
 
+/// A head alone: a function of a protocol, or the one that gives a function
+/// with several clauses its defaults.
+const fn head(word: &'static str) -> Row {
+    Row::new(word, Thing::Signature)
+        .when(is_head_alone)
+        .named(head_name)
+        .differs(&[Difference::FreeAtTop])
+}
+
 /// A struct is the module around it (`%MyModule{}`) and has no name of its
-/// own, so it goes by the word that defines it.
+/// own, so it goes by the word that defines it. That word names a macro
+/// (`Kernel.defstruct`), whose definition ranks above each use of it.
 const fn structure(word: &'static str) -> Row {
-    Row::new(word, Thing::Struct).named(keyword).differs(&[
-        Difference::Owns,
-        Difference::FreeAtTop,
-        Difference::Weight(80),
-    ])
+    Row::new(word, Thing::Struct)
+        .named(keyword)
+        .differs(&[Difference::FreeAtTop, Difference::Weight(80)])
 }
 
 /// A protocol and an implementation are modules too.
-const MODULE: &[Difference] = &[Difference::Owns, Difference::NestsAsModule];
+const MODULE: &[Difference] = &[Difference::NestsAsModule];
 
 /// The word a call or an attribute starts with: `def`, `@type`. Any other node
 /// has none, and not its kind either: a module's name is an `alias` node.
@@ -206,6 +216,11 @@ fn module_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 /// The name a function's head gives it.
 fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     first_argument(node).and_then(|head| name_of_head(head, lines))
+}
+
+/// Whether function `node` has no body, neither `do ... end` nor `, do: ...`.
+fn is_head_alone(node: tree_sitter::Node) -> bool {
+    !has_child(node, "do_block") && arguments(node).is_some_and(|a| a.named_child_count() == 1)
 }
 
 /// The word of a call that has arguments.
@@ -310,7 +325,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     is_callee_keyword: is_keyword,
     tests: TESTS,
-    words: OutlineWords::COMMON,
+    words: OutlineWords {
+        interface: "protocol",
+        ..OutlineWords::COMMON
+    },
 };
 
 const IMPORTS: ImportRules = ImportRules {

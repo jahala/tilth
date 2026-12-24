@@ -1,5 +1,7 @@
 //! Swift language spec.
 
+use tree_sitter::Node;
+
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
     compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Reference,
@@ -8,6 +10,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
 };
+use crate::lang::treesitter::is_bodiless;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -21,7 +24,7 @@ const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
 /// that shape and the plain ones alike: `f()`, `book.f()`, `Ledger.f()`,
 /// `self.f()` and the implicit member `.f()`. A name followed by anything
 /// before the call's suffix (`book` in `book.f()`) is not the callee.
-fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
+fn callee_is_call(node: &Node, _content: &[u8]) -> bool {
     let mut tail = *node;
     while let Some(parent) = tail.parent() {
         if parent.kind() == "call_expression" {
@@ -43,14 +46,26 @@ const SIBLING_QUERY: &str =
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),
     Row::new("protocol_function_declaration", Thing::Signature),
+    Row::new("init_declaration", Thing::Signature).when(is_bodiless),
     Row::new("init_declaration", Thing::Function),
     Row::new("deinit_declaration", Thing::Function).named(|_, _| Some("deinit".to_owned())),
+    Row::new("class_declaration", Thing::Struct).when(|node| is_declared_as(node, "struct")),
+    Row::new("class_declaration", Thing::Enum).when(|node| is_declared_as(node, "enum")),
+    Row::new("class_declaration", Thing::Actor).when(|node| is_declared_as(node, "actor")),
+    Row::new("class_declaration", Thing::Extension).when(|node| is_declared_as(node, "extension")),
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
     Row::new("typealias_declaration", Thing::Type),
     Row::new("property_declaration", Thing::Property),
     Row::new("protocol_property_declaration", Thing::Property),
 ]);
+
+/// Whether `node` is declared with `keyword`. The grammar gives a class, a
+/// struct, an enum, an actor and an extension one node kind.
+fn is_declared_as(node: Node, keyword: &str) -> bool {
+    node.child_by_field_name("declaration_kind")
+        .is_some_and(|kind| kind.kind() == keyword)
+}
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Swift",
@@ -74,7 +89,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
     tests: TestRules::BY_DIRECTORY,
-    words: OutlineWords::COMMON,
+    words: OutlineWords {
+        interface: "protocol",
+        module: "extension",
+        ..OutlineWords::COMMON
+    },
 };
 
 const IMPORTS: ImportRules = ImportRules {
@@ -109,7 +128,7 @@ fn is_line(line: &str) -> bool {
 
 /// `import A` binds the module and every public name in it;
 /// `import struct A.B` binds `B` alone.
-fn read_import(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) {
+fn read_import(node: Node, src: &str, out: &mut Vec<Reference>) {
     let mut cursor = node.walk();
     let Some(path) = node
         .named_children(&mut cursor)

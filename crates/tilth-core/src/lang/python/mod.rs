@@ -3,7 +3,7 @@
 
 mod imports;
 
-use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::spec::{
     EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
     TestRules,
@@ -64,10 +64,18 @@ const TESTS: TestRules = TestRules {
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
     Row::new("class_definition", Thing::Class),
-    Row::new("assignment", Thing::Variable)
-        .named(assigned)
-        .differs(&[Difference::FieldInType]),
+    Row::new("assignment", Thing::Field)
+        .when(in_class)
+        .named(assigned),
+    Row::new("assignment", Thing::Variable).named(assigned),
 ]);
+
+/// Whether an assignment is a statement of a class's own body.
+fn in_class(assignment: tree_sitter::Node) -> bool {
+    let block = assignment.parent().and_then(|statement| statement.parent());
+    let holder = block.and_then(|block| block.parent());
+    holder.is_some_and(|holder| holder.kind() == "class_definition")
+}
 
 /// The plain name an assignment binds: `self.x = 1` sets an attribute, and
 /// `a, b = pair` unpacks.

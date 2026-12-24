@@ -233,10 +233,9 @@ pub(super) mod tests {
         answer.siblings = (0..10)
             .map(|i| SiblingEntry {
                 name: format!("sibling{i}"),
-                kind: OutlineKind::Function,
                 start_line: line(i),
                 end_line: line(i),
-                signature: None,
+                label: "fn".into(),
             })
             .collect();
         answer.total_siblings = 10 + capped;
@@ -415,10 +414,9 @@ pub(super) mod tests {
         answer.siblings = (0..30)
             .map(|i| SiblingEntry {
                 name: format!("sibling{i}"),
-                kind: OutlineKind::Function,
                 start_line: 1,
                 end_line: 1,
-                signature: Some("fn sibling(a: usize, b: usize)".into()),
+                label: "fn sibling(a: usize, b: usize)".into(),
             })
             .collect();
         answer.total_siblings = 30;

@@ -27,18 +27,18 @@ end                                         -                           function
 end                                         -                           module Books                    -
 
 # assignment
-LIMIT = 1                                   LIMIT 40                    const LIMIT                     Constant LIMIT
+LIMIT = 1                                   LIMIT 80                    const LIMIT                     Constant LIMIT
 LIMIT = 2                                   -                           const LIMIT                     -
 lower = 1                                   -                           -                               -
 Shop::RATE = 1                              -                           -                               -
 
 # assignment
 class Purse                                 Purse 100                   class Purse                     Class Purse
-COINS = 1                                   COINS 40                    const Purse.COINS               Constant COINS
+COINS = 1                                   COINS 80                    const Purse.COINS               Constant COINS
 end                                         -                           class Purse                     -
 
 # assignment
-DEEP = [                                    DEEP 40                     const DEEP                      Constant DEEP
+DEEP = [                                    DEEP 80                     const DEEP                      Constant DEEP
 begin                                       -                           const DEEP                      -
 class Deep                                  Deep 100                    class Deep                      -
 end                                         -                           class Deep                      -

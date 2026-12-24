@@ -8,6 +8,12 @@ func (l *Ledger) open() {
 work()
 }
 
+// function_declaration
+func add(a int) int
+
+// method_declaration
+func (l *Ledger) sub(a int)
+
 // type_spec
 type Ledger struct {
 total int

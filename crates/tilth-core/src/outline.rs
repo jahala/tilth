@@ -176,16 +176,8 @@ fn node_to_entry(
             )
         });
     };
-    // Below the top, `node` is in a type.
-    if depth > 0 && definition.is_field_in_type() {
-        return None;
-    }
     let kind = definition.outlined()?;
-    let holds_members = matches!(
-        kind,
-        OutlineKind::Class | OutlineKind::Struct | OutlineKind::Module | OutlineKind::Interface
-    );
-    let children = if holds_members && depth < 1 {
+    let children = if definition.thing().holds_members() && depth < 1 {
         // The types in a module list their members, those in a type do not.
         let is_module = definition.lists_as_module();
         collect_children(node, lines, lang, if is_module { depth } else { depth + 1 })
@@ -315,8 +307,9 @@ fn collect_children(
 
     // Look for a body node first (C# uses `declaration_list` instead of
     // `*_body`/`*_block`, C/C++ classes and structs a `field_declaration_list`,
-    // a PHP namespace a `compound_statement`, and a Go interface keeps its
-    // methods in an `interface_type`)
+    // a PHP namespace a `compound_statement` and an enum an
+    // `enum_declaration_list`, and a Go interface keeps its methods in an
+    // `interface_type`)
     let body = node.children(&mut cursor).find(|c| {
         let k = c.kind();
         k.contains("body")
@@ -324,6 +317,7 @@ fn collect_children(
             || k == "declaration_list"
             || k == "field_declaration_list"
             || k == "compound_statement"
+            || k == "enum_declaration_list"
             || k == "interface_type"
     });
 
@@ -1313,20 +1307,13 @@ type (
                 leaf("size", Property, 4, 4),
             ])
         );
-        // The Kotlin grammar parses an `interface` as a class declaration.
         assert_eq!(
             tree(entries_of(kotlin, Lang::Kotlin)),
-            vec![Node(
-                "Store".into(),
-                OutlineKind::Class,
-                1,
-                5,
-                vec![
-                    leaf("get", Function, 2, 2),
-                    leaf("set", Function, 3, 3),
-                    leaf("size", Property, 4, 4),
-                ],
-            )]
+            store(vec![
+                leaf("get", Function, 2, 2),
+                leaf("set", Function, 3, 3),
+                leaf("size", Property, 4, 4),
+            ])
         );
     }
 

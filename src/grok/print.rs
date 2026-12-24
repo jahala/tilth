@@ -13,7 +13,6 @@ use crate::format::{and_more, names_phrase, noun, rel, skipped_files_note};
 use crate::search::callers::matched_by_name_note;
 use crate::search::window;
 use crate::types::Skip;
-use tilth_core::types::OutlineKind;
 
 /// Print `answer`, the answer to `request`, as compact markdown, its paths
 /// relative to the scope's directory.
@@ -212,14 +211,10 @@ impl Page<'_> {
         let path = rel(&answer.target.path, self.scope());
         let _ = writeln!(out, "\n## siblings ({path})");
         for sibling in &answer.siblings[..count(self.kept, Step::Sibling)] {
-            let label = sibling.signature.as_deref();
             let _ = writeln!(
                 out,
                 "{:<24} [{}-{}]   {}",
-                sibling.name,
-                sibling.start_line,
-                sibling.end_line,
-                label.unwrap_or_else(|| kind_label(sibling.kind))
+                sibling.name, sibling.start_line, sibling.end_line, sibling.label
             );
         }
         self.and_more(out, Step::Sibling);
@@ -312,20 +307,6 @@ fn kinds(count: impl Fn(Step) -> usize) -> String {
     counted(Step::ALL.map(|step| (count(step), step.nouns())))
 }
 
-fn kind_label(kind: OutlineKind) -> &'static str {
-    match kind {
-        OutlineKind::Function => "fn",
-        OutlineKind::Struct => "struct",
-        OutlineKind::Class => "class",
-        OutlineKind::Enum => "enum",
-        OutlineKind::TypeAlias => "type",
-        OutlineKind::Interface => "trait",
-        OutlineKind::Constant => "const",
-        OutlineKind::Variable | OutlineKind::ImmutableVariable => "var",
-        _ => "",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,10 +342,9 @@ mod tests {
         let mut answer = bare();
         answer.siblings = vec![SiblingEntry {
             name: "peer".into(),
-            kind: OutlineKind::Function,
             start_line: 5,
             end_line: 8,
-            signature: None,
+            label: "fn".into(),
         }];
         answer.total_siblings = 17;
         let out = print(&answer, &request(u64::MAX));

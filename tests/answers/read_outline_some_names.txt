@@ -2,6 +2,6 @@
 
 [1-]   imports: crate::core::context::Context, crate::core::router::Router
 [4-6]        struct Engine
-[8-131]      mod impl Engine
+[8-131]      impl Engine
 
 > Outline shortened: signatures and docs left out; 3 of 4 entries shown. Read lines with section: "4-6".

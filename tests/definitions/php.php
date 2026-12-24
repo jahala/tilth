@@ -41,6 +41,8 @@ trait Report {
 // enum_declaration
 enum Side {
 case Left;
+function turned() {
+}
 }
 
 // namespace_definition

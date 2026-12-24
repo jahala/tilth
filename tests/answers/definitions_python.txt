@@ -16,8 +16,8 @@ post.name = 1                               -                           -       
 
 # assignment
 class Purse:                                Purse 100                   class Purse                     Class Purse
-    coins: int = 1                          coins 40                    class Purse                     -
-    size: int                               size 40                     class Purse                     -
+    coins: int = 1                          coins 70                    class Purse                     -
+    size: int                               size 70                     class Purse                     -
 
 # decorated_definition
 @wrap                                       -                           -                               -

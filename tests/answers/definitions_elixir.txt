@@ -10,6 +10,15 @@ work()                                      -                           function
 end                                         -                           function Bank.open              -
 end                                         -                           module Bank                     -
 
+# def
+defmodule Heads do                          Heads 100                   module Heads                    Module Heads
+def sum(a, b \\ 1)                          sum 50                      function Heads.sum              Function sum, bodiless
+def sum(a, b), do: a + b                    sum 100                     function Heads.sum              Function sum
+defp less(a) when a > 1                     less 50                     function Heads.less             Function less, bodiless
+defmacro more(a)                            more 50                     function Heads.more             Function more, bodiless
+defmacrop most                              most 50                     function Heads.most             Function most, bodiless
+end                                         -                           module Heads                    -
+
 # defp
 defmodule Bank1 do                          Bank1 100                   module Bank1                    Module Bank1
 defp close, do: 1                           close 100                   function Bank1.close            Function close
@@ -56,7 +65,7 @@ end                                         -                           module B
 
 # defprotocol
 defprotocol Audit do                        Audit 100                   protocol Audit                  Interface Audit
-def check(a)                                check 100                   function Audit.check            Function check
+def check(a)                                check 50                    function Audit.check            Function check, bodiless
 end                                         -                           protocol Audit                  -
 
 # defimpl

@@ -19,6 +19,8 @@ pub enum Thing {
     /// name: in Java, C# and C++.
     Constructor,
     Class,
+    /// A class whose methods run one at a time: Swift's `actor`.
+    Actor,
     Struct,
     Enum,
     Interface,
@@ -27,16 +29,18 @@ pub enum Thing {
     /// A name given to a type.
     Type,
     Impl,
+    /// Members added to a type defined elsewhere: Swift's `extension`.
+    Extension,
     Object,
     /// A module or a namespace.
     Module,
     Constant,
     Static,
-    /// A variable bound once: Scala's `val`.
-    Value,
     Variable,
     /// A variable of the whole program, even set in a function: a shell's.
     Global,
+    /// A member read and set as a variable is: a `val` or a `var` of Kotlin
+    /// and Scala too, in a type or in a file.
     Property,
     Field,
     /// A macro that takes arguments.
@@ -57,6 +61,7 @@ impl Thing {
         match self {
             Self::Function | Self::Signature | Self::Constructor => "function",
             Self::Class => "class",
+            Self::Actor => "actor",
             Self::Struct => "struct",
             Self::Enum => "enum",
             Self::Interface => "interface",
@@ -64,12 +69,12 @@ impl Thing {
             Self::Protocol => "protocol",
             Self::Type => "type",
             Self::Impl => "impl",
+            Self::Extension => "extension",
             Self::Object => "object",
             Self::Module => "module",
-            Self::Constant | Self::Value => "const",
+            Self::Constant => "const",
             Self::Static => "static",
-            Self::Variable => "variable",
-            Self::Global => "definition",
+            Self::Variable | Self::Global => "variable",
             Self::Property => "property",
             Self::Field => "field",
             Self::Macro | Self::Define => "macro",
@@ -82,15 +87,16 @@ impl Thing {
         match self {
             Self::Function
             | Self::Class
+            | Self::Actor
             | Self::Struct
             | Self::Enum
             | Self::Interface
             | Self::Trait
             | Self::Protocol
             | Self::Type => 100,
-            Self::Impl | Self::Object => 90,
+            Self::Impl | Self::Extension | Self::Object => 90,
             Self::Constant | Self::Static | Self::Macro | Self::Define => 80,
-            Self::Module | Self::Value | Self::Property | Self::Field => 70,
+            Self::Module | Self::Property | Self::Field => 70,
             // Well below the type it shares a name with, which can be in
             // another file, and above its own declaration.
             Self::Global | Self::Constructor => 60,
@@ -107,35 +113,62 @@ impl Thing {
             Self::Function | Self::Signature | Self::Constructor | Self::Macro => {
                 OutlineKind::Function
             }
-            Self::Class => OutlineKind::Class,
+            Self::Class | Self::Actor => OutlineKind::Class,
             Self::Struct => OutlineKind::Struct,
             Self::Enum => OutlineKind::Enum,
             Self::Interface | Self::Trait | Self::Protocol => OutlineKind::Interface,
             Self::Type => OutlineKind::TypeAlias,
-            Self::Impl | Self::Object | Self::Module => OutlineKind::Module,
+            Self::Impl | Self::Extension | Self::Object | Self::Module => OutlineKind::Module,
             Self::Constant | Self::Static => OutlineKind::Constant,
-            Self::Value => OutlineKind::ImmutableVariable,
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
-            // The entry of an `export` is the definition it wraps.
+            // With the fields of its classes, a Python file of data models
+            // went from 48 entries to 264. The entry of an `export` is the
+            // definition it wraps.
             Self::Field | Self::Define | Self::Export => return None,
         })
+    }
+
+    /// Whether it holds other definitions as its members: a type or a module.
+    pub(crate) const fn holds_members(self) -> bool {
+        match self {
+            Self::Class
+            | Self::Actor
+            | Self::Struct
+            | Self::Enum
+            | Self::Interface
+            | Self::Trait
+            | Self::Protocol
+            | Self::Impl
+            | Self::Extension
+            | Self::Object
+            | Self::Module => true,
+            Self::Function
+            | Self::Signature
+            | Self::Constructor
+            | Self::Type
+            | Self::Constant
+            | Self::Static
+            | Self::Variable
+            | Self::Global
+            | Self::Property
+            | Self::Field
+            | Self::Macro
+            | Self::Define
+            | Self::Export => false,
+        }
     }
 
     /// Whether it binds a value to a name, which a function's body can do
     /// for itself alone.
     pub(crate) const fn is_binding(self) -> bool {
         match self {
-            Self::Constant
-            | Self::Static
-            | Self::Value
-            | Self::Variable
-            | Self::Global
-            | Self::Property => true,
+            Self::Constant | Self::Static | Self::Variable | Self::Global | Self::Property => true,
             Self::Function
             | Self::Signature
             | Self::Constructor
             | Self::Class
+            | Self::Actor
             | Self::Struct
             | Self::Enum
             | Self::Interface
@@ -143,6 +176,7 @@ impl Thing {
             | Self::Protocol
             | Self::Type
             | Self::Impl
+            | Self::Extension
             | Self::Object
             | Self::Module
             | Self::Field
@@ -195,10 +229,6 @@ pub enum Difference {
     NotInScope,
     /// The outline does not list it: the name is in another row's entry.
     NotInOutline,
-    /// In a type it is a field of the type, which the outline lists of none.
-    /// With the fields of its classes, a Python file of data models went from
-    /// 48 entries to 264.
-    FieldInType,
     /// The outline lists it as an entry of this kind.
     OutlinedAs(OutlineKind),
     /// The outline lists the types in it without their members, as it does
@@ -213,10 +243,9 @@ pub enum Difference {
     /// need not define a name: it is a Ruby assignment, a C++ declaration or
     /// an Elixir call.
     FreeAtTop,
-    /// It is the owner of the definitions in it, as a type is.
+    /// It is the owner of the definitions in it, though its thing holds no
+    /// members.
     Owns,
-    /// It counts as a definition with a body, though it has none.
-    WithBody,
 }
 
 impl Difference {
@@ -229,12 +258,14 @@ impl Difference {
 pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 
 /// What the nodes of one kind define. Several rows may share a kind: a node
-/// is of the first whose reader gives it a name.
+/// is of the first that is for it.
 pub struct Row {
     /// The node kind, or in Elixir the word a call or an attribute starts
     /// with.
     pub kind: &'static str,
     pub(crate) thing: Thing,
+    /// Which nodes of its kind it is for. `None` for all of them.
+    when: Option<fn(Node) -> bool>,
     /// `None` where the name is in a field most grammars keep one in. Such a
     /// node is a definition without a name too: `enum { LEFT }`.
     name: Option<NameReader>,
@@ -246,8 +277,17 @@ impl Row {
         Self {
             kind,
             thing,
+            when: None,
             name: None,
             differs: &[],
+        }
+    }
+
+    /// The row for those nodes of its kind that `holds` says.
+    pub(crate) const fn when(self, holds: fn(Node) -> bool) -> Self {
+        Self {
+            when: Some(holds),
+            ..self
         }
     }
 
@@ -292,6 +332,7 @@ impl Row {
 pub struct Definition<'t> {
     pub name: String,
     node: Node<'t>,
+    defines: &'t Definitions,
     row: &'static Row,
     reader: Reader,
 }
@@ -312,18 +353,14 @@ impl Definition<'_> {
     /// reader. This walks up the tree, which starts at the root for each
     /// step, so a search compares the name first.
     #[must_use]
-    pub fn is_local(&self) -> bool {
-        self.reader.leaves_to_function(self.row) && in_function(self.node)
+    pub fn is_local(&self, lines: &[&str]) -> bool {
+        self.reader.leaves_to_function(self.row)
+            && in_function(self.node, |node| self.defines.is_type(node, lines))
     }
 
     /// The kind of its outline entry.
     pub(crate) fn outlined(&self) -> Option<OutlineKind> {
         self.row.outlined()
-    }
-
-    /// Whether it is a field when a type holds it.
-    pub(crate) fn is_field_in_type(&self) -> bool {
-        self.row.has(Difference::FieldInType)
     }
 
     /// Whether the outline lists the types in it with their members, as it
@@ -333,16 +370,9 @@ impl Definition<'_> {
     }
 
     /// Whether it declares a function without a body, so a call that names
-    /// it runs another definition. One node kind is a method with and
-    /// without a body, in Java, C#, PHP and Go.
+    /// it runs another definition.
     pub(crate) fn is_bodiless(&self) -> bool {
-        match self.row.thing {
-            Thing::Signature => !self.row.has(Difference::WithBody),
-            _ => {
-                self.node.kind() == "method_declaration"
-                    && self.node.child_by_field_name("body").is_none()
-            }
-        }
+        self.row.thing == Thing::Signature
     }
 }
 
@@ -371,20 +401,17 @@ impl Definitions {
         (self.key)(node, lines)
     }
 
-    fn rows_of<'a>(
-        &self,
-        node: Node<'a>,
-        lines: &[&'a str],
-    ) -> impl Iterator<Item = &'static Row> + 'a {
+    fn row_of(&self, node: Node, lines: &[&str]) -> Option<&'static Row> {
         let key = self.key_of(node, lines);
-        self.rows.iter().filter(move |row| row.kind == key)
+        let mut rows = self.rows.iter().filter(|row| row.kind == key);
+        rows.find(|row| row.when.is_none_or(|holds| holds(node)))
     }
 
     /// What `node` defines, and under what name. A definition local to a
     /// function is one too (see [`Definition::is_local`]).
     #[must_use]
     pub fn read<'t>(
-        &self,
+        &'t self,
         node: Node<'t>,
         lines: &[&str],
         reader: Reader,
@@ -395,48 +422,54 @@ impl Definitions {
     /// [`Self::read`], where `unnamed` names a definition the source gives no
     /// name.
     pub(crate) fn read_or<'t>(
-        &self,
+        &'t self,
         node: Node<'t>,
         lines: &[&str],
         reader: Reader,
         unnamed: impl Fn() -> Option<String>,
     ) -> Option<Definition<'t>> {
-        self.rows_of(node, lines)
-            .filter(|row| reader.takes(row))
-            .find_map(|row| {
-                let name = row.name_of(node, lines);
-                let name = name.or_else(|| row.name.is_none().then(&unnamed).flatten())?;
-                Some(Definition {
-                    name,
-                    node,
-                    row,
-                    reader,
-                })
-            })
+        let row = self.row_of(node, lines).filter(|row| reader.takes(row))?;
+        let name = row.name_of(node, lines);
+        let name = name.or_else(|| row.name.is_none().then(unnamed).flatten())?;
+        Some(Definition {
+            name,
+            node,
+            defines: self,
+            row,
+            reader,
+        })
     }
 
-    /// The name of `node`, when it owns the definitions in it although its
-    /// kind is no type's (see [`Difference::Owns`]).
+    /// The name of `node`, when it owns the definitions in it: a type, a
+    /// module, or a definition whose row says so.
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
-        self.rows_of(node, lines)
-            .filter(|row| row.has(Difference::Owns))
-            .find_map(|row| row.name_of(node, lines))
+        self.row_of(node, lines)
+            .filter(|row| row.thing.holds_members() || row.has(Difference::Owns))
+            .and_then(|row| row.name_of(node, lines))
+    }
+
+    /// Whether `node` is a type or a module, whose members are definitions of
+    /// their own and sit no level deeper than it.
+    #[must_use]
+    pub fn is_type(&self, node: Node, lines: &[&str]) -> bool {
+        self.row_of(node, lines)
+            .is_some_and(|row| row.thing.holds_members())
     }
 
     /// Whether `node` is a module, a definition with a name that does not
     /// nest its members the way a type does.
     #[must_use]
     pub fn is_module(&self, node: Node, lines: &[&str]) -> bool {
-        self.rows_of(node, lines)
-            .any(|row| row.thing == Thing::Module || row.has(Difference::NestsAsModule))
+        self.row_of(node, lines)
+            .is_some_and(|row| row.thing == Thing::Module || row.has(Difference::NestsAsModule))
     }
 
     /// Whether `node` nests what it holds at the top of a file, where a
     /// statement that defines nothing does not.
     #[must_use]
     pub fn nests_at_top(&self, node: Node, lines: &[&str]) -> bool {
-        self.rows_of(node, lines)
-            .any(|row| !row.has(Difference::FreeAtTop))
+        self.row_of(node, lines)
+            .is_some_and(|row| !row.has(Difference::FreeAtTop))
     }
 }
 
@@ -496,6 +529,7 @@ mod tests {
                     (Lang::TypeScript, "class_declaration"),
                     (Lang::TypeScript, "interface_declaration"),
                     (Lang::TypeScript, "abstract_class_declaration"),
+                    (Lang::TypeScript, "type_alias_declaration"),
                     (Lang::JavaScript, "generator_function_declaration"),
                     (Lang::Ruby, "method"),
                     (Lang::Ruby, "singleton_method"),
@@ -515,6 +549,7 @@ mod tests {
                 &[
                     (Lang::Rust, "impl_item"),
                     (Lang::Kotlin, "object_declaration"),
+                    (Lang::Elixir, "defimpl"),
                 ],
             ),
             (
@@ -526,6 +561,7 @@ mod tests {
                     (Lang::C, "preproc_def"),
                     (Lang::Java, "constant_declaration"),
                     (Lang::Go, "const_spec"),
+                    (Lang::Ruby, "assignment"),
                 ],
             ),
             (
@@ -533,6 +569,8 @@ mod tests {
                 &[
                     (Lang::Rust, "mod_item"),
                     (Lang::Kotlin, "property_declaration"),
+                    (Lang::Scala, "val_definition"),
+                    (Lang::Scala, "var_definition"),
                     (Lang::Java, "field_declaration"),
                     (Lang::JavaScript, "field_definition"),
                     (Lang::TypeScript, "public_field_definition"),
@@ -553,16 +591,14 @@ mod tests {
                 &[
                     (Lang::Rust, "function_signature_item"),
                     (Lang::Go, "method_elem"),
+                    (Lang::Scala, "function_declaration"),
                 ],
             ),
             (
                 40,
                 &[
                     (Lang::JavaScript, "lexical_declaration"),
-                    (Lang::CSharp, "variable_declaration"),
                     (Lang::Go, "var_spec"),
-                    (Lang::Python, "assignment"),
-                    (Lang::Ruby, "assignment"),
                 ],
             ),
         ] {
