@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tilth_core::lang::outline_language;
 use tilth_core::Lang;
 
-/// A word or sign of a file's code.
+/// A word, a sign or a string of a file's code.
 pub struct Token<'a> {
     pub text: &'a str,
     pub line: usize,
@@ -31,12 +31,15 @@ impl File {
 }
 
 /// The production code of a file whose top level is `depth` modules deep:
-/// no comment, no literal and no `#[cfg(test)]` item.
+/// no comment, no literal but a string, and no `#[cfg(test)]` item.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
 pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
+    fn is_string(kind: &str) -> bool {
+        matches!(kind, "string_literal" | "raw_string_literal")
+    }
     fn collect<'a>(
         node: tree_sitter::Node,
         depth: usize,
@@ -44,13 +47,14 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
         source: &'a str,
         code: &mut Vec<Token<'a>>,
     ) {
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || is_string(node.kind()) {
             code.push(Token {
                 text: &source[node.byte_range()],
                 line: node.start_position().row + 1,
                 depth,
                 item,
             });
+            return;
         }
         if matches!(node.kind(), "function_item" | "const_item" | "static_item") {
             if let Some(name) = node.child_by_field_name("name") {
@@ -63,7 +67,7 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
             let kind = child.kind();
             if kind == "attribute_item" {
                 for_tests |= &source[child.byte_range()] == "#[cfg(test)]";
-            } else if !kind.ends_with("comment") && !kind.ends_with("literal") {
+            } else if is_string(kind) || !(kind.ends_with("comment") || kind.ends_with("literal")) {
                 if !for_tests {
                     collect(child, depth, item, source, code);
                 }

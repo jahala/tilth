@@ -2,11 +2,13 @@
 //!
 //! What is true of one language is in that language's file under `lang/`, and
 //! shared code reads it from the table `lang::table::spec` hands out. The test
-//! fails on a language named anywhere else in the production code of the two
-//! crates, but for the items in `NAMED`, and on an item there that names none.
+//! fails on a language, or an ending or a file name of one, named anywhere else
+//! in the production code of the two crates, but for the items in `NAMED`, and
+//! on an item there that names none.
 
 use std::path::Path;
 
+use tilth_core::lang::table::spec;
 use tilth_core::Lang;
 
 use crate::source::{files, production, File, Token};
@@ -18,8 +20,8 @@ const CRATES: &[&str] = &["src/lib.rs", "src/main.rs", "crates/tilth-core/src/li
 const LANG: &str = "crates/tilth-core/src/lang";
 const TABLE: &str = "crates/tilth-core/src/lang/table.rs";
 
-/// The items that may name a language, by file and name, and the rule each
-/// holds.
+/// The items that may name a language or a file of one, by file and name, and
+/// the rule each holds.
 const NAMED: &[(&str, &str, &str)] = &[
     ("crates/tilth-core/src/types.rs", "ALL", "the languages"),
     (
@@ -31,6 +33,11 @@ const NAMED: &[(&str, &str, &str)] = &[
         "src/diff/matching.rs",
         "build_diff_symbols",
         "a Rust impl is named by its trait too",
+    ),
+    (
+        "src/search/rank.rs",
+        "incidental_text_penalty",
+        "the files in which a line that opens with `#` is a comment",
     ),
 ];
 
@@ -52,6 +59,23 @@ fn named<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
     code.windows(3)
         .filter(names_one)
         .map(|words| &words[2])
+        .collect()
+}
+
+/// Each string in `code` that is the ending or the name a language gives its
+/// files, as `"mjs"`, `".mjs"` or `"Makefile"`. An ending of one letter is a
+/// word as often as not, and a list of endings holds longer ones too.
+fn spelled<'c, 'a>(code: &'c [Token<'a>]) -> Vec<&'c Token<'a>> {
+    let is_a_languages = |string: &str| {
+        let ending = string.strip_prefix('.').unwrap_or(string);
+        Lang::ALL.iter().map(|&lang| spec(lang)).any(|spec| {
+            spec.filenames.contains(&string)
+                || (ending.len() > 1 && spec.extensions.contains(&ending))
+        })
+    };
+    let string = |text: &'a str| text.split_once('"')?.1.rsplit_once('"').map(|(s, _)| s);
+    code.iter()
+        .filter(|token| string(token.text).is_some_and(is_a_languages))
         .collect()
 }
 
@@ -84,7 +108,8 @@ fn only_a_languages_own_file_names_it() {
     let mut faults = Vec::new();
     let mut needed = vec![false; NAMED.len()];
     for file in files.iter().filter(|file| !belongs_to_one(file)) {
-        for token in named(&file.code()) {
+        let code = file.code();
+        for token in named(&code).into_iter().chain(spelled(&code)) {
             let exception = NAMED
                 .iter()
                 .position(|(path, item, _)| file.path == Path::new(path) && token.item == *item);
@@ -137,6 +162,34 @@ fn every_name_of_a_language_is_seen() {
             ("f", "Rust"),
             ("f", "Tsx"),
             ("g", "Php"),
+        ]
+    );
+}
+
+#[test]
+fn every_ending_and_file_name_of_a_language_is_seen() {
+    let source = "\
+        const CODE: &[&str] = &[\"rs\", \".mts\", r\"kts\", \"md\"];\n\
+        fn f(ext: &str) -> bool { matches!(ext, \"cc\" | \"h\" | \"yml\") }\n\
+        fn g(name: &[u8]) -> bool { name == b\"Gemfile\" || name.ends_with(b\".go\") }\n\
+        fn none() { \"src/lib.rs\"; \"*.rs\"; 'c'; }\n\
+        // \"rs\"\n\
+        #[cfg(test)]\n\
+        fn tests() { \"rs\"; }\n";
+    let code = production(source, 0);
+    let names: Vec<(&str, &str)> = spelled(&code)
+        .iter()
+        .map(|token| (token.item, token.text))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("CODE", "\"rs\""),
+            ("CODE", "\".mts\""),
+            ("CODE", "r\"kts\""),
+            ("f", "\"cc\""),
+            ("g", "b\"Gemfile\""),
+            ("g", "b\".go\""),
         ]
     );
 }

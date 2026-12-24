@@ -145,7 +145,7 @@ AGENTS.md              User-facing copy of the MCP instructions. Generated from 
 
 A module uses only the modules below it, in `src/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
-What is true of one language is written in that language's file under `crates/tilth-core/src/lang/`, and shared code reads it through `spec(lang)`. `tests/structure/languages.rs` fails on a `Lang::X` in the production code of either crate outside those files and `spec()`, but for the few items it lists, each with its rule, and on a listed item that names no language any more.
+What is true of one language is written in that language's file under `crates/tilth-core/src/lang/`, and shared code reads it through `spec(lang)`. `tests/structure/languages.rs` fails on a `Lang::X`, and on a string that is an ending or a file name of a language (`"mjs"`, `"Makefile"`), in the production code of either crate outside those files and `spec()`, but for the few items it lists, each with its rule, and on a listed item that names no language any more.
 
 ## Languages supported
 
