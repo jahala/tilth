@@ -100,6 +100,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     ],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_cpp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

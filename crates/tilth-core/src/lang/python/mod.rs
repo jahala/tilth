@@ -80,6 +80,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["py", "pyi"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_python::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

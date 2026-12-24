@@ -194,6 +194,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["rb"],
     filenames: &["Vagrantfile", "Rakefile"],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_ruby::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

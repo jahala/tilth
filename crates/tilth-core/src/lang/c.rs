@@ -39,6 +39,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["c", "h"],
     filenames: &[],
     by_content: Some(header_lang),
+    compile_target: false,
     grammar: Some(tree_sitter_c::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

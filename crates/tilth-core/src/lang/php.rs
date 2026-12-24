@@ -35,6 +35,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["php", "phtml"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_php::LANGUAGE_PHP),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,

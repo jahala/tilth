@@ -119,6 +119,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["js", "jsx", "mjs", "cjs"],
     filenames: &[],
     by_content: None,
+    compile_target: true,
     grammar: Some(tree_sitter_javascript::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SIBLINGS),

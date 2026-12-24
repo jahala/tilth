@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
-use tilth_core::lang::detect_file_type_with_content;
+use tilth_core::lang::table::spec;
+use tilth_core::lang::{detect_file_type, detect_file_type_with_content};
 use tilth_core::search::callees::{self, ResolvedCalleeNode};
 use tilth_core::search::siblings::{resolve_siblings, ResolvedSibling};
 use tilth_core::search::walk::Walk;
@@ -401,98 +402,54 @@ fn boost_query(m: &Hit) -> Option<&str> {
     }
 }
 
-/// Prefer source languages over their compiled equivalents.
-/// Higher value = more likely to be the original source.
-fn source_priority(path: &Path) -> u8 {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "ts" | "tsx" => 10,
-        "rs" | "go" | "py" | "rb" | "java" | "kt" | "scala" | "swift" | "c" | "cpp" | "h"
-        | "cs" | "php" => 9,
-        "js" | "jsx" | "mjs" | "cjs" => 7,
-        _ => 3,
+/// What a file is to one who asks for it by its name, the best first: a
+/// source, what may be compiled from one (`a.js` beside `a.ts`), or no code.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Source,
+    Compiled,
+    NotCode,
+}
+
+impl Origin {
+    fn of(path: &Path) -> Self {
+        match detect_file_type(path) {
+            FileType::Code(lang) if spec(lang).compile_target => Self::Compiled,
+            FileType::Code(_) => Self::Source,
+            _ => Self::NotCode,
+        }
     }
 }
 
-/// Find a basename-matching candidate among already-collected search matches.
-fn find_basename_candidate(matches: &[Hit], query_lower: &str) -> Option<PathBuf> {
-    let mut candidate: Option<&Path> = None;
-    let mut best_priority: u8 = 0;
-
-    for m in matches {
-        let Some(stem) = m.path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if stem.to_ascii_lowercase() != query_lower {
-            continue;
-        }
-        let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let is_code = matches!(
-            ext,
-            "rs" | "ts"
-                | "tsx"
-                | "js"
-                | "jsx"
-                | "go"
-                | "py"
-                | "rb"
-                | "java"
-                | "c"
-                | "cpp"
-                | "h"
-                | "cs"
-                | "swift"
-                | "kt"
-                | "scala"
-                | "php"
-        );
-        if !is_code {
-            if candidate.is_none() {
-                candidate = Some(&m.path);
-            }
-            continue;
-        }
-        let prio = source_priority(&m.path);
-        if prio > best_priority {
-            best_priority = prio;
-            candidate = Some(&m.path);
-        }
-    }
-
-    candidate.map(Path::to_path_buf)
+/// Whether the name of `path`, without its extension, is `query_lower` in any
+/// case.
+fn is_named(path: &Path, query_lower: &str) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.to_ascii_lowercase() == query_lower)
 }
 
-/// Fallback: lightweight directory walk to find a basename-matching file
-/// when it didn't survive ranking/truncation in the match set. It visits the
-/// files the search's own walk visits, down to six levels below the scope.
-fn find_basename_fallback(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
-    let mut candidate: Option<PathBuf> = None;
-    let mut best_priority: u8 = 0;
+/// The file `query_lower` names among those of the search's hits.
+fn named_among_hits(hits: &[Hit], query_lower: &str) -> Option<PathBuf> {
+    hits.iter()
+        .map(|hit| hit.path.as_path())
+        .filter(|path| is_named(path, query_lower))
+        .min_by_key(|path| Origin::of(path))
+        .map(Path::to_path_buf)
+}
 
+/// The file `query_lower` names among those the search's own walk visits,
+/// down to six levels below the scope.
+fn named_in_walk(walk: Walk<'_>, query_lower: &str) -> Option<PathBuf> {
     // The search already ran this walk, so its glob is valid.
-    let walker = tilth_core::search::walk::walk_builder(walk)
+    tilth_core::search::walk::walk_builder(walk)
         .ok()?
         .max_depth(Some(6))
-        .build();
-
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if stem.to_ascii_lowercase() != *query_lower {
-            continue;
-        }
-        let prio = source_priority(path);
-        if prio > best_priority {
-            best_priority = prio;
-            candidate = Some(path.to_path_buf());
-        }
-    }
-
-    candidate
+        .build()
+        .flatten()
+        .map(ignore::DirEntry::into_path)
+        .filter(|path| is_named(path, query_lower) && path.is_file())
+        .min_by_key(|path| Origin::of(path))
 }
 
 /// The file whose name, without its extension, is the query, outlined: a
@@ -504,8 +461,8 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
     if query_lower.is_empty() || query.contains(' ') || query.contains("::") {
         return None;
     }
-    let path = find_basename_candidate(hits, &query_lower)
-        .or_else(|| find_basename_fallback(walk, &query_lower))
+    let path = named_among_hits(hits, &query_lower)
+        .or_else(|| named_in_walk(walk, &query_lower))
         .filter(|path| within_parse_limit(path))?;
 
     let content = tilth_core::source::read_source(&path).ok().flatten()?;
@@ -536,7 +493,7 @@ fn within_parse_limit(path: &Path) -> bool {
 
 /// The cached outline of a code file within the parse limit.
 fn outline(path: &Path, cache: &OutlineCache) -> Option<Arc<str>> {
-    if !matches!(tilth_core::lang::detect_file_type(path), FileType::Code(_)) {
+    if !matches!(detect_file_type(path), FileType::Code(_)) {
         return None;
     }
     let meta = std::fs::metadata(path).ok()?;
@@ -585,7 +542,7 @@ fn holds(entry: &str, line: u32) -> bool {
 /// The scope around a usage: `"function foo"` or `"class Bar"` in code,
 /// `"§Heading"` in Markdown. `None` at the top level and in other files.
 fn scope_label(path: &Path, line: u32, cache: &OutlineCache) -> Option<String> {
-    match tilth_core::lang::detect_file_type(path) {
+    match detect_file_type(path) {
         FileType::Code(_) => {
             let s = tilth_core::search::scope::enclosing_definition_at(path, line, cache)?;
             Some(format!("{} {}", s.kind, s.path))

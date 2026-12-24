@@ -127,6 +127,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     extensions: &["rs"],
     filenames: &[],
     by_content: None,
+    compile_target: false,
     grammar: Some(tree_sitter_rust::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: Some(SiblingRules {

@@ -32,6 +32,9 @@ pub struct LangSpec {
     /// The language of a file these name, by its path and text
     /// (`refine_lang`). `None` where no other language shares a name.
     pub(crate) by_content: Option<fn(&Path, &str) -> Lang>,
+    /// Whether another language here compiles to it, so that a file of it may
+    /// be the output of a source of the same name.
+    pub compile_target: bool,
     /// Tree-sitter grammar, or `None` for languages without a shipped grammar
     /// (Dockerfile / Make). `outline_language` does `.map(Into::into)`.
     pub grammar: Option<LanguageFn>,

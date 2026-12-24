@@ -198,7 +198,12 @@ mod tests {
             ("a.cjs", Lang::JavaScript, "function run() {}\n", "run"),
             ("a.mts", Lang::TypeScript, function, "run"),
             ("a.cts", Lang::TypeScript, function, "run"),
-            ("a.d.mts", Lang::TypeScript, "export interface Opts {}\n", "Opts"),
+            (
+                "a.d.mts",
+                Lang::TypeScript,
+                "export interface Opts {}\n",
+                "Opts",
+            ),
         ] {
             assert_eq!(
                 detect_file_type(Path::new(name)),
