@@ -786,7 +786,8 @@ fn count(row: &str) -> Option<usize> {
 fn p8_matched_lines(query: Query, answer: &str, scope: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut check = |entry: &Entry<'_>| {
-        let text = std::fs::read_to_string(scope.join(entry.path)).unwrap();
+        let path = scope.join(entry.path);
+        let text = tilth_core::source::read_source(&path).unwrap().unwrap();
         let file: Vec<&str> = text.lines().collect();
         for (n, line) in &entry.source {
             if file[*n as usize - 1].trim() != line.trim() {
@@ -866,12 +867,14 @@ fn placed_queries() -> impl Iterator<Item = Query> {
         Query::new("print", Kind::Regex),
         Query::new("nested", Kind::Symbol),
         Query::new("nested(", Kind::Text),
+        Query::new(r"^nested\(", Kind::Regex),
         Query::new("nested,submit", Kind::Callers),
     ])
 }
 
 /// The tree, and in it files whose hits stand in several functions of one
-/// module or class, in two functions of one name, and at the top level.
+/// module or class, in two functions of one name, and at the top level
+/// further apart than two slots show.
 fn placed_tree() -> Tree {
     let tree = Tree::new();
     let calls = |f: &str| format!("{f} {{\n    nested(1);\n    nested(2);\n}}\n\n");
@@ -888,28 +891,42 @@ fn placed_tree() -> Tree {
     );
     tree.write(
         "core/nested.js",
-        &format!("nested(1);\n{filler}nested(2);\n"),
+        &format!("nested(1);\n{filler}nested(2);\n{filler}nested(3);\n"),
     );
     tree
 }
 
-/// Checks `check` on every one of `placed_queries`, whole, at each `expand`.
+/// One of `placed_queries`, whole, at one `expand`.
+struct Placed {
+    query: Query,
+    expand: usize,
+    answer: String,
+}
+
+/// Checks `check` on every one of `placed_queries` at each `expand`, each
+/// answered once for the tests here.
 fn each_placed(property: &str, check: impl Fn(Query, &str, &Path) -> Vec<String>) {
-    static PLACED: OnceLock<(Tree, Vec<(Query, usize, String)>)> = OnceLock::new();
+    static PLACED: OnceLock<(Tree, Vec<Placed>)> = OnceLock::new();
     let (tree, answers) = PLACED.get_or_init(|| {
         let tree = placed_tree();
         let runs = placed_queries().flat_map(|query| [0, 2, 50].map(|expand| (query, expand)));
         let answers = runs
-            .map(|(query, expand)| {
-                let answer = cli(query, &tree.scope, expand, Some(1_000_000));
-                (query, expand, answer)
+            .map(|(query, expand)| Placed {
+                query,
+                expand,
+                answer: cli(query, &tree.scope, expand, Some(1_000_000)),
             })
             .collect();
         (tree, answers)
     });
     let faults: Vec<_> = answers
         .iter()
-        .map(|(query, expand, answer)| {
+        .map(|placed| {
+            let Placed {
+                query,
+                expand,
+                answer,
+            } = placed;
             assert!(!answer.contains("... truncated"), "{answer}");
             let at = format!("`{}` at expand {expand}", query.text);
             (at, check(*query, answer, &tree.scope))

@@ -57,7 +57,7 @@ $ tilth get_typed_signature --scope fastapi --expand=1
 ### dependencies/utils.py:277 [usage in function get_dependant]
 -> [277]       endpoint_signature = get_typed_signature(call)
 
-(~439 tokens)
+(~305 tokens)
 ````
 
 tilth uses the syntax tree to tell a definition from a mention, and it lists definitions first. Each match shows its line and names the function, class or section it is in, so you can see where you are without reading the file.

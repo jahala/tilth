@@ -166,9 +166,8 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
 
 /// The call sites of each of `targets`, ranked, `query.expand` of each with
 /// their caller's source, which shows once in the whole answer, and each
-/// target's second hop. One
-/// walk finds them all and counts each target on its own, so a hit-rich
-/// target cannot starve a rarer one.
+/// target's second hop. One walk finds them all and counts each target on
+/// its own, so a hit-rich target cannot starve a rarer one.
 pub(super) fn answer<'a>(
     targets: &[&'a str],
     query: &Query<'a>,

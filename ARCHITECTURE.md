@@ -625,12 +625,12 @@ An answer that fits its budget whole is returned whole. Otherwise each
 part orders its steps once: the first hit, then its body, the other
 hits in print order and the location list row by row, then the file
 overview or second hop and the other bodies. A group gives up its hits
-one by one. A hit that prints longer
-than all the other hits together waits behind them, and so does a
-first body longer than all the hits after the first; one longer than
-the location list waits behind that too. The list comes after the
-hits because no match may give way to it, and before the overview and
-the other bodies because it says more in fewer tokens. A caller search
+one by one. A hit that prints longer than all the other hits together
+waits behind them, and so does a first body longer than all the hits
+after the first; one longer than the location list waits behind that
+too. The list comes after the hits because no match may give way to it,
+and before the overview and the other bodies because it says more in
+fewer tokens. A caller search
 lists every call site, then the location list, before any caller's
 source.
 

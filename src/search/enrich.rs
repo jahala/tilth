@@ -2,6 +2,7 @@
 //! Markdown sections and the file overview. Every read a search answer
 //! needs past `find` happens here; `print` reads nothing.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -206,15 +207,18 @@ impl<'r> Reader<'r> {
     /// of its parent it uses. Spends a slot; `None` when the file cannot be
     /// read.
     fn source(&mut self, hit: &Hit) -> Option<Body> {
-        let content = tilth_core::source::read_source(&hit.path).ok().flatten()?;
-        let file_type = detect_file_type_with_content(&hit.path, &content);
-        let hidden = hidden(hit, &content, file_type);
-        let fence = fence(&content, &[shown_range(hit, &content)], &hidden)?;
-        let (calls, siblings) = match (hit.range(), file_type) {
-            (Some(range), FileType::Code(lang)) => Parsed::new(content, lang)
-                .map_or_else(Default::default, |parsed| {
-                    (self.calls(hit, &parsed), siblings(hit, &parsed, range))
-                }),
+        let parsed = self.cache.parsed(&hit.path);
+        let content = match &parsed {
+            Some(parsed) => Cow::Borrowed(parsed.text()),
+            None => Cow::Owned(tilth_core::source::read_source(&hit.path).ok().flatten()?),
+        };
+        let fence = fence(
+            &content,
+            &[shown_range(hit, &content)],
+            &hidden(hit, &content),
+        )?;
+        let (calls, siblings) = match (&parsed, hit.range()) {
+            (Some(parsed), Some(range)) => (self.calls(hit, parsed), siblings(hit, parsed, range)),
             _ => Default::default(),
         };
         if let Some((start, _)) = hit.range() {
@@ -336,10 +340,10 @@ fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) 
 
 /// The lines of the definition `hit` its fence leaves out: noise (comments
 /// and debug lines), and the less telling lines of a long definition.
-fn hidden(hit: &Hit, content: &str, file_type: FileType) -> HashSet<u32> {
+fn hidden(hit: &Hit, content: &str) -> HashSet<u32> {
     let range = hit.range();
     let mut hidden = strip::strip_noise(content, &hit.path, range);
-    if let (Some((start, end)), FileType::Code(_)) = (range, file_type) {
+    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path)) {
         if let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit)) {
             let keep: HashSet<u32> = keep.into_iter().collect();
             hidden.extend((start..=end).filter(|n| !keep.contains(n)));
@@ -593,10 +597,6 @@ fn walk_md_for_enclosing<'a>(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "by design: tests read the files they check directly"
-)]
 mod tests {
     use std::fmt::Write as _;
     use std::time::SystemTime;
