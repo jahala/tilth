@@ -19,9 +19,16 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# A new push to a pull request ends the run of the push before it. Any other
+# run has a group of its own, and nothing ends it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   tilth-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v6
       - run: rustup toolchain install --no-self-update

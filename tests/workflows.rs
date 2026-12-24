@@ -1,0 +1,69 @@
+//! GitHub's machines are held no longer than the work needs.
+//!
+//! A job with no limit of its own may hang for GitHub's six hours, and a pull
+//! request's older run tests a commit nobody will merge.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "by design: tests read the files they check directly"
+)]
+
+use std::fs;
+use std::path::Path;
+
+/// The longest limit a job may have, in minutes: three times the slowest job
+/// measured, the tests on Windows.
+const LONGEST: u32 = 25;
+
+/// Runs of one pull request share a group, and any other run is alone in its
+/// own, so a run on `main` or of a release is never cancelled.
+const ONE_RUN_PER_PULL_REQUEST: &str = "
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+";
+
+/// Each job of the workflow `text`, with the limit it sets.
+fn jobs(text: &str) -> Vec<(&str, Option<u32>)> {
+    let mut jobs = Vec::new();
+    let body = text.lines().skip_while(|line| *line != "jobs:").skip(1);
+    for line in body {
+        let key = line.trim_start();
+        match line.len() - key.len() {
+            0 if !key.is_empty() => break,
+            2 if !key.starts_with('#') => jobs.push((key.trim_end_matches(':'), None)),
+            4 => {
+                if let (Some(minutes), Some((_, limit))) =
+                    (key.strip_prefix("timeout-minutes: "), jobs.last_mut())
+                {
+                    *limit = minutes.parse().ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    jobs
+}
+
+#[test]
+fn every_job_has_a_time_limit_and_a_new_push_ends_the_run_before_it() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let mut faults = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_owned();
+        let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+
+        let jobs = jobs(&text);
+        assert!(!jobs.is_empty(), "no job is read from {file:?}");
+        for (job, limit) in jobs {
+            if limit.is_none_or(|minutes| minutes > LONGEST) {
+                faults.push(format!("{file:?}: {job} has the limit {limit:?}"));
+            }
+        }
+        if text.contains("\n  pull_request:") && !text.contains(ONE_RUN_PER_PULL_REQUEST) {
+            faults.push(format!("{file:?}: a new push does not end the older run"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
