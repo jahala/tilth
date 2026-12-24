@@ -2,6 +2,7 @@
 //! method without parentheses.
 
 mod imports;
+mod load_path;
 
 use tree_sitter::Node;
 

@@ -8,10 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
-use crate::parser::plain_text;
 
 /// A Go module: the directory holding its `go.mod`, and the module path
 /// that file declares.
@@ -87,14 +85,18 @@ impl Manifests {
 
     /// The directories that the Ruby gem `dir` belongs to puts on the load
     /// path. `None` outside any gem.
-    pub(crate) fn gem_load_path(&self, dir: &Path) -> Option<Arc<[PathBuf]>> {
-        nearest(&self.gems, dir, read_gem)
+    pub(crate) fn gem_load_path(
+        &self,
+        dir: &Path,
+        read: Read<[PathBuf]>,
+    ) -> Option<Arc<[PathBuf]>> {
+        nearest(&self.gems, dir, read)
     }
 
     /// What the `Gemfile` for `dir` gives: the nearest at or above it, as
     /// Bundler looks for one.
-    pub(crate) fn bundle(&self, dir: &Path) -> Option<Arc<Bundle>> {
-        nearest(&self.bundles, dir, read_bundle)
+    pub(crate) fn bundle(&self, dir: &Path, read: Read<Bundle>) -> Option<Arc<Bundle>> {
+        nearest(&self.bundles, dir, read)
     }
 
     /// The libraries code in `dir` can name: those of the members of its
@@ -106,13 +108,17 @@ impl Manifests {
     }
 }
 
+/// Reads the manifest in a directory: stops the climb with what it says, or
+/// goes on to the directory above. Ruby's own file reads Ruby's.
+pub(crate) type Read<T> = fn(&Path) -> ControlFlow<Option<Arc<T>>>;
+
 /// What `read` finds in the nearest directory at or above `dir` where it
 /// stops the climb, `None` when it stops nowhere. Each directory climbed
 /// through keeps the answer in `memo`, so no directory is read twice.
 fn nearest<T: ?Sized>(
     memo: &DashMap<PathBuf, Option<Arc<T>>>,
     dir: &Path,
-    read: fn(&Path) -> ControlFlow<Option<Arc<T>>>,
+    read: Read<T>,
 ) -> Option<Arc<T>> {
     let mut climbed = Vec::new();
     let mut found = None;
@@ -253,12 +259,12 @@ fn members(root: &Path, pattern: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The directories in `dir`, sorted.
-fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn subdirectories(dir: &Path) -> Vec<PathBuf> {
     entries(dir, Path::is_dir)
 }
 
 /// The paths in `dir` that `keep` accepts, sorted.
-fn entries(dir: &Path, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
+pub(crate) fn entries(dir: &Path, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -286,116 +292,6 @@ fn library(dir: &Path, manifest: &toml::Table) -> Option<RustLibrary> {
         name: setting("name").map_or_else(|| package.replace('-', "_"), str::to_string),
         root,
     })
-}
-
-/// The load path of the gem `dir` holds the gemspec of.
-fn read_gem(dir: &Path) -> ControlFlow<Option<Arc<[PathBuf]>>> {
-    let load_path: Vec<PathBuf> = gemspecs(dir).iter().flat_map(|g| gem_paths(g)).collect();
-    if load_path.is_empty() {
-        ControlFlow::Continue(())
-    } else {
-        ControlFlow::Break(Some(load_path.into()))
-    }
-}
-
-/// What `dir/Gemfile` gives: the load paths of the gems it takes from a path,
-/// and its own `lib`, where a project that is no gem keeps the code that
-/// Rails and the runners of its tests put on the load path.
-fn read_bundle(dir: &Path) -> ControlFlow<Option<Arc<Bundle>>> {
-    let Some(sources) = read_ruby(&dir.join("Gemfile"), path_source) else {
-        return ControlFlow::Continue(());
-    };
-    let mut load_path = vec![dir.join("lib")];
-    for source in sources {
-        // Bundler's `{,*,*/*}.gemspec`.
-        let root = normalize_path(&dir.join(source));
-        let below = subdirectories(&root);
-        let further: Vec<PathBuf> = below.iter().flat_map(|dir| subdirectories(dir)).collect();
-        for dir in std::iter::once(&root).chain(&below).chain(&further) {
-            load_path.extend(gemspecs(dir).iter().flat_map(|g| gem_paths(g)));
-        }
-    }
-    ControlFlow::Break(Some(Arc::new(Bundle {
-        root: dir.to_path_buf(),
-        load_path,
-    })))
-}
-
-/// The gemspecs in `dir`, sorted.
-fn gemspecs(dir: &Path) -> Vec<PathBuf> {
-    entries(dir, |path| {
-        path.extension().is_some_and(|e| e == "gemspec") && path.is_file()
-    })
-}
-
-/// The directories a gemspec puts on the load path: its `require_paths`, by
-/// default `lib`.
-fn gem_paths(gemspec: &Path) -> Vec<PathBuf> {
-    let mut paths = read_ruby(gemspec, require_path).unwrap_or_default();
-    if paths.is_empty() {
-        paths.push("lib".to_string());
-    }
-    let dir = gemspec.parent().unwrap_or(gemspec);
-    paths
-        .iter()
-        .map(|path| normalize_path(&dir.join(path)))
-        .collect()
-}
-
-/// What `value_of` gives for the nodes of the Ruby file at `path`, from its
-/// text. `None` when there is no such file, or it does not parse.
-fn read_ruby(path: &Path, value_of: fn(Node, &str) -> Option<String>) -> Option<Vec<String>> {
-    if !path.is_file() {
-        return None;
-    }
-    let text = crate::source::read_source(path).ok()??;
-    let tree = crate::parser::tree(&tree_sitter_ruby::LANGUAGE.into(), &text)?;
-    let mut values = Vec::new();
-    let mut nodes = vec![tree.root_node()];
-    while let Some(node) = nodes.pop() {
-        values.extend(value_of(node, &text));
-        nodes.extend(node.named_children(&mut node.walk()));
-    }
-    // The last node goes first.
-    values.reverse();
-    Some(values)
-}
-
-/// The path of a gem source that `node` of a `Gemfile` names: a `path:`
-/// option, the argument of a `path` block, or the `Gemfile`'s own directory,
-/// for `gemspec`.
-fn path_source(node: Node, text: &str) -> Option<String> {
-    let is = |node: Node, words: &[&str]| words.contains(&&text[node.byte_range()]);
-    let plain = |literal| Some(&text[plain_text(literal)?.byte_range()]);
-    let path = match node.kind() {
-        "identifier" if is(node, &["gemspec"]) => ".",
-        "pair" if is(node.child_by_field_name("key")?, &["path", ":path"]) => {
-            plain(node.child_by_field_name("value")?)?
-        }
-        "call" if is(node.child_by_field_name("method")?, &["path"]) => {
-            let arguments = node.child_by_field_name("arguments")?;
-            plain(arguments.named_child(0)?)?
-        }
-        _ => return None,
-    };
-    Some(path.to_string())
-}
-
-/// The directory that `node` of a gemspec, a string, adds to its
-/// `require_paths`: alone (`require_path`) or in the list assigned to them.
-fn require_path(node: Node, text: &str) -> Option<String> {
-    let path = plain_text(node)?;
-    let assigned = std::iter::successors(node.parent(), Node::parent)
-        .find(|around| !around.kind().ends_with("array"))
-        .filter(|around| around.kind() == "assignment")?;
-    let attribute = assigned
-        .child_by_field_name("left")?
-        .child_by_field_name("method")?;
-    matches!(
-        &text[attribute.byte_range()],
-        "require_paths" | "require_path"
-    )
-    .then(|| text[path.byte_range()].to_string())
 }
 
 #[cfg(test)]

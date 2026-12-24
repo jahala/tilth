@@ -1,10 +1,11 @@
 //! How Ruby loads other files: `require`, `require_relative`, `load` and
-//! `autoload`, and the load path that gems and Bundler make.
+//! `autoload`.
 
 use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
+use super::load_path::{read_bundle, read_gem};
 use crate::lang::import_rules::{
     module_by_stem, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
 };
@@ -120,14 +121,14 @@ fn required_file(reference: &Reference, file: &Path, manifests: &Manifests) -> O
         return None;
     }
     let dir = file.parent()?;
-    let bundle = manifests.bundle(dir);
+    let bundle = manifests.bundle(dir, read_bundle);
     let found = if source.starts_with('.') {
         let root = bundle.as_ref().map(|bundle| bundle.root.as_path());
         std::iter::once(dir)
             .chain(root)
             .find_map(|dir| ruby_file(dir, source))
     } else {
-        let gem = manifests.gem_load_path(dir);
+        let gem = manifests.gem_load_path(dir, read_gem);
         let gem = gem.iter().flat_map(|paths| paths.iter());
         let bundle = bundle.iter().flat_map(|bundle| &bundle.load_path);
         let tests = dir
