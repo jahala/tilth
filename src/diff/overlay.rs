@@ -8,7 +8,7 @@ use tilth_core::{conflict, Parsed};
 
 use super::matching::{build_diff_symbols, match_symbols};
 use super::{
-    ChangeType, Conflict, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk,
+    ChangeType, Conflict, DiffLine, DiffLineKind, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
     LineCounts, MatchConfidence, Side, Sides, SymbolChange, Unread, Warning,
 };
 use crate::git::{Git, GitError};
@@ -161,7 +161,7 @@ pub(crate) fn signature_warnings<'a>(
     let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for overlay in overlays {
         for change in &overlay.symbol_changes {
-            if matches!(change.change, ChangeType::SignatureChanged) {
+            if matches!(change.change, ChangeType::Edited(Edit::Signature)) {
                 *counts.entry(change.qualified_name()).or_default() += 1;
             }
         }

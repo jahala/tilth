@@ -5,7 +5,7 @@ use std::ops::Range;
 use tilth_core::lang::outline::{outline_language, walk_top_level};
 use tilth_core::types::{Lang, OutlineEntry, OutlineKind};
 
-use super::{ChangeType, DiffSymbol, MatchConfidence, Span, SymbolChange, SymbolIdentity};
+use super::{ChangeType, DiffSymbol, Edit, MatchConfidence, Span, SymbolChange, SymbolIdentity};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -148,9 +148,9 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
                 let change = if o.content_hash == n.content_hash {
                     ChangeType::Unchanged
                 } else if o.signature_key != n.signature_key {
-                    ChangeType::SignatureChanged
+                    ChangeType::Edited(Edit::Signature)
                 } else {
-                    ChangeType::BodyChanged
+                    ChangeType::Edited(Edit::Body)
                 };
                 changes.push(change_of(Sides::Both(o, n), change, MatchConfidence::Exact));
             }
@@ -280,7 +280,7 @@ pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<Symbo
         new_matched[ni] = true;
 
         let change = if old[oi].identity.name == new[ni].identity.name {
-            ChangeType::BodyChanged
+            ChangeType::Edited(Edit::Body)
         } else {
             ChangeType::Renamed {
                 old_name: old[oi].identity.name.clone(),
@@ -948,7 +948,7 @@ mod tests {
             };
             let changes = changes_for(lang, base, &body);
             assert!(
-                matches!(find(&changes, name), Some(ChangeType::BodyChanged)),
+                matches!(find(&changes, name), Some(ChangeType::Edited(Edit::Body))),
                 "{file}: body edit must be a body change: {changes:#?}"
             );
             if sig_edit.is_empty() {
@@ -970,7 +970,10 @@ mod tests {
             let sig = format!("{}{sig_edit}{}", &base[..at], &base[at + from.len()..]);
             let changes = changes_for(lang, base, &sig);
             assert!(
-                matches!(find(&changes, name), Some(ChangeType::SignatureChanged)),
+                matches!(
+                    find(&changes, name),
+                    Some(ChangeType::Edited(Edit::Signature))
+                ),
                 "{file}: signature edit must be a signature change: {changes:#?}"
             );
         }
@@ -993,7 +996,7 @@ mod tests {
         assert!(
             matches!(
                 &edited[..],
-                [(class, ChangeType::BodyChanged), (constant, ChangeType::BodyChanged)]
+                [(class, ChangeType::Edited(Edit::Body)), (constant, ChangeType::Edited(Edit::Body))]
                     if class == "Status" && constant == "Status::HELD"
             ),
             "{edited:?}"
@@ -1002,8 +1005,8 @@ mod tests {
         assert!(
             matches!(
                 &removed[..],
-                [(constant, ChangeType::Deleted), (class, ChangeType::BodyChanged)]
-                | [(class, ChangeType::BodyChanged), (constant, ChangeType::Deleted)]
+                [(constant, ChangeType::Deleted), (class, ChangeType::Edited(Edit::Body))]
+                | [(class, ChangeType::Edited(Edit::Body)), (constant, ChangeType::Deleted)]
                     if class == "Status" && constant == "Status::OPEN"
             ),
             "{removed:?}"
@@ -1062,13 +1065,13 @@ mod tests {
             let changes = changes_for(lang, base, rewrapped);
             let f = changes.iter().find(|c| c.name == "f").unwrap();
             assert!(
-                matches!(f.change, ChangeType::BodyChanged),
+                matches!(f.change, ChangeType::Edited(Edit::Body)),
                 "{lang:?}: re-wrapping is no signature change: {f:#?}"
             );
             let changes = changes_for(lang, rewrapped, retyped);
             let f = changes.iter().find(|c| c.name == "f").unwrap();
             assert!(
-                matches!(f.change, ChangeType::SignatureChanged),
+                matches!(f.change, ChangeType::Edited(Edit::Signature)),
                 "{lang:?}: {f:#?}"
             );
             let (old, new) = (f.old_sig.as_deref().unwrap(), f.new_sig.as_deref().unwrap());
@@ -1100,12 +1103,12 @@ mod tests {
         ));
         assert!(matches!(
             named("<Foo as From<B>>::from").change,
-            ChangeType::BodyChanged
+            ChangeType::Edited(Edit::Body)
         ));
         assert!(matches!(named("Foo::new").change, ChangeType::Unchanged));
         assert!(matches!(
             named("impl From<B> for Foo").change,
-            ChangeType::BodyChanged
+            ChangeType::Edited(Edit::Body)
         ));
     }
 
@@ -1145,20 +1148,23 @@ mod tests {
         assert!(
             changes
                 .iter()
-                .all(|c| !matches!(c.change, ChangeType::SignatureChanged)),
+                .all(|c| !matches!(c.change, ChangeType::Edited(Edit::Signature))),
             "{changes:#?}"
         );
         assert!(
             changes
                 .iter()
-                .any(|c| matches!(c.change, ChangeType::BodyChanged)),
+                .any(|c| matches!(c.change, ChangeType::Edited(Edit::Body))),
             "{changes:#?}"
         );
 
         let ruby = "def save\nend\n";
         let changes = changes_for(Lang::Ruby, ruby, "def save\n  1\nend\n");
         let save = changes.iter().find(|c| c.name == "save").unwrap();
-        assert!(matches!(save.change, ChangeType::BodyChanged), "{save:#?}");
+        assert!(
+            matches!(save.change, ChangeType::Edited(Edit::Body)),
+            "{save:#?}"
+        );
         assert_eq!(save.new_sig.as_deref(), Some("def save"), "{save:#?}");
     }
 
@@ -1212,7 +1218,7 @@ mod tests {
         )];
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
-        assert!(matches!(changes[0].change, ChangeType::BodyChanged));
+        assert!(matches!(changes[0].change, ChangeType::Edited(Edit::Body)));
         assert!(matches!(
             changes[0].match_confidence,
             MatchConfidence::Exact
@@ -1236,7 +1242,10 @@ mod tests {
         )];
         let changes = match_symbols(&old, &new);
         assert_eq!(changes.len(), 1);
-        assert!(matches!(changes[0].change, ChangeType::SignatureChanged));
+        assert!(matches!(
+            changes[0].change,
+            ChangeType::Edited(Edit::Signature)
+        ));
         assert_eq!(changes[0].old_sig.as_deref(), Some("fn foo(x: i32)"));
         assert_eq!(
             changes[0].new_sig.as_deref(),
@@ -1300,7 +1309,7 @@ mod tests {
         // Both should be matched (by position order) — both changed
         let body_changes = changes
             .iter()
-            .filter(|c| matches!(c.change, ChangeType::BodyChanged))
+            .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Body)))
             .count();
         assert_eq!(body_changes, 2);
     }
@@ -1345,7 +1354,7 @@ mod tests {
             .count();
         let body_changed = changes
             .iter()
-            .filter(|c| matches!(c.change, ChangeType::BodyChanged))
+            .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Body)))
             .count();
         assert_eq!(
             unchanged, 1,

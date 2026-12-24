@@ -8,8 +8,8 @@ use tilth_core::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
-    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, FileOverlay, FileStatus, Function,
-    MatchConfidence, Nothing, SymbolChange, Warning,
+    Answer, ChangeType, CommitSummary, DiffLine, DiffLineKind, Edit, FileOverlay, FileStatus,
+    Function, MatchConfidence, Nothing, SymbolChange, Warning,
 };
 
 // ---------------------------------------------------------------------------
@@ -125,7 +125,7 @@ fn tally<'a>(files: impl IntoIterator<Item = &'a FileOverlay>) -> String {
         n += 1;
         for symbol in &file.symbol_changes {
             match symbol.change {
-                ChangeType::BodyChanged | ChangeType::SignatureChanged => changed += 1,
+                ChangeType::Edited(_) => changed += 1,
                 ChangeType::Added => new += 1,
                 ChangeType::Deleted => deleted += 1,
                 ChangeType::Renamed { .. } => renamed += 1,
@@ -445,8 +445,8 @@ fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
     match change {
         ChangeType::Added => "[+]".to_string(),
         ChangeType::Deleted => "[-]".to_string(),
-        ChangeType::BodyChanged => "[~]".to_string(),
-        ChangeType::SignatureChanged => "[~:sig]".to_string(),
+        ChangeType::Edited(Edit::Body) => "[~]".to_string(),
+        ChangeType::Edited(Edit::Signature) => "[~:sig]".to_string(),
         ChangeType::Renamed { .. } => "[→]".to_string(),
         ChangeType::Moved { .. } => "[↦]".to_string(),
         ChangeType::RenamedAndMoved { .. } => "[→↦]".to_string(),
@@ -467,7 +467,7 @@ fn format_symbol_line(change: &SymbolChange) -> String {
     let mut s = format!("{marker:<8} {}", change.qualified_name());
 
     // A signature already holds the name, so it follows the name whole.
-    if matches!(change.change, ChangeType::SignatureChanged) {
+    if matches!(change.change, ChangeType::Edited(Edit::Signature)) {
         if let (Some(old), Some(new)) = (&change.old_sig, &change.new_sig) {
             let _ = write!(s, " — {old} → {new}");
         }
@@ -479,7 +479,7 @@ fn format_symbol_line(change: &SymbolChange) -> String {
 
     // Trailing annotation.
     match &change.change {
-        ChangeType::BodyChanged => {
+        ChangeType::Edited(Edit::Body) => {
             if let (Some(old), Some(new)) = (change.old_span, change.new_span) {
                 let (old, new) = (span_len(old), span_len(new));
                 let lines = noun(new, "line", "lines");
@@ -509,8 +509,8 @@ fn change_type_label(change: &ChangeType) -> &'static str {
     match change {
         ChangeType::Added => "added",
         ChangeType::Deleted => "deleted",
-        ChangeType::BodyChanged => "body changed",
-        ChangeType::SignatureChanged => "signature changed",
+        ChangeType::Edited(Edit::Body) => "body changed",
+        ChangeType::Edited(Edit::Signature) => "signature changed",
         ChangeType::Renamed { .. } => "renamed",
         ChangeType::Moved { .. } => "moved",
         ChangeType::RenamedAndMoved { .. } => "renamed and moved",
@@ -537,7 +537,7 @@ fn change_lines(change: &SymbolChange) -> Vec<String> {
     let signature = [("BEFORE:", &change.old_sig), ("AFTER: ", &change.new_sig)];
     signature
         .into_iter()
-        .filter(|_| matches!(change.change, ChangeType::SignatureChanged))
+        .filter(|_| matches!(change.change, ChangeType::Edited(Edit::Signature)))
         .filter_map(|(side, sig)| Some(format!("  {side} {}", sig.as_ref()?)))
         .chain(patch_lines(&change.lines))
         .collect()
@@ -673,7 +673,7 @@ mod tests {
             name: name.to_string(),
             parent: String::new(),
             kind: OutlineKind::Function,
-            change: ChangeType::SignatureChanged,
+            change: ChangeType::Edited(Edit::Signature),
             match_confidence: MatchConfidence::Exact,
             old_span: Some((42, 51)),
             new_span: Some((42, 51)),
@@ -689,7 +689,7 @@ mod tests {
         let changes = vec![
             make_change("fn_added", ChangeType::Added),
             make_change("fn_deleted", ChangeType::Deleted),
-            make_change("fn_body", ChangeType::BodyChanged),
+            make_change("fn_body", ChangeType::Edited(Edit::Body)),
             make_sig_change("fn_sig", "old", "new"),
             make_change(
                 "fn_renamed",
@@ -767,7 +767,7 @@ mod tests {
     fn test_overview_budget() {
         let changes = vec![
             make_change("fn_a", ChangeType::Added),
-            make_change("fn_b", ChangeType::BodyChanged),
+            make_change("fn_b", ChangeType::Edited(Edit::Body)),
             make_change("fn_c", ChangeType::Deleted),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn test_overview_unchanged_hidden() {
         let changes = vec![
-            make_change("fn_changed", ChangeType::BodyChanged),
+            make_change("fn_changed", ChangeType::Edited(Edit::Body)),
             make_change("fn_unchanged", ChangeType::Unchanged),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
@@ -797,7 +797,7 @@ mod tests {
         let overlay_a = make_overlay("src/a.rs", vec![make_change("fn_a", ChangeType::Added)]);
         let overlay_b = make_overlay(
             "src/b.rs",
-            vec![make_change("fn_b", ChangeType::BodyChanged)],
+            vec![make_change("fn_b", ChangeType::Edited(Edit::Body))],
         );
         let out = format_overview(&[overlay_a, overlay_b], &[], "HEAD", &[], None);
         assert!(out.contains("2 files"), "wrong file count:\n{out}");
@@ -841,7 +841,7 @@ mod tests {
     fn test_file_detail_header() {
         let overlay = make_overlay(
             "src/lib.rs",
-            vec![make_change("foo", ChangeType::BodyChanged)],
+            vec![make_change("foo", ChangeType::Edited(Edit::Body))],
         );
         let out = format_file_detail(&overlay, &[], None);
         assert!(
@@ -853,7 +853,7 @@ mod tests {
     // 11. File detail — +/-/space prefixes with each line's own number
     #[test]
     fn test_file_detail_diff_lines() {
-        let mut change = make_change("foo", ChangeType::BodyChanged);
+        let mut change = make_change("foo", ChangeType::Edited(Edit::Body));
         change.lines = vec![
             line(DiffLineKind::Removed, 44, "removed line"),
             line(DiffLineKind::Added, 44, "added line"),
@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn test_file_detail_unchanged_hidden() {
         let changes = vec![
-            make_change("fn_changed", ChangeType::BodyChanged),
+            make_change("fn_changed", ChangeType::Edited(Edit::Body)),
             make_change("fn_unchanged", ChangeType::Unchanged),
         ];
         let overlay = make_overlay("src/lib.rs", changes);
@@ -898,7 +898,7 @@ mod tests {
     // 14. Function detail — correct name and content
     #[test]
     fn test_function_detail_found() {
-        let mut change = make_change("my_fn", ChangeType::BodyChanged);
+        let mut change = make_change("my_fn", ChangeType::Edited(Edit::Body));
         change.lines = vec![line(DiffLineKind::Added, 43, "new code")];
         let overlay = make_overlay("src/lib.rs", vec![change]);
         let out = function_detail(&overlay, "my_fn", None);
@@ -911,10 +911,10 @@ mod tests {
     // qualified name, in either spelling, picks one.
     #[test]
     fn test_function_detail_qualified() {
-        let mut a = make_change("run", ChangeType::BodyChanged);
+        let mut a = make_change("run", ChangeType::Edited(Edit::Body));
         a.parent = "A".to_string();
         a.lines = vec![line(DiffLineKind::Added, 3, "in A")];
-        let mut b = make_change("run", ChangeType::BodyChanged);
+        let mut b = make_change("run", ChangeType::Edited(Edit::Body));
         b.parent = "B".to_string();
         b.lines = vec![line(DiffLineKind::Added, 9, "in B")];
         let overlay = make_overlay("src/s.ts", vec![a, b]);
@@ -935,7 +935,7 @@ mod tests {
     // 14c. Function detail — a budget fits its lines; it ignored one (#422)
     #[test]
     fn test_function_detail_budget() {
-        let mut change = make_change("big", ChangeType::BodyChanged);
+        let mut change = make_change("big", ChangeType::Edited(Edit::Body));
         change.lines = (1..=2000)
             .map(|i| line(DiffLineKind::Added, i, "let value = compute(i);"))
             .collect();
@@ -1084,7 +1084,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, n)| {
-                let changes = (0..n).map(|_| make.change(ChangeType::BodyChanged, 3));
+                let changes = (0..n).map(|_| make.change(ChangeType::Edited(Edit::Body), 3));
                 make_overlay(&format!("f{i}"), changes.collect())
             })
             .collect();
@@ -1118,10 +1118,10 @@ mod tests {
         let mut make = Maker::default();
         let changes = vec![
             make.change(ChangeType::Unchanged, 0),
-            make.change(ChangeType::BodyChanged, 1),
+            make.change(ChangeType::Edited(Edit::Body), 1),
             make.change(ChangeType::Unchanged, 0),
             make.change(ChangeType::Added, 12),
-            make.change(ChangeType::BodyChanged, 4),
+            make.change(ChangeType::Edited(Edit::Body), 4),
         ];
         let mut file = make_overlay("src/lib.rs", changes);
         file.other_lines = make.patch(5);
@@ -1143,7 +1143,10 @@ mod tests {
     /// One function of a file with a conflict, or a name the file lacks.
     fn generated_function(function: Function) -> Generated {
         let mut make = Maker::default();
-        let mut file = make_overlay("src/lib.rs", vec![make.change(ChangeType::BodyChanged, 30)]);
+        let mut file = make_overlay(
+            "src/lib.rs",
+            vec![make.change(ChangeType::Edited(Edit::Body), 30)],
+        );
         file.conflicts = vec![make.conflict(6, 2)];
         let lines = if matches!(function, Function::Found(_)) {
             0..38

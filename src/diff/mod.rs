@@ -189,12 +189,18 @@ impl SymbolChange {
     }
 }
 
+/// What an edit of a symbol reaches: its callers, or its body alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Signature,
+    Body,
+}
+
 #[derive(Debug, Clone)]
 pub enum ChangeType {
     Added,
     Deleted,
-    BodyChanged,
-    SignatureChanged,
+    Edited(Edit),
     Renamed { old_name: String },
     Moved { old_path: PathBuf },
     RenamedAndMoved { old_name: String, old_path: PathBuf },
@@ -1030,7 +1036,7 @@ fn compute_blast(overlays: &[FileOverlay], scope: &Path, walk: WalkConfig) -> Ve
     let sig_changed: HashSet<String> = overlays
         .iter()
         .flat_map(|o| o.symbol_changes.iter())
-        .filter(|c| matches!(c.change, ChangeType::SignatureChanged))
+        .filter(|c| matches!(c.change, ChangeType::Edited(Edit::Signature)))
         .map(|c| c.name.clone())
         .collect();
 
