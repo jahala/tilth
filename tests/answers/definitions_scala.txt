@@ -41,24 +41,24 @@ import shop.Till                            -                           -       
 //> using dep "shop"                        -                           -                               -
 
 // val_definition
-val rate = 1                                rate 70                     const rate                      ImmutableVariable rate
+val rate = 1                                rate 70                     property rate                   ImmutableVariable rate
 
 // val_definition
 val (top, bottom) = pair                    -                           -                               ImmutableVariable (top, bottom)
 
 // var_definition
-var total = 1                               total 70                    variable total                  Variable total
+var total = 1                               total 70                    property total                  Variable total
 
 // val_definition
-val limit =                                 limit 70                    const limit                     ImmutableVariable limit
-1                                           -                           const limit                     -
+val limit =                                 limit 70                    property limit                  ImmutableVariable limit
+1                                           -                           property limit                  -
 
 // val_definition
-val (left, right) = pair                    -                           const limit                     -
+val (left, right) = pair                    -                           property limit                  -
 
 // var_definition
-var count =                                 count 70                    variable count                  -
-1                                           -                           variable count                  -
+var count =                                 count 70                    property count                  -
+1                                           -                           property count                  -
 
 // val_definition
 def locals() = {                            locals 100                  function locals                 -

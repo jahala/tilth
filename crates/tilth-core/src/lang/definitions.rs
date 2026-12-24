@@ -32,11 +32,11 @@ pub enum Thing {
     Module,
     Constant,
     Static,
-    /// A variable bound once: Scala's `val`.
-    Value,
     Variable,
     /// A variable of the whole program, even set in a function: a shell's.
     Global,
+    /// A member read and set as a variable is: a `val` or a `var` of Kotlin
+    /// and Scala too, in a type or in a file.
     Property,
     Field,
     /// A macro that takes arguments.
@@ -66,7 +66,7 @@ impl Thing {
             Self::Impl => "impl",
             Self::Object => "object",
             Self::Module => "module",
-            Self::Constant | Self::Value => "const",
+            Self::Constant => "const",
             Self::Static => "static",
             Self::Variable | Self::Global => "variable",
             Self::Property => "property",
@@ -89,7 +89,7 @@ impl Thing {
             | Self::Type => 100,
             Self::Impl | Self::Object => 90,
             Self::Constant | Self::Static | Self::Macro | Self::Define => 80,
-            Self::Module | Self::Value | Self::Property | Self::Field => 70,
+            Self::Module | Self::Property | Self::Field => 70,
             // Well below the type it shares a name with, which can be in
             // another file, and above its own declaration.
             Self::Global | Self::Constructor => 60,
@@ -113,7 +113,6 @@ impl Thing {
             Self::Type => OutlineKind::TypeAlias,
             Self::Impl | Self::Object | Self::Module => OutlineKind::Module,
             Self::Constant | Self::Static => OutlineKind::Constant,
-            Self::Value => OutlineKind::ImmutableVariable,
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
             // The entry of an `export` is the definition it wraps.
@@ -125,12 +124,7 @@ impl Thing {
     /// for itself alone.
     pub(crate) const fn is_binding(self) -> bool {
         match self {
-            Self::Constant
-            | Self::Static
-            | Self::Value
-            | Self::Variable
-            | Self::Global
-            | Self::Property => true,
+            Self::Constant | Self::Static | Self::Variable | Self::Global | Self::Property => true,
             Self::Function
             | Self::Signature
             | Self::Constructor
@@ -170,7 +164,7 @@ impl Reader {
             Self::Search => row.thing != Thing::Export && !row.has(Difference::NotInSearch),
             // Code in a field's initializer is in the type.
             Self::Scope => row.thing != Thing::Field && !row.has(Difference::NotInScope),
-            Self::Outline => row.thing.outlined().is_some() && !row.has(Difference::NotInOutline),
+            Self::Outline => row.outlined().is_some() && !row.has(Difference::NotInOutline),
         }
     }
 
@@ -198,6 +192,8 @@ pub enum Difference {
     /// With the fields of its classes, a Python file of data models went from
     /// 48 entries to 264.
     FieldInType,
+    /// The outline lists it as an entry of this kind.
+    OutlinedAs(OutlineKind),
     /// The outline lists the types in it without their members, as it does
     /// those in a type.
     ListsAsType,
@@ -266,6 +262,14 @@ impl Row {
         self.name.unwrap_or(extract_definition_name)(node, lines)
     }
 
+    fn outlined(&self) -> Option<OutlineKind> {
+        let own = self.differs.iter().find_map(|difference| match difference {
+            Difference::OutlinedAs(kind) => Some(*kind),
+            _ => None,
+        });
+        own.or_else(|| self.thing.outlined())
+    }
+
     fn weight(&self) -> u16 {
         let own = self.differs.iter().find_map(|difference| match difference {
             Difference::Weight(weight) => Some(*weight),
@@ -305,7 +309,7 @@ impl Definition<'_> {
 
     /// The kind of its outline entry.
     pub(crate) fn outlined(&self) -> Option<OutlineKind> {
-        self.row.thing.outlined()
+        self.row.outlined()
     }
 
     /// Whether it is a field when a type holds it.
@@ -514,6 +518,8 @@ mod tests {
                 &[
                     (Lang::Rust, "mod_item"),
                     (Lang::Kotlin, "property_declaration"),
+                    (Lang::Scala, "val_definition"),
+                    (Lang::Scala, "var_definition"),
                     (Lang::Java, "field_declaration"),
                     (Lang::JavaScript, "field_definition"),
                     (Lang::TypeScript, "public_field_definition"),
