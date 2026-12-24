@@ -1873,6 +1873,14 @@ type (
     }
 
     #[test]
+    fn an_elixir_attribute_may_stand_apart_from_its_sign() {
+        let src = "@ type t :: atom\n@ doc \"Runs.\"\ndef run, do: 1\n";
+        assert_eq!(names(src, Lang::Elixir), ["t", "run"]);
+        let run = entries_of(src, Lang::Elixir).remove(1);
+        assert_eq!(run.doc.as_deref(), Some("Runs."));
+    }
+
+    #[test]
     fn a_pattern_names_its_entry_as_written_on_one_line() {
         let cases: &[(Lang, &str, &[&str])] = &[
             (

@@ -141,21 +141,30 @@ const MODULE: &[Difference] = &[Difference::Owns, Difference::NestsAsModule];
 /// The word a call or an attribute starts with: `def`, `@type`. Any other node
 /// has none, and not its kind either: a module's name is an `alias` node.
 fn word<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> &'a str {
-    let call = match node.kind() {
-        "call" => Some(node),
-        "unary_operator" => attribute_call(node),
-        _ => None,
-    };
-    call.and_then(|call| call.child_by_field_name("target"))
-        .and_then(|target| first_line(node, lines).get(..target.end_byte() - node.start_byte()))
-        .unwrap_or_default()
+    if let Some(name) = attribute_name(node, lines) {
+        // `@ type` is one too, so the row spells the word.
+        let mut words = DEFINES.rows.iter().map(|row| row.kind);
+        return words
+            .find(|word| word.strip_prefix('@') == Some(name))
+            .unwrap_or_default();
+    }
+    let target = (node.kind() == "call")
+        .then(|| node.child_by_field_name("target"))
+        .flatten();
+    target.map_or("", |target| first_line(target, lines))
 }
 
 /// The call that names an attribute and gives its value: `type t :: atom` in
 /// `@type t :: atom`.
 fn attribute_call(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
-    node.child_by_field_name("operand")
-        .filter(|operand| operand.kind() == "call")
+    let operand = (node.kind() == "unary_operator").then(|| node.child_by_field_name("operand"));
+    operand.flatten().filter(|operand| operand.kind() == "call")
+}
+
+/// The name of an attribute, without its `@`.
+fn attribute_name<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> Option<&'a str> {
+    let target = attribute_call(node)?.child_by_field_name("target")?;
+    Some(first_line(target, lines))
 }
 
 /// Find the `arguments` child of a `call` node.
@@ -250,7 +259,7 @@ fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
         return None;
     }
     let before = node.prev_sibling()?;
-    if !matches!(word(before, lines), "@doc" | "@moduledoc") {
+    if !matches!(attribute_name(before, lines), Some("doc" | "moduledoc")) {
         return None;
     }
     let arguments = arguments(attribute_call(before)?)?;
