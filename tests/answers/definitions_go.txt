@@ -1,0 +1,48 @@
+                                            search                      scope
+// function_declaration
+func post() {                               post 100                    function post
+work()                                      -                           function post
+}                                           -                           function post
+
+// method_declaration
+func (l *Ledger) open() {                   open 100                    function Ledger.open
+work()                                      -                           function Ledger.open
+}                                           -                           function Ledger.open
+
+// type_spec
+type Ledger struct {                        Ledger 100                  -
+total int                                   total 70                    -
+}                                           -                           -
+
+// field_declaration
+type Purse struct {                         Purse 100                   -
+coins, notes int                            coins 70, notes 70          -
+Ledger                                      -                           -
+}                                           -                           -
+
+// method_elem
+type Audit interface {                      Audit 100                   -
+check()                                     check 50                    -
+}                                           -                           -
+
+// type_alias
+type Money = int                            Money 100                   -
+
+// const_spec
+const LIMIT = 1                             LIMIT 80                    -
+
+// const_spec
+const (                                     -                           -
+Left = 1                                    Left 80                     -
+Right = 2                                   Right 80                    -
+)                                           -                           -
+
+// var_spec
+var count, floor int                        count 40, floor 40          -
+
+// var_spec
+func locals() {                             locals 100                  function locals
+const localConst = 1                        -                           function locals
+var localVar = 1                            -                           function locals
+type localType int                          -                           function locals
+}                                           -                           function locals

@@ -1,0 +1,143 @@
+// function_declaration
+function post() {
+work();
+}
+
+// generator_function_declaration
+function* pages() {
+work();
+}
+
+// function_signature
+function sign(a: string): void;
+
+// class_declaration
+class Ledger {
+}
+
+// abstract_class_declaration
+abstract class Book {
+}
+
+// class
+const Shelf =
+class Rack {
+};
+
+// method_definition
+class Bank {
+open() {
+work();
+}
+}
+
+// abstract_method_signature
+abstract class Audit {
+abstract check(): void;
+}
+
+// public_field_definition
+class Purse {
+coins = 1;
+abstract size: number;
+}
+
+// interface_declaration
+interface Report {
+}
+
+// method_signature
+interface Printer {
+print(): void;
+}
+
+// property_signature
+interface Page {
+width: number;
+}
+
+// type_alias_declaration
+type Money = number;
+
+// enum_declaration
+enum Side { Left }
+
+// lexical_declaration
+const LIMIT = 1, FLOOR = 0;
+
+// variable_declaration
+var count = 1;
+
+// internal_module
+namespace Books {
+function inside() {}
+}
+
+// module
+module Store {
+function within() {}
+}
+
+// export_statement
+export function send() {}
+
+// export_statement
+export const RATE = 1;
+
+// export_statement
+export default class Till {
+}
+
+// export_statement
+export default () => {
+work();
+};
+
+// export_statement
+export { post };
+
+// ambient_declaration
+declare function native(): void;
+
+// arrow_function
+const settle =
+() => {
+work();
+};
+
+// arrow_function
+class Clerk {
+stamp =
+() => {
+work();
+};
+}
+
+// function_expression
+exports.close =
+function () {
+work();
+};
+
+// function_expression
+work(
+function () {
+work();
+});
+
+// generator_function
+const table = {
+rows:
+function* () {
+work();
+}
+};
+
+// lexical_declaration
+function locals(shape: {
+localSize: number;
+}) {
+const localConst = 1;
+var localVar = 1;
+function nested() {}
+}

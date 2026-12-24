@@ -1,0 +1,66 @@
+                                            search                      scope
+// function_item
+fn post() {                                 post 100                    function post
+work();                                     -                           function post
+}                                           -                           function post
+
+// function_signature_item
+trait Audit {                               Audit 100                   trait Audit
+fn check(&self);                            check 50                    function Audit.check
+}                                           -                           trait Audit
+
+// struct_item
+struct Ledger {                             Ledger 100                  struct Ledger
+total: u8,                                  total 70                    struct Ledger
+}                                           -                           struct Ledger
+
+// union_item
+union Word {                                Word 100                    struct Word
+byte: u8,                                   byte 70                     struct Word
+}                                           -                           struct Word
+
+// field_declaration
+enum Line {                                 Line 100                    enum Line
+Debit {                                     -                           enum Line
+amount: u8,                                 -                           enum Line
+},                                          -                           enum Line
+}                                           -                           enum Line
+
+// type_item
+type Money = u8;                            Money 100                   type Money
+
+// enum_item
+enum Side { Left }                          Side 100                    enum Side
+
+// const_item
+const LIMIT: u8 = 1;                        LIMIT 80                    const LIMIT
+
+// static_item
+static COUNT: u8 = 1;                       COUNT 80                    static COUNT
+
+// trait_item
+trait Report {}                             Report 100                  trait Report
+
+// impl_item
+impl Report for Ledger {                    -                           -
+fn print() {                                print 100                   function Ledger.print
+fn deep() {}                                -                           function Ledger.deep
+}                                           -                           function Ledger.print
+}                                           -                           -
+
+// mod_item
+mod books {                                 books 70                    module books
+fn open() {}                                open 100                    function books.open
+}                                           -                           module books
+
+// macro_definition
+macro_rules! entry {                        entry 80                    macro entry
+() => {};                                   -                           macro entry
+}                                           -                           macro entry
+
+// function_item
+fn locals() {                               locals 100                  function locals
+const LOCAL_CONST: u8 = 1;                  -                           function locals
+static LOCAL_STATIC: u8 = 1;                -                           function locals
+fn nested() {}                              nested 100                  function nested
+}                                           -                           function locals

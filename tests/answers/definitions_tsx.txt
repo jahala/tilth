@@ -1,0 +1,144 @@
+                                            search                      scope
+// function_declaration
+function post() {                           post 100                    function post
+work();                                     -                           function post
+}                                           -                           function post
+
+// generator_function_declaration
+function* pages() {                         pages 100                   function pages
+work();                                     -                           function pages
+}                                           -                           function pages
+
+// function_signature
+function sign(a: string): void;             sign 50                     function sign
+
+// class_declaration
+class Ledger {                              Ledger 100                  class Ledger
+}                                           -                           class Ledger
+
+// abstract_class_declaration
+abstract class Book {                       Book 100                    class Book
+}                                           -                           class Book
+
+// class
+const Shelf =                               Shelf 40                    variable Shelf
+class Rack {                                Rack 100                    class Rack
+};                                          -                           class Rack
+
+// method_definition
+class Bank {                                Bank 100                    class Bank
+open() {                                    open 100                    function Bank.open
+work();                                     -                           function Bank.open
+}                                           -                           function Bank.open
+}                                           -                           class Bank
+
+// abstract_method_signature
+abstract class Audit {                      Audit 100                   class Audit
+abstract check(): void;                     check 50                    function Audit.check
+}                                           -                           class Audit
+
+// public_field_definition
+class Purse {                               Purse 100                   class Purse
+coins = 1;                                  coins 70                    class Purse
+abstract size: number;                      size 70                     class Purse
+}                                           -                           class Purse
+
+// interface_declaration
+interface Report {                          Report 100                  interface Report
+}                                           -                           interface Report
+
+// method_signature
+interface Printer {                         Printer 100                 interface Printer
+print(): void;                              print 50                    function Printer.print
+}                                           -                           interface Printer
+
+// property_signature
+interface Page {                            Page 100                    interface Page
+width: number;                              width 70                    interface Page
+}                                           -                           interface Page
+
+// type_alias_declaration
+type Money = number;                        Money 50                    type Money
+
+// enum_declaration
+enum Side { Left }                          Side 100                    enum Side
+
+// lexical_declaration
+const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT
+
+// variable_declaration
+var count = 1;                              count 40                    variable count
+
+// internal_module
+namespace Books {                           Books 70                    module Books
+function inside() {}                        inside 100                  function Books.inside
+}                                           -                           module Books
+
+// module
+module Store {                              Store 70                    module Store
+function within() {}                        within 100                  function Store.within
+}                                           -                           module Store
+
+// export_statement
+export function send() {}                   send 100                    export send
+
+// export_statement
+export const RATE = 1;                      RATE 40                     export RATE
+
+// export_statement
+export default class Till {                 Till 100                    export Till
+}                                           -                           class Till
+
+// export_statement
+export default () => {                      -                           -
+work();                                     -                           -
+};                                          -                           -
+
+// export_statement
+export { post };                            -                           -
+
+// ambient_declaration
+declare function native(): void;            native 50                   -
+
+// arrow_function
+const settle =                              settle 40                   variable settle
+() => {                                     -                           function settle
+work();                                     -                           function settle
+};                                          -                           function settle
+
+// arrow_function
+class Clerk {                               Clerk 100                   class Clerk
+stamp =                                     stamp 70                    class Clerk
+() => {                                     -                           function Clerk.stamp
+work();                                     -                           function Clerk.stamp
+};                                          -                           function Clerk.stamp
+}                                           -                           class Clerk
+
+// function_expression
+exports.close =                             -                           -
+function () {                               -                           function close
+work();                                     -                           function close
+};                                          -                           function close
+
+// function_expression
+work(                                       -                           -
+function () {                               -                           -
+work();                                     -                           -
+});                                         -                           -
+
+// generator_function
+const table = {                             table 40                    variable table
+rows:                                       -                           variable table
+function* () {                              -                           function rows
+work();                                     -                           function rows
+}                                           -                           function rows
+};                                          -                           variable table
+
+// lexical_declaration
+function locals(shape: {                    locals 100                  function locals
+localSize: number;                          -                           function locals
+}) {                                        -                           function locals
+const localConst = 1;                       -                           function locals
+var localVar = 1;                           -                           function locals
+function nested() {}                        nested 100                  function nested
+}                                           -                           function locals

@@ -1,0 +1,56 @@
+// file_scoped_namespace_declaration
+namespace Shop;
+
+// class_declaration
+class Ledger {
+}
+
+// method_declaration
+class Bank {
+void Open() {
+Work();
+}
+Bank() {
+Work();
+}
+}
+
+// struct_declaration
+struct Purse {
+}
+
+// record_declaration
+record Line(int Amount);
+
+// interface_declaration
+interface Audit {
+void Check();
+}
+
+// enum_declaration
+enum Side {
+Left
+}
+
+// variable_declaration
+class Limits {
+int coins, notes;
+}
+
+// property_declaration
+class Page {
+int Width { get; set; }
+}
+
+// namespace_declaration
+namespace Books {
+class Inside {
+}
+}
+
+// variable_declaration
+class Outer {
+void Locals() {
+int localVar = 1;
+}
+}

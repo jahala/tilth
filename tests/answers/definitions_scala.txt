@@ -1,0 +1,46 @@
+                                            search                      scope
+// function_definition
+def post() = {                              post 100                    function post
+work()                                      -                           function post
+}                                           -                           function post
+
+// class_definition
+class Ledger {                              Ledger 100                  -
+}                                           -                           class Ledger
+
+// object_definition
+object Books {                              Books 90                    -
+def open() =                                open 100                    object Books
+1                                           -                           function Books.open
+}                                           -                           object Books
+
+// trait_definition
+trait Report {                              Report 100                  -
+}                                           -                           trait Report
+
+// function_declaration
+trait Audit {                               Audit 100                   -
+def check(                                  check 100                   trait Audit
+): Unit                                     -                           function Audit.check
+}                                           -                           trait Audit
+
+// val_definition
+val limit =                                 limit 70                    -
+1                                           -                           const limit
+
+// val_definition
+val (left, right) = pair                    -                           const limit
+
+// var_definition
+var count =                                 count 70                    const limit
+1                                           -                           variable count
+
+// val_definition
+def locals() = {                            locals 100                  const limit
+val localVal =                              -                           function locals
+1                                           -                           function locals
+var localVar =                              -                           function locals
+1                                           -                           function locals
+def nested() =                              -                           function locals
+1                                           -                           function nested
+}                                           -                           function locals

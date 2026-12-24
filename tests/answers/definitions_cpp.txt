@@ -1,0 +1,86 @@
+                                            search                      scope
+// function_definition
+int *post() {                               post 100                    function post
+work();                                     -                           function post
+}                                           -                           function post
+
+// function_definition
+int Ledger::open() {                        open 100                    function Ledger.open
+work();                                     -                           function Ledger.open
+}                                           -                           function Ledger.open
+
+// class_specifier
+class Ledger {                              Ledger 100                  -
+int total;                                  total 70                    -
+};                                          -                           -
+
+// struct_specifier
+struct Purse {                              Purse 100                   -
+};                                          -                           -
+
+// field_declaration
+struct Bank {                               Bank 100                    -
+int coins, notes;                           coins 70, notes 70          -
+int count();                                count 50                    -
+virtual int close() = 0;                    close 50                    -
+};                                          -                           -
+
+// declaration
+struct Till {                               Till 100                    -
+Till();                                     Till 50                     -
+template <class T> void ring(T t);          ring 50                     -
+};                                          -                           -
+
+// union_specifier
+union Word {                                Word 100                    -
+char byte;                                  byte 70                     -
+};                                          -                           -
+
+// enum_specifier
+enum Side {                                 Side 100                    -
+LEFT                                        -                           -
+};                                          -                           -
+
+// type_definition
+typedef int money;                          money 100                   -
+
+// alias_declaration
+using Coin = int;                           Coin 100                    -
+
+// namespace_definition
+namespace books {                           books 70                    module books
+void inside() {                             inside 100                  function books.inside
+}                                           -                           function books.inside
+}                                           -                           module books
+
+// preproc_def
+#define LIMIT 1                             LIMIT 80                    -
+
+// preproc_function_def
+#define SUM(a, b) a + b                     SUM 80                      -
+
+// declaration
+int prototype(int a);                       -                           -
+int global = 1;                             -                           -
+
+// declaration
+struct Bill {                               Bill 100                    -
+struct Deep {                               Deep 100                    -
+};                                          -                           -
+} bill;                                     -                           -
+
+// linkage_specification
+extern "C" {                                -                           -
+void linked() {}                            linked 100                  function linked
+}                                           -                           -
+
+// linkage_specification
+extern "C" void linked_one() {              linked_one 100              -
+work();                                     -                           function linked_one
+}                                           -                           function linked_one
+
+// function_definition
+void locals() {                             locals 100                  function locals
+int local_var = 1;                          -                           function locals
+struct Nested { int inner; };               Nested 100                  function locals
+}                                           -                           function locals
