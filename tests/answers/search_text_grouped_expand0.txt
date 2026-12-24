@@ -2,14 +2,19 @@
 
 ## Usages — other (10)
 
-### core/engine.rs:13,22-30 [10 usages in function Engine.run]
-  [1-]   imports: crate::core::context::Context, crate::core::router::Router
-  [4-6]        struct Engine
--> [8-131]      impl Engine
-    [10-130]     fn run
-               pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+### core/engine.rs:13,22-30 [10 matches in function Engine.run]
+-> [13]           let step_1 = ctx.id + 1;
+-> [22]           let step_10 = ctx.id + 10;
+-> [23]           let step_11 = ctx.id + 11;
+-> [24]           let step_12 = ctx.id + 12;
+-> [25]           let step_13 = ctx.id + 13;
+-> [26]           let step_14 = ctx.id + 14;
+-> [27]           let step_15 = ctx.id + 15;
+-> [28]           let step_16 = ctx.id + 16;
+-> [29]           let step_17 = ctx.id + 17;
+-> [30]           let step_18 = ctx.id + 18;
 
 ## Every location
 core/engine.rs:13,22-31,112-129
 
-(~150 tokens)
+(~200 tokens)

@@ -6,6 +6,8 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     Full,
+    /// The first lines of a file that has no outline.
+    Start,
     Outline,
     Signature,
     Keys,
@@ -20,6 +22,7 @@ impl std::fmt::Display for ViewMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Full => write!(f, "full"),
+            Self::Start => write!(f, "start of file"),
             Self::Outline => write!(f, "outline"),
             Self::Signature => write!(f, "signature"),
             Self::Keys => write!(f, "keys"),
@@ -169,6 +172,19 @@ impl Skipped {
     }
 }
 
+/// What the hits of a search that it does not count as definitions are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsagesAre {
+    /// Lines that spell the name a symbol search looks for.
+    Name,
+    /// Lines that spell a qualified symbol query's text (`Engine::run`), so a
+    /// call of its bare name through a receiver (`e.run()`) is not among them.
+    QualifiedName,
+    /// Lines that hold the text or pattern of a content search. One may
+    /// define what it names, so an answer calls each a match.
+    Text,
+}
+
 /// Assembled search results before formatting.
 #[derive(Debug)]
 pub struct SearchResult {
@@ -188,11 +204,7 @@ pub struct SearchResult {
     /// headings that name the query, nor the constructors of a type it names.
     pub candidates: usize,
     pub usages: usize,
-    /// The usages are the lines that spell a qualified symbol query's text
-    /// (`Engine::run`), so a call of its bare name through a receiver
-    /// (`e.run()`) is not among them. False for a bare query and for content
-    /// search, whose usages are every line that holds the query.
-    pub usages_by_qualified_text: bool,
+    pub usages_are: UsagesAre,
     /// Pre-cap subfacet counts. Computed in `symbol::search` by faceting the
     /// merged set before truncation; used by the renderer to print
     /// `displayed/total` headings and the per-facet hidden-count tail line.

@@ -3,7 +3,7 @@
 ## pkg_00/use_000.rs:4 [caller: use_0_0]
 -> let local = Context::new();
 
-```
+```pkg_00/use_000.rs:3-6
      3 | pub fn use_0_0(ctx: &Context) -> u32 {
 >    4 |     let local = Context::new();
      5 |     ctx.id + local.id
@@ -13,7 +13,7 @@
 ## pkg_00/use_000.rs:13 [caller: use_0_2]
 -> Context::new()
 
-```
+```pkg_00/use_000.rs:12-14
     12 | pub fn use_0_2() -> Context {
 >   13 |     Context::new()
     14 | }

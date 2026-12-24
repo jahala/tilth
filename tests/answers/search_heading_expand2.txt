@@ -1,8 +1,9 @@
 # Search: "Other" in TREE — 1 match (1 definition, 0 usages)
 
 ### docs/guide.md:66-68 [definition]
+-> [66]   ## Other
 
 Text.
 
 
-(~66 tokens)
+(~71 tokens)
