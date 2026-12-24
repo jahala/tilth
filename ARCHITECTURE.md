@@ -45,7 +45,8 @@ and reads, lists or searches; an MCP search enters at
 ```
 crates/tilth-core/src/
 ├── lib.rs           The public API: re-exports at the crate root
-├── types.rs         Shared types: Lang, FileType, OutlineEntry, OutlineKind
+├── types.rs         Shared types, plain data: Lang, FileType, OutlineEntry,
+│                    OutlineKind, TestEntry, TestKind
 ├── error.rs         TilthError, what the library itself raises: a query
 │                    it cannot use, a file it cannot read
 ├── cache.rs         OutlineCache: text outlines keyed by (path,
@@ -58,11 +59,17 @@ crates/tilth-core/src/
 │                    it and it prints as a path Windows takes back.
 │                    normalize_path collapses `.` and `..` by the text
 │                    alone
-├── parsed.rs        Parsed, a text with its tree-sitter tree; Parsed::new
-│                    is the one door to a parse of code. Every parse
-│                    goes through its one parser, bounded by the work it
-│                    does and the levels of its tree (clippy.toml forbids
-│                    tree_sitter::Parser::new elsewhere)
+├── parser.rs        The one parser: a text and a grammar give a tree,
+│                    bounded by the work it does and the levels of its
+│                    tree (clippy.toml forbids tree_sitter::Parser::new
+│                    elsewhere)
+├── parsed.rs        Parsed, a text with its language and its tree;
+│                    Parsed::new is the one door to a parse of code
+├── outline.rs       Outline: what a file declares, imports and tests.
+│                    node_to_entry builds an entry from what
+│                    lang/definitions.rs says a node defines;
+│                    parse_markdown / heading_level / heading_text
+│                    helpers shared by markdown outline + search defs
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
@@ -76,9 +83,10 @@ crates/tilth-core/src/
 ├── manifests.rs     Manifests: the go.mod and Cargo workspace manifests
 │                    import resolution reads, each found and read once
 │                    per value
-├── test_structure.rs describe/it/test calls as TestEntry data
+├── test_structure.rs test_entries: the suites and cases of a test file
 ├── source.rs        OpenFile, the one way tilth opens a file to read
-│                    it; into_text, the one rule for text and binary;
+│                    it; into_text, the one rule for text and binary
+│                    (is_binary);
 │                    read_source: reads a file's text for parsing or
 │                    search without its byte-order mark; MAX_FILE_SIZE,
 │                    the one size limit every parse shares; LineBlocks,
@@ -106,14 +114,23 @@ crates/tilth-core/src/
 │   └── scope.rs         `enclosing_definition_at` — walks up the AST
 │                        from a match to find the enclosing function /
 │                        type, used by both `callers` annotation and
-│                        the search-time `[in foo]` suffix
+│                        the search-time `[in foo]` suffix; Caller,
+│                        the scope a call sits in
 │
 ├── lang/            Language detection + tree-sitter wrapper, and all that
 │   │                is true of one language alone
-│   ├── mod.rs           detect_file_type, package_root, FileType ↔ Lang
-│   ├── spec.rs          Per-language spec table, one `<lang>.rs` per
-│   │                    language, or `<lang>/` where its import rules
-│   │                    have a file of their own
+│   ├── mod.rs           What a path, a name or a text says of a language:
+│   │                    detect_file_type, outline_language (its grammar),
+│   │                    is_test_file, package_root
+│   ├── table.rs         spec, the one dispatch from a Lang to its LangSpec
+│   ├── <lang>.rs        One LangSpec per language, or `<lang>/` where its
+│   │                    import rules have a file of their own
+│   ├── spec.rs          LangSpec, what a language is to tilth, and the
+│   │                    types of its fields
+│   ├── entries.rs       signature_of and doc_comment: what most languages'
+│   │                    outline entries say of a node
+│   ├── test_calls.rs    called_tests: the describe/it/test calls most
+│   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
 │   │                    its nodes define; Thing, what a definition is, with
 │   │                    its label, its weight and its kind of outline entry;
@@ -121,14 +138,9 @@ crates/tilth-core/src/
 │   ├── import_rules.rs  ImportRules, how a language's files name other
 │   │                    modules, share a package and pass names on; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
-│   ├── detection.rs     Binary / generated / minified detection
-│   ├── treesitter.rs    extract_definition_name, the kinds that nest,
-│   │                    compiled_query (the compiled-`Query` cache)
-│   └── outline.rs       outline_language(Lang) → tree_sitter::Language;
-│                        node_to_entry, which builds an outline entry from
-│                        what definitions.rs says a node defines;
-│                        parse_markdown / heading_level / heading_text
-│                        helpers shared by markdown outline + search defs
+│   ├── detection.rs     Generated / minified detection
+│   └── treesitter.rs    extract_definition_name, the kinds that nest,
+│                        compiled_query (the compiled-`Query` cache)
 │
 └── index/           Pre-computed indexes used by the relational-query paths
     ├── mod.rs
@@ -278,16 +290,38 @@ src/
 
 ## The order of the modules (`tests/structure/layers.rs`)
 
-A module of the program uses only the modules below it, and the modules
-of one line do not use each other. The order is `PROGRAM` in
-`tests/structure/layers.rs`, with the reason for each line beside it: what tilth
-says and measures with, then the cut of an answer, then the tools, then
-the doors.
+A module uses only the modules below it, and the modules of one line do
+not use each other. The orders are data in `tests/structure/layers.rs`.
+
+The program's is `PROGRAM`, with the reason for each line beside it: what
+tilth says and measures with, then the cut of an answer, then the tools,
+then the doors.
 
 So a tool can be read, tested and changed with what lies below it in
 mind and nothing else. What two tools share goes below both: wording to
 `format`, a cut to `fit`. What needs two tools goes above both, as
 `blast` does with `diff` and `search`.
+
+The library's is `LIBRARY`, from the bottom up:
+
+1. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
+   path or a text.
+2. `error`, `source`: what fails, and how a file is read.
+3. `parser`: a grammar and a text give a tree. It knows no language.
+4. `manifests`: what a project's manifests say, which import rules read.
+5. `lang`: what is true of each language, and the table that finds it.
+6. `parsed`: a text with its language and its tree.
+7. `test_structure`, `imports`, `index`: one question each about one file.
+8. `outline`: the entries, the imports and the tests of a file together.
+9. `cache`: the parses and outlines kept between questions.
+10. `search`: the questions asked across files.
+
+Two of its folders have an order of their own. In `lang` (`LANG`) the shared
+pieces come first, then `spec`, which is made of them, then the languages,
+then `table`. So no language's file can ask the table, and none reads
+another's rules but those that share a family: C++ reads C's, Kotlin
+Java's, TypeScript and TSX JavaScript's. In `search` (`SEARCH`) `callers`
+and `callees` build on `scope` and the walk, and `deps` on both.
 
 The test reads each module's production code through its syntax tree,
 `use` lines and paths alike. It fails with the file, the line and the
@@ -1355,8 +1389,9 @@ So a new language is its own file and the lines that point at it:
   are those no other build package can name. A part the language lacks is
   `None`, and `ImportRules::NONE` is a language whose imports tilth does
   not read.
-- Add the arm to `lang::table::spec`. Every field of a spec must be given,
-  so the build fails until each is decided.
+- Add the arm to `lang::table::spec`, and the module to `LANG` in
+  `tests/structure/layers.rs`. Every field of a spec must be given, so the
+  build fails until each is decided.
 - Add the language's rows to the table tests in `imports/mod.rs` and
   `imports/resolve.rs`.
 
@@ -2086,8 +2121,8 @@ Concrete "if you wanted to change X, edit Y":
 - **Add a new language.** `Lang` arm and `Lang::ALL` entry in
   `tilth-core`'s `types.rs` → a `lang/<lang>.rs` spec (extensions, grammar,
   definitions, queries, tests, outline entries and words, `ImportRules`) →
-  its arm in
-  `lang::table::spec`. No shared code changes: a test fails when it names
+  its arm in `lang::table::spec` and its place in the order of `lang`
+  (`tests/structure/layers.rs`). No shared code changes: a test fails when it names
   a language (see the Language layer section above).
 - **Add a new query type.** `Find` variant in `search/mod.rs` → rule in
   `classify::classify` (place by precedence) → its arm in

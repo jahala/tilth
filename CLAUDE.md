@@ -10,13 +10,15 @@ A Cargo workspace of two crates. The root package is the `tilth` binary: CLI, MC
 crates/tilth-core/src/
   lib.rs               Public API: the re-exports at the crate root. Every module is #[doc(hidden)] and shared with the binary.
   lang/
-    mod.rs             Shared language infrastructure: detect_file_type(), package_root().
-    spec.rs            Per-language spec table (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words), and spec(), the one dispatch from a Lang.
+    mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
+    table.rs           spec(), the one dispatch from a Lang to its LangSpec.
+    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight and outline kind follow from it), and read(), the one answer symbol search, scope.rs and outline.rs share. A Difference in a row is an answer that does not follow from its thing.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the declared package and its files, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
-    outline.rs         Outline entries, built from what definitions.rs says a node defines: outline_language(), walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
+    entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node.
+    test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of.
     treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap, nest or hold definitions. compiled_query(): the one compiled-Query cache.
-    detection.rs       Generated file detection (lockfiles, .min.js) and binary detection.
+    detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
     walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
@@ -24,22 +26,25 @@ crates/tilth-core/src/
     callees.rs         Callee extraction and resolution for expanded definitions.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
     siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
-    scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart).
+    scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps.rs            File-level dependency analysis: analyze_deps() → DepsResult.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
-    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also is_import_line(), is_external().
+    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_import_line(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  parsed.rs            Parsed: a text and its tree-sitter tree. Parsed::new is the one door to a parse of code. Every parse goes through the one parser in it (tree(), tree_as_written()), which gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. clippy.toml forbids tree_sitter::Parser::new elsewhere.
+  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
+  parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
+  parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, and the ranges a parse reads without them.
+  source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
-  types.rs             Shared types: Lang, FileType, OutlineEntry, OutlineKind.
+  types.rs             Shared types, plain data: Lang, FileType, OutlineEntry, OutlineKind, TestEntry, TestKind.
   error.rs             TilthError: what the library itself raises, an unusable query or a file it cannot read.
 src/
   main.rs              CLI entry (clap). Builds the one Config, runs one function per command or mode, prints its Output, and turns a Failure (the typed error of the part that failed) into words on stderr and the exit code.
@@ -138,7 +143,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module of `src/` uses only the modules below it. `tests/structure/layers.rs` holds the order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 What is true of one language is written in that language's file under `crates/tilth-core/src/lang/`, and shared code reads it through `spec(lang)`. `tests/structure/languages.rs` fails on a `Lang::X` in the production code of either crate outside those files and `spec()`, but for the few items it lists, each with its rule, and on a listed item that names no language any more.
 

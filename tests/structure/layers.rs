@@ -1,10 +1,11 @@
 //! Modules use only the modules below them.
 //!
-//! `PROGRAM` is the order of the program's modules. The test reads the
-//! production code of every module each crate declares and fails on a path
-//! that does not go down an order, and on a module the order does not name.
-//! `main.rs` is a crate of its own above the program's library, so the
-//! compiler holds it there.
+//! `PROGRAM` is the order of the program's modules, `LIBRARY` that of
+//! `tilth-core`'s, and `LANG` and `SEARCH` those of two of its folders. The
+//! test reads the production code of every module each crate declares and
+//! fails on a path that does not go down an order, and on a module the order
+//! does not name. `main.rs` is a crate of its own above the program's
+//! library, so the compiler holds it there.
 
 use crate::source::{files, production, File, Token};
 
@@ -40,9 +41,78 @@ const PROGRAM: Order = &[
     &[ROOT],
 ];
 
+/// `tilth-core`, from plain data up to the questions asked across files.
+const LIBRARY: Order = &[
+    // They use nothing of the library. The last is for the tests of both crates.
+    &["types", "canonical", "shown", "conflict", "test_readers"],
+    &["error", "source"],
+    // A text and a grammar give a tree.
+    &["parser"],
+    &["manifests"],
+    // What is true of each language.
+    &["lang"],
+    // A text, its language and its tree.
+    &["parsed"],
+    &["test_structure", "imports", "index"],
+    &["outline"],
+    &["cache"],
+    &["search"],
+    &[ROOT],
+];
+
+/// The languages stand between what `spec` is made of and `table`, which finds
+/// one by its `Lang`.
+const LANG: Order = &[
+    &[
+        "treesitter",
+        "detection",
+        "import_rules",
+        "entries",
+        "test_calls",
+    ],
+    &["definitions"],
+    &["spec"],
+    &[
+        "bash",
+        "c",
+        "csharp",
+        "dockerfile",
+        "elixir",
+        "go",
+        "java",
+        "javascript",
+        "make",
+        "php",
+        "python",
+        "ruby",
+        "rust",
+        "scala",
+        "swift",
+    ],
+    // Each reads a rule of the language it shares a family with.
+    &["cpp", "kotlin", "typescript"],
+    &["tsx"],
+    &["table"],
+    &[ROOT],
+];
+
+/// Where things are, then who calls whom, then what that says of files.
+const SEARCH: Order = &[
+    &["walk", "bloom_walk", "callee_query", "scope", "siblings"],
+    &["callers", "callees"],
+    &["deps"],
+    &[ROOT],
+];
+
 /// The orders of each crate, by its root file: the path of each ordered folder
 /// from there, empty for the crate itself, and the order of its modules.
-const CRATES: &[(&str, &[(&[&str], Order)])] = &[("src/lib.rs", &[(&[], PROGRAM)])];
+const CRATES: &[(&str, &[(&[&str], Order)])] = &[
+    ("src/lib.rs", &[(&[], PROGRAM)]),
+    (
+        "crates/tilth-core/src/lib.rs",
+        &[(&[], LIBRARY), (&["lang"], LANG), (&["search"], SEARCH)],
+    ),
+];
 
 /// A path from the crate's root, and the line that names it.
 struct Named {
@@ -179,8 +249,8 @@ fn every_module_uses_only_modules_below_it() {
         for (folder, order) in *orders {
             let faults = faults(&files, folder, order);
             if !faults.is_empty() {
-                let folder = folder.join("::");
-                broken += &format!("\n{root_file} {folder}\n{}\n", faults.join("\n"));
+                let folder = [&["crate"], *folder].concat().join("::");
+                broken += &format!("\n{folder} of {root_file}\n{}\n", faults.join("\n"));
             }
         }
     }
