@@ -1857,6 +1857,11 @@ type (
         let javascript = "import (\nfunction f() {\n";
         let expected = [leaf("import", OutlineKind::Import, 1, 1)];
         assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
+
+        // Without its end, the function reads as a value.
+        let javascript = "export default function f() {";
+        let expected = [leaf(&javascript[7..], OutlineKind::Export, 1, 1)];
+        assert_eq!(tree(entries_of(javascript, Lang::JavaScript)), expected);
     }
 
     /// The grammar calls a module's name an `alias` too.

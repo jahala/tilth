@@ -38,7 +38,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
-    Row::new("variable_declaration", Thing::Variable),
+    Row::new("variable_declaration", Thing::Variable).differs(&[Difference::NotInOutline]),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {
