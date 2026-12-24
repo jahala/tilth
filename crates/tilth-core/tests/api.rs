@@ -4,7 +4,7 @@
 //! with what each binds, the units imports name, a two-file callers case
 //! and a two-file deps case.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -12,9 +12,9 @@ use tilth_core::{
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
     extract_imports, find_callers_batch, is_external, is_import_line, is_test_file,
     outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
-    Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Dependent, DepsResult,
-    FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed,
-    SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
+    Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, Dependent,
+    DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry,
+    OutlineKind, Parsed, SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -479,6 +479,28 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
 }
 
 #[test]
+fn a_walk_whose_flag_is_set_visits_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.rs"), "fn main() {\n    greet();\n}\n").unwrap();
+    let cancel = Cancel::default();
+    let config = WalkConfig {
+        cancel: &cancel,
+        ..WalkConfig::default()
+    };
+    let files_with_calls = || {
+        let targets = HashSet::from(["greet".to_string()]);
+        let walk = Walk::new(dir.path(), config);
+        let bloom = BloomFilterCache::new();
+        let found = find_callers_batch(&targets, walk, &bloom, None, |sites| sites.len());
+        found.unwrap().per_file.len()
+    };
+    assert_eq!(files_with_calls(), 1);
+    cancel.set();
+    assert!(cancel.is_set());
+    assert_eq!(files_with_calls(), 0);
+}
+
+#[test]
 fn dependency_analysis_runs_on_a_file_in_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -524,4 +546,41 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
 fn the_error_type_is_a_real_error() {
     fn assert_error<E: std::error::Error + Send + Sync + 'static>() {}
     assert_error::<TilthError>();
+}
+
+/// The names the `use` statements of `source` that start with `opening`
+/// bind.
+fn names_used(source: &str, opening: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    extract_imports(&parse(source, Lang::Rust))
+        .into_iter()
+        .filter(|import| lines[import.start_line as usize - 1].starts_with(opening))
+        .flat_map(|import| import.bindings)
+        .map(|binding| match binding {
+            Binding::Source { name } | Binding::Member { name, .. } => name,
+            Binding::Glob => "*".to_string(),
+        })
+        .collect()
+}
+
+/// The names in the first column of the README's table: `Walk` for `Walk`,
+/// and `Outline` for `Outline::of(&Parsed, &Path) -> Outline`.
+fn names_in_the_readme() -> BTreeSet<String> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    include_str!("../README.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `")?.split_once("` |"))
+        .flat_map(|(items, _)| items.split("`, `"))
+        .map(|item| item.chars().take_while(|&c| is_name(c)).collect())
+        .collect()
+}
+
+#[test]
+fn the_readme_and_this_file_name_every_root_export_and_nothing_else() {
+    let exports = names_used(include_str!("../src/lib.rs"), "pub use ");
+    assert_eq!(names_in_the_readme(), exports, "the README's table");
+    assert_eq!(
+        names_used(include_str!("api.rs"), "use tilth_core"),
+        exports
+    );
 }

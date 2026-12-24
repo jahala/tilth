@@ -59,9 +59,8 @@ pub struct DepsResult {
     pub skipped_large: Vec<PathBuf>,
     /// How many names it defines that another file can use.
     pub exported_count: usize,
-    /// The names left out of the call-site search, because the file has
-    /// more than `MAX_EXPORTED_SYMBOLS` (see there for the order). Empty
-    /// when every name was searched.
+    /// The names left out of the call-site search, because the file has more
+    /// than one search takes. Empty when every name was searched.
     pub unsearched: Vec<String>,
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it

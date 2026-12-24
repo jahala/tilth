@@ -68,8 +68,8 @@ pub fn detect_file_type(path: &Path) -> FileType {
 }
 
 /// Detect a file's type from its path and content: [`detect_file_type`],
-/// with a code language settled by [`refine_lang`]. Use this wherever the
-/// content is parsed.
+/// but for a name that languages share, which the content settles: a `.h`
+/// header that holds C++ is C++. Use this wherever the content is parsed.
 #[must_use]
 pub fn detect_file_type_with_content(path: &Path, content: &str) -> FileType {
     match detect_file_type(path) {
@@ -124,7 +124,9 @@ pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
     })
 }
 
-/// Whether `path` is a test file: [`test_convention`] names one.
+/// Whether `path` is a test file: by its name, as its language's tools find
+/// tests (`*_test.go`, `test_*.py`), or by a test directory (`tests/`,
+/// `src/test/`) below `scope`, the directory it was found under.
 #[must_use]
 pub fn is_test_file(path: &Path, scope: &Path) -> bool {
     test_convention(path, scope).is_some()

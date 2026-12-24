@@ -509,7 +509,7 @@ pub(crate) fn mentions(text: &[u8], word: &str) -> bool {
     find_mention(text, 0, word.as_bytes()).is_some()
 }
 
-/// Does the file at `path` mention one of `words`, as [`mentions`] reads
+/// Does the file at `path` mention one of `words`, as `mentions` reads
 /// it? It is how search, callers, grok and deps tell whether a file they
 /// skip for size holds what they look for, and it streams the file
 /// through [`file_holds`], so a file of any size costs a few chunks of

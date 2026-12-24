@@ -13,7 +13,10 @@ pub struct Parsed {
 
 impl Parsed {
     /// `text` parsed with `lang`'s grammar. `None` for a language with no
-    /// grammar, and where [`tree`] gives no tree.
+    /// grammar, for a text whose parse passes its bound of work, and for one
+    /// nested more than 1,000 levels deep. Where merge conflicts keep the
+    /// grammar from reading the text as it stands, it is parsed without their
+    /// markers.
     #[must_use]
     pub fn new(text: String, lang: Lang) -> Option<Self> {
         let tree = tree(&outline_language(lang)?, &text)?;

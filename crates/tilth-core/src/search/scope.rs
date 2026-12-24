@@ -318,7 +318,7 @@ pub(crate) fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) ->
 
 /// Whether a call found by the name of `owner`'s definition may call
 /// another definition of that name: its syntax does not name `owner`
-/// (`named`, see [`named_owner`]). `e.run()` and `Other::run()` may;
+/// (`named`, see `named_owner`). `e.run()` and `Other::run()` may;
 /// `Engine::run()` and, inside `Engine`'s methods, `self.run()` call
 /// `Engine`'s. The owner is compared by its last segment (`Order` for
 /// `Shop.Order`), the one a call names. With no owner (`None`) there is
@@ -337,7 +337,7 @@ pub enum Holder {
     /// (see [`definition_owner`]): `Engine` for a method in `impl Engine`.
     Owner(String),
     /// The names a top-level definition's module goes by (see
-    /// [`module_names`]): `m` for `func New()` in `m.go` or `package m`.
+    /// `module_names`): `m` for `func New()` in `m.go` or `package m`.
     Module(Vec<String>),
 }
 
@@ -465,7 +465,7 @@ pub(crate) fn module_names(path: &Path, root: tree_sitter::Node, lines: &[&str])
 }
 
 /// Whether `qualifier` names the module a top-level definition in `path`
-/// belongs to (see [`module_names`]).
+/// belongs to (see `module_names`).
 #[must_use]
 pub fn names_module(qualifier: &str, path: &Path, root: tree_sitter::Node, lines: &[&str]) -> bool {
     module_names(path, root, lines)

@@ -32,7 +32,7 @@ pub fn read_prefix(reader: impl Read, len: usize) -> io::Result<Vec<u8>> {
     Ok(prefix)
 }
 
-/// The first [`HEAD_WINDOW`] bytes of `reader`: enough for
+/// The first `HEAD_WINDOW` bytes of `reader`: enough for
 /// [`is_binary`](crate::source::is_binary) and every content check in this
 /// module.
 ///
@@ -75,7 +75,7 @@ const GENERATED_MARKERS: &[&[u8]] = &[
     b"Automatically generated",
 ];
 
-/// Scan the first [`GENERATED_WINDOW`] bytes for generated-file markers.
+/// Scan the first `GENERATED_WINDOW` bytes for generated-file markers.
 #[must_use]
 pub fn is_generated_by_content(buf: &[u8]) -> bool {
     let window = &buf[..buf.len().min(GENERATED_WINDOW)];
@@ -118,7 +118,7 @@ pub fn is_minified_by_name(name: &str) -> bool {
 }
 
 /// Heuristic: does this content look minified? Samples the first
-/// [`MINIFIED_SAMPLE`] bytes and counts
+/// `MINIFIED_SAMPLE` bytes and counts
 /// newlines. Real source code is line-oriented; minified bundles cram
 /// thousands of bytes onto a single line.
 ///
