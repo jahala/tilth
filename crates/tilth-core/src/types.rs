@@ -4,6 +4,7 @@
 /// Programming language, carried through the type system so downstream
 /// code never re-detects. Adding a language means adding an arm here
 /// and the compiler tells you everywhere else.
+#[expect(missing_docs, reason = "by design: a variant's name is its language's")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Rust,
@@ -55,26 +56,40 @@ impl Lang {
 /// File type as detected by extension. Determines outline strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileType {
+    /// Code in this language.
     Code(Lang),
+    /// Markdown and reStructuredText.
     Markdown,
+    /// JSON, YAML, TOML, XML, INI and `.env` files.
     StructuredData,
+    /// CSV and TSV.
     Tabular,
+    /// A `.log` file.
     Log,
+    /// Any other file.
     Other,
 }
 
 /// A single entry in a code outline.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct OutlineEntry {
+    /// What it is.
     pub kind: OutlineKind,
     /// The name symbol search finds it by (`a, b` where a Go spec binds two),
     /// or what the source has in place of one: the statement of an import, a
     /// destructuring pattern (`{ readFile }`), `impl Store`, `unnamed enum`.
     pub name: String,
+    /// The 1-based line its node starts on, below its doc comment.
     pub start_line: u32,
+    /// The 1-based line it ends on, inclusive.
     pub end_line: u32,
+    /// A function's or a property's text before its body, on one line and cut
+    /// in the middle when long. For an entry of an export clause, the clause.
     pub signature: Option<String>,
+    /// The members of a type or a module.
     pub children: Vec<Self>,
+    /// The text of the doc comment above it, on one line.
     pub doc: Option<String>,
     /// Declared without a body: a trait or interface method, an abstract
     /// method, an overload or an Elixir `@callback`. A call that names it runs
@@ -87,20 +102,35 @@ pub struct OutlineEntry {
     pub local_name: Option<String>,
 }
 
+/// What an outline entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutlineKind {
+    /// An import statement.
     Import,
+    /// A function, a method, a constructor or a macro.
     Function,
+    /// A class, or Swift's `actor`.
     Class,
+    /// A struct.
     Struct,
+    /// An interface, a trait or a protocol.
     Interface,
+    /// A name given to a type.
     TypeAlias,
+    /// An enum.
     Enum,
+    /// A constant or a static.
     Constant,
+    /// A variable.
     Variable,
+    /// Scala's `val`.
     ImmutableVariable,
+    /// A name an export statement exports, or the statement when it names none.
     Export,
+    /// A property of a type.
     Property,
+    /// A module, a namespace, an object, or a block that adds members to a
+    /// type: `impl Store`.
     Module,
 }
 
@@ -115,6 +145,7 @@ pub enum TestKind {
 
 /// One suite or case found in a test file, in source order with its nesting.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TestEntry {
     /// The test's title: the call's first string argument, quotes stripped.
     pub name: String,

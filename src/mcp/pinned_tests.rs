@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
@@ -263,7 +263,9 @@ fn assert_pinned(answers: impl IntoIterator<Item = (String, String)>) {
     let mut faults = Vec::new();
     for (name, now) in answers {
         let path = dir.join(format!("{name}.txt"));
-        let pinned = tilth_core::source::read_source(&path).ok().flatten();
+        let pinned = tilth_core::program::source::read_source(&path)
+            .ok()
+            .flatten();
         if pinned.as_deref() == Some(now.as_str()) {
             continue;
         }

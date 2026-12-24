@@ -6,11 +6,9 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use tilth_core::canonical;
-
-use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::{Walk, WalkConfig};
-use tilth_core::shown;
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{Walk, WalkConfig};
 
 use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;

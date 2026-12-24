@@ -275,7 +275,6 @@ fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Ta
 /// type definitions, as it does in a header. Shared by the C tests in
 /// `outline`, `search::symbol` and `search::scope`.
 #[cfg(any(test, feature = "test-fixtures"))]
-#[doc(hidden)]
 pub const C_DEFINITIONS_FIXTURE: &str = "#ifndef SHAPES_H
 #define SHAPES_H
 struct point;

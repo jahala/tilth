@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::fmt::Write as _;
 
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 use super::parse_check::format_report;
 use super::place::Crossed;

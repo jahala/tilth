@@ -43,6 +43,7 @@ pub fn resolve_units(file_path: &Path, parsed: &Parsed) -> Vec<Unit> {
 /// package; every other import tilth resolves names files.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Unit {
+    /// A file.
     File(PathBuf),
     /// The package's directory.
     Package(PathBuf),

@@ -20,10 +20,15 @@ use crate::types::FileType;
 
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CallerMatch {
+    /// The file the call is in.
     pub path: PathBuf,
+    /// The 1-based line of the called name.
     pub line: u32,
+    /// Where the call sits.
     pub caller: Caller,
+    /// The line of the call, trimmed.
     pub call_text: String,
     /// The last name the call is written through: `Engine` in
     /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
@@ -49,20 +54,22 @@ pub struct CallerMatch {
 }
 
 impl CallerMatch {
-    /// The owner the call's own syntax names for the definition it calls
-    /// (see [`named_owner`](super::scope::named_owner)).
+    /// The owner the call's own syntax names for the definition it calls:
+    /// its `qualifier`, or, when that is `self`, `Self`, `this` or `cls`, the
+    /// last segment of the owner of its `caller`.
     #[must_use]
     pub fn named_owner(&self) -> Option<&str> {
         super::scope::named_owner(self.qualifier.as_deref(), &self.caller)
     }
 }
 
-/// What a caller walk returns: one `per_file` result for each file with a
-/// call site, in path order, and the code files it skipped for size although
-/// they contain a target, sorted.
+/// What a caller walk returns.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CallerWalk<T> {
+    /// What `per_file` made of each file with a call site, in path order.
     pub per_file: Vec<T>,
+    /// The code files skipped for size although they name a target, sorted.
     pub skipped_large: Vec<PathBuf>,
     /// The targets the walk found their limit of call sites for (see
     /// [`find_callers_batch`]). It stopped looking for them there, so counts
@@ -81,8 +88,8 @@ pub struct CallerWalk<T> {
 /// sorted by file path, so the output does not depend on thread timing. A
 /// caller that needs exact totals counts inside `per_file` and keeps only
 /// the sites it will show; that is what bounds memory on a large tree.
-/// Code files over `MAX_FILE_SIZE` are not parsed; the ones whose text holds
-/// a target are listed in `skipped_large`, so a caller can say so.
+/// Code files too large to parse are left out; the ones whose text holds a
+/// target are listed in `skipped_large`, so a caller can say so.
 ///
 /// `limits` is for callers that must stay fast on any tree and can say a
 /// count is a lower bound. It maps a target to the number of call sites

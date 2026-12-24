@@ -149,7 +149,7 @@ impl FileMatches {
 /// Why a walk did not search a file that holds what it looked for.
 #[derive(Debug, Clone, Copy)]
 pub enum Skip {
-    /// Over `tilth_core::source::MAX_FILE_SIZE`.
+    /// Over `tilth_core::program::source::MAX_FILE_SIZE`.
     TooLarge,
     /// Minified, by its name or its first lines.
     Minified,
@@ -201,7 +201,7 @@ pub struct SearchResult {
     /// silently missing. A minified file is built from a source elsewhere,
     /// so it is named only when nothing was found.
     pub skipped: Skipped,
-    /// Files with a hit that ends more than `tilth_core::source::MAX_LINE_LEN`
+    /// Files with a hit that ends more than `tilth_core::program::source::MAX_LINE_LEN`
     /// bytes into its line, past the part a text search reads, sorted. The
     /// renderer names them.
     pub past_line_bound: Vec<PathBuf>,

@@ -1,20 +1,20 @@
-pub mod definitions;
-pub mod detection;
+pub(crate) mod definitions;
+pub(crate) mod detection;
 pub(crate) mod entries;
 pub(crate) mod import_rules;
 pub(crate) mod test_calls;
-pub mod treesitter;
+pub(crate) mod treesitter;
 
-pub mod spec;
-pub mod table;
+pub(crate) mod spec;
+pub(crate) mod table;
 
 pub(crate) mod bash;
-pub mod c;
-pub mod cpp;
+pub(crate) mod c;
+pub(crate) mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod dockerfile;
 pub(crate) mod elixir;
-pub mod go;
+pub(crate) mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;
 pub(crate) mod kotlin;
@@ -68,8 +68,8 @@ pub fn detect_file_type(path: &Path) -> FileType {
 }
 
 /// Detect a file's type from its path and content: [`detect_file_type`],
-/// with a code language settled by [`refine_lang`]. Use this wherever the
-/// content is parsed.
+/// but for a name that languages share, which the content settles: a `.h`
+/// header that holds C++ is C++. Use this wherever the content is parsed.
 #[must_use]
 pub fn detect_file_type_with_content(path: &Path, content: &str) -> FileType {
     match detect_file_type(path) {
@@ -129,7 +129,9 @@ pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
     })
 }
 
-/// Whether `path` is a test file: [`test_convention`] names one.
+/// Whether `path` is a test file: by its name, as its language's tools find
+/// tests (`*_test.go`, `test_*.py`), or by a test directory (`tests/`,
+/// `src/test/`) below `scope`, the directory it was found under.
 #[must_use]
 pub fn is_test_file(path: &Path, scope: &Path) -> bool {
     test_convention(path, scope).is_some()

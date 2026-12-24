@@ -11,7 +11,7 @@ use super::{Files, Folder, Level, Tree, MAX_FILES};
 use crate::fit::{counted, left_out};
 use crate::format::{self, fmt_tokens, noun, rel};
 use crate::types::estimate_tokens;
-use tilth_core::shown;
+use tilth_core::program::shown;
 
 /// Extensions a line saying nothing matched names; it counts the rest.
 const EXTENSIONS_SHOWN: usize = 10;

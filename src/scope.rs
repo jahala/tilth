@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use thiserror::Error;
-use tilth_core::canonical;
-use tilth_core::search::walk::{base_walk_builder, Walk, WalkConfig};
-use tilth_core::shown;
+use tilth_core::program::walk::base_walk_builder;
+use tilth_core::program::{canonical, shown};
+use tilth_core::{Walk, WalkConfig};
 
 use crate::exit::Exit;
 
@@ -385,7 +385,7 @@ pub(crate) fn in_a_checkout(dir: &Path, home: Option<&Path>) -> bool {
     let bounds = |d: &Path| bounds_a_project(d, home);
     dir.ancestors()
         .any(|d| bounds(d) && d.join(".git").exists())
-        || tilth_core::lang::package_root(dir).is_some_and(bounds)
+        || tilth_core::program::lang::package_root(dir).is_some_and(bounds)
 }
 
 /// Whether `dir` can bound a project: it is neither the filesystem root

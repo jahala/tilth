@@ -27,7 +27,7 @@ fn kind(m: &Hit, scope: &Path) -> Kind {
 fn primary_package(primary_def: Option<&Hit>) -> Option<PathBuf> {
     primary_def
         .and_then(|m| m.path.parent())
-        .and_then(tilth_core::lang::package_root)
+        .and_then(tilth_core::program::lang::package_root)
         .map(std::path::Path::to_path_buf)
 }
 
@@ -115,7 +115,7 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
 /// Whether a match is test code: its file is a test file below `scope`, or
 /// its line holds a test marker, as an in-source test's lines do.
 fn is_test_match(m: &Hit, scope: &Path) -> bool {
-    if tilth_core::lang::is_test_file(&m.path, scope) {
+    if tilth_core::is_test_file(&m.path, scope) {
         return true;
     }
     let text = &m.text;
@@ -137,7 +137,7 @@ fn is_same_package(path: &Path, primary_pkg: Option<&PathBuf>) -> bool {
     };
 
     path.parent()
-        .and_then(tilth_core::lang::package_root)
+        .and_then(tilth_core::program::lang::package_root)
         .is_some_and(|p| p == pkg_root.as_path())
 }
 

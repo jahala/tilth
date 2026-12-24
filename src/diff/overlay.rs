@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use tilth_core::lang::detect_file_type_with_content;
-use tilth_core::outline::outline_entries;
-use tilth_core::types::{FileType, OutlineEntry, OutlineKind};
-use tilth_core::{conflict, Parsed};
+use tilth_core::program::conflict;
+use tilth_core::{
+    detect_file_type_with_content, outline_entries, FileType, OutlineEntry, OutlineKind, Parsed,
+};
 
 use super::gaps::{self, Region};
 use super::matching::{
@@ -287,7 +287,7 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
         clippy::disallowed_methods,
         reason = "the structural diff reads strictly until #536"
     )]
-    let Ok(content) = tilth_core::source::read_to_string(&disk) else {
+    let Ok(content) = tilth_core::program::source::read_to_string(&disk) else {
         return Vec::new();
     };
     let found = conflict::find(&content);
@@ -466,7 +466,7 @@ fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
         reason = "the structural diff reads strictly until #536"
     )]
     let read = |file: &Path| {
-        tilth_core::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {
+        tilth_core::program::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {
             path: file.to_path_buf(),
             source,
         })
@@ -556,7 +556,7 @@ mod tests {
                 conflict(9, "two", "    3;\n", "    4;\n"),
             ]
         );
-        assert_eq!(tilth_core::parsed::parses::of(content), 1);
+        assert_eq!(tilth_core::program::parses::of(content), 1);
     }
 
     #[test]

@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use tilth_core::lang::{detect_file_type_with_content, outline_language};
-use tilth_core::types::FileType;
+use tilth_core::program::lang::outline_language;
+use tilth_core::{detect_file_type_with_content, FileType};
 
 /// Maximum number of new errors listed before truncating to a count summary.
 const MAX_LISTED: usize = 10;
@@ -105,7 +105,7 @@ pub(crate) fn format_report(report: &ParseReport) -> String {
 }
 
 fn parse_errors(grammar: &tree_sitter::Language, source: &str) -> Option<Vec<ParseError>> {
-    let tree = tilth_core::parser::tree_as_written(grammar, source)?;
+    let tree = tilth_core::program::parser::tree_as_written(grammar, source)?;
     let mut errors = Vec::new();
     collect_errors(tree.root_node(), source.as_bytes(), &mut errors);
     errors.sort_by_key(|e| (e.line, e.col));

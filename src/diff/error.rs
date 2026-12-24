@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use thiserror::Error;
-use tilth_core::{shown, source};
+use tilth_core::program::{shown, source};
 
 use crate::error::Error;
 use crate::exit::Exit;

@@ -1,9 +1,9 @@
 //! Pinned answers of the CLI's `--map`, which no MCP tool offers: a small
 //! tree of several languages, whole and cut by a budget.
 
-use tilth_core::cache::OutlineCache;
-use tilth_core::search::walk::WalkConfig;
-use tilth_core::{canonical, shown};
+use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::{canonical, shown};
+use tilth_core::WalkConfig;
 
 use super::{assert_pinned, write_files};
 

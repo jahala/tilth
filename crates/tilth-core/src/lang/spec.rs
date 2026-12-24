@@ -19,7 +19,7 @@ use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
-pub type CalleeFilterFn = fn(&tree_sitter::Node, &[u8]) -> bool;
+pub(crate) type CalleeFilterFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
 /// All per-language data and behavior in one record. Read via `table::spec`.
 pub struct LangSpec {
@@ -37,16 +37,16 @@ pub struct LangSpec {
     pub compile_target: bool,
     /// Tree-sitter grammar, or `None` for languages without a shipped grammar
     /// (Dockerfile / Make). `outline_language` does `.map(Into::into)`.
-    pub grammar: Option<LanguageFn>,
+    pub(crate) grammar: Option<LanguageFn>,
     /// Tree-sitter query for callee extraction (`callee_query_str`).
-    pub callee_query: Option<&'static str>,
+    pub(crate) callee_query: Option<&'static str>,
     /// How a member of a type reaches the others (`search::siblings`). `None`
     /// where tilth does not read it.
     pub(crate) siblings: Option<SiblingRules>,
     /// How to recognise a stdlib import for this language (`is_stdlib`).
-    pub stdlib: StdlibRule,
+    pub(crate) stdlib: StdlibRule,
     /// Build-manifest filenames contributed by this language (`package_root`).
-    pub manifests: &'static [&'static str],
+    pub(crate) manifests: &'static [&'static str],
     /// What its nodes define: read by symbol search, by the scope of a line
     /// and by the outline.
     pub defines: Definitions,
@@ -57,7 +57,7 @@ pub struct LangSpec {
     /// What a name is made of, as its grammar reads one. A tokenizer that
     /// splits names elsewhere never holds names such as Ruby's `save!` or
     /// Python's `größe`.
-    pub names: NameRule,
+    pub(crate) names: NameRule,
     /// Coarse comment-syntax family for cognitive-load stripping.
     pub strip_family: Option<StripFamily>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
@@ -66,7 +66,7 @@ pub struct LangSpec {
     /// function heads, and the C++ and Swift names that are not the callee of
     /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
     /// capture apply it when present.
-    pub callee_filter: Option<CalleeFilterFn>,
+    pub(crate) callee_filter: Option<CalleeFilterFn>,
     /// Whether a name is a keyword whose use parses as a call, which a list
     /// of callees leaves out. A search for its callers still finds it.
     pub(crate) is_callee_keyword: fn(&str) -> bool,
@@ -79,7 +79,7 @@ pub struct LangSpec {
 /// How an import source is recognised as standard-library (and thus noise that
 /// `tilth_deps` suppresses). Replaces the per-language `is_stdlib` match. Each
 /// variant encodes one language's historical rule byte-for-byte.
-pub enum StdlibRule {
+pub(crate) enum StdlibRule {
     /// Language has no stdlib suppression.
     None,
     /// Source matches if it starts with any of these prefixes (Rust:
@@ -117,43 +117,43 @@ impl StdlibRule {
 /// letters (JavaScript's `$`, a shell function's `-`) and marks a name may
 /// end with (Ruby's and Elixir's `valid?` and `save!`).
 #[derive(Debug, Clone, Copy)]
-pub struct NameRule {
+pub(crate) struct NameRule {
     /// Characters that count as letters, anywhere in a name.
-    pub letters: &'static [char],
+    pub(crate) letters: &'static [char],
     /// Characters one of which may end a name.
-    pub marks: &'static [char],
+    pub(crate) marks: &'static [char],
 }
 
 impl NameRule {
     /// Letters, digits and `_` alone: the rule of most languages, and of a
     /// file in no known language.
-    pub const PLAIN: Self = Self {
+    pub(crate) const PLAIN: Self = Self {
         letters: &[],
         marks: &[],
     };
 
     /// Whether `c` can start a name.
     #[must_use]
-    pub fn starts(self, c: char) -> bool {
+    pub(crate) fn starts(self, c: char) -> bool {
         c.is_alphabetic() || c == '_' || self.letters.contains(&c)
     }
 
     /// Whether `c` can follow the first character of a name.
     #[must_use]
-    pub fn continues(self, c: char) -> bool {
+    pub(crate) fn continues(self, c: char) -> bool {
         c.is_alphanumeric() || c == '_' || self.letters.contains(&c)
     }
 
     /// Whether `c` can end a name after the characters [`Self::continues`]
     /// accepts.
     #[must_use]
-    pub fn ends(self, c: char) -> bool {
+    pub(crate) fn ends(self, c: char) -> bool {
         self.marks.contains(&c)
     }
 
     /// Whether `s` is one whole name.
     #[must_use]
-    pub fn is_name(self, s: &str) -> bool {
+    pub(crate) fn is_name(self, s: &str) -> bool {
         let body = s.strip_suffix(|c| self.ends(c)).unwrap_or(s);
         let mut chars = body.chars();
         chars.next().is_some_and(|c| self.starts(c)) && chars.all(|c| self.continues(c))
@@ -187,6 +187,10 @@ pub fn words(text: &str) -> impl Iterator<Item = &str> {
 
 /// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
 /// Deliberately *not* a 1:1 sibling of `Lang` (many languages share a family).
+#[expect(
+    missing_docs,
+    reason = "by design: a variant is named for the languages of its family"
+)]
 #[derive(Debug, Clone, Copy)]
 pub enum StripFamily {
     Rust,

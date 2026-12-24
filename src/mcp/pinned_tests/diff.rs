@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use tilth_core::{canonical, shown};
+use tilth_core::program::{canonical, shown};
 
 use super::{assert_pinned, pinned_text, write_files};
 use crate::config::Config;
