@@ -154,8 +154,8 @@ const SOURCES_SHOWN: usize = 5;
 /// [`SOURCES_SHOWN`] sources by [`format::capped_list`].
 ///
 /// Each module a statement names counts once, so a Go block or a Rust group
-/// lists its members. A statement with no module in `imports` (PHP, C# and
-/// the other languages `extract_imports` does not read) counts once, by the
+/// lists its members. A statement with no module in `imports` (C# and the
+/// other languages `extract_imports` does not read) counts once, by the
 /// source its own text names.
 fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) -> String {
     let mut named: Vec<String> = Vec::new();
