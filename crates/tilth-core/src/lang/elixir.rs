@@ -5,7 +5,7 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::signature_of;
+use crate::lang::entries::header;
 use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
     Statements,
@@ -13,6 +13,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
 use crate::lang::test_calls::called_tests;
 use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
+use crate::types::OutlineKind;
 
 const CALLEE_QUERY: &str = concat!(
     "(call target: (identifier) @callee)\n",
@@ -254,12 +255,36 @@ fn callback_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 const ENTRIES: EntryRules = EntryRules {
     doc,
-    signature: |node, kind, lines| match node.kind() {
-        "unary_operator" => Some(node_text_simple(node, lines, NodeTextMode::Truncated)),
-        _ => signature_of(node, kind, lines),
-    },
+    signature,
     ..EntryRules::COMMON
 };
+
+/// An attribute reads whole. A function reads to its body: a `do` block
+/// stands after its arguments, and `, do: ...` is the last of them.
+fn signature(
+    node: tree_sitter::Node,
+    kind: OutlineKind,
+    _: &[&str],
+    lines: &[&str],
+) -> Option<String> {
+    let last = match (node.kind(), kind) {
+        ("unary_operator", _) => node,
+        (_, OutlineKind::Function) => {
+            let arguments = arguments(node)?;
+            let mut cursor = arguments.walk();
+            let has_body = arguments.named_children(&mut cursor).any(|part| {
+                part.kind() == "keywords" && first_line(part, lines).starts_with("do:")
+            });
+            if has_body {
+                first_argument(node)?
+            } else {
+                arguments
+            }
+        }
+        _ => return None,
+    };
+    Some(header(node, last.end_position(), lines))
+}
 
 /// The text of the `@doc` or `@moduledoc` right before a call. An attribute is
 /// listed without one.

@@ -2,217 +2,244 @@
 //! definition's node and the lines of its file: its signature and its doc
 //! comment, as most languages write them.
 
-use crate::types::{truncate_str, OutlineKind};
+use tree_sitter::{Node, Point};
+
+use crate::lang::treesitter::{DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS};
+use crate::types::OutlineKind;
 
 /// The signature of the entry of `kind` that `node` is. Only functions and
 /// properties have one.
 pub(crate) fn signature_of(
-    node: tree_sitter::Node,
+    node: Node,
     kind: OutlineKind,
+    bodies: &[&str],
     lines: &[&str],
 ) -> Option<String> {
-    match kind {
-        OutlineKind::Function => Some(extract_signature(node, lines)),
-        OutlineKind::Property => Some(first_line_signature(node, lines)),
-        _ => None,
-    }
+    matches!(kind, OutlineKind::Function | OutlineKind::Property)
+        .then(|| header(node, header_end(node, kind, bodies), lines))
 }
 
-/// A function's signature: its name, parameters and return type, on one
-/// line. A signature written across lines reads from its first line to
-/// where its body starts, each line trimmed and joined, without its
-/// comments.
-fn extract_signature(node: tree_sitter::Node, lines: &[&str]) -> String {
-    let header = header_lines(node, lines);
-    if header.len() > 1 {
-        return elide_middle(&join_signature_lines(&header));
-    }
-    first_line_signature(node, lines)
-}
-
-/// Longest signature an outline prints whole. A one-line signature past it
-/// is cut at its end; a joined one loses its middle and keeps its end,
-/// which holds the return type. fastapi's `APIRouter.get` header runs to
-/// 14,000 characters of documented parameters.
-pub(crate) const MAX_SIGNATURE: usize = 120;
-
-/// `signature` with its middle replaced by `…` when it is longer than
-/// `MAX_SIGNATURE`: three quarters of the room for its start, the rest for
-/// its end.
-pub(crate) fn elide_middle(signature: &str) -> String {
-    if signature.len() <= MAX_SIGNATURE {
-        return signature.to_string();
-    }
-    let head = signature.floor_char_boundary(MAX_SIGNATURE * 3 / 4);
-    let tail = signature.ceil_char_boundary(signature.len() - MAX_SIGNATURE / 4);
-    format!(
-        "{} … {}",
-        signature[..head].trim_end(),
-        signature[tail..].trim_start()
-    )
-}
-
-/// The non-blank lines of a function's header, trimmed and without its
-/// comments: from the line it starts on to where its body starts, or to
-/// its end when it has no body (an abstract or interface method). Empty
-/// when the header fits on its first line.
-fn header_lines(node: tree_sitter::Node, lines: &[&str]) -> Vec<String> {
-    let start_row = node.start_position().row;
-    let body = function_body(node);
-    let end = match body {
-        Some(body) => body.start_position(),
-        // An Elixir `def f(x), do: …` is a call whose keyword body is
-        // read by `first_line_signature`.
-        None if node.kind() == "call" => return Vec::new(),
-        None => node.end_position(),
-    };
-    if end.row == start_row {
-        return Vec::new();
-    }
-    let mut comments = Vec::new();
-    header_comments(node, body, &mut comments);
-    let mut out = Vec::new();
-    let last = end.row.min(lines.len().saturating_sub(1));
-    for (row, &line) in lines.iter().enumerate().take(last + 1).skip(start_row) {
-        let to = if row == end.row {
-            end.column.min(line.len())
-        } else {
-            line.len()
-        };
-        let mut text = String::new();
-        let mut from = 0;
-        for comment in &comments {
-            let (c_start, c_end) = (comment.start_position(), comment.end_position());
-            if row < c_start.row || row > c_end.row {
-                continue;
-            }
-            let cut_from = if row == c_start.row {
-                c_start.column
-            } else {
-                0
-            };
-            let cut_to = if row == c_end.row {
-                c_end.column
-            } else {
-                line.len()
-            };
-            text.push_str(line.get(from..cut_from.min(to)).unwrap_or(""));
-            from = cut_to.max(from);
-        }
-        text.push_str(line.get(from.min(to)..to).unwrap_or(""));
-        let text = text.trim();
-        if !text.is_empty() {
-            out.push(text.to_string());
+/// The text of definition `node` up to `end`, on one line and without its
+/// comments. It starts at the definition, or at the `export`, the
+/// `template <...>` or the attribute before it on the same line.
+pub(crate) fn header(node: Node, end: Point, lines: &[&str]) -> String {
+    let mut text = String::new();
+    let mut from = header_start(node, lines);
+    // A comment opens with one of these in every language. Without one there
+    // is no comment to find in the tree, which would cost as much as the rest
+    // of the outline.
+    if rows(from, end, lines).any(|row| row.contains(['/', '#'])) {
+        for comment in comments(node, end) {
+            join_rows(&mut text, rows(from, comment.start_position(), lines));
+            from = comment.end_position();
         }
     }
-    out
+    join_rows(&mut text, rows(from, end, lines));
+    // A Rust `where` clause holds its last comma, and C++'s `= default;` its
+    // semicolon.
+    text.truncate(text.trim_end_matches([';', ',', ' ']).len());
+    elide_middle(text)
 }
 
-/// The comment nodes inside a function's header, in source order: every
-/// descendant of `node` outside `body` whose kind is a comment.
-fn header_comments<'t>(
-    node: tree_sitter::Node<'t>,
-    body: Option<tree_sitter::Node<'t>>,
-    out: &mut Vec<tree_sitter::Node<'t>>,
-) {
+/// The comments in `node` that start before `end`, in source order.
+fn comments(node: Node, end: Point) -> Vec<Node> {
+    let mut found = Vec::new();
     let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if Some(child) == body {
+    while cursor.node().start_position() < end {
+        if is_comment(cursor.node()) {
+            found.push(cursor.node());
+        }
+        if cursor.goto_first_child() {
             continue;
         }
-        if child.kind().contains("comment") {
-            out.push(child);
-        } else {
-            header_comments(child, body, out);
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return found;
+            }
         }
     }
-}
-
-/// The node a function's body starts at: its `body` field, or the child
-/// that holds the body in grammars without one (Kotlin's `function_body`,
-/// Elixir's `do_block`, the first rule of Rust's `macro_rules!`). An
-/// assignment has the body of the function it sets.
-fn function_body(mut node: tree_sitter::Node) -> Option<tree_sitter::Node> {
-    while let Some(value) = node.child_by_field_name("right") {
-        node = value;
-    }
-    if let Some(body) = node.child_by_field_name("body") {
-        return Some(body);
-    }
-    let mut cursor = node.walk();
-    let found = node
-        .named_children(&mut cursor)
-        .find(|c| matches!(c.kind(), "function_body" | "do_block" | "macro_rule"));
     found
 }
 
-/// Header lines joined into one: no space inside brackets, and the
-/// trailing comma a formatter puts before a closing bracket dropped, so a
-/// signature reads the same however it is wrapped. A trailing `{`, the
-/// Python `:` and a Rust `where` clause's last comma go too.
-fn join_signature_lines(header: &[String]) -> String {
-    let mut out = String::new();
-    for part in header {
-        let closes = part.starts_with([')', ']', '>', '}']);
-        if closes && out.ends_with(',') {
-            out.pop();
-        }
-        let opens = out.ends_with(['(', '[', '<', '{']);
-        if !out.is_empty() && !closes && !opens {
-            out.push(' ');
-        }
-        out.push_str(part);
-    }
-    let trimmed = out
-        .trim_end()
-        .trim_end_matches(';')
-        .trim_end_matches('{')
-        .trim_end();
-    let trimmed = trimmed.strip_suffix(':').unwrap_or(trimmed);
-    trimmed.trim_end().trim_end_matches(',').to_string()
+fn is_comment(node: Node) -> bool {
+    node.is_extra() && node.kind().contains("comment")
 }
 
-/// The signature read off the node's first line alone.
-fn first_line_signature(node: tree_sitter::Node, lines: &[&str]) -> String {
-    let start_row = node.start_position().row;
-    if start_row < lines.len() {
-        let line = lines[start_row].trim();
-        // Truncate at opening brace
-        if let Some(pos) = line.find('{') {
-            return line[..pos].trim().to_string();
+/// Where the header of definition `node` starts: at the first of the wrappers
+/// and decorators that open on its line, and of the statements the grammar
+/// ended there for want of a `;`. A macro in front of a C function,
+/// `API_EXPORT int f(void)`, reads as one.
+fn header_start(node: Node, lines: &[&str]) -> Point {
+    let start = node.start_position();
+    let before = lines.get(start.row).and_then(|l| l.get(..start.column));
+    if before.is_none_or(|before| before.trim().is_empty()) {
+        return start;
+    }
+    let opens_line = |node: &Node, kinds: &[&[&str]]| {
+        node.start_position().row == start.row && kinds.iter().any(|k| k.contains(&node.kind()))
+    };
+    let is_unfinished = |node: &Node| {
+        let last = node.child_count().checked_sub(1);
+        node.end_position().row == start.row
+            && last
+                .and_then(|last| node.child(last))
+                .is_some_and(|last| last.is_missing())
+    };
+    std::iter::successors(Some(node), |node| {
+        node.prev_sibling()
+            .filter(|before| opens_line(before, &[DECORATOR_KINDS]) || is_unfinished(before))
+            .or_else(|| {
+                node.parent()
+                    .filter(|around| opens_line(around, &[WRAPPER_KINDS, PASS_THROUGH_KINDS]))
+            })
+    })
+    .last()
+    .map_or(start, |first| first.start_position())
+}
+
+/// Where the header of `node`, an entry of kind
+/// `entry`, ends: after the last part
+/// before its body, or after its last part when it has none. The body is its
+/// `body` field or a node of one of the kinds `bodies` of its language. An
+/// assignment has the body of the function it sets. A property's value is in
+/// its header as far as [`first_line_end`] reads.
+pub(crate) fn header_end(mut node: Node, entry: OutlineKind, bodies: &[&str]) -> Point {
+    while node.kind() == "assignment_expression" {
+        let Some(value) = node.child_by_field_name("right") else {
+            break;
+        };
+        node = value;
+    }
+    let body = node.child_by_field_name("body");
+    let mut end = node.start_position();
+    let mut after_equals = false;
+    let mut cursor = node.walk();
+    let mut more = cursor.goto_first_child();
+    while more {
+        let part = cursor.node();
+        let kind = part.kind();
+        if Some(part) == body || bodies.contains(&kind) {
+            break;
         }
-        if line.ends_with(':') {
-            // Python — truncate at trailing colon (for `def foo(x: int):` etc.)
-            if let Some(pos) = line.rfind(':') {
-                return line[..pos].trim().to_string();
+        if entry == OutlineKind::Property
+            && (after_equals || matches!(kind, "property_delegate" | "property_element"))
+        {
+            end = first_line_end(part, end);
+            if part.end_position().row > part.start_position().row {
+                break;
             }
+        } else if !is_punctuation(kind) && !is_comment(part) {
+            end = part.end_position();
         }
-        // Elixir — truncate at ` do` (block form) or `, do:` (keyword form).
-        // Safe for other languages: C/Java/Go/Rust hit the `{` branch above,
-        // Python hits the `:` branch. Only Elixir uses ` do` as a block delimiter.
-        if let Some(pos) = line.rfind(" do") {
-            let after = &line[pos + 3..];
-            if after.is_empty() || after.starts_with('\n') {
-                return line[..pos].trim().to_string();
+        after_equals = kind == "=";
+        more = cursor.goto_next_sibling();
+    }
+    end
+}
+
+/// Whether a token of `kind` only introduces what follows a header (the `=`
+/// of a value, the `:` of a Python body) or closes a definition that has no
+/// body.
+fn is_punctuation(kind: &str) -> bool {
+    matches!(kind, "=" | ":" | ";" | "end")
+}
+
+/// Where the first line of a property's `value` ends, or the first bracket
+/// that line leaves open. `end` is where the header ends before the value.
+fn first_line_end(value: Node, mut end: Point) -> Point {
+    let row = value.start_position().row;
+    let mut before_open = None;
+    let mut cursor = value.walk();
+    loop {
+        let part = cursor.node();
+        if part.start_position().row > row {
+            break;
+        }
+        if part.end_position().row > row {
+            // What an open bracket holds goes on, so the bracket stays open.
+            if before_open.is_some() || !cursor.goto_first_child() {
+                break;
             }
+            continue;
         }
-        if let Some(pos) = line.find(", do:") {
-            return line[..pos].trim().to_string();
+        match part.kind() {
+            "{" | "(" | "[" => before_open = Some(end),
+            "}" | ")" | "]" => before_open = None,
+            _ => {}
         }
-        // Full first line, truncated
-        if line.len() > MAX_SIGNATURE {
-            format!("{}...", truncate_str(line, MAX_SIGNATURE - 3))
+        if !is_punctuation(part.kind()) {
+            end = part.end_position();
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+    before_open.unwrap_or(end)
+}
+
+/// Longest signature an outline prints whole. fastapi's `APIRouter.get`
+/// header runs to 14,000 characters of documented parameters.
+pub(crate) const MAX_SIGNATURE: usize = 120;
+
+/// `text` with its middle replaced by `…` when it is longer than
+/// `MAX_SIGNATURE`: three quarters of the room for its start, the rest for
+/// its end, which holds a signature's return type.
+pub(crate) fn elide_middle(text: String) -> String {
+    if text.len() <= MAX_SIGNATURE {
+        return text;
+    }
+    let head = text.floor_char_boundary(MAX_SIGNATURE * 3 / 4);
+    let tail = text.ceil_char_boundary(text.len() - MAX_SIGNATURE / 4);
+    format!(
+        "{} … {}",
+        text[..head].trim_end(),
+        text[tail..].trim_start()
+    )
+}
+
+/// The text from `start` to `end`, line by line.
+pub(crate) fn rows<'a>(
+    start: Point,
+    end: Point,
+    lines: &'a [&'a str],
+) -> impl Iterator<Item = &'a str> {
+    let rows = lines.iter().enumerate().take(end.row + 1).skip(start.row);
+    rows.map(move |(row, line)| {
+        let from = if row == start.row { start.column } else { 0 };
+        let to = if row == end.row {
+            end.column
         } else {
-            line.to_string()
+            line.len()
+        };
+        line.get(from..to.min(line.len())).unwrap_or("")
+    })
+}
+
+/// Joins `rows` to `text` on one line: no space inside brackets or before a
+/// comma, and the trailing comma a formatter puts before a closing bracket
+/// dropped, so a signature reads the same however it is wrapped. A `\` that
+/// ends a row continues its line.
+fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
+    for row in rows {
+        let row = row.trim_end().trim_end_matches('\\').trim();
+        if row.is_empty() {
+            continue;
         }
-    } else {
-        String::new()
+        let closes = row.starts_with([')', ']', '>', '}']);
+        if closes && text.ends_with(',') {
+            text.pop();
+        }
+        let is_tight = closes || row.starts_with(',') || text.ends_with(['(', '[', '<', '{']);
+        if !text.is_empty() && !is_tight {
+            text.push(' ');
+        }
+        text.push_str(row);
     }
 }
 
 /// The last row `node` holds text on. A Rust line comment and a C `#define`
 /// end after their newline, at column 0 of the next row.
-pub(crate) fn last_row(node: tree_sitter::Node) -> usize {
+pub(crate) fn last_row(node: Node) -> usize {
     let end = node.end_position();
     if end.column == 0 && end.row > node.start_position().row {
         end.row - 1
@@ -229,12 +256,12 @@ pub(crate) fn last_row(node: tree_sitter::Node) -> usize {
 /// `node` is no doc. The comments above the nearest touch the one below
 /// them: a blank line ends the doc. The nearest may sit a blank line above
 /// `node`, as a `/** */` block often does in JavaScript.
-pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let is_comment = |n: tree_sitter::Node| {
+pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
+    let is_comment = |n: Node| {
         let kind = n.kind();
         kind.contains("comment") || kind.contains("doc")
     };
-    let starts_its_line = |n: tree_sitter::Node| {
+    let starts_its_line = |n: Node| {
         let start = n.start_position();
         lines
             .get(start.row)
@@ -242,9 +269,7 @@ pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<Str
             .is_some_and(|before| before.trim().is_empty())
     };
     // `above` ends on the line before `below` starts.
-    let touches = |above: tree_sitter::Node, below: tree_sitter::Node| {
-        last_row(above) + 1 == below.start_position().row
-    };
+    let touches = |above: Node, below: Node| last_row(above) + 1 == below.start_position().row;
     let nearest = node
         .prev_sibling()
         .filter(|p| is_comment(*p) && starts_its_line(*p))?;
@@ -260,45 +285,19 @@ pub(crate) fn doc_comment(node: tree_sitter::Node, lines: &[&str]) -> Option<Str
     let parts: Vec<String> = block
         .iter()
         .rev()
-        .map(|c| clean_comment_text(&node_rows_text(*c, lines)))
+        .map(|c| clean_comment_text(rows(c.start_position(), c.end_position(), lines)))
         .filter(|text| !text.is_empty())
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
-}
-
-/// Every line a node spans, joined with newlines. `node_text_simple` returns
-/// only a node's first line, which is right for signatures and wrong for a
-/// block comment that spans several.
-fn node_rows_text(node: tree_sitter::Node, lines: &[&str]) -> String {
-    let (start, end) = (node.start_position(), node.end_position());
-    let last = end.row.min(lines.len().saturating_sub(1));
-    let mut out = String::new();
-    for (row, line) in lines.iter().enumerate().take(last + 1).skip(start.row) {
-        let from = if row == start.row {
-            start.column.min(line.len())
-        } else {
-            0
-        };
-        let to = if row == end.row {
-            end.column.min(line.len())
-        } else {
-            line.len()
-        };
-        if row > start.row {
-            out.push('\n');
-        }
-        out.push_str(&line[from..to]);
-    }
-    out
 }
 
 /// Comment text without its leaders, collapsed to one line. The outline
 /// formatter prints a doc as `// <text>`, so a leader left in place shows up
 /// doubled (`// // text`). Covers `///`, `//!`, `//`, `/* */`, `/** */` with
 /// a `*` margin, and `#`.
-fn clean_comment_text(text: &str) -> String {
+fn clean_comment_text<'a>(rows: impl Iterator<Item = &'a str>) -> String {
     let mut parts: Vec<&str> = Vec::new();
-    for line in text.lines() {
+    for line in rows {
         let l = line
             .trim()
             .trim_end_matches("*/")
@@ -517,21 +516,325 @@ mod signature_tests {
         assert!(sig.ends_with("_39: str = None) -> Response"), "{sig}");
     }
 
-    /// A signature that fits on its line reads as it did: to its brace,
-    /// or the whole line.
+    /// A header ends where the tree says its body starts, on one line as on
+    /// several. Per language: a brace in a parameter, in a default value and
+    /// in a return type where it can write one, a member on the line of its
+    /// type, and a body on the line of its header.
     #[test]
-    fn a_one_line_signature_reads_as_before() {
-        assert_eq!(
-            signature_of("fn f(a: u8) -> u8 { a }\n", Lang::Rust, "f").as_deref(),
-            Some("fn f(a: u8) -> u8")
-        );
-        assert_eq!(
-            signature_of("def f(x):\n    return x\n", Lang::Python, "f").as_deref(),
-            Some("def f(x)")
-        );
-        assert_eq!(
-            signature_of("def f(x), do: x\n", Lang::Elixir, "f").as_deref(),
-            Some("def f(x)")
-        );
+    fn a_signature_ends_where_the_body_starts() {
+        let cases: &[(Lang, &str, &str, &str)] = &[
+            (Lang::Rust, "fn f(a: u8) -> u8 { a }\n", "f", "fn f(a: u8) -> u8"),
+            (
+                Lang::Rust,
+                "fn f(a: [u8; { 1 }]) -> [u8; { 2 }] { a }\n",
+                "f",
+                "fn f(a: [u8; { 1 }]) -> [u8; { 2 }]",
+            ),
+            (
+                Lang::Rust,
+                "impl A { fn run(&self) -> u8 { 1 } }\n",
+                "run",
+                "fn run(&self) -> u8",
+            ),
+            (
+                Lang::Rust,
+                "trait T { fn sig(&self); }\n",
+                "sig",
+                "fn sig(&self)",
+            ),
+            (
+                Lang::Rust,
+                "macro_rules! m ( ($a:expr) => { $a } );\n",
+                "m",
+                "macro_rules! m",
+            ),
+            (
+                Lang::TypeScript,
+                "export function open(o: { path: string }): { ok: boolean } { return x }\n",
+                "open",
+                "export function open(o: { path: string }): { ok: boolean }",
+            ),
+            (
+                Lang::TypeScript,
+                "class A { run(o = {}): void { } }\n",
+                "run",
+                "run(o = {}): void",
+            ),
+            (
+                Lang::TypeScript,
+                "interface I { m(a: { b: 1 }): { c: 1 }; }\n",
+                "m",
+                "m(a: { b: 1 }): { c: 1 }",
+            ),
+            (
+                Lang::Tsx,
+                "export function App({ title }: { title: string }) { return <a /> }\n",
+                "App",
+                "export function App({ title }: { title: string })",
+            ),
+            (
+                Lang::Tsx,
+                "class A { render(o = {}) { return <a /> } }\n",
+                "render",
+                "render(o = {})",
+            ),
+            (
+                Lang::JavaScript,
+                "function App({ title, size }, o = {}) { }\n",
+                "App",
+                "function App({ title, size }, o = {})",
+            ),
+            (
+                Lang::JavaScript,
+                "class A { static async run(o = {}) { } }\n",
+                "run",
+                "static async run(o = {})",
+            ),
+            (
+                Lang::JavaScript,
+                "res.go = async ({ a }) => ({ a });\n",
+                "go",
+                "res.go = async ({ a }) =>",
+            ),
+            (
+                Lang::Python,
+                "def f(a, b={}, c: int = 1) -> Dict[str, {}]: return {1: 2}\n",
+                "f",
+                "def f(a, b={}, c: int = 1) -> Dict[str, {}]",
+            ),
+            (Lang::Python, "def f(x):\n    return x\n", "f", "def f(x)"),
+            (
+                Lang::Python,
+                "class A:\n    def run(self): pass  # note:\n",
+                "run",
+                "def run(self)",
+            ),
+            (
+                Lang::Go,
+                "package p\nfunc Put(v interface{}, o Opt) struct{ A int } { return x }\n",
+                "Put",
+                "func Put(v interface{}, o Opt) struct{ A int }",
+            ),
+            (
+                Lang::Go,
+                "package p\ntype I interface { Do(v interface{}) error; X() }\n",
+                "Do",
+                "Do(v interface{}) error",
+            ),
+            (
+                Lang::Java,
+                "class A { @Names({\"a\"}) void run(@Names({\"b\"}) int o) { } }\n",
+                "run",
+                "@Names({\"a\"}) void run(@Names({\"b\"}) int o)",
+            ),
+            (
+                Lang::Java,
+                "interface I { int x(int a); }\n",
+                "x",
+                "int x(int a)",
+            ),
+            (
+                Lang::Scala,
+                "class A { def run(o: { def x: Int } = {null}): { def y: Int } = { o } }\n",
+                "run",
+                "def run(o: { def x: Int } = {null}): { def y: Int }",
+            ),
+            (
+                Lang::Scala,
+                "def one(a: Int): Int = a\n",
+                "one",
+                "def one(a: Int): Int",
+            ),
+            (
+                Lang::C,
+                "static struct { int x; } g(void) { return y; }\n",
+                "g",
+                "static struct { int x; } g(void)",
+            ),
+            (
+                Lang::C,
+                "API INLINE int h(int a) { return a; }\n",
+                "h",
+                "API INLINE int h(int a)",
+            ),
+            (
+                Lang::C,
+                "#define SUM(a, \\\n            b) { a + b }\n",
+                "SUM",
+                "#define SUM(a, b)",
+            ),
+            (
+                Lang::Cpp,
+                "template <class T> auto f(T a = {}, int b = T{1}) -> decltype(T{}) { return a; }\n",
+                "f",
+                "template <class T> auto f(T a = {}, int b = T{1}) -> decltype(T{})",
+            ),
+            (
+                Lang::Cpp,
+                "struct S { void run(int b = {}) { } };\n",
+                "run",
+                "void run(int b = {})",
+            ),
+            (
+                Lang::Cpp,
+                "S::S(int a) : x{a}, y(1) { }\n",
+                "S",
+                "S::S(int a)",
+            ),
+            (
+                Lang::Ruby,
+                "def open(a, b = {}, c: 1)\n  a\nend\n",
+                "open",
+                "def open(a, b = {}, c: 1)",
+            ),
+            (
+                Lang::Ruby,
+                "class A; def run(o = {}); o; end; end\n",
+                "run",
+                "def run(o = {})",
+            ),
+            (Lang::Ruby, "def bare a:, b:\n  a\nend\n", "bare", "def bare a:, b:"),
+            (Lang::Ruby, "def app=(base)\n  @app = base\nend\n", "app=", "def app=(base)"),
+            (Lang::Ruby, "def none; end\n", "none", "def none"),
+            (Lang::Ruby, "def sum(a) = a + 1\n", "sum", "def sum(a)"),
+            (
+                Lang::Php,
+                "<?php\nclass A { function run($o = '{'): array { return []; } }\n",
+                "run",
+                "function run($o = '{'): array",
+            ),
+            (
+                Lang::CSharp,
+                "class A { int Run(string s = \"{\") => 1; }\n",
+                "Run",
+                "int Run(string s = \"{\")",
+            ),
+            (
+                Lang::Swift,
+                "class A { func run(o: () -> Void = {}, b: Int) -> Int { 1 } }\n",
+                "run",
+                "func run(o: () -> Void = {}, b: Int) -> Int",
+            ),
+            (
+                Lang::Kotlin,
+                "class A { fun run(a: () -> Unit = {}, b: Int): Int = 1 }\n",
+                "run",
+                "fun run(a: () -> Unit = {}, b: Int): Int",
+            ),
+            (
+                Lang::Elixir,
+                "defmodule A do def put(%Conn{state: s}, k \\\\ %{}) when k in 1..2 do k end end\n",
+                "put",
+                "def put(%Conn{state: s}, k \\\\ %{}) when k in 1..2",
+            ),
+            (Lang::Elixir, "def f(x), do: x\n", "f", "def f(x)"),
+            (
+                Lang::Elixir,
+                "def one(%{a: b}), do: {b}\n",
+                "one",
+                "def one(%{a: b})",
+            ),
+            (
+                Lang::Elixir,
+                "defdelegate two(a), to: B\n",
+                "two",
+                "defdelegate two(a), to: B",
+            ),
+            (Lang::Bash, "a() { b; }; c() ( d )\n", "c", "c()"),
+        ];
+        for (lang, src, name, signature) in cases {
+            assert_eq!(
+                signature_of(src, *lang, name).as_deref(),
+                Some(*signature),
+                "{lang:?}: {src}"
+            );
+        }
+    }
+
+    /// A property reads to its accessors, and a value that goes on past its
+    /// line to the bracket the line leaves open.
+    #[test]
+    fn a_property_ends_where_its_code_starts() {
+        let cases: &[(Lang, &str, &str, &str)] = &[
+            (
+                Lang::TypeScript,
+                "interface I { p: { a: string }; q: number }\n",
+                "p",
+                "p: { a: string }",
+            ),
+            (
+                Lang::TypeScript,
+                "interface I {\n  p: {\n    a: string\n  }\n}\n",
+                "p",
+                "p: {a: string}",
+            ),
+            (
+                Lang::Kotlin,
+                "val size: Int get() = 1\n",
+                "size",
+                "val size: Int",
+            ),
+            (
+                Lang::Kotlin,
+                "val m: Map<String, F> = mapOf(1 to { 2 })\n",
+                "m",
+                "val m: Map<String, F> = mapOf(1 to { 2 })",
+            ),
+            (
+                Lang::Kotlin,
+                "val kind: Kind = when (x) {\n  else -> A\n}\n",
+                "kind",
+                "val kind: Kind = when (x)",
+            ),
+            (
+                Lang::Kotlin,
+                "class A {\n  @get:JvmName(\"sink\")\n  val sink by lazy(NONE) {\n    make()\n  }\n}\n",
+                "sink",
+                "@get:JvmName(\"sink\") val sink by lazy(NONE)",
+            ),
+            (
+                Lang::CSharp,
+                "class A { public int P { get; set; } = 1; }\n",
+                "P",
+                "public int P",
+            ),
+            (
+                Lang::CSharp,
+                "class A { public int Q => 1; }\n",
+                "Q",
+                "public int Q",
+            ),
+            (
+                Lang::Swift,
+                "struct S { var d: () -> Int = { 1 } { didSet { } } }\n",
+                "d",
+                "var d: () -> Int = { 1 }",
+            ),
+            (
+                Lang::Swift,
+                "let s: Session = {\n  make()\n}()\n",
+                "s",
+                "let s: Session",
+            ),
+            (
+                Lang::Php,
+                "<?php\nclass A { private array $o = [\n  'a' => 1,\n  ]; }\n",
+                "o",
+                "private array $o",
+            ),
+            (
+                Lang::Php,
+                "<?php\nclass A { public $a = '{', $b = 2; }\n",
+                "a",
+                "public $a = '{', $b = 2",
+            ),
+        ];
+        for (lang, src, name, signature) in cases {
+            assert_eq!(
+                signature_of(src, *lang, name).as_deref(),
+                Some(*signature),
+                "{lang:?}: {src}"
+            );
+        }
     }
 }

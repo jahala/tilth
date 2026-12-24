@@ -200,8 +200,12 @@ pub(crate) struct EntryRules {
     pub(crate) name: fn(String, Node, &[&str]) -> Option<String>,
     /// The doc comment of a node.
     pub(crate) doc: fn(Node, &[&str]) -> Option<String>,
-    /// The signature of a node that is an entry of this kind.
-    pub(crate) signature: fn(Node, OutlineKind, &[&str]) -> Option<String>,
+    /// The kinds of the nodes that hold a definition's code where the grammar
+    /// gives them no `body` field: the accessors of a property.
+    pub(crate) bodies: &'static [&'static str],
+    /// The signature of a node that is an entry of this kind, given `bodies`
+    /// and the lines of its file.
+    pub(crate) signature: fn(Node, OutlineKind, &[&str], &[&str]) -> Option<String>,
 }
 
 impl EntryRules {
@@ -210,6 +214,7 @@ impl EntryRules {
         groups: &[],
         name: |name, _, _| Some(name),
         doc: doc_comment,
+        bodies: &[],
         signature: signature_of,
     };
 }

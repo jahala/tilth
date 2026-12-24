@@ -45,7 +45,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        bodies: &["property_hook_list"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule::PLAIN,
     strip_family: None,

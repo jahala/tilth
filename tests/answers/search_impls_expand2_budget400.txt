@@ -4,7 +4,7 @@
 [1-]   imports: crate::core::context::Context
 [3-5]        trait Router
   [4]          fn route
-             fn route(&self, ctx: &Context);
+             fn route(&self, ctx: &Context)
 
 ## Definitions (1)
 
@@ -49,4 +49,4 @@
 
 ... truncated: 1 expansion left out (budget: 400). Raise budget, or narrow with scope.
 
-(~358 tokens)
+(~357 tokens)
