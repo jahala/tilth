@@ -758,13 +758,17 @@ fn defines_name<'t>(
     // struct field `A, B string`, each `declarator` of a C, C++ or Java
     // field `int a, b;`, and each declarator of `const a = 1, b = 2` (JS,
     // TS), `const A = 1, B = 2;` (PHP) or `private $a, $b;` (PHP). One pass
-    // over the children reads them all.
+    // over the children reads them all. The names are of one kind: Swift
+    // keeps the type in `func open() -> Till` under `name` too.
+    let mut name_kind = None;
     let mut cursor = node.walk();
     let mut more = cursor.goto_first_child();
     while more {
         let child = cursor.node();
         let name = match cursor.field_name() {
-            Some("name") => child.is_named().then_some(child),
+            Some("name") => Some(child)
+                .filter(tree_sitter::Node::is_named)
+                .filter(|name| *name_kind.get_or_insert(name.kind()) == name.kind()),
             Some("declarator") => Some(declared_name(child)),
             _ => match child.kind() {
                 "variable_declarator" => child.child_by_field_name("name"),
@@ -3052,6 +3056,25 @@ impl Runner {
                 ("tmpl", &[10]),
                 ("pal", &[]),
                 ("add", &[]),
+            ],
+        );
+    }
+
+    /// The Swift grammar keeps the type a function returns, and the one a
+    /// `typealias` stands for, in the field of the name.
+    #[test]
+    fn the_type_beside_a_swift_name_is_no_definition() {
+        let swift =
+            "func open() -> Till { Till() }\ntypealias Money = Coin\nlet left = 1, right = 2\n";
+        assert_definitions(
+            "a.swift",
+            swift,
+            &[
+                ("open", &[1]),
+                ("Till", &[]),
+                ("Coin", &[]),
+                ("left", &[3]),
+                ("right", &[3]),
             ],
         );
     }
