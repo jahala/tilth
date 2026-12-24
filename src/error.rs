@@ -4,8 +4,8 @@
 //! ([`NotFound`](Error::NotFound)), get permission, ask in a form tilth
 //! takes, or look at the system's own error.
 
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use thiserror::Error;
 use tilth_core::{shown, TilthError};
@@ -123,6 +123,50 @@ impl Error {
     }
 }
 
+/// The error a read reports for an I/O failure on `path`, so a read fails
+/// the same way whichever step hit the error, as does a file that a diff
+/// compares. A missing path names a similar one.
+pub(crate) fn path_error(path: &Path, source: io::Error) -> Error {
+    Error::from_io(path, source, || suggest_similar(path))
+}
+
+/// Suggest a similar file name from the parent directory (edit distance),
+/// as [`shown::path`] prints it.
+pub(crate) fn suggest_similar(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_str()?;
+    let entries = fs::read_dir(parent).ok()?;
+
+    let mut best: Option<(usize, String)> = None;
+    for entry in entries.flatten() {
+        let candidate = entry.file_name();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: an edit distance needs text; the name prints through `shown::path`"
+        )]
+        let candidate = candidate.to_string_lossy();
+        let dist = edit_distance(name, &candidate);
+        if dist <= 3 {
+            match &best {
+                Some((d, _)) if dist < *d => best = Some((dist, candidate.into_owned())),
+                None => best = Some((dist, candidate.into_owned())),
+                _ => {}
+            }
+        }
+    }
+    best.map(|(_, name)| shown::path(&name).to_string())
+}
+
+/// Levenshtein distance over Unicode scalar values.
+///
+/// Wraps `strsim::levenshtein`, which iterates `.chars()` so a single CJK
+/// or emoji glyph counts as one edit unit (not 3-4 bytes). Used by both
+/// filename suggestion (`suggest_similar`) and heading suggestion
+/// (`suggest_headings`).
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
+    strsim::levenshtein(a, b)
+}
+
 /// The library's failures. An I/O error stays one, whatever its kind: only
 /// `--deps` meets one, and it reports a missing file in the system's words.
 impl From<TilthError> for Error {
@@ -140,7 +184,6 @@ impl From<TilthError> for Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
-    use std::fs;
 
     use tilth_core::cache::OutlineCache;
     use tilth_core::{BloomFilterCache, Walk, WalkConfig};
@@ -366,5 +409,20 @@ mod tests {
         let other = Error::from_io(path, error(io::ErrorKind::InvalidData), unasked);
         assert_eq!(other.to_string(), "src/mian.rs: invalid data");
         assert_eq!(other.exit_code(), 2);
+    }
+
+    /// Filename and heading suggestion rely on Unicode-scalar-level edit
+    /// distance, not byte-level — locks in the contract `strsim::levenshtein`
+    /// provides via its char-iterating wrapper. If `strsim` ever switches
+    /// to a byte-level distance, this test fails loudly.
+    #[test]
+    fn edit_distance_is_unicode_aware() {
+        // 设置 (Settings) and 設定 (Configuration) — different chars,
+        // each one Unicode scalar. Distance should be 2, not 6.
+        assert_eq!(edit_distance("设置", "設定"), 2);
+        // emoji single-scalar: 🦀 vs 🐙 = distance 1.
+        assert_eq!(edit_distance("🦀", "🐙"), 1);
+        // ASCII baseline still works.
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 }

@@ -18,9 +18,8 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::error::{Error, QueryFault};
+use crate::error::{suggest_similar, Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, FILES_SHOWN};
-use crate::read;
 use crate::types::SearchResult;
 use tilth_core::cache::OutlineCache;
 use tilth_core::index::bloom::BloomFilterCache;
@@ -212,7 +211,7 @@ fn guessed(
     // did-you-mean when a file in scope has a close name.
     let nothing = |found: &SearchResult, name: &str| {
         let out = single(found, query, cache, bloom);
-        Ok(match read::suggest_similar_file(walk.scope, name) {
+        Ok(match suggest_similar(&walk.scope.join(name)) {
             Some(file) => format!("{out}\n\n> A file has a similar name: {file}"),
             None => out,
         })
@@ -244,7 +243,7 @@ fn guessed(
             }
             Err(Error::NotFound {
                 path: walk.scope.join(path),
-                suggestion: read::suggest_similar_file(walk.scope, path),
+                suggestion: suggest_similar(&walk.scope.join(path)),
             })
         }
         Guess::Phrase(phrase) => {

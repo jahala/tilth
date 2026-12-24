@@ -19,9 +19,8 @@ use tilth_core::shown;
 use tilth_core::source::OpenFile;
 use tilth_core::types::OutlineKind;
 
-use crate::error::Error;
+use crate::error::{path_error, Error};
 use crate::git::{self, Git, GitError};
-use crate::read;
 
 pub use self::error::{DiffError, Unread};
 pub use crate::budget::DEFAULT_BUDGET;
@@ -562,9 +561,9 @@ fn run_git_diff(source: &Source, sides: &Sides, repo: &Path) -> Result<String, D
 /// missing or unreadable fails with the read's error. A directory is left to
 /// git, which walks it.
 fn open_side(path: &Path) -> Result<(), Error> {
-    let meta = fs::metadata(path).map_err(|e| read::path_error(path, e))?;
+    let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
     if !meta.is_dir() {
-        OpenFile::open(path).map_err(|e| read::path_error(path, e))?;
+        OpenFile::open(path).map_err(|e| path_error(path, e))?;
     }
     Ok(())
 }

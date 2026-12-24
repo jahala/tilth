@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::error::{Error, SectionFault};
+use crate::error::{edit_distance, path_error, Error, SectionFault};
 use crate::format;
 use crate::types::{estimate_tokens, ViewMode};
 use ends::EndsCollector;
@@ -710,13 +710,6 @@ fn stream(
     read_chunks(rest, &mut buf, each)
 }
 
-/// The error a read reports for an I/O failure on `path`, so a read fails
-/// the same way whichever step hit the error, as does a file that a diff
-/// compares. A missing path names a similar one.
-pub(crate) fn path_error(path: &Path, source: io::Error) -> Error {
-    Error::from_io(path, source, || suggest_similar(path))
-}
-
 /// Open `path` through [`OpenFile`], the one open path of every read, with
 /// its errors mapped through [`path_error`]. `None` for a pipe, socket or
 /// device, which has no fixed contents and shows as empty.
@@ -1139,48 +1132,6 @@ fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
 
 /// Public entry point for did-you-mean on path-like fallthrough queries.
 /// Resolves the query relative to scope and checks the parent directory.
-pub fn suggest_similar_file(scope: &Path, query: &str) -> Option<String> {
-    let resolved = scope.join(query);
-    suggest_similar(&resolved)
-}
-
-/// Suggest a similar file name from the parent directory (edit distance),
-/// as [`shown::path`] prints it.
-fn suggest_similar(path: &Path) -> Option<String> {
-    let parent = path.parent()?;
-    let name = path.file_name()?.to_str()?;
-    let entries = fs::read_dir(parent).ok()?;
-
-    let mut best: Option<(usize, String)> = None;
-    for entry in entries.flatten() {
-        let candidate = entry.file_name();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "by design: an edit distance needs text; the name prints through `shown::path`"
-        )]
-        let candidate = candidate.to_string_lossy();
-        let dist = edit_distance(name, &candidate);
-        if dist <= 3 {
-            match &best {
-                Some((d, _)) if dist < *d => best = Some((dist, candidate.into_owned())),
-                None => best = Some((dist, candidate.into_owned())),
-                _ => {}
-            }
-        }
-    }
-    best.map(|(_, name)| shown::path(&name).to_string())
-}
-
-/// Levenshtein distance over Unicode scalar values.
-///
-/// Wraps `strsim::levenshtein`, which iterates `.chars()` so a single CJK
-/// or emoji glyph counts as one edit unit (not 3-4 bytes). Used by both
-/// filename suggestion (`suggest_similar`) and heading suggestion
-/// (`suggest_headings`).
-fn edit_distance(a: &str, b: &str) -> usize {
-    strsim::levenshtein(a, b)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1498,21 +1449,6 @@ pub(crate) mod tests {
             !suggestions.iter().any(|h| h.contains("NoSpace")),
             "##NoSpace leaked as heading: {suggestions:?}"
         );
-    }
-
-    /// Filename and heading suggestion rely on Unicode-scalar-level edit
-    /// distance, not byte-level — locks in the contract `strsim::levenshtein`
-    /// provides via its char-iterating wrapper. If `strsim` ever switches
-    /// to a byte-level distance, this test fails loudly.
-    #[test]
-    fn edit_distance_is_unicode_aware() {
-        // 设置 (Settings) and 設定 (Configuration) — different chars,
-        // each one Unicode scalar. Distance should be 2, not 6.
-        assert_eq!(edit_distance("设置", "設定"), 2);
-        // emoji single-scalar: 🦀 vs 🐙 = distance 1.
-        assert_eq!(edit_distance("🦀", "🐙"), 1);
-        // ASCII baseline still works.
-        assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 
     #[test]
