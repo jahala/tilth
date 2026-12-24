@@ -277,9 +277,10 @@ fn doc_line(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
         let text = text.trim_matches('"').trim();
         return (!text.is_empty()).then(|| text.to_owned());
     }
-    let inside = lines.get(first + 1..last.min(lines.len()))?;
-    let mut inside = inside.iter().map(|line| line.trim());
-    inside
+    lines
+        .get(first + 1..last.min(lines.len()))?
+        .iter()
+        .map(|line| line.trim())
         .find(|line| !line.is_empty() && *line != "\"\"\"")
         .map(str::to_owned)
 }
