@@ -188,7 +188,7 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
                     "full": {
                         "type": "boolean",
                         "default": false,
-                        "description": "List every dependent in 'Used by', where the default stops at a cap and counts the rest."
+                        "description": "List every dependent, every caller in it and every name used, where the default stops at a cap for each and counts the rest."
                     },
                     "root": {
                         "type": "string",

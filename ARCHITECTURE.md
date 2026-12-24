@@ -1158,12 +1158,17 @@ machinery:
   A file that a second package compiles through `include!` belongs to
   both, so that package's calls of such names are lost. A file's rows
   follow its callers in line order, one per caller and kind of tie, a
-  caller's rows on one line in the order of `Link`; a row shows its mark
+  caller's rows on one line in the order of `Link`; a row says each name
+  once, in line order, with its first line where that is not the row's
+  and its count of calls past one; it shows its mark
   (`imports it`, `same package`, `by name`) where it differs from the
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
-  the second, or all of them with `--full` (`full` on `tilth_deps`), and
-  says how many of each no row shows. Over its budget (`DEFAULT_BUDGET`
+  the second, and says how many of each no row shows. Of one dependent it
+  lists the first 10 rows, and one more for each kind of tie among the
+  rest sums them up, so no name and no tie goes unsaid; of the names used
+  from one local import it lists 25. `--full` (`full` on `tilth_deps`)
+  lifts every one of these caps. Over its budget (`DEFAULT_BUDGET`
   when none is given, on the CLI too) it keeps the longest prefix that
   fits of one order: the local imports' paths, their symbols, the
   external imports, the "Used by" rows, the test rows. The scope

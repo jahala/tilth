@@ -1,18 +1,18 @@
 //! Writes a deps [`Answer`] to its budget, and reads nothing.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::path::Path;
 
 use super::Answer;
 use crate::fit::{counted, left_out, longest};
-use crate::format::{and_more, noun, rel, rel_unit, skipped_files_note};
+use crate::format::{and_more, capped_list, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use crate::types::Skip;
 use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::shown;
-use tilth_core::{detect_file_type, Caller, Dependent, DepsResult, FileType, Link};
+use tilth_core::{detect_file_type, Call, Caller, Dependent, DepsResult, FileType, Link};
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
@@ -21,6 +21,17 @@ const MAX_DEPENDENTS: usize = 15;
 /// Dependents found by name only listed before the rest are counted, unless
 /// the caller asks for the full list or the target is not `importable`.
 const MAX_BY_NAME: usize = 5;
+
+/// Rows of one dependent's callers listed before the rest are summed up,
+/// unless the caller asks for the full list.
+const MAX_ROWS: usize = 10;
+
+/// Names used from one local import listed before the rest are counted,
+/// unless the caller asks for the full list.
+const MAX_SYMBOLS: usize = 25;
+
+/// What ends a line that [`MAX_ROWS`] or [`MAX_SYMBOLS`] cut.
+const HOW: &str = "Set full to list them.";
 
 /// Each kind of `Link`, in the order the lines counting unlisted dependents
 /// come.
@@ -84,7 +95,9 @@ fn count(steps: &[Step], step: Step) -> usize {
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where the
 /// target is not `importable`, every dependent found by name is listed:
-/// nothing tells them from real ones.
+/// nothing tells them from real ones. Unless `full`, a dependent has its
+/// first `MAX_ROWS` rows and one that sums up the others, and a local import
+/// its first `MAX_SYMBOLS` names.
 ///
 /// An answer over the budget keeps the longest prefix of [`Page::steps`]
 /// that fits, and its last line counts the rest. The warning, the header and
@@ -111,6 +124,8 @@ struct Page<'a> {
     tests: Vec<Row>,
     /// The other notes on what was not searched.
     notes: String,
+    /// The most names a local import's line lists.
+    max_symbols: usize,
     budget: u64,
 }
 
@@ -186,9 +201,10 @@ impl<'a> Page<'a> {
             result,
             scope,
             head,
-            dependents: rows(listed().filter(|d| !d.is_test), scope),
-            tests: rows(listed().filter(|d| d.is_test), scope),
+            dependents: rows(listed().filter(|d| !d.is_test), scope, cap(MAX_ROWS)),
+            tests: rows(listed().filter(|d| d.is_test), scope, cap(MAX_ROWS)),
             notes,
+            max_symbols: cap(MAX_SYMBOLS),
             budget,
         }
     }
@@ -253,7 +269,12 @@ impl<'a> Page<'a> {
                     return path;
                 }
                 symbols -= 1;
-                format!("{path:<30} {}", dep.symbols.join(", "))
+                let names = capped_list(dep.symbols.iter(), self.max_symbols);
+                let mut line = format!("{path:<30} {names}");
+                if dep.symbols.len() > self.max_symbols {
+                    let _ = write!(line, ". {HOW}");
+                }
+                line
             }),
         )
     }
@@ -360,8 +381,9 @@ struct Row {
     first_of: Option<Link>,
 }
 
-/// The rows of `deps`, in their order.
-fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path) -> Vec<Row> {
+/// The rows of `deps`, in their order. Of one file the first `cap` callers
+/// have a row, and the others one for each kind of `Link` that ties them.
+fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row> {
     let mut out = Vec::new();
     for dep in deps {
         let mut first_of = Some(dep.link());
@@ -374,17 +396,17 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path) -> Vec<Row>
         let file = rel(&dep.path, scope);
         // One row per caller and link, at its first line. Rows follow their
         // callers' first lines, then their own lines, then the order of `Link`.
-        let mut by_caller: BTreeMap<(&Caller, Link), (u32, Vec<&str>)> = BTreeMap::new();
+        let mut by_caller: BTreeMap<(&Caller, Link), (u32, Vec<&Call>)> = BTreeMap::new();
         for call in &dep.calls {
             let row = by_caller
                 .entry((&call.caller, call.link))
                 .or_insert((call.line, Vec::new()));
             row.0 = row.0.min(call.line);
-            row.1.push(call.name.as_str());
+            row.1.push(call);
         }
-        let mut rows: Vec<(&Caller, u32, Link, Vec<&str>)> = by_caller
+        let mut rows: Vec<(&Caller, u32, Link, Vec<&Call>)> = by_caller
             .into_iter()
-            .map(|((caller, link), (line, names))| (caller, line, link, names))
+            .map(|((caller, link), (line, calls))| (caller, line, link, calls))
             .collect();
         let first_line = |caller: &Caller| {
             let lines = dep.calls.iter().filter(|call| call.caller == *caller);
@@ -411,18 +433,54 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path) -> Vec<Row>
         }
         // A row says how it is tied where that differs from the row above.
         let mut marked = None;
-        for (caller, line, link, names) in &rows {
+        let mut row = |who: &dyn Display, line, link, names: &str| {
             let loc = format!("{file}:{line}");
-            let joined = names.join(", ");
-            let mut row = format!("{loc:<30} {caller:<20} \u{2192} {joined}");
-            if marked != Some(*link) {
-                let _ = write!(row, " ({})", mark(*link));
-                marked = Some(*link);
+            let mut row = format!("{loc:<30} {who:<20} \u{2192} {names}");
+            if marked.replace(link) != Some(link) {
+                let _ = write!(row, " ({})", mark(link));
             }
-            push(row);
+            row
+        };
+        let unlisted = rows.split_off(cap.min(rows.len()));
+        for (caller, line, link, calls) in rows {
+            push(row(caller, line, link, &names(line, calls)));
+        }
+        for link in LINKS {
+            let rows = || unlisted.iter().filter(|(_, _, of, _)| *of == link);
+            let first = rows().map(|&(_, line, ..)| line).min();
+            if let (Some(line), Some(more)) = (first, and_more(rows().count(), 0)) {
+                let calls = rows().flat_map(|(.., calls)| calls).copied();
+                let row = row(&more, line, link, &names(line, calls));
+                push(format!("{row}. {HOW}"));
+            }
         }
     }
     out
+}
+
+/// Each name that `calls` are of, once and in line order, for a row at
+/// `line`: with the line of its first call where that is another, and how
+/// many calls it has where they are more than one, as in `open, close:41 ×3`.
+fn names<'a>(line: u32, calls: impl IntoIterator<Item = &'a Call>) -> String {
+    let mut names: BTreeMap<&str, (u32, usize)> = BTreeMap::new();
+    for call in calls {
+        let (first, times) = names.entry(&call.name).or_insert((call.line, 0));
+        *first = call.line.min(*first);
+        *times += 1;
+    }
+    let mut names: Vec<(&str, (u32, usize))> = names.into_iter().collect();
+    names.sort_by_key(|&(_, (first, _))| first);
+    let names = names.into_iter().map(|(name, (first, times))| {
+        let mut said = name.to_string();
+        if first != line {
+            let _ = write!(said, ":{first}");
+        }
+        if times > 1 {
+            let _ = write!(said, " ×{times}");
+        }
+        said
+    });
+    names.collect::<Vec<_>>().join(", ")
 }
 
 /// Join non-empty parts with double newlines.
@@ -621,6 +679,118 @@ mod tests {
         );
     }
 
+    /// #533: a name stood on its row once for every call of it, and the row
+    /// gave the line of none but the first.
+    #[test]
+    fn a_row_says_each_name_once_with_its_first_line_and_its_count() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let call = |name: &str, line| Call {
+            caller: caller(None, "main"),
+            name: name.to_string(),
+            line,
+            link: Link::Imports,
+        };
+        result.used_by[0].calls = vec![
+            call("close", 9),
+            call("close", 5),
+            call("libFn", 7),
+            call("libFn", 8),
+            call("libFn", 3),
+            call("open", 3),
+            call("wait", 4),
+        ];
+        let out = print(&answered(result, false), None, u64::MAX);
+        assert!(
+            out.contains(
+                "## Used by\n\
+                 user00.ts:3                    main                 \u{2192} \
+                 libFn ×3, open, wait:4, close:5 ×2 (imports it)\n"
+            ),
+            "{out}"
+        );
+    }
+
+    /// A dependent with a caller on each line of `links`, from line 1. The
+    /// callers call `libFn`, and the last two `open`.
+    fn many_callers(links: &[Link]) -> DepsResult {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(1);
+        let is_last_two = |line: u32| links.len() - (line as usize) < 2;
+        let calls = links.iter().zip(1..).map(|(&link, line)| Call {
+            caller: caller(None, &format!("f{line:02}")),
+            name: String::from(if is_last_two(line) { "open" } else { "libFn" }),
+            line,
+            link,
+        });
+        result.used_by[0].calls = calls.collect();
+        result
+    }
+
+    /// #533: the cap counted files, so one file could have any number of
+    /// rows.
+    #[test]
+    fn the_rows_of_one_dependent_past_the_cap_are_summed_up() {
+        let answer = |full| answered(many_callers(&[Link::Imports; 16]), full);
+        let out = print(&answer(false), None, u64::MAX);
+        assert_eq!(listed(&out), MAX_ROWS + 1, "{out}");
+        assert!(
+            out.contains(
+                "\nuser00.ts:10                   f10                  \u{2192} libFn\n\
+                 user00.ts:11                   and 6 more           \u{2192} \
+                 libFn ×4, open:15 ×2. Set full to list them.\n"
+            ),
+            "{out}"
+        );
+        let full = print(&answer(true), None, u64::MAX);
+        assert_eq!(listed(&full), 16, "{full}");
+        assert!(!full.contains(" more"), "{full}");
+        let at_the_cap = answered(many_callers(&[Link::Imports; MAX_ROWS]), false);
+        let out = print(&at_the_cap, None, u64::MAX);
+        assert_eq!(listed(&out), MAX_ROWS, "{out}");
+        assert!(!out.contains(" more"), "{out}");
+    }
+
+    /// The rows summed up may be the ones an import confirms.
+    #[test]
+    fn the_rows_past_the_cap_are_summed_up_by_how_they_are_tied() {
+        let mut links = [Link::ByName; 16];
+        links[11] = Link::Imports;
+        links[13] = Link::Imports;
+        let out = print(&answered(many_callers(&links), false), None, u64::MAX);
+        assert!(
+            out.contains(
+                "\nuser00.ts:12                   and 2 more           \u{2192} \
+                 libFn ×2 (imports it). Set full to list them.\n\
+                 user00.ts:11                   and 4 more           \u{2192} \
+                 libFn ×2, open:15 ×2 (by name). Set full to list them.\n"
+            ),
+            "{out}"
+        );
+    }
+
+    /// An include takes every name the target uses of a header, which can be
+    /// hundreds.
+    #[test]
+    fn the_names_of_one_local_import_past_the_cap_are_counted() {
+        let names = |count: usize, full| {
+            let mut result = twenty_dependents();
+            result.uses_local = vec![LocalDep {
+                unit: tilth_core::Unit::File(PathBuf::from("/r/lib.h")),
+                symbols: (0..count).map(|i| format!("NAME_{i:02}")).collect(),
+            }];
+            let out = print(&answered(result, full), None, u64::MAX);
+            under(&out, "## Uses (local)").join("\n")
+        };
+        let cut = names(MAX_SYMBOLS + 7, false);
+        assert!(
+            cut.ends_with("NAME_23, NAME_24, and 7 more. Set full to list them."),
+            "{cut}"
+        );
+        assert!(names(MAX_SYMBOLS, false).ends_with("NAME_23, NAME_24"));
+        assert!(names(MAX_SYMBOLS + 7, true).ends_with("NAME_30, NAME_31"));
+    }
+
     /// A caller's rows of two kinds of tie on one line follow the order of
     /// `Link`, on every render.
     #[test]
@@ -721,7 +891,7 @@ mod tests {
                 "## Used by\n\
                  src/bar.rs:4                   build                \u{2192} new, run_engine (imports it)\n\
                  src/bar.rs:5                   rebuild              \u{2192} run_engine\n\
-                 src/main.rs:5                  main                 \u{2192} new, run_engine (imports it)\n\
+                 src/main.rs:5                  main                 \u{2192} run_engine, new:6 (imports it)\n\
                  src/main.rs:7                  main                 \u{2192} render (by name)\n\
                  src/a_unrelated.rs:3           go                   \u{2192} new, render (by name)\n"
             ),
@@ -996,18 +1166,21 @@ mod tests {
     }
 
     /// Every budget from none to past the whole of a [`crowded`] answer.
-    const BUDGETS: std::ops::Range<u64> = 1..1500;
+    const BUDGETS: std::ops::Range<u64> = 1..2000;
 
     /// An answer with more of everything than a small budget holds. The
     /// external imports have names of one byte, so a count line shrinks by
-    /// more than the last of them adds.
+    /// more than the last of them adds. One dependent and one test have more
+    /// rows than the cap, and one local import more names.
     fn crowded(full: bool) -> Answer {
         let links = [Link::Imports, Link::SamePackage, Link::ByName];
         let mut result = twenty_dependents();
         result.uses_local = (0..7)
             .map(|i| LocalDep {
                 unit: tilth_core::Unit::File(PathBuf::from(format!("/r/lib/part{i}.ts"))),
-                symbols: (0..i % 3).map(|s| format!("part{i}Fn{s}")).collect(),
+                symbols: (0..if i == 5 { MAX_SYMBOLS + 3 } else { i % 3 })
+                    .map(|s| format!("part{i}Fn{s}"))
+                    .collect(),
             })
             .collect();
         result.uses_external = ('a'..='k').map(String::from).collect();
@@ -1015,7 +1188,7 @@ mod tests {
             .map(|i| {
                 let mut dependent = Dependent {
                     path: PathBuf::from(format!("/r/user{i:02}.ts")),
-                    calls: (0..=i % 3)
+                    calls: (0..if i % 22 == 4 { MAX_ROWS + 3 } else { i % 3 + 1 })
                         .map(|c| Call {
                             caller: caller(None, &format!("user{i}Fn{c}")),
                             name: "libFn".to_string(),
