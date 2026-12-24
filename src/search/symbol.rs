@@ -47,11 +47,12 @@ fn stratum_for_display(m: &Hit, scope: &Path) -> u8 {
 
 /// Put matches in display order: by rank, then stratified so a real code
 /// definition always comes before one in a test file, that before a
-/// markdown-heading "definition" of the same query, and all before usages. Stable within each stratum, so the
-/// relevance ordering from `rank::sort` is kept. The walk applies this to
-/// each file and keeps its first `k`, then to the union with what it kept so
-/// far. That loses nothing: the order restricted to one file is the same
-/// order, so a match in the overall first `k` is in its own file's first `k`.
+/// markdown-heading "definition" of the same query, and all before usages.
+/// Stable within each stratum, so the relevance ordering from `rank::sort` is
+/// kept. The walk applies this to each file and keeps its first `k`, then to
+/// the union with what it kept so far. That loses nothing: the order
+/// restricted to one file is the same order, so a match in the overall first
+/// `k` is in its own file's first `k`.
 fn display_order(
     matches: &mut Vec<Hit>,
     query: &str,

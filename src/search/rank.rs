@@ -744,6 +744,12 @@ mod tests {
         assert_eq!(changed, []);
     }
 
+    #[test]
+    fn of_a_path_outside_the_scope_only_the_file_name_counts() {
+        let outside = Path::new("/examples/docs/a.rs");
+        assert_eq!(super::below(Path::new("/work"), outside), Path::new("a.rs"));
+    }
+
     /// Files of one project share the folders above it, which bring none of
     /// them nearer to the context file.
     #[test]
