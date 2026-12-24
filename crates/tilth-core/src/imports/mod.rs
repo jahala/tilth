@@ -297,6 +297,7 @@ mod tests {
             (Lang::JavaScript, "import(\"a\").then(f);"),
             (Lang::JavaScript, "import.meta.url;"),
             (Lang::JavaScript, "export { a };"),
+            (Lang::JavaScript, "export { fromEvent };"),
             (Lang::JavaScript, "export const a = \"from b\";"),
             (Lang::C, "#include_next <a.h>"),
             (Lang::C, "#includes"),

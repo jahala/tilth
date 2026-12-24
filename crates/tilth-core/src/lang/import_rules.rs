@@ -310,9 +310,9 @@ pub(crate) enum CommonJsExport {
 }
 
 /// The module a statement names, by the form of the statement: a Rust or PHP
-/// `use`, an `import` with or without a `from`, an `export … from`, a Python `from`, and a C
-/// `#include`, whose quotes or angle brackets `is_external` reads. The last
-/// word of any other.
+/// `use`, an `import` with or without a `from`, an `export … from`, a Python
+/// `from`, and a C `#include`, whose quotes or angle brackets `is_external`
+/// reads. The last word of any other.
 pub(crate) fn source_by_shape(statement: &str) -> &str {
     if let Some(path) = after_use(statement) {
         let stem = path.split_once('{').map_or(path, |(stem, _)| stem);

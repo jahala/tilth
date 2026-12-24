@@ -56,7 +56,8 @@ fn is_line(line: &str) -> bool {
     line.strip_prefix("export").is_some_and(|rest| {
         let rest = rest.trim_start();
         let names = rest.strip_prefix("type ").unwrap_or(rest);
-        names.starts_with(['{', '*']) && names.contains("from")
+        let names_module = |rest: &str| rest.trim_start().starts_with(['"', '\'']);
+        names.starts_with(['{', '*']) && names.split("from").skip(1).any(names_module)
     })
 }
 
