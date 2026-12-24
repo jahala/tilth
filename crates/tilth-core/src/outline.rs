@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::entries::{doc_comment, elide_middle};
-use crate::lang::import_rules::{source_by_shape, Import};
+use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
@@ -400,18 +400,6 @@ fn statement_on_one_line(node: tree_sitter::Node, lines: &[&str]) -> String {
     parts.join(" ")
 }
 
-/// The module an import statement names, read from its text: `std::fs` for
-/// `use std::fs;`, `react` for `import X from "react"`, `collections` for
-/// `from collections import X`. Without a `lang`, the statement's own form
-/// decides, and Elixir's `use` reads as Rust's.
-#[must_use]
-pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
-    let source_in = lang.map_or(source_by_shape as fn(&str) -> &str, |lang| {
-        spec(lang).imports.source_in
-    });
-    source_in(text.trim().trim_end_matches(';')).to_string()
-}
-
 /// The definitions `parsed` declares at its top level, each with its members.
 #[must_use]
 pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
@@ -796,7 +784,7 @@ const (
 
 #[cfg(test)]
 mod outline_tree_tests {
-    use super::{entries_of, extract_import_source};
+    use super::entries_of;
     use crate::lang::c::C_DEFINITIONS_FIXTURE;
     use crate::lang::cpp::CPP_DEFINITIONS_FIXTURE;
     use crate::types::{Lang, OutlineEntry, OutlineKind};
@@ -1451,43 +1439,6 @@ type (
         let expected = vec![leaf("gen", Function, 1, 3), leaf("more", Function, 4, 6)];
         for lang in [Lang::JavaScript, Lang::TypeScript] {
             assert_eq!(tree(entries_of(src, lang)), expected, "{lang:?}");
-        }
-    }
-
-    /// The form of a statement tells what it names, but for Elixir's `use`
-    /// and `import`, which only the language tells from Rust's and Python's.
-    #[test]
-    fn a_statements_text_names_its_module() {
-        for (lang, statement, module) in [
-            (Some(Lang::Rust), "use std::fs;", "std::fs"),
-            (Some(Lang::Rust), "use std::{fs, io};", "std"),
-            (
-                Some(Lang::Php),
-                "use App\\Models\\User;",
-                "App\\Models\\User",
-            ),
-            (Some(Lang::Tsx), "import X from \"react\";", "react"),
-            (Some(Lang::JavaScript), "import './side';", "./side"),
-            (Some(Lang::Java), "import java.util.List;", "java.util.List"),
-            (Some(Lang::Python), "from a.b import c, d", "a.b"),
-            (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),
-            (Some(Lang::C), "#include<stdio.h>", "<stdio.h>"),
-            (Some(Lang::Cpp), "#include \"a.hpp\"", "\"a.hpp\""),
-            (Some(Lang::CSharp), "using System.Text;", "System.Text"),
-            (
-                Some(Lang::Elixir),
-                "use Plug.Builder, init: 1",
-                "Plug.Builder",
-            ),
-            (Some(Lang::Elixir), "import A.B", "A.B"),
-            (Some(Lang::Elixir), "require Logger", "Logger"),
-            (None, "use a::b;", "a::b"),
-        ] {
-            assert_eq!(
-                extract_import_source(statement, lang),
-                module,
-                "{lang:?} {statement}"
-            );
         }
     }
 }

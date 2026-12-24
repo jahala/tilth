@@ -22,7 +22,7 @@ pub(crate) struct ImportRules {
     /// the project's own, which only the disk tells the `resolver`.
     pub(crate) is_external: fn(&str) -> bool,
     /// The module a statement names, read from its text without the space
-    /// around it and a closing `;` (`outline::extract_import_source`).
+    /// around it and a closing `;` (`imports::extract_import_source`).
     pub(crate) source_in: fn(&str) -> &str,
     /// How an import finds what it names on disk. `None` where only a build
     /// system knows.
