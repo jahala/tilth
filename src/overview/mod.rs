@@ -323,8 +323,8 @@ fn test_style(
         return Err(OutOfTime);
     }
     let mut conventions = sample.test_conventions.clone();
-    let dirs = sample.dir_names.iter();
-    conventions.extend(dirs.filter_map(|name| test_dir(name, primary_lang)));
+    let dirs = sample.dirs.iter();
+    conventions.extend(dirs.filter_map(|dir| test_dir(dir, primary_lang)));
     let mut styles: Vec<String> = conventions.iter().map(ToString::to_string).collect();
 
     // Tests in application files, looked for in the first few.

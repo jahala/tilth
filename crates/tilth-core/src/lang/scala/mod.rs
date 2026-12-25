@@ -410,6 +410,18 @@ fn is_stable(name: &[u8]) -> bool {
     name.first().is_some_and(u8::is_ascii_uppercase)
 }
 
+/// sbt's folder of integration tests has a name that says so only by its
+/// place: `it` opens many a package too (`it.unibo`).
+const TESTS: TestRules = TestRules {
+    directory: |dir| {
+        if dir.ends_with("src/it/scala") {
+            return Some("src/it/scala/");
+        }
+        (TestRules::BY_SOURCE_SET.directory)(dir)
+    },
+    ..TestRules::BY_SOURCE_SET
+};
+
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Scala",
     // The build files of sbt and Mill are Scala.
@@ -440,7 +452,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         bases: &["extends_clause"],
         ..CallForms::PLAIN
     },
-    tests: TestRules::BY_SOURCE_SET,
+    tests: TESTS,
     words: OutlineWords {
         function: "def",
         interface: "trait",

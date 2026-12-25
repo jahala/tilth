@@ -53,9 +53,12 @@ pub(crate) const TESTS: TestRules = TestRules {
             (".spec", "*.spec.*"),
             ("_test", "*_test.*"),
             ("_spec", "*_spec.*"),
+            // Node's own runner takes these two.
+            ("-test", "*-test.*"),
         ]
         .into_iter()
-        .find_map(|(end, convention)| stem.ends_with(end).then_some(convention)),
+        .find_map(|(end, convention)| stem.ends_with(end).then_some(convention))
+        .or_else(|| stem.starts_with("test-").then_some("test-*.*")),
     },
     ..TestRules::BY_DIRECTORY
 };

@@ -289,9 +289,10 @@ pub struct TestRules {
     /// The test convention a file follows by the stem and the extension of
     /// its name, as a pattern: `*_test.go`.
     pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
-    /// The test convention a directory of this name follows for its files,
-    /// besides those `lang::test_dir` knows in every language.
-    pub(crate) directory: fn(&str) -> Option<&'static str>,
+    /// The test convention a directory follows for its files, besides those
+    /// `lang::test_dir` knows in every language. It is given by its path, as
+    /// far as that is known.
+    pub(crate) directory: fn(&Path) -> Option<&'static str>,
     /// How a file that is no test file holds tests. `None` for a language
     /// that keeps them in test files.
     pub in_source: Option<InSourceTests>,
@@ -314,7 +315,8 @@ impl TestRules {
     /// A module (`orders-test`) or a package (`test_utils`) may be code the
     /// project ships.
     pub(crate) const BY_SOURCE_SET: Self = Self {
-        directory: |name| {
+        directory: |dir| {
+            let name = dir.file_name()?.to_str()?;
             let camel_case = name.chars().all(char::is_alphanumeric);
             let is_test = |word: &str| matches!(word, "test" | "tests" | "Test" | "Tests");
             (camel_case && words(name).any(is_test)).then_some("*Test*/")
@@ -325,7 +327,10 @@ impl TestRules {
     /// The rules of a language whose build keeps the tests of a target in a
     /// folder of their own, named after it: `AppTests`.
     pub(crate) const BY_TARGET: Self = Self {
-        directory: |name| name.ends_with("Tests").then_some("*Tests/"),
+        directory: |dir| {
+            let name = dir.file_name()?.to_str()?;
+            name.ends_with("Tests").then_some("*Tests/")
+        },
         ..Self::BY_DIRECTORY
     };
 }

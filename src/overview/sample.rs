@@ -3,7 +3,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -120,8 +119,8 @@ pub(super) struct Sample {
     modules: HashMap<String, Module>,
     /// The code files found.
     pub(super) code_files: Vec<PathBuf>,
-    /// The names of the directories found.
-    pub(super) dir_names: BTreeSet<OsString>,
+    /// The directories found, by their paths below the root.
+    pub(super) dirs: BTreeSet<PathBuf>,
     /// The test conventions of the code files found.
     pub(super) test_conventions: BTreeSet<&'static str>,
 }
@@ -256,7 +255,8 @@ pub(super) fn sample_files(
             if entry.depth() == 0 {
                 continue;
             }
-            sample.dir_names.insert(entry.file_name().to_os_string());
+            let below = entry.path().strip_prefix(root);
+            sample.dirs.extend(below.map(Path::to_path_buf));
         } else if ft.is_file() {
             let path = entry.path();
             let FileType::Code(lang) = detect_file_type(path) else {
