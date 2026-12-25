@@ -70,9 +70,9 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
 }
 
 /// The text of `path` by [`into_text`], its byte length and whether decoding
-/// replaced any bytes, for a view that reshapes the whole file. `None` for a file with
-/// no text to reshape: an empty or a binary file, or a pipe, socket or
-/// device, which [`default_view`] shows. It opens and fails the way
+/// replaced any bytes, for a view that reshapes the whole file. `None` for a
+/// file with no text to reshape: an empty or a binary file, or a pipe, socket
+/// or device, which [`default_view`] shows. It opens and fails the way
 /// [`answer_file`] does.
 ///
 /// [`into_text`]: tilth_core::program::source::into_text
@@ -107,8 +107,7 @@ mod tests {
     }
 
     /// A pipe, socket or device shows as empty in the signature and stripped
-    /// views too. Both used to open the path with a blocking read, which
-    /// hung on a pipe that has no writer.
+    /// views too, and neither waits for a pipe's writer.
     #[cfg(unix)]
     #[test]
     fn signature_and_stripped_views_show_a_pipe_as_empty() {

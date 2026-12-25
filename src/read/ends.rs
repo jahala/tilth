@@ -318,8 +318,8 @@ mod tests {
         }
     }
 
-    /// The streamed line count is `LineCounter`'s, and the views have always
-    /// counted with `str::lines().count()`. The two agree on every text.
+    /// The streamed line count is `LineCounter`'s, and the views split a text
+    /// with `str::lines`. The two agree on every text.
     #[test]
     fn streamed_line_count_equals_str_lines_count() {
         for text in corpus() {

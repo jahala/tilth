@@ -71,9 +71,8 @@ mod tests {
     use crate::read::tests::{read_ranges, read_ranges_with_budget, read_section, read_whole};
     use tilth_core::program::cache::OutlineCache;
 
-    /// A pipe, socket or device has no fixed contents. It shows as empty, as
-    /// its zero length always made it, and it is never read: a pipe with no
-    /// writer used to block the read forever.
+    /// A pipe, socket or device has no fixed contents. It shows as empty and
+    /// is never read: a pipe with no writer would block the read forever.
     #[test]
     fn a_pipe_or_device_shows_as_empty() {
         use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};

@@ -336,15 +336,13 @@ mod tests {
         );
     }
 
-    // `outline_saves_enough`: an outline of 80% of the full file's tokens or
-    // more saves too little, and the read returns the full content instead.
     #[test]
     fn flat_file_over_the_budget_gets_its_outline_cut_to_fit() {
         use std::fmt::Write as _;
         // The same flat file as the test below, read under a budget its
-        // full view cannot fit. Falling back to the full view and cutting it
-        // there showed the first few functions and hid the rest. The outline
-        // path keeps every name it can and says what it left out.
+        // full view cannot fit. The full view cut there would show the first
+        // few functions and hide the rest. The outline keeps every name it can
+        // and says what it left out.
         let mut src = String::new();
         for i in 0..2000 {
             writeln!(src, "pub fn flat_{i}() {{}}").unwrap();
@@ -377,6 +375,8 @@ mod tests {
         );
     }
 
+    /// [`outline_saves_enough`]: an outline of 80% of the full file's tokens or
+    /// more saves too little, and the read returns the full content instead.
     #[test]
     fn flat_file_returns_full_when_outline_barely_compresses() {
         use std::fmt::Write as _;
@@ -644,9 +644,9 @@ mod tests {
         assert!(out.contains(&format!("{anchor}|")), "{out}");
     }
 
-    /// A file under the outline threshold but over the budget was read in
-    /// full and cut at the budget, so it showed `entry_0`'s body and hid
-    /// `entry_1` to `entry_7`. Its outline fits, and lists all eight.
+    /// A file under the outline threshold but over the budget shows its
+    /// outline, which lists all eight entries. Cut at the budget, the file
+    /// would show the body of `entry_0` and hide the others.
     #[test]
     fn a_budget_the_full_file_overflows_gets_the_outline() {
         let dir = tempfile::tempdir().unwrap();

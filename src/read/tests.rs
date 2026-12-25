@@ -129,9 +129,8 @@ fn a_stopped_batch_says_so_in_any_budget() {
     }
 }
 
-/// A newline ends a line; it does not start one. `gin/errors.go` has 175
-/// lines by `wc -l` and the header said 176. Full, outline, generated and
-/// section headers all count the same way.
+/// A newline ends a line; it does not start one. The headers of a file shown
+/// whole and of a section count the same way.
 #[test]
 fn header_counts_lines_like_wc() {
     let dir = tempfile::tempdir().unwrap();
@@ -208,7 +207,7 @@ fn invalid_utf8_warns_even_outside_the_requested_lines() {
     );
 }
 
-/// The CSV outline counted the final newline as a row too.
+/// The final newline of a CSV file ends its last row and starts none.
 #[test]
 fn tabular_rows_ignore_the_final_newline() {
     let csv =
@@ -219,9 +218,8 @@ fn tabular_rows_ignore_the_final_newline() {
     assert!(unterminated.contains("rows: 2"), "{unterminated}");
 }
 
-/// An outline over the budget was cut mid-entry, so `third` was gone
-/// and the note gave only a token count. Signatures and docs go first,
-/// every name stays, and the note says so.
+/// An outline over the budget loses its signatures and docs first. Every name
+/// stays, and the note says what went.
 #[test]
 fn an_outline_over_the_budget_keeps_every_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -298,7 +296,7 @@ pub(super) fn latin1_markdown(filler: usize) -> Vec<u8> {
 }
 
 /// A markdown file that is not UTF-8 keeps its outline: its headings
-/// are read from the lossy text, as search reads them (#306).
+/// are read from the lossy text, as search reads them.
 #[test]
 fn a_markdown_outline_survives_a_byte_that_is_not_utf8() {
     let dir = tempfile::tempdir().unwrap();
@@ -397,10 +395,9 @@ fn a_large_outline_costs_at_most_its_share_and_keeps_every_top_level_name() {
     }
 }
 
-/// An outline named line ranges but not how to read them, and agents
-/// asked the host's reader for an offset and a limit instead (#516). It
-/// ends with the call that reads its first entries, as `tilth_read`
-/// takes it.
+/// An outline ends with the call that reads its first entries, as
+/// `tilth_read` takes it. Without it, agents ask the host's reader for an
+/// offset and a limit instead.
 #[test]
 fn an_outline_ends_with_the_call_that_reads_its_lines() {
     let GoFile {
@@ -649,9 +646,8 @@ fn one_class(methods: usize) -> String {
     src
 }
 
-/// A file built around one class lost every member name when its names
-/// did not fit the budget whole: the outline fell to the class line
-/// alone. Names are cut from the end instead, as for any outline.
+/// The members of a file built around one class are cut from the end when
+/// their names do not fit the budget whole, as the entries of any outline are.
 #[test]
 fn a_class_keeps_its_member_names_when_they_do_not_fit_whole() {
     for (methods, budget, at_least) in [(60, 400, 11), (400, 1_500, 150)] {
@@ -671,8 +667,8 @@ fn a_class_keeps_its_member_names_when_they_do_not_fit_whole() {
     }
 }
 
-/// A cut outline of anything but code, and a code outline with no entry
-/// to name, said what it left out but not how to read lines.
+/// A cut outline of anything but code, and a code outline with no entry to
+/// name, says how to read lines too.
 #[test]
 fn a_cut_outline_says_how_to_read_lines() {
     let markdown = (0..400).fold(String::new(), |mut s, i| {

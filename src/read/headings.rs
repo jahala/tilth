@@ -12,10 +12,8 @@ use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
 /// Walks the `tree-sitter-md` `section` tree: each ATX heading owns a
 /// `section` node spanning from the heading line through the line before
 /// the next same-or-higher-level heading (sub-headings nest as child
-/// sections and don't terminate the parent). Headings inside fenced /
-/// indented code blocks aren't emitted as `atx_heading` nodes, so the
-/// fence-state tracking the previous hand-rolled scanner needed is now
-/// the parser's responsibility.
+/// sections and don't terminate the parent). A heading inside a fenced or
+/// indented code block is no `atx_heading` node, so it is never found.
 pub(super) fn resolve_heading(content: &str, heading: &str) -> Option<LineRange> {
     let heading_trimmed = heading.trim_end();
     let query_level = heading_trimmed.chars().take_while(|&c| c == '#').count();

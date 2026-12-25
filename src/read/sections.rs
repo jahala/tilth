@@ -261,9 +261,7 @@ mod tests {
     use tilth_core::program::source::{STREAM_CHUNK, read_chunks};
 
     #[test]
-    fn read_ranges_single_matches_legacy_section() {
-        // One range produces no `─── lines X-Y ───` delimiter — output is
-        // identical in shape to the pre-multi-section read.
+    fn read_ranges_single_has_no_delimiter() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\n").unwrap();
@@ -374,11 +372,9 @@ mod tests {
         );
     }
 
-    /// A section of one number, `"3"`, was refused, and the error called it
-    /// a query. It is the one line `3-3` now, for `section` (and the CLI's
-    /// `--section`, the same parser) and for an entry of `sections`; a
-    /// section that is neither a range, a number nor a heading is an
-    /// `InvalidSection`, which names the argument.
+    /// A section of one number, `"3"`, is the one line `3-3`, for `section`
+    /// and for an entry of `sections`. One that is neither a range, a number
+    /// nor a heading is an `InvalidSection`, which names the argument.
     #[test]
     fn a_section_of_one_number_is_that_line() {
         assert_eq!(parse_range("3"), LineRange::new(3, 3));
@@ -427,9 +423,8 @@ mod tests {
     }
 
     /// A section read's header says which lines it shows and how many the
-    /// file has. It used to give the count of the lines shown alone, as
-    /// `(2 lines, ...)`, which reads as the file's length. A range past
-    /// the end shows the lines up to it, and a one-line range one line.
+    /// file has. A range past the end shows the lines up to it, and a
+    /// one-line range one line.
     #[test]
     fn a_section_header_names_its_lines_and_the_files_length() {
         let dir = tempfile::tempdir().unwrap();
@@ -501,7 +496,7 @@ mod tests {
     }
 
     /// A heading section of a markdown file that is not UTF-8 resolves,
-    /// and a heading it misses gets its closest matches (#306).
+    /// and a heading it misses gets its closest matches.
     #[test]
     fn a_heading_resolves_in_a_file_that_is_not_utf8() {
         let dir = tempfile::tempdir().unwrap();
@@ -518,7 +513,7 @@ mod tests {
     }
 
     /// A section read of an empty file shows it as empty, whatever its
-    /// well-formed ranges, as a single `section` of it always did.
+    /// well-formed ranges.
     #[test]
     fn a_section_read_of_an_empty_file_shows_it_as_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -629,8 +624,8 @@ mod tests {
         );
     }
 
-    /// A section that starts past the last line used to succeed with an empty
-    /// body. It is an error that names the file's length.
+    /// A section that starts past the last line is an error that names the
+    /// file's length.
     #[test]
     fn section_past_the_end_is_an_error_naming_the_length() {
         let dir = tempfile::tempdir().unwrap();
@@ -687,9 +682,8 @@ mod tests {
     }
 
     /// A range read counts the lines past its last requested one, so its
-    /// header can give the file's length; it used to stop there, and the
-    /// count was the last requested line's. Lines arriving one byte at a
-    /// time count the same.
+    /// header can give the file's length. Lines arriving one byte at a time
+    /// count the same.
     #[test]
     fn a_range_read_counts_the_lines_after_the_last_requested_line() {
         use tilth_core::program::test_readers::OneByte;
@@ -736,7 +730,7 @@ mod tests {
     }
 
     /// The spec for [`LineSelector`]: the lines `range` of `text`, sliced
-    /// by line offsets the way the mapped read did.
+    /// by line offsets.
     fn sliced(text: &[u8], range: LineRange) -> Vec<u8> {
         let mut offsets = vec![0];
         offsets.extend(memchr::memchr_iter(b'\n', text).map(|at| at + 1));

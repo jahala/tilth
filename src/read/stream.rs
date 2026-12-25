@@ -10,7 +10,8 @@ use tilth_core::program::source::{STREAM_CHUNK, read_chunks};
 /// input ends or `each` breaks. This is the one streamed pass of the read
 /// paths: `head` is what a caller already holds of the file, and the rest
 /// streams through one buffer, so a pass that keeps only what it needs
-/// never holds the file in memory. Returns whether the bytes seen were invalid UTF-8.
+/// never holds the file in memory. Returns whether the bytes seen were
+/// invalid UTF-8.
 pub(super) fn stream(
     head: &[u8],
     rest: impl Read,
@@ -30,9 +31,7 @@ pub(super) fn stream(
 
 /// Lines in `buf`, counted the way `wc -l` does, plus a final line that has
 /// no newline. A newline ends a line, so a newline-terminated file has as
-/// many lines as newlines. Counting newlines + 1 made every such file one
-/// line longer than it is, and let a section past the last line succeed
-/// with an empty body.
+/// many lines as newlines.
 pub(super) fn count_lines(buf: &[u8]) -> u32 {
     let mut counter = LineCounter::default();
     counter.feed(buf);
