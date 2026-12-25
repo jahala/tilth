@@ -2143,8 +2143,9 @@ again after deleting the repository it came from, and another fails if
    at a `diff --git` line, or, in a patch from `diff -u`, at a
    `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
    file is an error, never "No changes."
-5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
-   outlines them (`symbols`) and matches their symbols (`matching`: by
+5. **`overlay::compute_overlay`** takes both sides of each `FileDiff`
+   (`sides::Texts`, which asks one git for all that git holds of up to 256
+   files, as starting a git takes longer than reading a file), outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
    qualified by their type (`A::run`), so same-named methods stay apart,
    and one whose type was renamed counts as renamed. A rename by a similar text
@@ -2507,8 +2508,9 @@ A handful of small files cut across every subsystem.
   revision or path goes after `--end-of-options` or `--` (#277). Every
   command pins the settings that would change what it prints (`PINNED`:
   the context, algorithm, renames, order and submodules of a diff, the
-  encoding of a log), so the reader's config never changes an answer, and
-  reads no stdin. `deadline` stops a command still running at a given
+  encoding of a log), so the reader's config never changes an answer.
+  `git::texts` reads many files of a revision or the index with one git, the
+  one command that reads stdin. `deadline` stops a command still running at a given
   instant, and reads its output while it runs, so output larger than a
   pipe cannot hold git up (#356). A failure
   is a `GitError` whose text is git's own words after the command that

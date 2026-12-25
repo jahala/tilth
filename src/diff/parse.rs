@@ -19,6 +19,25 @@ pub(crate) struct FileDiff {
     pub is_binary: bool,
 }
 
+impl FileDiff {
+    /// The path the old side has the file at, unless it was added.
+    pub(super) fn path_before(&self) -> Option<&Path> {
+        let path = self.old_path.as_deref().unwrap_or(&self.path);
+        (self.status != FileStatus::Added).then_some(path)
+    }
+
+    /// The path the new side has the file at, unless it was deleted.
+    pub(super) fn path_after(&self) -> Option<&Path> {
+        (self.status != FileStatus::Deleted).then_some(&self.path)
+    }
+
+    /// Whether a diff reads the file on both sides. A binary or generated one
+    /// is summarized by its counts.
+    pub(super) const fn is_read(&self) -> bool {
+        !(self.is_binary || self.is_generated)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileStatus {
     Added,
