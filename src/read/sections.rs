@@ -206,7 +206,7 @@ impl LineSelector {
                 return ControlFlow::Continue(());
             }
             // The next line at which a range opens or closes. A range may
-            // end at `usize::MAX`, and no line reaches that.
+            // end at `u32::MAX`, and no line reaches that.
             let next = self
                 .open
                 .iter()

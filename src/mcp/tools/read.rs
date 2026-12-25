@@ -107,7 +107,7 @@ impl<'a> Request<'a> {
                 ));
             }
             // The deadline is checked between files, so a single massive file can
-            // still exceed it. The per-request timeout (handle_tool_call) catches
+            // still exceed it. The time limit of the call, in `calls`, catches
             // that case. A deadline beyond the range of Instant means no batch limit.
             let deadline = std::time::Instant::now().checked_add(config.batch_timeout);
             let paths = paths

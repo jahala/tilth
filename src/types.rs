@@ -247,7 +247,7 @@ pub struct SearchResult {
     pub usages_are: UsagesAre,
     /// Pre-cap subfacet counts. Computed in `symbol::search` by faceting the
     /// merged set before truncation; used by the renderer to print
-    /// `displayed/total` headings and the per-facet hidden-count tail line.
+    /// `displayed/total` headings.
     pub facet_totals: FacetTotals,
     /// The renderer names these, so a match that lives in one is never
     /// silently missing. A minified file is built from a source elsewhere,
