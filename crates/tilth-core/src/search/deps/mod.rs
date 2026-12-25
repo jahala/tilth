@@ -270,8 +270,12 @@ pub fn analyze_deps(
     )?;
     let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
     let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
-    let declared = [declared_only(&entries), prototypes.into_iter().collect()];
-    let (searched, unsearched) = choose_names(names, &direct, &types, &declared);
+    let weaker = [
+        declared_only(&entries),
+        prototypes.into_iter().collect(),
+        held_by_members(&entries),
+    ];
+    let (searched, unsearched) = choose_names(names, &direct, &types, &weaker);
 
     let (uses_local, uses_external) = parsed
         .as_ref()
@@ -368,14 +372,27 @@ pub(super) fn read_code(path: &Path) -> Option<Parsed> {
     read_target(path, Some(lang)).ok().flatten()
 }
 
-/// The names `entries` and all they hold only declare, without a body: an
+/// The names `entries` and their members only declare, without a body: an
 /// interface's or a trait's methods.
 fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
-    let entries = with_members(entries).into_iter();
-    let (declared, bodied): (Vec<_>, Vec<_>) = entries.partition(|entry| entry.bodiless);
+    let with_members = entries
+        .iter()
+        .chain(entries.iter().flat_map(|e| &e.children));
+    let (declared, bodied): (Vec<_>, Vec<_>) = with_members.partition(|entry| entry.bodiless);
     let bodied: HashSet<&str> = bodied.iter().flat_map(|entry| entry.names()).collect();
     let declared = declared.iter().flat_map(|entry| entry.names());
     declared.filter(|name| !bodied.contains(name)).collect()
+}
+
+/// The names that only what the members of `entries` hold has: a method of a
+/// class in a namespace.
+fn held_by_members(entries: &[OutlineEntry]) -> HashSet<&str> {
+    let members = || entries.iter().flat_map(|entry| &entry.children);
+    let nearer = entries.iter().chain(members());
+    let nearer: HashSet<&str> = nearer.flat_map(OutlineEntry::names).collect();
+    let held = members().flat_map(|member| with_members(&member.children));
+    let held = held.flat_map(OutlineEntry::names);
+    held.filter(|name| !nearer.contains(name)).collect()
 }
 
 /// The names of the target that calls are looked for of.
@@ -859,20 +876,20 @@ fn first_name<'t>(callee: Node, parsed: &'t Parsed) -> Option<Node<'t>> {
 /// The names to search for call sites, and the ones left out: all of
 /// them up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
 /// without an import that names this one, then the names the most
-/// `importers` name in their import statements, then the names defined
-/// with a body before those only `declared` without one, in its order, then
-/// the longest.
+/// `importers` name in their import statements, then the names in none of the
+/// `weaker` sets before those of the first, and so on, then the longest.
 /// Ranked by how many files mention a name, in the whole tree or in the
 /// importers' text, the generic names won: `new`, `default` and `build`
 /// took ripgrep's searcher from 14 dependents to 68, nearly all of them
 /// false. An import statement names what a file takes from this one. A
 /// call of an interface method by name may run any implementation, so it
-/// is weaker evidence of a dependent than a call of a function.
+/// is weaker evidence of a dependent than a call of a function. What a class
+/// in a namespace holds is weaker than the class and the functions beside it.
 fn choose_names(
     names: Vec<String>,
     importers: &[Importer],
     types: &HashSet<&str>,
-    declared: &[HashSet<&str>],
+    weaker: &[HashSet<&str>],
 ) -> (Vec<String>, Vec<String>) {
     if names.len() <= MAX_EXPORTED_SYMBOLS {
         return (names, Vec::new());
@@ -885,9 +902,9 @@ fn choose_names(
                 .filter(|i| mentions(i.statements.as_bytes(), &name))
                 .count();
             let is_type = types.contains(name.as_str());
-            // `None`, a name with a body, comes first.
-            let declared = declared.iter().position(|names| names.contains(&*name));
-            (is_type, imported_by, declared, name)
+            // `None`, a name in no set, comes first.
+            let weaker = weaker.iter().position(|names| names.contains(&*name));
+            (is_type, imported_by, weaker, name)
         })
         .collect();
     ranked.sort_by(|a, b| {
@@ -1933,6 +1950,25 @@ mod tests {
         assert_eq!(calls_of(&files, "till.rb"), owned(&expected));
     }
 
+    /// Past the cap, what a class in a namespace holds takes no place from the
+    /// functions beside the class.
+    #[test]
+    fn past_the_cap_the_members_of_a_nested_type_come_last() {
+        let mut target = String::from("namespace shop {\nint open() { return 1; }\nclass Till {\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS {
+            let _ = writeln!(target, "  int a_longer_name_{i:02}() {{ return 1; }}");
+        }
+        target.push_str("};\n}\n");
+        let files = [
+            ("till.cc", target.as_str()),
+            ("app.cc", "int run() { return open(); }\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "till.cc"),
+            owned(&[("app.cc", 1, "open", Link::ByName)])
+        );
+    }
+
     /// The parse has one side of a merge conflict, and either may be kept.
     #[test]
     fn an_import_on_either_side_of_a_merge_conflict_ties() {
@@ -1957,6 +1993,7 @@ mod tests {
     /// nothing of the code beside them.
     #[test]
     fn a_call_and_an_import_in_test_code_say_so() {
+        type InTests = Vec<(u32, bool)>;
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical::path(tmp.path()).unwrap();
         for (rel, content) in [
@@ -1976,7 +2013,6 @@ mod tests {
         let bloom = crate::index::bloom::BloomFilterCache::new();
         let till = root.join("src/till.rs");
         let result = analyze_deps(&till, &root, &bloom, WalkConfig::default()).unwrap();
-        type InTests = Vec<(u32, bool)>;
         let found: Vec<(String, InTests, InTests)> = result
             .used_by
             .iter()

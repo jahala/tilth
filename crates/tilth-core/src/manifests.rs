@@ -247,21 +247,21 @@ pub fn cargo_members(dir: &Path, manifest: &toml::Table) -> Option<Vec<PathBuf>>
 /// or the root takes from a directory.
 fn cargo_packages(root: &Path, manifest: &toml::Table) -> Option<Vec<(PathBuf, toml::Table)>> {
     let workspace = manifest.get("workspace")?.as_table()?;
-    let root = &normalize_path(root);
+    let own_dir = normalize_path(root);
     let excluded: Vec<PathBuf> = strings(workspace, "exclude")
         .map(|path| normalize_path(&root.join(path)))
         .collect();
     let taken_by = |dir: &Path, manifest: &toml::Table| -> Vec<PathBuf> {
         let dirs = dependencies(manifest).filter_map(|(name, dependency)| {
             let (dir, dependency) = if dependency.get("workspace").is_some() {
-                (&**root, workspace.get("dependencies")?.get(name)?)
+                (root, workspace.get("dependencies")?.get(name)?)
             } else {
                 (dir, dependency)
             };
             let path = dependency.get("path")?.as_str()?;
             Some(normalize_path(&dir.join(path)))
         });
-        dirs.filter(|dir| dir.starts_with(root))
+        dirs.filter(|dir| dir.starts_with(&own_dir))
             .filter(|dir| !excluded.iter().any(|ex| dir.starts_with(ex)))
             .filter(|dir| dir.join(CARGO_MANIFEST).is_file())
             .collect()
@@ -270,7 +270,7 @@ fn cargo_packages(root: &Path, manifest: &toml::Table) -> Option<Vec<(PathBuf, t
         .flat_map(|pattern| members(root, pattern, CARGO_MANIFEST, &excluded))
         .chain(taken_by(root, manifest))
         .collect();
-    let mut known = HashSet::from([root.clone()]);
+    let mut known = HashSet::from([own_dir.clone()]);
     let mut packages = Vec::new();
     while let Some(dir) = found.pop_front() {
         if known.insert(dir.clone()) {

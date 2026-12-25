@@ -1256,7 +1256,8 @@ machinery:
   calls. A file that imports the target is searched for all its names, and
   any other for at most `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
-  interface or a header only declares, then by length; the rest are named
+  interface or a header only declares, and those last that a type in a
+  namespace or in another type holds, then by length; the rest are named
   in the result. Where uses of types are read, the types come before all.
   To find the importers (`deps/importers.rs`), a walk resolves the imports of
   every file whose text names the file's module, or the file up to its
