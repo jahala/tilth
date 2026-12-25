@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use tilth_core::program::manifests::{cargo_members, go_module_path, npm_members};
+use tilth_core::program::manifests::{cargo_members, go_module_path, npm_members, pnpm_members};
 use tilth_core::program::source::read_source;
 
 /// A manifest file the overview reads.
@@ -142,7 +142,7 @@ fn parse_package_json(root: &Path, content: &str) -> Result<ManifestInfo, Unread
         name: field("name"),
         version: field("version"),
         deps,
-        members: npm_members(root, &workspaces),
+        members: pnpm_members(root).unwrap_or_else(|| npm_members(root, &workspaces)),
     })
 }
 

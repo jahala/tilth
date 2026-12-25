@@ -78,7 +78,7 @@ impl ImportRules {
 pub(crate) struct Around {
     /// The directory of the files that are in the module of the file at this
     /// path. `None` for one that no file is in.
-    pub(crate) holds: fn(&Path) -> Option<PathBuf>,
+    pub(crate) holds: fn(&Path, &Manifests) -> Option<PathBuf>,
     /// Such an import has one of these in its text.
     pub(crate) words: &'static [&'static str],
 }
@@ -124,10 +124,10 @@ pub(crate) enum Members {
 pub(crate) struct ReExports {
     /// Whether the file at this path passes on every name its imports bind,
     /// with no statement that says so.
-    pub(crate) passes_imports: fn(&Path) -> bool,
+    pub(crate) passes_imports: fn(&Path, &Manifests) -> bool,
     /// Whether the file at this path, with this text, can hold a statement that
     /// passes on names it does not spell. Such a file is read for any name.
-    pub(crate) may_pass_all: fn(&Path, &str) -> bool,
+    pub(crate) may_pass_all: fn(&Path, &str, &Manifests) -> bool,
     /// The names a file, given its root and its text, exports by statements
     /// that name no module, each as the `member` that is its name in the file.
     /// The one that is all the file exports is `default`.
