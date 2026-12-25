@@ -173,7 +173,14 @@ src/
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
 ├── mcp/             MCP server
-│   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
+│   ├── mod.rs           run(): the loop over stdin; the instructions
+│   ├── message.rs       Request, Response: what goes over the wire
+│   ├── connection.rs    Connection: one client's session, message by
+│   │                    message
+│   ├── roots.rs         The project root a client names, and the one of a
+│   │                    server without
+│   ├── calls.rs         One tool call: its time limit, dispatch_tool, and
+│   │                    the Services every call shares
 │   └── tools/           One tool_* per tool; the schemas
 │                        (definitions.rs); argument reading (args.rs);
 │                        unknown argument names (unknown.rs)
@@ -454,7 +461,7 @@ Invoked as `tilth --mcp` (or `tilth --mcp --edit` for edit mode). The
 binary becomes a JSON-RPC server speaking newline-delimited messages
 over stdio. The body is a hand-rolled loop, not a framework.
 
-Startup (`mcp::run`) resolves a project root in priority order:
+Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
 with no `root` argument resolves its relative paths against it, and one
@@ -504,11 +511,9 @@ levels down and at most 10,000 entries, so it never names a directory a
 search would skip.
 
 The request loop in `mcp::run` takes each line from a thread that reads
-stdin, and a `Connection` parses it as JSON and acts on it. The connection
-answers `initialize` and `tools/call` itself, since only it knows whether
-the root is settled, and hands the rest to `handle_request`, which
-recognises `tools/list` and `ping`; anything else returns a JSON-RPC
-`method not found` error. The two methods worth describing in detail:
+stdin, and a `Connection` parses it as JSON and acts on it. It answers
+`initialize`, `tools/call`, `tools/list` and `ping`; anything else returns a
+JSON-RPC `method not found` error. The methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the
@@ -530,8 +535,10 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   answer the host is to show whole (`anthropic/maxResultSizeChars` in its
   `_meta`): without it Claude Code replaces an answer of over 50,000
   characters by a short preview, where the default budget allows 96,000
-  bytes (#537). `tools/call` is the workhorse and goes through
-  `handle_tool_call`.
+  bytes (#537).
+- `tools/call` — the workhorse. `Connection::answer_call` runs it through
+  `calls::call` and opens the result with what changed its root, if
+  anything did.
 
 Tool dispatch is routed by name through `dispatch_tool` to
 `tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
@@ -2424,7 +2431,7 @@ Concrete "if you wanted to change X, edit Y":
   `classify::classify` (place by precedence) → its arm in
   `search::answer` → handler in `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
-  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
+  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::calls::dispatch_tool`
   → `tool_*` function in its own file under `mcp/tools/`, which reads its
   arguments into a `Request` through `tools/args.rs` → a row in the
   `requests()` table of the schema test. If the tool needs cross-call state, take it from

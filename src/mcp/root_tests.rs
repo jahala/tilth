@@ -6,7 +6,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tilth_core::program::canonical;
 
-use super::{Services, dispatch_tool, tool_definitions};
+use super::calls::{Services, dispatch_tool};
+use super::tools::tool_definitions;
 use crate::config::Config;
 use crate::format::line_hash;
 use crate::git::tests::{git, repo};
@@ -103,7 +104,12 @@ fn a_scope_that_names_the_file_systems_root_is_taken() {
     let home = home();
     let top = home.path().ancestors().last().unwrap();
     let services = started_in(top, home.path());
-    let scope = crate::scope::mcp(top.to_str(), None, services.root(), services.config.walk);
+    let scope = crate::scope::mcp(
+        top.to_str(),
+        None,
+        services.root.as_ref(),
+        services.config.walk,
+    );
     assert_eq!(scope, Ok((Scope::Dir(top.to_path_buf()), None)));
 }
 

@@ -11,7 +11,7 @@ use super::{assert_pinned, pinned_text, write_files};
 use crate::config::Config;
 use crate::diff::{self, Ask, Source, format};
 use crate::git::tests::{git, git_stderr, repo};
-use crate::mcp::tool_diff;
+use crate::mcp::tools::tool_diff;
 use crate::scope::ServerRoot;
 
 /// Every pinned diff: what it reaches, and the call's arguments.
