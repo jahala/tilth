@@ -7,24 +7,14 @@ use std::cell::Cell;
 use std::fs;
 
 #[test]
-fn test_fingerprint_on_tilth() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = fingerprint(root, WalkConfig::default(), far_off()).text;
-
-    assert!(!output.is_empty(), "fingerprint should not be empty");
-    assert!(
-        output.contains("Rust"),
-        "should detect Rust as primary language"
+fn an_overview_has_a_line_for_each_thing_it_knows() {
+    let tmp = project_of_every_line();
+    let expected = format!(
+        "{}\n  dirs: app/\n  deps: requests\n  tests: test_*.py, tests/\n  manifest: pyproject.toml (app)",
+        python_header(tmp.path(), "3 source files, 1 directory")
     );
-    assert!(output.contains("Cargo.toml"), "should detect manifest");
-    assert!(output.contains("tilth"), "should find project name");
-
-    // Token budget: output should be compact
-    let estimated_tokens = output.len() / 4;
-    assert!(
-        estimated_tokens < 300,
-        "fingerprint should be <300 tokens, got {estimated_tokens}"
-    );
+    let overview = fingerprint(tmp.path(), WalkConfig::default(), far_off());
+    assert_eq!(overview.text, expected);
 }
 
 /// The header line of the overview of the Python project in `dir`: it
@@ -744,15 +734,13 @@ fn a_tree_of_100k_files_ends_within_the_limit() {
 }
 
 #[test]
-fn test_fingerprint_empty_dir() {
+fn an_empty_folder_has_the_header_alone() {
     let tmp = tempfile::tempdir().unwrap();
-    let output = fingerprint(tmp.path(), WalkConfig::default(), far_off()).text;
-
-    // Empty dir: should produce minimal output or empty
-    // With 0 files and 0 modules, the header will say "0 source files"
-    // but that's fine — it's still useful context
-    assert!(
-        output.is_empty() || output.contains("0 source files"),
-        "empty dir should produce empty or minimal output, got: {output}"
+    assert_eq!(
+        fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
+        format!(
+            "[tilth] Unknown project in {} — 0 source files, 0 directories",
+            shown::path(tmp.path())
+        )
     );
 }

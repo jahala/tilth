@@ -119,7 +119,7 @@ Server instructions sent via MCP protocol live in `prompts/`:
 - `prompts/mcp-base.md` — base instructions for all modes (wired in as `SERVER_INSTRUCTIONS`)
 - `prompts/mcp-edit.md` — appended in edit mode (wired in as `EDIT_MODE_EXTRA`)
 
-`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. The tests `server_instructions_byte_lock` and `edit_mode_extra_byte_lock` in `src/mcp/mod.rs` check each string's byte length, its first and last sentence, a few sentences it must hold, and that it has no triple newline. An edit that changes the length or a pinned sentence fails them; an edit elsewhere of the same length passes. Update them alongside intentional prompt edits.
+`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. Tests in `src/mcp/mod.rs` hold each string's first and last sentence and the few rules agents were seen to need: an edit that means to change one changes its test too.
 
 Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to:
 

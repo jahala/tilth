@@ -2204,11 +2204,8 @@ instructions for hosts that read prompts from disk rather than via
 the MCP `instructions` field. It is regenerated from the same
 `prompts/*.md` files via `scripts/regen-agents-md.sh`, so editing the
 markdown and re-running the script keeps both surfaces in lockstep.
-Two tests in `src/mcp/mod.rs` (`server_instructions_byte_lock`,
-`edit_mode_extra_byte_lock`) check each string's byte length, its first
-and last sentence, a few sentences it must hold, and that it has no
-triple newline. They catch an edit that changes the length or a pinned
-sentence, but not one elsewhere of the same length.
+Tests in `src/mcp/mod.rs` hold each string's first and last sentence and
+the few rules agents were seen to need.
 
 ## Cross-cutting modules
 
