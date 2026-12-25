@@ -5,6 +5,7 @@
     reason = "by design: tests read the files they check directly"
 )]
 
+mod documents;
 mod heads;
 mod languages;
 mod layers;

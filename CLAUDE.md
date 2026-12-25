@@ -52,6 +52,7 @@ Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/to
 | A lint's exception is an `#[expect(lint, reason = "by design: …")]`, never an `allow`. Code that breaks a lint for no such reason is fixed. | `allow_attributes`, `tests/expect_reasons.rs` |
 | A workflow has a time limit per job, and a new push ends the run before it. | `tests/workflows.rs` |
 | Each exit code means one thing. | `tests/cli_output.rs` |
+| What `ARCHITECTURE.md` and this file name is there. | `tests/structure/documents.rs` |
 
 Some things are done in one place only. `clippy.toml` forbids the standard library's way everywhere else, and says why:
 
