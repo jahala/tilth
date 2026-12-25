@@ -860,7 +860,6 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossbeam-channel",
- "dashmap",
  "globset",
  "grep-matcher",
  "grep-regex",

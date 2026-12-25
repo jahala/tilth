@@ -133,7 +133,7 @@ fn resolve(path: &Path) -> (PathBuf, PathBuf) {
 /// set up otherwise. On one that tells case apart, two files whose names
 /// differ in case alone are then taken for one: that costs a second call,
 /// and the other mistake would write one file twice.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct FileKey(PathBuf);
 
 impl FileKey {

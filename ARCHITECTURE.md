@@ -2239,8 +2239,9 @@ safety: if the file changed since `tilth_read`, the agent gets a hash
 mismatch back with hashlined context around each failing site, and is
 forced to re-read. The file is compared once more just before the
 rename, and one that changed since the check is left as it is
-(`atomic_write_bytes_if_unchanged`); a lock per file (`IN_FLIGHT`) keeps
-two calls of one server from editing it at once.
+(`atomic_write_bytes_if_unchanged`); an edit claims its file for as long
+as it runs (`InFlight`), which keeps two calls of one server from editing
+it at once.
 
 What becomes of a file is an `Outcome`. `Unchanged` is a write that
 leaves every byte as it was: nothing is written, no blast radius runs,

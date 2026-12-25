@@ -1,11 +1,11 @@
 //! Hash edits: lines of a file replaced at anchors that must still match.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use dashmap::DashMap;
 use rayon::prelude::*;
 
 use super::place::{FileKey, Place, crossed};
@@ -21,27 +21,47 @@ use crate::util::WriteOutcome;
 use tilth_core::program::shown;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
-/// One write guard per file.
+/// The files hash edits are at work on, each for as long as its [`InFlight`]
+/// lives.
+static IN_FLIGHT: Mutex<BTreeSet<FileKey>> = Mutex::new(BTreeSet::new());
+
+/// Tells the edits that wait for a file that one was let go.
+static LET_GO: Condvar = Condvar::new();
+
+/// A file that one hash edit has to itself, among those of this process.
 ///
 /// A call names a file once, but nothing stops a second, concurrent
 /// `apply_batch` call from landing on a file mid-edit.
 /// Both would verify against the same snapshot and both would rename,
-/// dropping one edit while telling both callers "Applied". Holding this
-/// guard across the read → verify → write pass makes the loser read the
-/// winner's output and either apply cleanly on top or report a hash
-/// mismatch.
+/// dropping one edit while telling both callers "Applied". Held across the
+/// read → verify → write pass, this makes the loser read the winner's output
+/// and either apply cleanly on top or report a hash mismatch.
 ///
-/// Guards are per process. Two tilth processes editing one file still race,
-/// which is why the write itself re-checks the file's content immediately
-/// before the rename.
-///
-/// Entries are never removed: a file edited once costs a key and an `Arc` for
-/// the process lifetime, and evicting one would race a caller that already
-/// cloned it.
-static IN_FLIGHT: LazyLock<DashMap<FileKey, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
+/// Two tilth processes editing one file still race, which is why the write
+/// itself re-checks the file's content immediately before the rename.
+struct InFlight(FileKey);
 
-fn file_guard(place: &Place) -> Arc<Mutex<()>> {
-    Arc::clone(&IN_FLIGHT.entry(place.key()).or_default())
+impl InFlight {
+    /// Waits until no other edit has the file at `place`.
+    fn claim(place: &Place) -> Self {
+        let file = place.key();
+        let files = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        LET_GO
+            .wait_while(files, |files| files.contains(&file))
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(file.clone());
+        Self(file)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+        LET_GO.notify_all();
+    }
 }
 
 /// Why a hash edit refuses a file that is not UTF-8.
@@ -100,10 +120,7 @@ struct Edited {
 fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, WriteError> {
     // Held until this file's replacement is renamed into place, so a
     // concurrent call verifies against the content this one leaves behind.
-    let guard = file_guard(place);
-    let _in_flight = guard
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _in_flight = InFlight::claim(place);
 
     // Strict: the file is written back line by line, and the lossy text
     // would turn every byte that is not UTF-8 into U+FFFD.
@@ -859,6 +876,12 @@ mod tests {
                 "iteration {i}: both non-overlapping edits should apply — a={res_a:?} b={res_b:?}"
             );
             assert_eq!(after, "AAA\nbbb\nccc\nddd\nEEE\n", "iteration {i}");
+            let boundary = Boundary::of(Some(dir.path()), None);
+            let file = boundary.admit(&path).unwrap().key();
+            assert!(
+                !IN_FLIGHT.lock().unwrap().contains(&file),
+                "iteration {i}: the file stays claimed after both edits ended"
+            );
         }
     }
 
