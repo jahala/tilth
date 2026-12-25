@@ -5,9 +5,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::treesitter::{
-    bound_parts, extract_definition_name, first_line, in_function, name_node, name_text,
-};
+use crate::lang::treesitter::{bound_parts, in_function, name_node, name_text};
 use crate::lines::line_of;
 use crate::types::OutlineKind;
 
@@ -398,23 +396,16 @@ impl Row {
 
     /// The names `node` defines, in source order.
     fn names_of(&self, node: Node, lines: &[&str]) -> Vec<Name> {
-        let name = match self.naming {
-            Naming::InField => extract_definition_name(node, lines),
-            Naming::At(name) => name(node, lines).map(|name| first_line(name, lines).to_owned()),
-            Naming::Read(read) => read(node, lines),
-            Naming::Bound(..) => {
-                let names = self.name_nodes_of(node, lines).into_iter();
-                let names = names.map(|part| Name {
-                    text: name_text(part, lines),
-                    line: line_of(part),
-                });
-                return names.collect();
-            }
+        let spelled = self.name_nodes_of(node, lines);
+        let Naming::Read(read) = self.naming else {
+            let names = spelled.into_iter().map(|name| Name {
+                text: name_text(name, lines),
+                line: line_of(name),
+            });
+            return names.collect();
         };
-        let name = name.map(|text| Name {
-            text,
-            line: name_line(node),
-        });
+        let line = line_of(spelled.first().copied().unwrap_or(node));
+        let name = read(node, lines).map(|text| Name { text, line });
         name.into_iter().collect()
     }
 
@@ -457,16 +448,9 @@ pub struct Name {
     pub text: String,
     /// The line it stands on: below the first line of its definition when
     /// decorators or annotations open that (`@Injectable()` above `class
-    /// Service`), or other names do.
+    /// Service`), a return type does, or other names do. For a name the
+    /// source does not spell, that first line.
     pub line: u32,
-}
-
-/// The line of the name of `node`, or its first line when no field holds one.
-fn name_line(node: Node) -> u32 {
-    let name = ["name", "identifier", "declarator"]
-        .iter()
-        .find_map(|field| node.child_by_field_name(field));
-    line_of(name.unwrap_or(node))
 }
 
 /// What a node defines, to the reader that asked.
