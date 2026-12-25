@@ -140,12 +140,9 @@ pub struct LangSpec {
     pub line_comment: &'static str,
     /// What stripping reads as noise besides (`strip::strip_noise`).
     pub strip_family: Option<StripFamily>,
-    /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
-    /// `callee_query` matched too loosely, given the captured node and the
-    /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
-    /// function heads and keywords, and the C++ and Swift names that are not
-    /// the callee of a call, whose callee no fixed-depth pattern can reach.
-    /// Read through [`LangSpec::is_call`].
+    /// Whether a `@callee` that `callee_query` captured is called, given its
+    /// node and the file's bytes. For a grammar whose calls no query can tell
+    /// from its other names. Read through [`LangSpec::is_call`].
     pub(crate) callee_filter: Option<CalleeFilterFn>,
     /// The other languages whose functions its code calls by their names, as
     /// parts of one program.
@@ -167,8 +164,7 @@ impl LangSpec {
 }
 
 /// How an import source is recognised as standard-library (and thus noise that
-/// `tilth_deps` suppresses). Replaces the per-language `is_stdlib` match. Each
-/// variant encodes one language's historical rule byte-for-byte.
+/// `tilth_deps` suppresses).
 pub(crate) enum StdlibRule {
     /// Language has no stdlib suppression.
     None,

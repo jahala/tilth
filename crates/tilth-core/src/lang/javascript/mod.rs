@@ -13,7 +13,6 @@ use crate::lang::spec::{
 use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 use crate::types::Lang;
 
-/// Callee query shared by JavaScript, TypeScript, and TSX.
 /// The calls JavaScript, TypeScript, and TSX share, then the patterns given.
 macro_rules! callee_query {
     ($($more:literal),*) => {
@@ -27,6 +26,7 @@ macro_rules! callee_query {
     };
 }
 
+/// The calls of a language without JSX.
 pub(crate) const CALLEE_QUERY: &str = callee_query!();
 
 /// The calls of a language with JSX, where an element calls the component it
