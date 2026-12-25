@@ -355,42 +355,15 @@ fn guessed(
             if text.total_found > 0 || !text.past_line_bound.is_empty() || is_search {
                 return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
-            let missing = walk.scope.join(path);
-            if is_denied(&missing) {
-                return Err(Error::PermissionDenied { path: missing });
-            }
-            let suggestion = match other {
-                Some(OtherReading::File { named, .. }) if !named.is_empty() => {
-                    let named = named.iter().map(|file| rel(file, walk.scope));
-                    Some(format::capped_list(named, FILES_SHOWN))
-                }
-                _ => meant(&missing),
-            };
-            Err(Error::NotFound {
-                path: missing,
-                suggestion,
-            })
+            Err(missing(path, other, walk.scope))
         }
         Guess::Phrase(phrase) => {
             let exact = content::search(phrase, walk, false, context, full)?;
             if exact.total_found > 0 {
                 return show(&exact);
             }
-            // Two words in either order; past two, any word, which ranking
-            // orders by how many of them a line holds.
             let words: Vec<&str> = phrase.split_whitespace().collect();
-            let near = match words[..] {
-                [a, b] => {
-                    let (a, b) = (regex_syntax::escape(a), regex_syntax::escape(b));
-                    format!("{a}.*{b}|{b}.*{a}")
-                }
-                _ => words
-                    .iter()
-                    .map(|w| regex_syntax::escape(w))
-                    .collect::<Vec<_>>()
-                    .join("|"),
-            };
-            let mut relaxed = content::search(&near, walk, true, context, full)?;
+            let mut relaxed = content::search(&near(&words), walk, true, context, full)?;
             phrase.clone_into(&mut relaxed.query);
             relaxed.held = words.iter().map(ToString::to_string).collect();
             if relaxed.total_found > 0 {
@@ -404,6 +377,33 @@ fn guessed(
             };
             nothing(empty, words.first().copied().unwrap_or(phrase))
         }
+    }
+}
+
+/// Why the `path` a query names under `scope` has no answer: it may not be
+/// read, or nothing is there, where `other` may hold the files of its name.
+fn missing(path: &str, other: Option<OtherReading>, scope: &Path) -> Error {
+    let path = scope.join(path);
+    if is_denied(&path) {
+        return Error::PermissionDenied { path };
+    }
+    let suggestion = match other {
+        Some(OtherReading::File { named, .. }) if !named.is_empty() => {
+            let named = named.iter().map(|file| rel(file, scope));
+            Some(format::capped_list(named, FILES_SHOWN))
+        }
+        _ => meant(&path),
+    };
+    Error::NotFound { path, suggestion }
+}
+
+/// The pattern for a line that holds two `words` in either order, or any of
+/// more, which ranking orders by how many of them a line holds.
+fn near(words: &[&str]) -> String {
+    let words: Vec<_> = words.iter().copied().map(regex_syntax::escape).collect();
+    match &words[..] {
+        [a, b] => format!("{a}.*{b}|{b}.*{a}"),
+        words => words.join("|"),
     }
 }
 
