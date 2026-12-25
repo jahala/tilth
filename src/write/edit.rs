@@ -1133,7 +1133,7 @@ mod tests {
     }
 
     /// A hash edit on a file that is not UTF-8 refuses and leaves every
-    /// byte as it was, with an anchor taken from the file's own read.
+    /// byte as it was, even with an anchor from an earlier valid read.
     /// Written back from its lossy text, each byte that is not UTF-8
     /// outside the edited lines would become U+FFFD.
     #[test]
@@ -1141,7 +1141,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("latin1.c");
         let bytes = b"/* caf\xe9 */\nint a;\nint b;\n";
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, "/* café */\nint a;\nint b;\n").unwrap();
         let cache = tilth_core::program::cache::OutlineCache::new();
         let view = crate::read::tests::read_whole(
             &path,
@@ -1162,6 +1162,7 @@ mod tests {
             end_hash: hash,
             content: "int c;".into(),
         }];
+        std::fs::write(&path, bytes).unwrap();
         let Err(WriteError::Edit(err)) = edit_file(&path, &edits) else {
             panic!("the file must be refused");
         };

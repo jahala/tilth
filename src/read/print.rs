@@ -336,10 +336,10 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
         }
         Body::Empty => Printed::Fixed(empty_view(path)),
         Body::Binary { mime } => Printed::Fixed(format::binary_header(path, head.bytes, mime)),
-        Body::Bare(mode) => {
-            Printed::Fixed(format::file_header(path, head.bytes, head.lines, *mode))
+        Body::Bare(mode) => Printed::Fixed(head.header(*mode)),
+        Body::Ranges { blocks, anchors } => {
+            Printed::Text(ranges(head, blocks, *anchors && !head.lossy))
         }
-        Body::Ranges { blocks, anchors } => Printed::Text(ranges(head, blocks, *anchors)),
         Body::Whole(whole) => Printed::Text(full_view(head, whole)),
         Body::OverCap { cap, outline } => Printed::Outline(OutlineView {
             head: full_skipped_head(head, *cap) + &outline.unread_note(),
@@ -377,14 +377,30 @@ pub(super) fn empty_view(path: &Path) -> String {
     format::file_header(path, 0, 0, ViewMode::Empty)
 }
 
+pub(super) const LOSSY: &str = " (not valid UTF-8; invalid bytes replaced, hash edits refused)";
+
+impl Head {
+    fn warning(&self) -> &'static str {
+        if self.lossy {
+            LOSSY
+        } else {
+            ""
+        }
+    }
+
+    fn header(&self, mode: ViewMode) -> String {
+        format::file_header(&self.path, self.bytes, self.lines, mode) + self.warning()
+    }
+}
+
 /// The file whole, under its header.
 fn full_view<'a>(head: &Head, whole: &'a Whole) -> Text<'a> {
-    let text = if whole.anchors {
+    let text = if whole.anchors && !head.lossy {
         format::hashlines(&whole.text, 1).into()
     } else {
         Cow::Borrowed(whole.text.as_str())
     };
-    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Full);
+    let header = head.header(ViewMode::Full);
     let numbers = (1..=head.lines).collect();
     Text::of(header, Holds::Line, text, numbers, head.lines)
 }
@@ -397,7 +413,7 @@ fn whole_or_outline<'a>(head: &Head, whole: &'a Whole, outline: OutlineView<'a>)
 /// says so.
 fn whole_or_start<'a>(head: &Head, whole: &'a Whole) -> Printed<'a> {
     let start = Text {
-        head: format::file_header(&head.path, head.bytes, head.lines, ViewMode::Start),
+        head: head.header(ViewMode::Start),
         ..full_view(head, whole)
     };
     Printed::WholeOr(full_view(head, whole), Box::new(Printed::Text(start)))
@@ -405,7 +421,7 @@ fn whole_or_start<'a>(head: &Head, whole: &'a Whole) -> Printed<'a> {
 
 /// `outlined` under the file's header and the note on what it leaves out.
 fn outline_view<'a>(head: &Head, outlined: &'a Outlined) -> OutlineView<'a> {
-    let header = format::file_header(&head.path, head.bytes, head.lines, outlined.mode);
+    let header = head.header(outlined.mode);
     OutlineView {
         head: header + &outlined.outline.unread_note(),
         outline: outlined.outline.view(),
@@ -427,7 +443,7 @@ pub(super) fn full_skipped_head(head: &Head, cap: u64) -> String {
         reason = "by design: display only; file sizes fit the f64 mantissa"
     )]
     let file_mb = head.bytes as f64 / 1_000_000.0;
-    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Outline);
+    let header = head.header(ViewMode::Outline);
     let bytes = head.bytes;
     format!(
         "{header}\n\n> **full read skipped**: file is {file_mb:.1}MB (cap: {cap_mb:.1}MB). \
@@ -439,7 +455,7 @@ pub(super) fn full_skipped_head(head: &Head, cap: u64) -> String {
 fn section_header(head: &Head, blocks: &[Block]) -> String {
     let ranges: Vec<(usize, usize)> = blocks.iter().map(|b| (b.start, b.end)).collect();
     let bytes = blocks.iter().map(|b| b.text.len() as u64).sum();
-    format::section_header(&head.path, bytes, &ranges, head.lines as usize)
+    format::section_header(&head.path, bytes, &ranges, head.lines as usize) + head.warning()
 }
 
 /// The lines of `block`, each under its number, or its hash anchor where
@@ -488,10 +504,14 @@ fn signature(head: &Head, text: &str, outline: &tilth_core::Outline) -> Text<'st
     let mut body = String::new();
     for &number in &numbers {
         let line = lines[number as usize - 1];
-        body.push_str(&format::hashlines_of([line], number));
+        if head.lossy {
+            let _ = writeln!(body, "{number}  {line}");
+        } else {
+            body.push_str(&format::hashlines_of([line], number));
+        }
     }
     body.truncate(body.trim_end().len());
-    let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Signature);
+    let header = head.header(ViewMode::Signature);
     let header = header + &outline::unread_note(outline);
     Text::of(header, Holds::Declaration, body.into(), numbers, head.lines)
 }
@@ -519,7 +539,7 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> T
     }
     body.truncate(body.trim_end().len());
     let stripped = total_lines as usize - numbers.len();
-    let header = format::file_header(&head.path, head.bytes, total_lines, ViewMode::Stripped);
+    let header = head.header(ViewMode::Stripped);
     let note = format!(
         "// stripped {stripped} of {total_lines} {} (plain comments, debug logs, blank collapse) — non-editable view",
         format::noun(total_lines, "line", "lines")

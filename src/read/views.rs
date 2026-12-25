@@ -21,7 +21,7 @@ pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer,
     };
     // An empty or a binary file, and a pipe, socket or device, show as a read
     // shows them.
-    let Some((text, byte_len)) = read_text(path)? else {
+    let Some((text, byte_len, lossy)) = read_text(path)? else {
         return default_view(path, cache);
     };
     let lang = tilth_core::program::lang::refine_lang(lang, path, &text);
@@ -37,7 +37,7 @@ pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer,
             anchors: true,
         }),
     };
-    Ok(answered(path, byte_len, line_count, body))
+    Ok(answered(path, byte_len, line_count, body).decoded(lossy))
 }
 
 /// A code file's text and the lines its stripped view leaves out; its text
@@ -49,7 +49,7 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
     }
     // An empty or a binary file, and a pipe, socket or device, show as a read
     // shows them.
-    let Some((mut text, byte_len)) = read_text(path)? else {
+    let Some((mut text, byte_len, lossy)) = read_text(path)? else {
         return default_view(path, cache);
     };
     // A non-editable view, so it reads like search does: without the mark.
@@ -63,7 +63,7 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
         let anchors = false;
         Body::Unoutlined(Whole { text, anchors })
     };
-    Ok(answered(path, byte_len, total_lines, body))
+    Ok(answered(path, byte_len, total_lines, body).decoded(lossy))
 }
 
 #[cfg(test)]
@@ -161,7 +161,7 @@ mod tests {
         let latin1 = dir.path().join("latin1.rs");
         std::fs::write(&latin1, b"// caf\xe9\nfn alpha() {}\n").unwrap();
         let signature = read_signature_file(&latin1, &cache).unwrap();
-        assert!(signature.ends_with("|fn alpha() {}"), "{signature}");
+        assert!(signature.ends_with("2  fn alpha() {}"), "{signature}");
         let stripped = read_stripped_file(&latin1, &cache).unwrap();
         assert!(stripped.ends_with("2  fn alpha() {}"), "{stripped}");
 

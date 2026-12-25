@@ -2005,32 +2005,24 @@ diff --git a/src/main.rs b/src/main.rs
         }
     }
 
-    /// A side that cannot be read leaves its file without symbols, and the
-    /// file says why rather than claim it has none.
     #[test]
-    fn a_file_whose_side_cannot_be_read_says_why_it_has_no_symbols() {
+    fn invalid_utf8_in_a_comment_keeps_the_symbol_diff() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.rs"), "fn a() {\n    1\n}\n").unwrap();
-        // Text git diffs, but not UTF-8, which the structural diff reads strictly.
         fs::write(dir.path().join("b.rs"), b"fn a() {\n    2 // \xe9\n}\n").unwrap();
         let run = |scope| {
             let source = Source::Files(PathBuf::from("a.rs"), PathBuf::from("b.rs"));
             diff_from(source, dir.path(), scope, None, None, 0, None).unwrap()
         };
-        let why = "symbols unavailable: cannot read b.rs: stream did not contain valid UTF-8";
-
         let overview = run(None);
         assert!(
-            overview.contains(&format!("## b.rs (+1/−1, {why})\n")),
+            overview.contains("## b.rs (+1/−1, 1 symbol)\n  [~]      a "),
             "{overview}"
         );
         let file = run(Some("b.rs"));
-        assert!(
-            file.starts_with(&format!("# Diff: b.rs (+1/−1, {why})\n")),
-            "{file}"
-        );
+        assert!(file.starts_with("# Diff: b.rs (+1/−1, 1 symbol)"), "{file}");
         let function = run(Some("b.rs:a"));
-        assert!(function.contains(why), "{function}");
+        assert!(function.contains("2 // �"), "{function}");
     }
 
     /// A count of one takes the singular noun in the overview (#294).
@@ -4101,11 +4093,7 @@ diff --git a/src/main.rs b/src/main.rs
         const IN_THE_WORKING_TREE: [(&str, &str); 3] = [
             ("untracked.rs (+1/−0, untracked", ", 1 symbol)"),
             ("untracked.png (binary, untracked", ")"),
-            (
-                "latin1.rs (+1/−1, symbols unavailable: \
-                 cannot read latin1.rs: stream did not contain valid UTF-8",
-                ")",
-            ),
+            ("latin1.rs (+1/−1", ", 1 symbol)"),
         ];
         let dir = repo_with_each_kind_of_change();
         let p = dir.path();
