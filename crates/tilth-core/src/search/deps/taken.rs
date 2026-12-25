@@ -636,7 +636,12 @@ impl Defined {
 
     /// Whether `name` stands by itself for something of the files.
     pub(crate) fn names(&self, name: &str) -> bool {
-        self.has_alone(name) || self.modules.contains(name)
+        self.has_alone(name) || self.is_module(name)
+    }
+
+    /// Whether `name` is a module that the files hold.
+    pub(crate) fn is_module(&self, name: &str) -> bool {
+        self.modules.contains(name)
     }
 
     fn has(&self, name: &str) -> bool {

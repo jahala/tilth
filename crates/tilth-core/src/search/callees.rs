@@ -176,7 +176,12 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     let Some(receiver) = receiver_of(callee, text) else {
         return Through::Nothing;
     };
-    if is_own(receiver, callee, text) {
+    // Rust's `self::` is the module around the call.
+    let is_module = receiver == "self"
+        && callee
+            .parent()
+            .is_some_and(|path| path.kind() == "scoped_identifier");
+    if !is_module && is_own(receiver, callee, text) {
         return Through::Own;
     }
     // Kotlin's `this@Till` and Java's `Till.this` name the type they are of.
@@ -299,6 +304,11 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             Through::Path {
                 names, is_scoped, ..
             } => {
+                if *is_scoped && matches!(names[0], "self" | "super") {
+                    return places
+                        .filter(|place| self.leads_from_here(call, names, place))
+                        .collect();
+                }
                 let (head, last) = (names[0], names.last().copied());
                 let is_known = own.names(head) || own.holds(head);
                 if self.foreign.contains(head) && !own.names(head) {
@@ -317,6 +327,19 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             }
             Through::Value => Vec::new(),
         }
+    }
+
+    /// Whether a path of `names` that starts at the module around `call`, as
+    /// Rust's `super::Till` does, leads to what holds `place`.
+    fn leads_from_here(&self, call: &Call<'t>, names: &[&str], place: &Place) -> bool {
+        let mut modules = self.owners(call);
+        modules.retain(|owner| self.user.own().is_module(owner));
+        let up = names.iter().take_while(|name| **name == "super").count();
+        let holder = match names[names.len() - 1] {
+            "self" | "super" => modules.get(up).map(String::as_str),
+            holder => Some(holder),
+        };
+        up <= modules.len() && place.held.by() == holder && place.held != Held::Type(None)
     }
 
     /// Those of `places`, the definitions of its name in its own file, that a
@@ -1212,6 +1235,26 @@ fun weigh() {}
         assert_eq!(
             callees_of_run(&csharp),
             ["Close Main.cs:8", "Open Main.cs:7 by name", "1 left out"]
+        );
+    }
+
+    /// `super` and `self` start at the module around the call, which a file can
+    /// hold as well as be.
+    #[test]
+    fn a_path_from_the_module_around_the_call_stays_in_the_file() {
+        let files = [(
+            "till.rs",
+            "fn open() {}\nstruct Till;\nimpl Till {\n    fn new() -> Till { Till }\n}\nmod tests {\n    fn open() {}\n    fn run() {\n        super::open();\n        super::Till::new();\n        self::open();\n        super::super::shut();\n        super::tests::open();\n        super::ring();\n    }\n    fn ring() {}\n}\nfn shut() {}\n",
+        )];
+        assert_eq!(
+            callees_of_run(&files),
+            [
+                "open till.rs:1",
+                "new till.rs:4",
+                "open till.rs:7",
+                "ring extern",
+                "shut extern"
+            ]
         );
     }
 
