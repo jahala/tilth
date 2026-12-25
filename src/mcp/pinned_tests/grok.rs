@@ -9,7 +9,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::{assert_pinned, tool_answer, write_files};
 use crate::config::Config;
-use crate::grok::{self, print::print};
+use crate::grok::{self, answer::Answer, print::print};
 use crate::scope::{self, Scope};
 
 /// Every pinned grok call: what it reaches, and the call's arguments.
@@ -162,7 +162,7 @@ fn a_grok_answer_prints_the_same_after_its_checkout_is_gone() {
     let walk = WalkConfig::default();
     let config = Config::default();
     let (_, fallback) = scope::mcp(Some("clac"), Some(&root), None, walk).unwrap();
-    let answers: Vec<grok::Answer> = [
+    let answers: Vec<Answer> = [
         ("render", false),
         ("wrapper", false),
         ("ping", false),

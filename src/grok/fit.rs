@@ -5,7 +5,7 @@
 
 use std::iter::repeat_n;
 
-use super::Answer;
+use super::answer::Answer;
 use crate::fit::longest;
 
 /// One thing a budget keeps or leaves out: the next of its kind, in the
@@ -122,8 +122,9 @@ pub(super) mod tests {
 
     use super::*;
     use crate::fit::{counted, fits};
+    use crate::grok::Request;
+    use crate::grok::answer::{Body, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::grok::print::print;
-    use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;
     use crate::types::{Capped, Skipped, estimate_tokens};
     use tilth_core::program::callees::ResolvedCallee;

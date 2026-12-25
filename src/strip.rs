@@ -53,7 +53,7 @@ pub(crate) fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashS
 
         let trimmed = line.trim();
 
-        // --- Rule (a): Consecutive blank line collapse ---
+        // The first of several blank lines stays.
         if trimmed.is_empty() {
             consecutive_blanks += 1;
             if consecutive_blanks >= 2 {
@@ -63,13 +63,11 @@ pub(crate) fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashS
         }
         consecutive_blanks = 0;
 
-        // --- Rule (b): Logging/debug stripping ---
         if is_debug_log(trimmed, syntax.family) {
             skip.insert(line_num);
             continue;
         }
 
-        // --- Rule (c): Inline comment stripping ---
         if is_strippable_comment(trimmed, syntax) {
             skip.insert(line_num);
         }

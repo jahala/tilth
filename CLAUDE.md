@@ -119,7 +119,10 @@ src/
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols), so more budget never shows less.
   grok/
-    mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
+    mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print(). The callees, a thin wrapper's delegate and the siblings are found here.
+    answer.rs          The answer as data: Answer, and what it holds (ResolvedTarget, Body, SiblingEntry, TestMatch).
+    target.rs          resolve(): the target's text (a name, a qualified name or a path:line) to its definition and the one read and parse of its file.
+    calls.rs           find_calls(): the target's callers and tests in one walk, counted in full, with the first of them spread over the files.
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
@@ -145,7 +148,9 @@ src/
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
   search/
     mod.rs             Query, Kind, Find, Door and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
-    symbol.rs          AST-based symbol search (definitions first, then usages).
+    symbol/
+      mod.rs           Symbol search: where a name is defined and used, in one walk with exact counts.
+      definitions.rs   What in one file defines a name: the declarations of its syntax tree, or a Markdown text's headings.
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).

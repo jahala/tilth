@@ -273,8 +273,10 @@ src/
 │   │                    show them all: the form its list takes
 │   ├── fit.rs           Cuts an answer to a budget: every part's steps
 │   │                    in one order, taken until one does not fit
-│   ├── symbol.rs        Tree-sitter definition detection per language;
-│   │                    markdown-heading defs; usage matching
+│   ├── symbol/          Symbol search: the walk, the usages and the
+│   │   │                counts
+│   │   └── definitions.rs  What in one file defines a name: the tree's
+│   │                    declarations, or a Markdown text's headings
 │   ├── content.rs       Literal content search (ripgrep internals)
 │   ├── rank.rs          Hit scoring: definition weight, boosts, penalties
 │   ├── shape.rs         What a query's text looks like: a name, a list
@@ -332,6 +334,9 @@ src/
 │   ├── mod.rs           Request; answer() resolves the target and does
 │   │                    every read into an Answer; grok() is answer()
 │   │                    then print::print()
+│   ├── answer.rs        The answer as data: Answer and what it holds
+│   ├── target.rs        The target's text to its definition and its file
+│   ├── calls.rs         Its callers and tests, in one walk
 │   ├── fit.rs           Cuts an Answer to its budget
 │   └── print.rs         Writes an Answer; reads nothing (a test in it
 │                        holds that)
@@ -924,11 +929,9 @@ ignore file or `SKIP_DIRS` hides. Handing it to the builder's
 `overrides` would, because an override whitelist outranks every
 ignore file (#381).
 
-### Symbol search (`symbol.rs`)
+### Symbol search (`symbol/`)
 
-The biggest production-only file in the subsystem. Three layers stacked:
-
-1. **`search()`** — top-level entry. One walk via `walker` reads each
+1. **`search()`** (`mod.rs`) — top-level entry. One walk via `walker` reads each
    file once (cap: `MAX_FILE_SIZE`), finds its definitions with the right
    per-language extractor and its usages with a word-boundary scan,
    and drops a usage that sits on a definition's line. The walk always
@@ -944,7 +947,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
    is built from a source elsewhere. `skipped` also lists each side of a
    merge conflict that the parse left out and that defines the name (see
    "Caches and indexes"), which is always named. Returns a `SearchResult`.
-2. **Per-language definition extraction**:
+2. **What a file defines** (`definitions.rs`):
    - `find_defs_treesitter` walks the tree-sitter tree and picks
      definitions whose name equals the query. What a node defines, and
      under what name, comes from the language's table,

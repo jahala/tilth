@@ -919,8 +919,6 @@ mod tests {
         assert_eq!(matches[0].path, scope.join("src/auth/z/b.rs"));
     }
 
-    // --- Unit tests for individual penalty/boost functions ---
-
     #[test]
     fn incidental_text_penalty_comment_line() {
         // Lines starting with // should be penalized

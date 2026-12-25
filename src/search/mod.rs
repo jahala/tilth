@@ -677,8 +677,6 @@ mod tests {
         assert_eq!(tilth_core::program::parses::of(engine), 2);
     }
 
-    // ── end-to-end through search functions ──
-
     #[test]
     fn content_search_glob_restricts_results() {
         let scope = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

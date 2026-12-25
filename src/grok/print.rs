@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Write as _};
 use std::path::Path;
 
+use super::Request;
+use super::answer::{Answer, Body};
 use super::fit::{self, Step, count};
-use super::{Answer, Body, Request};
 use crate::fit::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out, lines_left_out};
 use crate::format::{
@@ -345,7 +346,7 @@ mod tests {
     use super::*;
     use tilth_core::LineRange;
 
-    use crate::grok::SiblingEntry;
+    use crate::grok::answer::SiblingEntry;
     use crate::grok::fit::{
         steps,
         tests::{answer, bare, request, with_more},
