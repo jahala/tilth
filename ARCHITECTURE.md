@@ -128,7 +128,8 @@ crates/tilth-core/src/
 │   │                    the names in a file mean of the target; taken.rs:
 │   │                    what a file takes from what it imports, asked by
 │   │                    callees too; bound.rs: whether a file gives a name
-│   │                    a meaning of its own, asked by leads too
+│   │                    a meaning of its own, asked by leads too;
+│   │                    definers.rs: how many other files define a name
 │   ├── leads.rs         find_callers: call sites of N symbols, each with
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
@@ -1364,7 +1365,12 @@ machinery:
   of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a name
-  alone. Each `Call` of a dependent has its own `Link`: `Imports` when
+  alone, by how many other files define it (`Dependent::other_definers`,
+  of a file's names the one that the fewest define), fewest first. The
+  walk for callers counts them (`deps/definers.rs`): it parses every file
+  that spells a name searched for, and so every file that defines one. The
+  names to search for are chosen before that walk, so their choice cannot
+  ask for the counts. Each `Call` of a dependent has its own `Link`: `Imports` when
   an import of the target, or of a file that re-exports it, binds the
   first name the call is written with (`CallerMatch::head`: `json` in
   `json.API.Marshal()`, the called name in a bare call), or binds every
@@ -1389,7 +1395,9 @@ machinery:
   (`imports it`, `same package`, `by name`) where it differs from the
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
-  the second, and says how many of each no row shows. Of one dependent it
+  the second, and says how many of each no row shows, and of those by name
+  how many use one no other file defines, or else how many other files
+  define theirs. Of one dependent it
   lists the first 10 rows, and one more for each kind of tie among the
   rest sums them up, so no name and no tie goes unsaid; of the names used
   from one local import it lists 25. `--full` (`full` on `tilth_deps`)

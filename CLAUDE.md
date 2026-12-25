@@ -33,6 +33,7 @@ crates/tilth-core/src/
       importers.rs     The files that import the target, itself or through what others pass on of it: importers_of(), with_reexport_importers(), PassesOn. FileImports is what one file imports, read once for an analysis.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
+      definers.rs      Definers: how many other files define each of the target's names, which orders the dependents only a name ties. Counted in the walk for callers.
       bound.rs         Names: what a file's imports bind, and whether its own code gives a name another meaning at a place. The one rule leads and deps ask.
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
