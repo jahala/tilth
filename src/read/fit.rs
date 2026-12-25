@@ -618,10 +618,10 @@ mod tests {
             let show = Show::View { view, related };
             let request = Request::One { path, show, budget };
             let answer = answer(&request, &OutlineCache::new()).unwrap();
-            let Answer::One { related, .. } = &answer else {
+            let Answer::One { units, .. } = &answer else {
                 unreachable!("one file was asked for");
             };
-            (print(&answer), related.len())
+            (print(&answer), units.len())
         };
         let anchors = false;
         let cap = u64::MAX;

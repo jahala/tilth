@@ -183,15 +183,15 @@ pub(crate) struct Batch {
     asked: usize,
 }
 
-/// What a read found, before it is printed, with how its request asks it
-/// shown.
+/// What a read found, before it is printed, with the budget it is cut to.
 pub(crate) enum Answer<'r> {
     One {
         file: FileAnswer,
         /// The local imports the "Related:" hint names, in import order;
-        /// none where the budget leaves the hint no room.
-        related: Vec<Unit>,
-        show: &'r Show,
+        /// none where the read asks for no hint, or the budget leaves it no
+        /// room.
+        units: Vec<Unit>,
+        related: &'r Related,
         budget: Option<u64>,
     },
     Batch {
@@ -209,41 +209,18 @@ pub(crate) fn read(request: &Request, cache: &OutlineCache) -> Result<String, Er
 /// Answer `request`. Every read of the disk happens here, each file once;
 /// none happens in [`print`].
 pub(crate) fn answer<'r>(request: &'r Request, cache: &OutlineCache) -> Result<Answer<'r>, Error> {
-    Ok(match request {
-        Request::One { path, show, budget } => {
-            let mut file = answer_one(path, show, cache)?;
-            let mut related = Vec::new();
-            if let Show::View {
-                view,
-                related: hint,
-            } = show
-            {
-                let over = |budget| !print::fits(&file, budget);
-                if file.is_small(*view) && budget.is_some_and(over) {
-                    file.add_outline(cache);
-                }
-                let room = |budget| print::takes_hint(&file, budget);
-                if *hint != Related::Off && budget.is_none_or(room) {
-                    related = related_units(path, cache);
-                }
-            }
-            Answer::One {
-                file,
-                related,
-                show,
-                budget: *budget,
-            }
-        }
+    match request {
+        Request::One { path, show, budget } => answer_one(path, show, *budget, cache),
         Request::Batch {
             paths,
             view,
             budget,
             deadline,
-        } => Answer::Batch {
+        } => Ok(Answer::Batch {
             batch: answer_batch(paths, *view, *budget, *deadline, cache),
             budget: *budget,
-        },
-    })
+        }),
+    }
 }
 
 /// The text of `answer`, cut to its budget.
@@ -251,22 +228,51 @@ pub(crate) fn print(answer: &Answer) -> String {
     match answer {
         Answer::One {
             file,
+            units,
             related,
-            show,
             budget,
-        } => print::one(file, related, show, *budget),
+        } => print::one(file, units, related, *budget),
         Answer::Batch { batch, budget } => print::batch(batch, *budget),
     }
 }
 
-/// Read one file once, into what `show` needs to print.
-fn answer_one(path: &Path, show: &Show, cache: &OutlineCache) -> Result<FileAnswer, Error> {
+/// Read one file once, into what `show` needs to print in `budget`.
+fn answer_one<'r>(
+    path: &Path,
+    show: &'r Show,
+    budget: Option<u64>,
+    cache: &OutlineCache,
+) -> Result<Answer<'r>, Error> {
+    let lines = |file| Answer::One {
+        file,
+        units: Vec::new(),
+        related: &Related::Off,
+        budget,
+    };
     match show {
-        Show::View { view, .. } => answer_view(path, *view, cache),
-        Show::Section { range, anchors } => answer_section(path, range, *anchors),
+        Show::View { view, related } => {
+            let mut file = answer_view(path, *view, cache)?;
+            let over = |budget| !print::fits(&file, budget);
+            if file.is_small(*view) && budget.is_some_and(over) {
+                file.add_outline(cache);
+            }
+            let room = |budget| print::takes_hint(&file, budget);
+            let units = if *related != Related::Off && budget.is_none_or(room) {
+                related_units(path, cache)
+            } else {
+                Vec::new()
+            };
+            Ok(Answer::One {
+                file,
+                units,
+                related,
+                budget,
+            })
+        }
+        Show::Section { range, anchors } => answer_section(path, range, *anchors).map(lines),
         Show::Sections { ranges, anchors } => {
             let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
-            answer_ranges(path, &ranges, *anchors)
+            answer_ranges(path, &ranges, *anchors).map(lines)
         }
     }
 }
