@@ -97,7 +97,7 @@ const LIBRARY: Order = &[
     &["lang"],
     // A text, its language and its tree.
     &["parsed"],
-    &["test_structure", "imports", "index"],
+    &["test_structure", "imports", "bloom"],
     &["outline"],
     &["cache"],
     &["search"],

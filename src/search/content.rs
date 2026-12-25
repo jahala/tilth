@@ -1,3 +1,6 @@
+//! Text and regex search: the lines of the files that hold a pattern, with
+//! exact counts.
+
 use std::ops::ControlFlow;
 use std::path::Path;
 

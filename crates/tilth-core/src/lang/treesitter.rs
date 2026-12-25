@@ -1,4 +1,6 @@
-//! Shared tree-sitter utilities used by symbol search and caller search.
+//! What a syntax tree's nodes say in every language: the name a definition
+//! gives, the names in a pattern, a node's text on one line. Queries are
+//! compiled here too, each once.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;

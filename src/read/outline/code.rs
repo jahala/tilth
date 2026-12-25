@@ -1,3 +1,6 @@
+//! A code file's outline as rows, its suites and tests among its entries,
+//! written in as much detail as a budget leaves room for.
+
 use std::path::Path;
 
 use crate::format::{self, contains_identifier};

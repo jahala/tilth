@@ -1,11 +1,9 @@
-//! Shared file-prefilter helper for relational queries (callers, callees,
-//! deps). Reads a file, gates on size, and runs the per-file bloom prefilter
-//! against any of the supplied target symbols. Returns the content when
-//! the file is worth deeper inspection (tree-sitter parse, outline scan).
+//! Whether a file of a walk is worth a parse: it is when it is small enough
+//! and its Bloom filter says it may hold one of the names looked for.
 
 use std::path::Path;
 
-use crate::index::bloom::BloomFilterCache;
+use crate::bloom::BloomFilterCache;
 
 /// Read `path`, validate size, and pass through only when at least one
 /// target is bloom-positive. Returns the content for the next stage, or

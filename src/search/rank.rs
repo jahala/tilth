@@ -1,3 +1,6 @@
+//! The order of a search's hits: definitions in code first, then each hit
+//! by what its text, its file and its place say of it.
+
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};

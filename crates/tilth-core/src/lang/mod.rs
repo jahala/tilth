@@ -1,3 +1,7 @@
+//! Languages: what a path, a name or a text says of the language of a
+//! file. All that is true of one language alone is in the file of its name
+//! here.
+
 pub(crate) mod definitions;
 pub(crate) mod detection;
 pub(crate) mod entries;

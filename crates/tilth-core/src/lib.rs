@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, unreachable_pub)]
 
+mod bloom;
 mod cache;
 mod canonical;
 mod conflict;
@@ -17,7 +18,6 @@ mod data;
 mod error;
 mod fingerprint;
 mod imports;
-mod index;
 mod lang;
 mod lines;
 mod manifests;
@@ -39,12 +39,12 @@ mod test_readers;
 mod test_structure;
 mod types;
 
+pub use bloom::BloomFilterCache;
 pub use data::{DataEntry, DataFormat, DataKey, DataOutline};
 pub use error::TilthError;
 pub use imports::{
     Unit, extract_imports, is_external, resolve_related_files, resolve_units, rust_mod_declarations,
 };
-pub use index::bloom::BloomFilterCache;
 pub use lang::import_rules::{Binding, Import, ModDecl};
 pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
 pub use lines::LineRange;

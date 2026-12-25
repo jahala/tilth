@@ -21,7 +21,7 @@ pub struct File {
     pub path: PathBuf,
     /// The path of its module from the crate's root, empty for the root.
     pub module: Vec<String>,
-    source: String,
+    pub source: String,
 }
 
 /// A path a file names, and the line that names it.

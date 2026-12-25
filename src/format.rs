@@ -1,3 +1,6 @@
+//! The words several tools print: headers, counts and their nouns, line
+//! ranges, paths under a scope, and what a walk skipped.
+
 use std::fmt::{Display, Write};
 use std::path::{Path, PathBuf};
 

@@ -1,3 +1,7 @@
+//! Data that several of the program's modules share: the hits of a search
+//! and their counts, what a walk skipped, a list cut at its cap, and how a
+//! file is shown.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;

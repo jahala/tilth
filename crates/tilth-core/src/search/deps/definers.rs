@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Call, Link, exported_names};
+use super::offers::exported_names;
+use super::{Call, Link};
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 
@@ -45,7 +46,7 @@ pub(super) fn defined_in<'a>(parsed: &Parsed, names: &'a HashSet<String>) -> Vec
 mod tests {
     use super::super::analyze_deps;
     use super::super::tests::write;
-    use crate::index::bloom::BloomFilterCache;
+    use crate::bloom::BloomFilterCache;
     use crate::search::walk::WalkConfig;
 
     /// `new` was as good a tie as `settle`, so the callers of `settle` were

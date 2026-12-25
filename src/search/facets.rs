@@ -1,3 +1,7 @@
+//! The groups a symbol search shows its hits in: definitions,
+//! implementations, tests, and usages in the definition's package and
+//! outside it.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

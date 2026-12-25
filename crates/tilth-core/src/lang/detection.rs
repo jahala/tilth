@@ -1,3 +1,6 @@
+//! Which files a machine wrote: lockfiles and other generated files, and
+//! minified ones, by their names and by the first bytes of their text.
+
 use std::io::{self, Read};
 
 use crate::source::BINARY_WINDOW;

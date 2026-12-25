@@ -1,3 +1,6 @@
+//! What the library itself raises: a query it cannot use, or a file it
+//! cannot read.
+
 use std::io;
 use std::path::PathBuf;
 

@@ -1,3 +1,6 @@
+//! The outline of a file, by its type, and the fit of it to a budget. Each
+//! file here makes the outline of one type.
+
 pub mod code;
 pub mod data;
 pub mod fallback;
