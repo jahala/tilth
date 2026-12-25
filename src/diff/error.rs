@@ -95,6 +95,9 @@ pub enum Unread {
     Git(#[from] GitError),
     #[error("cannot read {}: {source}", shown::path(path))]
     Io { path: PathBuf, source: io::Error },
+    /// Git compares the file as text, as an attribute can tell it to.
+    #[error("{} is binary", shown::path(path))]
+    Binary { path: PathBuf },
     /// The patch of a file pair names the file outside its side, `root`.
     #[error(
         "cannot read {}: the patch names it outside {}",

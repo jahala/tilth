@@ -1445,11 +1445,11 @@ searched, parsed and shown, and a binary one is skipped by all of them.
 A section read shows any file's lines as asked. The hash-anchored edit
 reads strictly (`source::read_to_string`), because it writes the file
 back: it refuses a file that is not UTF-8 rather than turn its bytes
-into U+FFFD. The structural diff (until #536) reads strictly too. The
-overwrite and append modes show a file's earlier content by the one
-rule in their echo and diff, and never write that text back: an append
-adds the call's bytes after the file's own, and an overwrite writes the
-call's bytes alone. `clippy.toml` forbids the other decoders
+into U+FFFD. A read of such a file says so in its header and shows no
+anchors. The overwrite and append modes show a file's earlier content by
+the one rule in their echo and diff, and never write that text back: an
+append adds the call's bytes after the file's own, and an overwrite
+writes the call's bytes alone. `clippy.toml` forbids the other decoders
 (`str::from_utf8`, `String::from_utf8`, `String::from_utf8_lossy`,
 `Read::read_to_string`), the other opens (`File::open`,
 `OpenOptions::open`) and `source::read_to_string` elsewhere. On Unix it opens with
