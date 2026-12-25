@@ -185,14 +185,19 @@ jobs:
       - name: Smoke check (unix)
         if: runner.os != 'Windows'
         run: |
-          tar xzf tilth-${{ matrix.target }}.tar.gz
-          python3 scripts/check/release_smoke.py tilth "$VERSION"
+          mkdir unpacked
+          tar xzf tilth-${{ matrix.target }}.tar.gz -C unpacked
+          cmp garden.json unpacked/garden.json
+          cmp skills/SKILL.md unpacked/skills/SKILL.md
+          python3 scripts/check/release_smoke.py unpacked/tilth "$VERSION"
 
       - name: Smoke check (windows)
         if: runner.os == 'Windows'
         run: |
-          7z x tilth-${{ matrix.target }}.zip
-          python scripts/check/release_smoke.py tilth.exe "$VERSION"
+          7z x tilth-${{ matrix.target }}.zip -ounpacked
+          cmp garden.json unpacked/garden.json
+          cmp skills/SKILL.md unpacked/skills/SKILL.md
+          python scripts/check/release_smoke.py unpacked/tilth.exe "$VERSION"
 
   # One upload of every archive, once all of them ran, so a failed smoke
   # check leaves no partial release behind.
