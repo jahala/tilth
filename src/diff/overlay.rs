@@ -25,8 +25,8 @@ pub(super) fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlin
 
 /// Build a structural overlay for a single file diff.
 ///
-/// Reads the old and new content from `sides`, outlines both versions, runs
-/// three-phase symbol matching, and gives every patch line to the innermost
+/// Reads the old and new content from `sides`, outlines both versions,
+/// matches their symbols, and gives every patch line to the innermost
 /// symbol that holds it (see `attribute_lines`). Lines no symbol takes, and
 /// all lines of a file with no outline, stay visible in `other_lines`.
 /// `repo` anchors git commands and working-tree reads.

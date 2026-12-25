@@ -12,8 +12,8 @@ use super::symbols::{DiffSymbol, SymbolIdentity};
 /// Exact content-hash twins are paired first regardless of position, so an
 /// unchanged overload matches its real counterpart even after reordering or
 /// insertion; the remainder pair in positional order. Old/new entries left
-/// over (unequal counts) are simply absent from the result and fall through
-/// to the structural/fuzzy phases.
+/// over (unequal counts) are simply absent from the result and are left to
+/// the steps after.
 fn pair_overloads(
     old: &[DiffSymbol],
     new: &[DiffSymbol],
@@ -607,9 +607,8 @@ pub(super) mod tests {
 
     #[test]
     fn fuzzy_match() {
-        // >80% Jaccard similar, different names, same kind, no identity match.
-        // Bodies must differ structurally (different AST) so Phase 2 doesn't catch them,
-        // but share enough tokens for Jaccard ≥0.8.
+        // Different names, so not one identity, and different trees, so not
+        // the same text; but alike enough to be `SIMILAR`.
         let old = vec![make_sym(
             OutlineKind::Function,
             "handle_request",
