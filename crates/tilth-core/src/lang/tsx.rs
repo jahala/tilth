@@ -1,6 +1,6 @@
 //! TSX language spec. Shares callee/sibling queries with JS/TS.
 
-use crate::lang::javascript::{CALLEE_QUERY, SIBLINGS};
+use crate::lang::javascript::{JSX_CALLEE_QUERY, SIBLINGS};
 use crate::lang::spec::{CallForms, LangSpec, StdlibRule, StripFamily};
 use crate::types::Lang;
 
@@ -11,7 +11,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     by_content: None,
     compile_target: false,
     grammar: Some(tree_sitter_typescript::LANGUAGE_TSX),
-    callee_query: Some(CALLEE_QUERY),
+    callee_query: Some(JSX_CALLEE_QUERY),
     siblings: Some(SIBLINGS),
     stdlib: StdlibRule::None,
     manifests: &[],

@@ -247,9 +247,9 @@ pub fn names_definition(query: &str, defined: &str, owner: Option<&str>) -> bool
         && wanted[wanted.len() - shared..] == path[path.len() - shared..]
 }
 
-/// The separators a member call is written with, each before any it ends
-/// with: `::`, `.`, `->`, and the null-safe `?->`, `?.` and `&.`.
-const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", "."];
+/// The separators a call is written through, each before any it ends with:
+/// `::`, `.`, `->`, the null-safe `?->`, `?.` and `&.`, and PHP's `\`.
+const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", ".", "\\"];
 
 /// The last name a call of `callee` is written through: `Engine` in
 /// `Engine::run()` and `crate::Engine::run()`, `e` in `e.run()`, `$e` in
@@ -275,7 +275,7 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
     // Names and the separators between them, and nothing else.
     let names_alone = written
         .chars()
-        .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&".contains(c));
+        .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&\\".contains(c));
     let head = written.split(|c| !is_word_char(c)).next()?;
     (names_alone && !head.is_empty()).then(|| head.to_string())
 }

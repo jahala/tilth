@@ -19,7 +19,7 @@ use super::callers::{
 };
 use super::deps::bound::{Names, Statement, is_in};
 use super::deps::taken::{Files, Place, User, Word, is_name};
-use super::scope::{Caller, SymbolPath, after_qualifier, base_type_name};
+use super::scope::{Caller, SymbolPath, after_qualifier, base_type_name, is_word_char};
 use super::walk::Walk;
 use crate::bloom::BloomFilterCache;
 use crate::canonical;
@@ -483,7 +483,8 @@ impl<'a, 't> CallingFile<'a, 't> {
     }
 
     /// Whether the call of the name at `callee` is on a value, as far as the
-    /// file says: not bare, nor through a name one of its imports binds.
+    /// file says: not bare, nor through a name one of its imports binds, nor
+    /// after `new`, which a type stands behind whatever holds it.
     fn is_on_value(&self, callee: Node<'t>) -> bool {
         let call = Call::at(callee, self.parsed);
         let is_named = |word: Word<'t>| {
@@ -491,9 +492,16 @@ impl<'a, 't> CallingFile<'a, 't> {
             let mut references = self.references();
             word.path.len() == 1
                 || call.is_scoped()
+                || self.is_after_new(word.node)
                 || references.any(|(_, reference)| reference.bound().any(|name| name == head))
         };
         !call.word().is_some_and(is_named)
+    }
+
+    fn is_after_new(&self, node: Node) -> bool {
+        let before = self.parsed.text()[..node.start_byte()].trim_end();
+        let rest = before.strip_suffix("new");
+        rest.is_some_and(|rest| !rest.ends_with(is_word_char))
     }
 
     fn user(&self) -> &User<'t> {
@@ -1532,6 +1540,7 @@ mod tests {
                 "e.py",
                 "import lib\nlib.data()\nx.data()\nOuter.data()\nself.data()\n",
             ),
+            ("f.js", "function f(o) {\n  new o.data();\n  o.data();\n}\n"),
         ] {
             std::fs::write(dir.path().join(file), text).unwrap();
         }
@@ -1572,5 +1581,6 @@ mod tests {
         assert_eq!(calls(Lang::C, false), in_c);
         assert_eq!(calls(Lang::Cpp, true), in_c[..3]);
         assert_eq!(calls(Lang::Python, true), ["e.py:2", "e.py:4"]);
+        assert_eq!(calls(Lang::JavaScript, true), ["f.js:2"]);
     }
 }

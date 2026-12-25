@@ -13,9 +13,28 @@ use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_sim
 use crate::types::Lang;
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
-pub(crate) const CALLEE_QUERY: &str = concat!(
-    "(call_expression function: (identifier) @callee)\n",
-    "(call_expression function: (member_expression property: (property_identifier) @callee))\n",
+/// The calls JavaScript, TypeScript, and TSX share, then the patterns given.
+macro_rules! callee_query {
+    ($($more:literal),*) => {
+        concat!(
+            "(call_expression function: (identifier) @callee)\n",
+            "(call_expression function: (member_expression property: (property_identifier) @callee))\n",
+            "(new_expression constructor: (identifier) @callee)\n",
+            "(new_expression constructor: (member_expression property: (property_identifier) @callee))\n",
+            $($more),*
+        )
+    };
+}
+
+pub(crate) const CALLEE_QUERY: &str = callee_query!();
+
+/// The calls of a language with JSX, where an element calls the component it
+/// names. A name in small letters is an element of the page.
+pub(crate) const JSX_CALLEE_QUERY: &str = callee_query!(
+    "((jsx_self_closing_element name: (identifier) @callee) (#match? @callee \"^[^a-z]\"))\n",
+    "((jsx_opening_element name: (identifier) @callee) (#match? @callee \"^[^a-z]\"))\n",
+    "(jsx_self_closing_element name: (member_expression property: (property_identifier) @callee))\n",
+    "(jsx_opening_element name: (member_expression property: (property_identifier) @callee))\n"
 );
 
 /// Sibling (`this.x`) rules shared by JavaScript, TypeScript, and TSX.
@@ -200,7 +219,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     by_content: None,
     compile_target: true,
     grammar: Some(tree_sitter_javascript::LANGUAGE),
-    callee_query: Some(CALLEE_QUERY),
+    callee_query: Some(JSX_CALLEE_QUERY),
     siblings: Some(SIBLINGS),
     stdlib: StdlibRule::None,
     manifests: &["package.json"],

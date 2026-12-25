@@ -21,6 +21,12 @@ const CALLEE_QUERY: &str = concat!(
     "(invocation_expression function: [(identifier) @callee (generic_name (identifier) @callee)])\n",
     "(invocation_expression function: (member_access_expression name: [(identifier) @callee (generic_name (identifier) @callee)]))\n",
     "(invocation_expression function: (conditional_access_expression (member_binding_expression name: [(identifier) @callee (generic_name (identifier) @callee)])))\n",
+    // `new Till()`, `new Books.Till()`, and each with type arguments.
+    "(object_creation_expression type: [\n",
+    "  (identifier) @callee\n",
+    "  (generic_name (identifier) @callee)\n",
+    "  (qualified_name name: [(identifier) @callee (generic_name (identifier) @callee)])\n",
+    "])\n",
 );
 
 const SIBLING_QUERY: &str = concat!(

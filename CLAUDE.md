@@ -94,7 +94,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of the tools' answers, one file each: searches, reads, listings, diffs, writes, deps, grok, maps, and what is said of each line of a source in each of 17 languages (`tests/definitions/`). `src/mcp/pinned_tests.rs` compares them on every test run, and fails with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference.
+`tests/answers/` holds the exact text of the tools' answers, one file each: searches, reads, listings, diffs, writes, deps, grok, maps, and what is said of each line of a source in each of 17 languages (`tests/definitions/`). `src/mcp/pinned_tests.rs` compares them on every test run, and fails with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. `crates/tilth-core/tests/calls/` holds a source for each language in which every line that calls says so in a comment.
 
 The toolchain is pinned in `rust-toolchain.toml`. Clippy's lints change between releases, so bumping it is a pull request of its own that re-runs clippy. The file lists no components: a local checkout adds them with `rustup component add clippy rustfmt`. `rust-version` in the root `Cargo.toml` is the oldest Rust both crates build on; a change that needs a newer one raises it in the same pull request, or CI's `rust-version` job fails.
 

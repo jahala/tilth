@@ -84,7 +84,7 @@ enum Through<'t> {
     Path {
         start: Node<'t>,
         names: Vec<&'t str>,
-        /// What parts the called name from them is `::`.
+        /// What parts the called name from them is `::`, or PHP's `\`.
         is_scoped: bool,
     },
     /// Any other value: `make().run()`.
@@ -166,7 +166,7 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     let before = text[..callee.start_byte()].trim_end();
     let on_value = before.ends_with("->")
         || (spec(parsed.lang()).call_forms.dot_follows_value && before.ends_with('.'));
-    let is_path = |c| is_word_char(c) || c.is_whitespace() || matches!(c, '.' | ':');
+    let is_path = |c| is_word_char(c) || c.is_whitespace() || matches!(c, '.' | ':' | '\\');
     if on_value || !receiver.chars().all(is_path) {
         return Through::Value;
     }
@@ -180,7 +180,7 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
         .map_or(Through::Value, |start| Through::Path {
             start,
             names,
-            is_scoped: before.ends_with("::"),
+            is_scoped: before.ends_with("::") || before.ends_with('\\'),
         })
 }
 
@@ -1156,6 +1156,7 @@ class Shop {
                 "start App.java:15",
                 "stop App.java:16",
                 "make App.java:17",
+                "Till App.java:19",
                 "ring App.java:20 by name",
                 "1 left out",
                 "hash extern"
@@ -1263,7 +1264,10 @@ fun weigh() {}
     fn an_outer_object_is_of_the_type_it_names() {
         let java = "class Till {\n  Bell run() {\n    return new Bell() {\n      public void ring() { Till.this.ring(); }\n    };\n  }\n  void ring() {}\n}\n";
         let kotlin = "class Till {\n    fun run(): Bell = object : Bell {\n        override fun ring() = this@Till.ring()\n    }\n    fun ring() {}\n}\n";
-        assert_eq!(callees_of_run(&[("Till.java", java)]), ["ring Till.java:7"]);
+        assert_eq!(
+            callees_of_run(&[("Till.java", java)]),
+            ["ring Till.java:7", "Bell extern"]
+        );
         assert_eq!(callees_of_run(&[("Till.kt", kotlin)]), ["ring Till.kt:5"]);
     }
 
@@ -1276,12 +1280,12 @@ fun weigh() {}
             (
                 "App.java",
                 "class App {\n  void run(Shape shape) {\n    shape.draw();\n  }\n  void test() {\n    Shape shape = new Disc();\n    shape.draw();\n  }\n}\nclass Disc extends Shape {\n  void draw() {}\n}\n",
-                ["1 left out", "draw App.java:11 by name"],
+                ["1 left out", "Disc App.java:10, draw App.java:11 by name"],
             ),
             (
                 "App.cs",
                 "class App {\n  void run(IShape shape) {\n    shape.Draw();\n  }\n  void test() {\n    IShape shape = new Disc();\n    shape.Draw();\n  }\n}\nclass Disc : IShape {\n  void Draw() {}\n}\n",
-                ["1 left out", "Draw App.cs:11 by name"],
+                ["1 left out", "Disc App.cs:10, Draw App.cs:11 by name"],
             ),
             (
                 "main.rs",
@@ -1291,7 +1295,7 @@ fun weigh() {}
             (
                 "main.ts",
                 "function run(shape: Shape) {\n  shape.draw();\n}\nfunction test() {\n  const shape = new Disc();\n  shape.draw();\n}\nclass Disc extends Shape {\n  draw() {}\n}\n",
-                ["1 left out", "draw main.ts:9 by name"],
+                ["1 left out", "Disc main.ts:8, draw main.ts:9 by name"],
             ),
             (
                 "main.py",

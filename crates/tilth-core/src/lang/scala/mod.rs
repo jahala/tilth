@@ -15,7 +15,15 @@ use crate::lang::treesitter::name_fields;
 use crate::types::{Lang, OutlineKind};
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
-const CALLEE_QUERY: &str = "(identifier) @callee\n";
+const CALLEE_QUERY: &str = concat!(
+    "(identifier) @callee\n",
+    // `new Till()`, `new books.Till()`, and each with type arguments.
+    "(instance_expression [\n",
+    "  (type_identifier) @callee\n",
+    "  (stable_type_identifier (type_identifier) @callee .)\n",
+    "  (generic_type type: [(type_identifier) @callee (stable_type_identifier (type_identifier) @callee .)])\n",
+    "])\n",
+);
 
 /// What a name stands for where it is used, as far as its own file shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +61,10 @@ enum Referent {
 /// call caller search matches by name.
 fn callee_is_call(node: &Node, source: &[u8]) -> bool {
     let id = *node;
+    // The query takes a type's name from a `new` alone.
+    if id.kind() == "type_identifier" {
+        return true;
+    }
     let Some(parent) = id.parent() else {
         return false;
     };

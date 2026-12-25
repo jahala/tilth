@@ -1476,6 +1476,12 @@ So a new language is its own file and the lines that point at it:
   read these rows. Add a source to `tests/definitions/` with a heading for
   each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
   pinned answer shows what the three say of each line.
+- Name what is called in `callee_query`: functions, methods, macros, and
+  the type that a `new` makes a value of. Add a source to
+  `crates/tilth-core/tests/calls/` with a line for each form a call can
+  take; a comment on the line says what it calls, and the test fails on a
+  form that is missed, on a name that only looks called, and on a language
+  without a source.
 - State the import rules in the same file, or in
   `lang/<lang>/imports.rs` where they would bury the table entry.
   `statements` is the query that finds an import statement, the function

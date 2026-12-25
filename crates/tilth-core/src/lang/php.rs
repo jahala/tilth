@@ -18,9 +18,12 @@ use crate::manifests::Manifests;
 use crate::parser::{self, plain_text};
 
 const CALLEE_QUERY: &str = concat!(
-    "(function_call_expression function: (name) @callee)\n",
-    "(function_call_expression function: (qualified_name) @callee)\n",
-    "(function_call_expression function: (relative_name) @callee)\n",
+    "(function_call_expression function: [\n",
+    "  (name) @callee (qualified_name (name) @callee) (relative_name (name) @callee)\n",
+    "])\n",
+    "(object_creation_expression [\n",
+    "  (name) @callee (qualified_name (name) @callee) (relative_name (name) @callee)\n",
+    "])\n",
     "(member_call_expression name: (name) @callee)\n",
     "(nullsafe_member_call_expression name: (name) @callee)\n",
     "(scoped_call_expression name: (name) @callee)\n",
