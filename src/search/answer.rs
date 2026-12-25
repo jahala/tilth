@@ -231,8 +231,9 @@ pub(super) enum Body {
         /// The members of the definition's parent that it refers to.
         siblings: Capped<ResolvedSibling>,
     },
-    /// The body at the hit's range is shown higher up in the answer.
-    Above,
+    /// The source of the definition that starts at line `of`, higher up in the
+    /// answer, holds the body: it is that definition's, or lies within it.
+    Above { of: u32 },
 }
 
 /// The source lines a hit shows, between the fence's opening and closing

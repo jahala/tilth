@@ -746,8 +746,11 @@ Consecutive usages share an entry only while they are in one such scope,
 told from another of the same name by the line it starts on. `expand`
 counts places to show: a usage shows ten lines either side, a second one
 within them adds its own to the same fence, and one further away spends
-the next slot. A body shows once in an answer, and a later hit of it, or
-a later call from it, reads `[shown above]`.
+the next slot. Source shows once in an answer. A later definition that
+lies in it, or a later call from it, reads `[shown above]`, and a later
+usage shows its line alone. A small file shows whole under the first hit in
+it, so its other hits repeat none of it. A fence that leaves lines out holds
+no hit but its own.
 
 A part that shows fewer matches than it found holds `Locations`: where
 every match is, the shown ones too, a row per file. `locations.rs`
@@ -2111,9 +2114,9 @@ it.** Across calls that is never certain (#434):
 So the same call gives the same answer, whoever sends it and however
 often. A search response dedups within itself only, where the body is
 in the text the reader is given: a definition that comes up twice in
-one response is printed once, and the second place reads
-`[shown above]` (`Body::Above`, from the reader's `shown` set in
-`search/enrich.rs`, and `CallerBody::Above` across the names of a caller
+one response, or lies in source the response shows already, is printed
+once, and the second place reads `[shown above]` (`Body::Above`, from what
+the reader has `shown` in `search/enrich.rs`, and `CallerBody::Above` across the names of a caller
 search).
 
 Memory across calls could return only for a host that vouches for both

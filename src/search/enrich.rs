@@ -3,7 +3,7 @@
 //! needs past `find` happens here; `print` reads nothing.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use crate::strip;
 use crate::types::{Capped, FacetKind, Hit, HitKind, SearchResult, estimate_tokens};
 
 use super::answer::{Body, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section};
-use super::{Query, ShownBody, facets, truncate};
+use super::{Query, facets, truncate};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
@@ -87,9 +87,25 @@ pub(super) struct Reader<'r> {
     left: usize,
     /// The files a hit has shown the source of.
     files: HashSet<PathBuf>,
-    /// The definitions whose body the answer shows above the next entry. A
-    /// later hit of one points up at it instead of repeating it.
-    shown: HashSet<ShownBody>,
+    /// The source of each file the answer shows above the next entry, which
+    /// repeats none of it.
+    shown: HashMap<PathBuf, Vec<Shown>>,
+}
+
+/// Source an answer shows.
+struct Shown {
+    /// The lines a fence shows. `None` where it leaves some out.
+    lines: Option<LineRange>,
+    /// The first line of the definition it is under. Only a definition's
+    /// source is pointed up at.
+    of: Option<u32>,
+}
+
+impl Shown {
+    /// Whether it holds all of `range`.
+    fn holds(&self, range: LineRange) -> bool {
+        self.lines.is_some_and(|lines| lines.holds_all(range))
+    }
 }
 
 impl<'r> Reader<'r> {
@@ -100,7 +116,7 @@ impl<'r> Reader<'r> {
             bloom,
             left: expand,
             files: HashSet::new(),
-            shown: HashSet::new(),
+            shown: HashMap::new(),
         }
     }
 
@@ -164,11 +180,15 @@ impl<'r> Reader<'r> {
     fn definition<'a>(&mut self, hit: &'a Hit, range: LineRange, several_files: bool) -> Entry<'a> {
         // A section shows at a fixed cost that spends no slot.
         let section = section(hit);
-        let above = self.left > 0 && self.shown.contains(&(hit.path.clone(), range.first()));
+        let points_at = |shown: &Shown| {
+            let of = shown.of?;
+            (of == range.first() || shown.holds(range)).then_some(of)
+        };
+        let above = self.above(&hit.path).find_map(points_at);
         let body = if section.is_some() {
             None
-        } else if above {
-            Some(Body::Above)
+        } else if let Some(of) = above.filter(|_| self.left > 0) {
+            Some(Body::Above { of })
         } else if self.slots(&hit.path, several_files) > 0 {
             self.source(hit, range)
         } else {
@@ -183,11 +203,24 @@ impl<'r> Reader<'r> {
         }
     }
 
+    /// The source of the file at `path` that the answer shows so far.
+    fn above(&self, path: &Path) -> impl Iterator<Item = &Shown> {
+        self.shown.get(path).into_iter().flatten()
+    }
+
     /// The lines around `hits`, usages in one file, while slots are left. A
     /// hit that the lines around an earlier one hold adds its own to them;
-    /// one further away spends a slot of its own.
+    /// one further away spends a slot of its own. `None` where source above
+    /// holds every hit.
     fn around(&mut self, hits: &[&Hit], several_files: bool) -> Option<Fence> {
         let path = &hits[0].path;
+        let is_above = |hit: &&Hit| {
+            let line = LineRange::one(hit.line);
+            self.above(path).any(|shown| shown.holds(line))
+        };
+        if hits.iter().all(is_above) {
+            return None;
+        }
         let slots = self.slots(path, several_files);
         if slots == 0 {
             return None;
@@ -206,6 +239,11 @@ impl<'r> Reader<'r> {
         }
         self.left -= windows.len();
         self.files.insert(path.clone());
+        let shown = windows.iter().map(|&window| Shown {
+            lines: Some(window),
+            of: None,
+        });
+        self.shown.entry(path.clone()).or_default().extend(shown);
         fence(&content, &windows, &HashSet::new())
     }
 
@@ -234,7 +272,17 @@ impl<'r> Reader<'r> {
                 (calls, siblings)
             })
             .unwrap_or_default();
-        self.shown.insert((hit.path.clone(), range.first()));
+        // What the fence of a small file leaves out is its imports.
+        let lines = if is_small(&content) {
+            fence.range.joined(LineRange::one(1))
+        } else {
+            fence.range
+        };
+        let is_cut = fence.lines.iter().any(|l| matches!(l, FenceLine::Gap(_)));
+        self.shown.entry(hit.path.clone()).or_default().push(Shown {
+            lines: (!is_cut).then_some(lines),
+            of: Some(range.first()),
+        });
         self.left -= 1;
         self.files.insert(hit.path.clone());
         Some(Body::Source {
@@ -375,6 +423,11 @@ fn hidden(hit: &Hit, range: LineRange, content: &str) -> HashSet<u32> {
     hidden
 }
 
+/// Whether a file with this `content` shows whole when a hit in it expands.
+fn is_small(content: &str) -> bool {
+    estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD
+}
+
 /// The lines a fence shows for `hit`, before any is left out: the whole of a
 /// small file, else the definition or ten lines either side of the hit. A
 /// definition near the top skips its file's imports. `None` where the file,
@@ -382,7 +435,7 @@ fn hidden(hit: &Hit, range: LineRange, content: &str) -> HashSet<u32> {
 fn shown_range(hit: &Hit, content: &str) -> Option<LineRange> {
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
-    let (first, last) = if estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD {
+    let (first, last) = if is_small(content) {
         (1, total)
     } else {
         let around = || {
@@ -725,6 +778,77 @@ mod tests {
             .count();
         assert_eq!((shown, left), (1, 0));
         assert!(fence.shows(4));
+    }
+
+    /// What the hits of `text`, on the lines given, a definition with its
+    /// last line and a usage without, show with three slots: each entry's
+    /// fence, or the line it points up at.
+    fn shown_by(text: &str, hits: &[(u32, Option<u32>)]) -> (Vec<String>, usize) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.rs");
+        std::fs::write(&path, text).unwrap();
+        let hits = hits.iter().map(|&(line, last)| match last {
+            Some(last) => {
+                let kind = HitKind::Definition {
+                    name: "f".to_owned(),
+                    range: LineRange::new(line, last).unwrap(),
+                    weight: 100,
+                };
+                Hit::new(&path, line, "", true, 9, SystemTime::now(), kind)
+            }
+            None => usage(&path, line),
+        });
+        let hits: Vec<Hit> = hits.collect();
+        let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());
+        let mut reader = Reader::new(3, &cache, &bloom);
+        let entries = reader.entries(&hits.iter().collect::<Vec<_>>());
+        let fenced = |fence: &Fence| format!("{}-{}", fence.range.first(), fence.range.last());
+        let shown = entries.iter().map(|entry| match entry {
+            Entry::Definition { body, .. } => match body {
+                Some(Body::Source { fence, .. }) => fenced(fence),
+                Some(Body::Above { of }) => format!("above, of {of}"),
+                None => String::new(),
+            },
+            Entry::Usages { around, .. } => around.as_ref().map(fenced).unwrap_or_default(),
+            Entry::Test(_) => unreachable!("no hit is a test"),
+        });
+        (shown.collect(), reader.left)
+    }
+
+    /// Source shows once in an answer: a small file under the first hit in
+    /// it, and what lies within a definition under the definition.
+    #[test]
+    fn a_hit_in_source_shown_above_shows_none_of_it_again() {
+        let small = "use a::f;\n\nstruct S;\n\nimpl S {\n    fn f(&self) {}\n}\n";
+        assert_eq!(
+            shown_by(small, &[(3, Some(3)), (5, Some(7)), (1, None), (6, None)]),
+            (["3-7", "above, of 3", "", ""].map(str::to_owned).into(), 2)
+        );
+
+        let pad = |n: u32| format!("    let a_long_name_{n} = another_long_name({n});\n");
+        let body = |from: u32| (from..from + 60).map(pad).collect::<String>();
+        // Lines 1 to 62, 63 to 124.
+        let large = format!("fn f() {{\n{}}}\nfn g() {{\n{}}}\n", body(0), body(60));
+        assert_eq!(
+            shown_by(&large, &[(1, Some(62)), (20, None), (63, Some(124))]),
+            (["1-62", "", "63-124"].map(str::to_owned).into(), 1)
+        );
+    }
+
+    /// The source of a long definition leaves lines out, so what lies within
+    /// it shows its own.
+    #[test]
+    fn a_hit_in_a_definition_cut_short_shows_its_own_source() {
+        let line = |n: u32| format!("        let a_long_name_{n} = another_long_name({n});\n");
+        let method = |name: &str| {
+            let body: String = (0..60).map(line).collect();
+            format!("    fn {name}() {{\n{body}    }}\n")
+        };
+        let text = format!("impl S {{\n{}{}}}\n", method("f"), method("g"));
+        assert_eq!(
+            shown_by(&text, &[(1, Some(126)), (64, Some(125))]),
+            (["1-126", "64-125"].map(str::to_owned).into(), 1)
+        );
     }
 
     #[test]

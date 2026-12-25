@@ -216,10 +216,10 @@ fn below(entry: &Entry<'_>) -> Vec<Below> {
         Entry::Definition {
             hit, range, body, ..
         } => {
-            let at = || (hit.path.clone(), range.first());
+            let at = |line| (hit.path.clone(), line);
             match body {
-                Some(Body::Source { .. }) => Below::Source(at()),
-                Some(Body::Above) => Below::Above(at()),
+                Some(Body::Source { .. }) => Below::Source(at(range.first())),
+                Some(Body::Above { of }) => Below::Above(at(*of)),
                 None => Below::Nothing,
             }
         }
@@ -504,7 +504,8 @@ mod tests {
         match shapes[i] {
             Shape::Bare => one(None),
             Shape::Source(lines) => one(Some(source(lines))),
-            Shape::Above(_) => one(Some(Body::Above)),
+            // Every hit of the tests is a definition on the same lines.
+            Shape::Above(_) => one(Some(Body::Above { of: 1 })),
             Shape::Group => {
                 let usages = shapes.len() + 2 * i;
                 Entry::Usages {
@@ -821,7 +822,9 @@ mod tests {
                     Body::Source { .. } => {
                         sources.insert(&hit.path);
                     }
-                    Body::Above => assert!(sources.contains(&hit.path), "line {}", hit.line),
+                    Body::Above { .. } => {
+                        assert!(sources.contains(&hit.path), "line {}", hit.line);
+                    }
                 }
             }
         });
@@ -959,7 +962,7 @@ mod tests {
                     }
                     Entry::Definition {
                         hit,
-                        body: Some(Body::Above),
+                        body: Some(Body::Above { .. }),
                         ..
                     } => {
                         assert!(sources.contains(&hit.path), "line {} at {room}", hit.line);
@@ -1009,7 +1012,7 @@ mod tests {
                     .filter_map(|entry| match entry {
                         Entry::Definition {
                             hit,
-                            body: Some(Body::Above),
+                            body: Some(Body::Above { .. }),
                             ..
                         } => Some(hit.line),
                         _ => None,

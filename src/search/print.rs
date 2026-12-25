@@ -281,7 +281,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                 heading(out, &path, &ends(*range), noun, owner.as_deref());
                 let code = match body {
                     Some(Body::Source { fence, .. }) => Some(fence),
-                    Some(Body::Above) | None => None,
+                    Some(Body::Above { .. }) | None => None,
                 };
                 matched_lines(out, &[hit], code, &facts.hits);
                 if let Some(section) = section {
@@ -362,7 +362,7 @@ fn section_lines(out: &mut String, section: &Section, path: &str, hits: &RegexMa
 /// where it is shown above.
 fn body_lines(out: &mut String, body: &Body, range: LineRange, path: &str, facts: &SearchResult) {
     match body {
-        Body::Above => {
+        Body::Above { .. } => {
             let _ = write!(out, "\n\n{}", shown_above(path, range));
         }
         Body::Source {
