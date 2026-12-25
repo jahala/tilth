@@ -421,6 +421,9 @@ fn committed_project() -> tempfile::TempDir {
             .current_dir(dir.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // A log prints a commit's age: of an old one, in whole days.
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
             .status()
             .expect("run git");
         assert!(done.success(), "git {args:?}");
