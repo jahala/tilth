@@ -9,7 +9,7 @@ use super::answer::Function;
 use super::change::FileOverlay;
 use super::error::DiffError;
 use crate::git::{self, GitError};
-use crate::scope::{ScopeError, is_denied};
+use crate::scope::{ScopeError, Wide, is_denied, wide};
 
 /// Split `path:function` into its parts. A trailing `:` names no function.
 fn split_function(scope: &str) -> (&str, Option<&str>) {
@@ -179,17 +179,21 @@ impl ScopeSpec {
 ///
 /// `base` (the caller's checkout) picks the repository. A scope
 /// that lies outside it names its own instead: a scope in another worktree
-/// diffs that worktree, and blast counts callers there (#321).
-pub(super) fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), DiffError> {
+/// diffs that worktree, and blast counts callers there (#321), unless that is
+/// too [`Wide`].
+pub(super) fn checkout(
+    base: &Path,
+    scope: Option<&str>,
+) -> Result<(Result<PathBuf, Wide>, PathBuf), DiffError> {
     let top = git::toplevel(base);
     let Some((path, _)) = scope.map(split_function) else {
-        return Ok((base.to_path_buf(), top?));
+        return Ok((Ok(base.to_path_buf()), top?));
     };
     let full = canonical::normalize_path(&base.join(path));
     if let Ok(t) = top
         && relative_to(&full, &t).is_some()
     {
-        return Ok((base.to_path_buf(), t));
+        return Ok((Ok(base.to_path_buf()), t));
     }
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
@@ -206,7 +210,7 @@ pub(super) fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, Pat
             source,
         }
     })?;
-    Ok((top.clone(), top))
+    Ok((wide(&top).map_or_else(|| Ok(top.clone()), Err), top))
 }
 
 /// The symbol of `file` that `name` names: a qualified name (`Type::method`,

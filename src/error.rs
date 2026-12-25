@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use thiserror::Error;
-use tilth_core::TilthError;
 use tilth_core::program::scope::split_qualified;
 use tilth_core::program::shown;
+use tilth_core::{TilthError, UnreadSide};
 
 use crate::exit::Exit;
 use crate::format::{names_phrase, noun, skipped_notes, unread_definitions_note};
-use crate::types::{Skipped, UnreadSide};
+use crate::types::Skipped;
 
 /// Why a query failed. Its `Display` is what the user reads.
 #[derive(Debug, Error)]
@@ -245,7 +245,7 @@ pub(crate) fn suggest_similar(path: &Path) -> Option<String> {
 /// Wraps `strsim::levenshtein`, which iterates `.chars()` so a single CJK
 /// or emoji glyph counts as one edit unit (not 3-4 bytes). Used by both
 /// filename suggestion (`suggest_similar`) and heading suggestion
-/// (`suggest_headings`).
+/// (`read::headings::closest`).
 pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     strsim::levenshtein(a, b)
 }

@@ -12,7 +12,7 @@ use crate::lang::spec::{
     StripFamily, TestRules,
 };
 use crate::lang::treesitter::name_fields;
-use crate::types::OutlineKind;
+use crate::types::{Lang, OutlineKind};
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -447,7 +447,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Java, Lang::Kotlin],
     call_forms: CallForms {
         members_bare: true,
         bases: &["extends_clause"],

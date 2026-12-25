@@ -77,9 +77,10 @@ crates/tilth-core/src/
 │                    Parsed::new is the one door to a parse of code
 ├── outline.rs       Outline: what a file declares, imports and tests.
 │                    node_to_entry builds an entry from what
-│                    lang/definitions.rs says a node defines;
-│                    parse_markdown / heading_level / heading_text
-│                    helpers shared by markdown outline + search defs
+│                    lang/definitions.rs says a node defines
+├── markdown.rs      Markdown: the headings of a text, each with its
+│                    level, text and the lines of its section, and how
+│                    many fenced code blocks it has
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
@@ -128,7 +129,8 @@ crates/tilth-core/src/
 │   │                    the names in a file mean of the target; taken.rs:
 │   │                    what a file takes from what it imports, asked by
 │   │                    callees too; bound.rs: whether a file gives a name
-│   │                    a meaning of its own, asked by leads too
+│   │                    a meaning of its own, asked by leads too;
+│   │                    definers.rs: how many other files define a name
 │   ├── leads.rs         find_callers: call sites of N symbols, each with
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
@@ -313,7 +315,7 @@ src/
 │   └── outline/
 │       ├── mod.rs       Dispatch by FileType
 │       ├── code.rs      Tree-sitter outline for code, tests included
-│       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
+│       ├── markdown.rs  A Markdown text's headings as rows
 │       ├── data.rs      A DataOutline as rows, cut level by level
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       └── fallback.rs  Last-resort head/tail
@@ -879,7 +881,9 @@ bounds it to its `depth` and runs it in parallel through
 `ParallelWalk::collect` builds a visitor per thread, gives it each file,
 and returns what the visitors found, each with its file, in path order. So
 no caller shares a lock between threads to gather the files' results, or
-can forget to sort them. A visitor that breaks ends the walk. What a
+can forget to sort them. A visitor that breaks ends the walk, wherever the
+threads are by then. A walk whose answer must not depend on that takes its
+files from `rounds`, in path order, and reads each round with `read_each`. What a
 caller walk adds up across files (the top N sites of each lead, the
 openings of a name) is still merged under a lock as they arrive: a call
 site holds its file's text, and only the kept ones may stay in memory.
@@ -991,12 +995,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
      them has an owner.
    - `find_defs_heuristic_buf` is a regex-free fallback for languages
      without grammars (Dockerfile, Make).
-   - `find_defs_markdown_buf` handles ATX headings as
-     `HitKind::Heading` hits by walking `section` nodes from the
-     tree-sitter-md block grammar (no manual fence pre-pass needed —
-     the grammar owns the fenced/indented-code-block distinction).
-     The section span comes from the section node's end position;
-     trailing blank lines are trimmed.
+   - `headings_naming` gives a `HitKind::Heading` for each heading of a
+     Markdown file that holds the query as a whole word, with the lines
+     of its section up to the last that is not blank.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
    so a substring is not a hit. Two definitions of one file at the same
@@ -1006,13 +1007,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
    in `rank.rs` puts code defs of any weight above doc-heading defs, so
    the display cap never drops one for a heading.
 
-Both markdown paths (`read/outline/markdown.rs` for outlines and
-`find_defs_markdown_buf` for search defs) share the same parser and
-heading helpers via `outline.rs::{parse_markdown, heading_level,
-heading_text}`. Each walks `section` nodes from the same tree, so the
-fence-state tracking that used to live in two places now lives at the
-parser level — adding a markdown edge case (lazy continuations, info
-strings, …) means teaching the helpers, not chasing copies.
+`tilth_core`'s `Markdown::of` is the one reader of Markdown's grammar.
+Outlines, section reads, the headings a missed one is close to, heading
+hits and the section a usage is labelled with are each a look through its
+list. A `#` in a code block is no heading, and a setext heading (`Title`
+over `===`) is not listed: the grammar opens no section at it.
 
 ### Content / regex search (`content.rs`, regex paths)
 
@@ -1139,9 +1138,12 @@ machinery:
   target of the query, and grok, the write's blast radius and the 2nd hop
   with their own set. The walk runs to the end
   unless the caller passes `limits`, a number of call sites per target;
-  only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
-  looking for it, goes on for the others, and ends once every target is
-  retired. It hands each file's call
+  only the two blast paths do (see Blast). A target that reaches its limit
+  is retired: the walk stops looking for it, goes on for the others, and
+  ends once every target is retired. Such a walk reads the files in path
+  order, `walk::ROUND` at a time, and retires a target only between two
+  rounds, so what it counted by then is the same on any number of threads.
+  It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
   keeps what it shows, merged into a running top N under a total
@@ -1150,7 +1152,10 @@ machinery:
   tree (each `CallerMatch` holds its
   file's text). A capped answer lists where every site is. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
-  text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
+  text names a target, and callers, grok and deps name them in a note. Of a
+  merge conflict that the grammar cannot read as it stands, one side is
+  parsed; a side that was left out and calls a target is an `UnreadSide`,
+  named in the same places (`format::unread_calls_notes`). Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees
   `[caller: foo]` instead of just a line number. A site's `Caller` is
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
@@ -1178,7 +1183,10 @@ machinery:
   or through its module, so `c.New()` leaves a `New` of package `m`
   open and `m.New()` does not. grok judges its callers and its tests
   apart, and notes each section. The 2nd hop looks for the bare names of
-  these labels. It leaves out a caller that is a variable, which nothing
+  these labels, and counts a call only where it can mean one of those
+  callers (`Sought::known`): in a language that calls into theirs
+  (`LangSpec::calls_into`), and, for a type, written with no value before
+  it, as `x.data()` calls a member and never the type `data`. It leaves out a caller that is a variable, which nothing
   calls (`CallerMatch::caller_is_callable`): the call in
   `app = make_app()` runs once, there. A variable whose function holds the
   call is followed, as in `const send = () => target()`. A call names a
@@ -1195,9 +1203,9 @@ machinery:
   direct callers" (indirect dispatch, dead code, framework
   registration). Each target's part names only the skipped files that hold
   its own name. A target with no call site and such a file gets that note
-  and the text search that reads the file, and none of those causes. The
-  second hop's total says `at least` when its walk skipped a file that
-  holds a caller's name.
+  and the text search that reads the file, and none of those causes. When
+  the second hop's walk did not read all that holds a caller's name, a note
+  says so and each of its counts reads `at least`.
 - **Leads** (`leads.rs`, `tilth-core`). A call is found by the name it
   calls, and `errors.New()` is no call of the project's `New` when the file
   imports the `errors` of Go's own library. One rule leaves such a call out
@@ -1221,8 +1229,10 @@ machinery:
     a trait's function (`PathBuf::from_engine()`), or a member that is set
     (`flag.Usage = Usage`). `Openings` collects these on the same walk, so
     whether a lead rules a call out is asked when it ends
-    (`Leads::lead_away`). A name the walk stopped looking for, one the
-    project does not define, or a file too large to read keeps the calls.
+    (`Leads::lead_away`). A name the project does not define, or a file too
+    large to read, keeps the calls. A walk that stopped looking for a name
+    cannot tell where such a lead goes (`Leads::is_unknown`), so its lower
+    bound counts the open calls alone.
   - What is left out is counted in one line (`format::elsewhere_note`).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
@@ -1372,7 +1382,12 @@ machinery:
   of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a name
-  alone. Each `Call` of a dependent has its own `Link`: `Imports` when
+  alone, by how many other files define it (`Dependent::other_definers`,
+  of a file's names the one that the fewest define), fewest first. The
+  walk for callers counts them (`deps/definers.rs`): it parses every file
+  that spells a name searched for, and so every file that defines one. The
+  names to search for are chosen before that walk, so their choice cannot
+  ask for the counts. Each `Call` of a dependent has its own `Link`: `Imports` when
   an import of the target, or of a file that re-exports it, binds the
   first name the call is written with (`CallerMatch::head`: `json` in
   `json.API.Marshal()`, the called name in a bare call), or binds every
@@ -1397,7 +1412,9 @@ machinery:
   (`imports it`, `same package`, `by name`) where it differs from the
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
-  the second, and says how many of each no row shows. Of one dependent it
+  the second, and says how many of each no row shows, and of those by name
+  how many use one no other file defines, or else how many other files
+  define theirs. Of one dependent it
   lists the first 10 rows, and one more for each kind of tie among the
   rest sums them up, so no name and no tie goes unsaid; of the names used
   from one local import it lists 25. `--full` (`full` on `tilth_deps`)
@@ -1435,8 +1452,9 @@ machinery:
   A symbol whose production callers include one its holder's syntax
   leaves open (see callers above) gets the same `By name:` line
   as caller search and grok, and the calls its imports lead elsewhere
-  (see Leads) are counted in the same line. `tilth_diff --blast` counts
-  every call of the name.
+  (see Leads) are counted in the same line. `tilth_diff --blast` counts by
+  the same rules, but for tests and calls in the changed files, which it
+  counts with the others.
 
 ### List (`src/list/`)
 
@@ -1449,7 +1467,8 @@ budget). `Ask::Files` is the CLI's glob query: one pattern, and
 which no MCP tool offers: the tree of every file up to four levels down,
 where a code file's line also gives the names its outline lists, members
 after their holder, with imports and the bindings of a `require` left
-out. A line shows 80 characters of names and counts the rest. A map has
+out, and says where a side of a merge conflict holds more. A line shows 80
+characters of names and counts the rest. A map has
 no default budget. One parallel walk serves all three: it bounds
 itself by `depth`, matches each file's name and its path from the scope
 against the patterns, and returns the matches in path order with every
@@ -1487,6 +1506,14 @@ heading print under any budget. A heading, a "... and 3 more" line and a
 body's elision count everything they do not show. The last line counts
 what the budget left out, which a larger `budget` shows, apart from what
 the caps did, which `full` raises.
+
+A row of the tests section is a test, with the line of its first call and
+how many calls it makes (`×3`), so the cap counts tests. The siblings a cap
+keeps are those nearest the target, functions first, in the order of the
+file. The header names the target as a caller's label does, with the type
+that holds it (`Shape.area`). Where nothing calls the target, a symbol search
+counts the other lines that use its name, and the callers section says so: a
+function handed on as a value has no call to list.
 
 ## Read subsystem (`src/read/`)
 
@@ -1566,10 +1593,8 @@ The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
 4. **`Show::Section` or `Show::Sections`** → `answer_ranges`.
    Each range is a line range (`"45-89"`), one line number (`"45"`,
    read as `"45-45"`) or a heading address
-   (`"## Architecture"`, resolved by `resolve_heading`'s walk over
-   tree-sitter-md `section` nodes — the same parser the search-side
-   `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). The `[section]` header names the lines
+   (`"## Architecture"`, the first of the text's headings with that level
+   and text). The `[section]` header names the lines
    shown and the file's length (`lines 40-89 of 940`, or `3 sections of
    940 lines`), with the token estimate of the lines shown. A
    single-section read has no delimiter; multiple ranges share one
@@ -1659,9 +1684,8 @@ The `outline/` submodule dispatches on `FileType` through
 - `code.rs` — `Rows`: a `tilth_core::Outline`'s entries as rows up to
   a cap, formatted as `[start-end] symbol_name signature`. The suites and
   tests that calls name are rows too, each under the entry that holds it.
-- `markdown.rs` — ATX headings outline via tree-sitter-md `section`
-  walk (no manual fence pre-pass; the grammar handles fenced and
-  indented code blocks).
+- `markdown.rs`: a row for each heading of a Markdown text, and a count
+  of its fenced code blocks, from `tilth_core`'s `Markdown`.
 - `data.rs`: `Rows`, the keys, list items and documents of a JSON, YAML or
   TOML file with their lines, from `tilth_core::DataOutline`. A budget keeps
   them level by level, plain values after the lists and mappings beside
@@ -1989,9 +2013,9 @@ of equals, and stops at one that leaves none. The parser is given the
 ranges to read (`set_included_ranges`) of the text as it stands, so every
 node keeps its line and offset, and a body that spans a conflict prints
 with its markers. `Parsed::lines` empties the lines left out, so a
-signature holds none. Markdown's grammar reads any text and gives no sign
-of an error, but `=======` under a line makes that line a heading, so
-`parse_markdown` always leaves the markers out.
+signature holds none. Markdown's grammar reads a marker as text and gives
+no sign that it was misled, so `Markdown::of` always leaves the markers
+and the base out, and lists the headings of both sides.
 
 When both sides cannot be read together, a definition on the side left
 out is not found, and its name shows as a usage, so the answer names that
@@ -2214,8 +2238,9 @@ again after deleting the repository it came from, and another fails if
     each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved, renamed or neither, count its callers, gated on `--blast`
-    (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
-    search).
+    (`Warning::Blast`, and `Warning::BlastSkipped` for what was not read).
+    `Warning::BlastNotCounted` says that the scope's repository is the home
+    folder, which is not searched.
 12. **Conflict detection** — where the new side is the working tree,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
@@ -2335,8 +2360,10 @@ file's errors before and after, so errors already there stay silent.
 `blast::blast_query` for each file it wrote from the text before
 and after, then walks them all with `blast_within` and puts each `Blast`
 in its file's outcome. It searches the file's package, or, for a file
-outside any package, the call's write boundary (its `scope`, else its
-`root`, else the server's root). Only that walk is bounded by the call's
+outside any package, the folder `Call::callers_in` holds: the call's
+`scope`, else its `root`, else the server's root. A server's root that is
+the file system's or the home folder is not searched, nor is a package
+there (`scope::package_of`), and the section says so. Only that walk is bounded by the call's
 time limit; a walk that runs out of time is left behind, and the section
 says the callers were not checked. The check runs on every successful
 edit in MCP; the `diff: true` argument controls whether the per-edit

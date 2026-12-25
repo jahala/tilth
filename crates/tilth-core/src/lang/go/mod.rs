@@ -13,6 +13,7 @@ use crate::lang::spec::{
     StripFamily, TestRules,
 };
 use crate::lang::treesitter::{compiled_query, has_child, is_bodiless, name_fields};
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -181,7 +182,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::Go),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords::COMMON,

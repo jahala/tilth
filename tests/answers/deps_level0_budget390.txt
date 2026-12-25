@@ -25,7 +25,7 @@ shop/views/page_3.py:9         buy_3                → add_item
 shop/views/page_4.py:5         show_4               → total (imports it)
 shop/views/page_4.py:9         buy_4                → add_item
 
-... and 3 more by name only
+... and 3 more by name only, each by a name no other file defines
 
 ... truncated: the callers by name of 5 of 30 names left out. Search with kind callers for checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27. The 25 searched are the ones other files import by name, then the longest.
 

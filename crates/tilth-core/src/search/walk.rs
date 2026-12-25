@@ -1,10 +1,11 @@
 //! The shared directory walker: one policy for which files every search,
 //! callers walk and map visits.
 
+use std::ffi::OsStr;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
 
 use ignore::{DirEntry, WalkBuilder, WalkState};
@@ -293,6 +294,61 @@ impl ParallelWalk {
         files.sort_unstable_by(|(a, _), (b, _)| a.path().cmp(b.path()));
         files
     }
+}
+
+/// How many files [`rounds`] gives at a time: enough to keep every thread
+/// reading, and few enough that a walk can stop soon.
+pub(super) const ROUND: usize = 64;
+
+/// The files of `walk` in path order, a round at a time, for a walk that may
+/// stop between two: what it has read by then depends on the tree alone.
+pub(super) fn rounds(walk: Walk<'_>) -> Result<impl Iterator<Item = Vec<DirEntry>>, TilthError> {
+    let mut builder = walk_builder(walk)?;
+    let entries = builder.sort_by_file_name(OsStr::cmp).build().flatten();
+    let mut files = entries.filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()));
+    Ok(std::iter::from_fn(move || {
+        let round: Vec<DirEntry> = files.by_ref().take(ROUND).collect();
+        (!round.is_empty()).then_some(round)
+    }))
+}
+
+/// What `read` finds in each of `files`, read on `config`'s threads until its
+/// [`Cancel`] is set, each with its file, in their order.
+pub(super) fn read_each<T: Send>(
+    files: &[DirEntry],
+    config: WalkConfig,
+    read: impl Fn(&Path) -> Option<T> + Sync,
+) -> Vec<(DirEntry, T)> {
+    let threads = config
+        .threads
+        .or_else(|| std::thread::available_parallelism().ok());
+    let threads = threads.map_or(1, NonZeroUsize::get).min(files.len());
+    let next = AtomicUsize::new(0);
+    let (sender, receiver) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let (next, read, sender) = (&next, &read, sender.clone());
+            scope.spawn(move || {
+                while !config.cancel.is_set() {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(file) = files.get(at) else {
+                        return;
+                    };
+                    if let Some(found) = read(file.path()) {
+                        // It fails only without a receiver, which outlives the threads.
+                        let _ = sender.send((at, found));
+                    }
+                }
+            });
+        }
+    });
+    drop(sender);
+    let mut found: Vec<(usize, T)> = receiver.into_iter().collect();
+    found.sort_unstable_by_key(|(at, _)| *at);
+    let found = found.into_iter();
+    found
+        .map(|(at, found)| (files[at].clone(), found))
+        .collect()
 }
 
 /// The builder [`walker`] runs, for a caller that needs a sequential walk

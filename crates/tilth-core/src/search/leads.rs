@@ -14,36 +14,110 @@ use dashmap::DashMap;
 use tree_sitter::Node;
 
 use super::callees::Call;
-use super::callers::{CallerMatch, CallerWalk, Tally, call_sites_at, owners_in_file, walk_naming};
+use super::callers::{
+    CallerMatch, CallerWalk, FileCalls, Tally, call_sites_at, owners_in_file, walk_until_spent,
+};
 use super::deps::bound::{Names, Statement, is_in};
 use super::deps::taken::{Files, Place, User, Word, is_name};
-use super::scope::base_type_name;
+use super::scope::{Caller, SymbolPath, after_qualifier, base_type_name};
 use super::walk::Walk;
 use crate::canonical;
 use crate::error::TilthError;
 use crate::imports::{Taken, Unit};
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::{Reader, Thing};
+use crate::lang::detect_file_type;
 use crate::lang::import_rules::{Binding, Import, Origin, Reference, ancestors, is_under};
 use crate::lang::table::spec;
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::source::{mentions, mentions_of};
-use crate::types::Lang;
+use crate::types::{FileType, Lang};
 
 /// The definitions whose call sites [`find_callers`] looks for.
 #[derive(Clone, Copy)]
 pub struct Sought<'a> {
     /// Their names.
     pub names: &'a HashSet<String>,
+    /// What is known of them. A call that means none of those of its name is
+    /// left out, and so is an owner that no such call reaches. When empty,
+    /// nothing is known.
+    pub known: &'a HashSet<Callable>,
     /// Those of `names` whose owners are asked for too.
     pub owners_of: &'a HashSet<String>,
     /// As [`find_callers_batch`](crate::find_callers_batch) takes them. A call
     /// that the imports of its file lead away does not count.
     pub limits: Option<&'a HashMap<String, usize>>,
-    /// The one file that defines them, by its canonical path, with its text
-    /// when it did. `None` for every definition of the names.
-    pub defined_in: Option<(&'a Path, &'a Parsed)>,
+    /// The files that define each, by their canonical paths. A name that is
+    /// not here is sought for every definition of it.
+    pub defined_in: &'a HashMap<String, HashSet<PathBuf>>,
+    /// One of those files with the text it had when it defined them, which
+    /// the one on disk may do no more.
+    pub before: Option<(&'a Path, &'a Parsed)>,
+}
+
+impl Sought<'_> {
+    /// What is known of `name` that code in `lang` may call. `None` when
+    /// nothing is known of any name.
+    fn known_in(&self, name: &str, lang: Lang) -> Option<impl Iterator<Item = &Callable>> {
+        let into = spec(lang).calls_into;
+        let of_name = self.known.iter().filter(move |callable| {
+            callable.path.name == name && (callable.lang == lang || into.contains(&callable.lang))
+        });
+        (!self.known.is_empty()).then_some(of_name)
+    }
+
+    /// Whether code in `lang` may call a definition of `name`.
+    fn is_in_reach(&self, name: &str, lang: Lang) -> bool {
+        let known = self.known_in(name, lang);
+        known.is_none_or(|mut known| known.next().is_some())
+    }
+
+    /// Whether `site`, the call of `name` at `node` of `file`, may call one. A
+    /// call on a value calls a member, never a type of that name.
+    fn may_be_called<'t>(
+        &self,
+        name: &str,
+        site: &CallerMatch,
+        node: Node<'t>,
+        file: &CallingFile<'_, 't>,
+    ) -> bool {
+        let through_owner = |callable: &Callable| {
+            let owner = callable.path.owner.as_deref();
+            owner.is_some_and(|owner| site.qualifier.as_deref() == Some(after_qualifier(owner)))
+        };
+        self.known_in(name, site.lang).is_none_or(|mut known| {
+            known.any(|callable| {
+                !callable.is_type || through_owner(callable) || !file.is_on_value(node)
+            })
+        })
+    }
+}
+
+/// A definition that code calls by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Callable {
+    /// Its owner and name.
+    pub path: SymbolPath,
+    /// The language it is written in.
+    pub lang: Lang,
+    /// It is a type or a module.
+    pub is_type: bool,
+}
+
+impl Callable {
+    /// The definition that `site` is in, when code may call it.
+    #[must_use]
+    pub fn around(site: &CallerMatch) -> Option<Self> {
+        match &site.caller {
+            Caller::Definition(path) if site.caller_is_callable => Some(Self {
+                path: path.clone(),
+                lang: site.lang,
+                is_type: site.caller_is_type,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// Where the imports of its file lead a call.
@@ -116,6 +190,13 @@ impl Leads {
                 is_closed && package.as_ref().is_none_or(|package| self.lacks(package))
             }
         }
+    }
+
+    /// Whether the walk stopped looking for `name` too soon to say if a call
+    /// with this `lead` reaches what is sought.
+    #[must_use]
+    pub fn is_unknown(&self, name: &str, lead: &Lead) -> bool {
+        *lead != Lead::Open && self.retired.contains(name)
     }
 
     /// Whether the project is known to hold neither `package` nor a module
@@ -279,7 +360,7 @@ where
     let project = Project {
         manifests: Manifests::default(),
         bloom,
-        defined_in: sought.defined_in.map(|(file, _)| file),
+        defined_in: sought.defined_in,
         leads_on: DashMap::new(),
     };
     let openings = Mutex::new(HashMap::new());
@@ -292,7 +373,7 @@ where
             known.add(read);
         }
     };
-    if let Some((path, parsed)) = sought.defined_in {
+    if let Some((path, parsed)) = sought.before {
         let file = CallingFile::new(path, parsed, &project);
         note(&file, sought.names, &HashSet::new());
     }
@@ -308,42 +389,49 @@ where
             }
         }
     };
-    let live = |_: &Path| tally.live(sought.names);
-    let (per_file, skipped_large) = walk_naming(live, walk, visit, bloom, |path, parsed, live| {
+    let named = walk_until_spent(&tally, walk, visit, bloom, |path, parsed, live| {
         let sites = call_sites_at(path, live, parsed);
-        let owners = owners_in_file(parsed, sought.owners_of);
+        let mut owners = owners_in_file(parsed, sought.owners_of);
+        owners.retain(|(name, _)| sought.is_in_reach(name, parsed.lang()));
         let file = CallingFile::new(path, parsed, &project);
         let resolver = spec(parsed.lang()).imports.resolver.as_ref();
         if resolver.is_some_and(|resolver| resolver.outside.is_some()) {
             let called = sites.iter().map(|(node, ..)| node.start_byte()).collect();
             note(&file, live, &called);
         }
-        let sites = sites.into_iter().map(|(node, name, site)| {
+        let sites = sites.into_iter().filter_map(|(node, name, site)| {
+            if !sought.may_be_called(&name, &site, node, &file) {
+                return None;
+            }
             let lead = file.lead(node);
             if lead == Lead::Open {
                 tally.add(&name);
             }
-            (name, lead, site)
+            Some((name, lead, site))
         });
         let sites: Vec<_> = sites.collect();
-        (!sites.is_empty() || !owners.is_empty()).then(|| per_file(sites, owners))
+        let found = (!sites.is_empty() || !owners.is_empty()).then(|| per_file(sites, owners));
+        FileCalls::new(path, parsed, live, found)
     })?;
-    let retired = tally.retired();
+    let mut walked = CallerWalk::from(named);
+    let is_in_reach = |file: &Path, name: &str| match detect_file_type(file) {
+        FileType::Code(lang) => sought.is_in_reach(name, lang),
+        _ => true,
+    };
+    let unread = &mut walked.unread_sides;
+    unread.retain(|side| is_in_reach(&side.path, &side.name));
+    let large = &mut walked.skipped_large;
+    large.retain(|file| sought.names.iter().any(|name| is_in_reach(file, name)));
     let is_whole = walk.file.is_none()
         && walk.glob.is_none_or(str::is_empty)
-        && retired.len() < sought.names.len();
+        && walked.retired.len() < sought.names.len();
     let leads = Leads {
         openings: openings
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner),
         held: is_whole.then(|| held.into_inner().unwrap_or_else(PoisonError::into_inner)),
-        has_unread: !skipped_large.is_empty(),
-        retired: retired.clone(),
-    };
-    let walked = CallerWalk {
-        per_file,
-        skipped_large,
-        retired,
+        has_unread: !walked.skipped_large.is_empty(),
+        retired: walked.retired.clone(),
     };
     Ok((walked, leads))
 }
@@ -352,8 +440,8 @@ where
 struct Project<'a> {
     manifests: Manifests,
     bloom: &'a BloomFilterCache,
-    /// The file whose definitions are sought, when it is one.
-    defined_in: Option<&'a Path>,
+    /// As in [`Sought`].
+    defined_in: &'a HashMap<String, HashSet<PathBuf>>,
     /// Whether a path of names, through a binding of an import of a unit,
     /// leads to a definition there that is not the one sought.
     leads_on: DashMap<(Unit, Binding, Vec<String>), bool>,
@@ -392,6 +480,20 @@ impl<'a, 't> CallingFile<'a, 't> {
         let word = call.word();
         let lead = word.and_then(|word| self.read(&word, call.is_scoped()));
         lead.unwrap_or(Lead::Open)
+    }
+
+    /// Whether the call of the name at `callee` is on a value, as far as the
+    /// file says: not bare, nor through a name one of its imports binds.
+    fn is_on_value(&self, callee: Node<'t>) -> bool {
+        let call = Call::at(callee, self.parsed);
+        let is_named = |word: Word<'t>| {
+            let head = word.path[0];
+            let mut references = self.references();
+            word.path.len() == 1
+                || call.is_scoped()
+                || references.any(|(_, reference)| reference.bound().any(|name| name == head))
+        };
+        !call.word().is_some_and(is_named)
     }
 
     fn user(&self) -> &User<'t> {
@@ -494,7 +596,8 @@ impl<'a, 't> CallingFile<'a, 't> {
     /// Whether `word` leads to definitions in the files `taken` that are not
     /// the ones sought, and leads on from there to no other.
     fn leads_to_another(&self, word: &Word<'t>, taken: &[Taken]) -> bool {
-        let Some(sought) = self.project.defined_in else {
+        let name = word.path[word.path.len() - 1];
+        let Some(sought) = self.project.defined_in.get(name) else {
             return false;
         };
         let mut leads = taken.iter().flat_map(|taken| {
@@ -526,9 +629,10 @@ impl<'a, 't> CallingFile<'a, 't> {
         word: &Word<'t>,
         binding: &Binding,
         files: &[PathBuf],
-        sought: &Path,
+        sought: &HashSet<PathBuf>,
     ) -> bool {
-        let is_sought = |file: &PathBuf| canonical::path(file).map_or(true, |file| file == sought);
+        let is_sought =
+            |file: &PathBuf| canonical::path(file).map_or(true, |file| sought.contains(&file));
         // Only the file it is in says what its default is.
         let is_default = matches!(binding, Binding::Member { member, .. } if member == "default");
         if is_default || files.iter().any(is_sought) {
@@ -651,6 +755,7 @@ fn item(path: &[&str], import: &Import, is_scoped: bool) -> Option<Item> {
 mod tests {
     use super::*;
     use crate::lang::detect_file_type;
+    use crate::search::walk::ROUND;
     use crate::search::walk::WalkConfig;
     use crate::test_paths::relative;
     use crate::types::FileType;
@@ -676,9 +781,14 @@ mod tests {
         });
         let sought = Sought {
             names: &HashSet::from([name.to_owned()]),
+            known: &HashSet::new(),
             owners_of: &HashSet::new(),
             limits: None,
-            defined_in: target
+            defined_in: &target
+                .iter()
+                .map(|(file, _)| (name.to_owned(), HashSet::from([file.clone()])))
+                .collect(),
+            before: target
                 .as_ref()
                 .map(|(file, parsed)| (file.as_path(), parsed)),
         };
@@ -1130,9 +1240,11 @@ mod tests {
         }
         let sought = Sought {
             names: &HashSet::from(["New".to_owned()]),
+            known: &HashSet::new(),
             owners_of: &HashSet::new(),
             limits: None,
-            defined_in: None,
+            defined_in: &HashMap::new(),
+            before: None,
         };
         let walk = Walk {
             glob: Some("*.go"),
@@ -1156,18 +1268,24 @@ mod tests {
         );
         assert_eq!(lead_away(&[file], "New", None), ["a.go:8"]);
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(file.0), file.1).unwrap();
+        for n in 0..=ROUND {
+            std::fs::write(dir.path().join(format!("{n}.go")), file.1).unwrap();
+        }
         let sought = Sought {
             names: &HashSet::from(["New".to_owned()]),
+            known: &HashSet::new(),
             owners_of: &HashSet::new(),
             limits: Some(&HashMap::from([("New".to_owned(), 1)])),
-            defined_in: None,
+            defined_in: &HashMap::new(),
+            before: None,
         };
         let walk = Walk::new(dir.path(), WalkConfig::default());
         let (walked, leads) =
             find_callers(sought, walk, &BloomFilterCache::new(), |sites, _| sites).unwrap();
-        let mut sites = walked.per_file.into_iter().flatten();
-        assert!(!sites.any(|(name, lead, _)| leads.lead_away(&name, &lead)));
+        for (name, lead, _) in walked.per_file.into_iter().flatten() {
+            assert!(!leads.lead_away(&name, &lead));
+            assert_eq!(leads.is_unknown(&name, &lead), lead != Lead::Open);
+        }
 
         let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
         let large = "impl Open for std::path::Path { fn open() {} }\n".repeat(limit / 40);
@@ -1377,9 +1495,11 @@ mod tests {
         let names: HashSet<String> = ["new", "only", "free"].map(String::from).into();
         let sought = Sought {
             names: &names,
+            known: &HashSet::new(),
             owners_of: &names,
             limits: None,
-            defined_in: None,
+            defined_in: &HashMap::new(),
+            before: None,
         };
         let walk = Walk::new(dir.path(), WalkConfig::default());
         let (walked, _) =
@@ -1392,5 +1512,65 @@ mod tests {
         assert_eq!(of("new"), Some(vec!["A".to_string(), "B".to_string()]));
         assert_eq!(of("only"), Some(vec!["B".to_string()]));
         assert_eq!(of("free"), None);
+    }
+
+    /// What is known of a definition leaves out the calls that cannot mean it:
+    /// those of a language that calls none of its own, and, for a type, those
+    /// on a value, which call a member of that name.
+    #[test]
+    fn a_call_that_cannot_mean_what_is_known_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("a.rb", "data()\nx.data()\n"),
+            (
+                "b.ex",
+                "defmodule M do\n  def data(), do: 1\n  def go(), do: data()\nend\n",
+            ),
+            ("c.c", "int c() { return data(); }\n"),
+            ("d.cpp", "void d(V v) { data(1); v.data(); a::data(1); }\n"),
+            (
+                "e.py",
+                "import lib\nlib.data()\nx.data()\nOuter.data()\nself.data()\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let calls = |lang, is_type| {
+            let path = SymbolPath {
+                owner: Some("m.Outer".to_owned()),
+                name: "data".to_owned(),
+            };
+            let known = Callable {
+                path,
+                lang,
+                is_type,
+            };
+            let names = HashSet::from(["data".to_owned()]);
+            let sought = Sought {
+                names: &names,
+                known: &HashSet::from([known]),
+                owners_of: &names,
+                limits: None,
+                defined_in: &HashMap::new(),
+                before: None,
+            };
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let bloom = BloomFilterCache::new();
+            let (walked, _) = find_callers(sought, walk, &bloom, |sites, owners| {
+                let file = |site: &CallerMatch| relative(&site.path, dir.path());
+                let sites = sites.iter();
+                let sites = sites.map(|(.., site)| format!("{}:{}", file(site), site.line));
+                let owners = owners.into_iter().map(|(_, owner)| owner);
+                sites.chain(owners).collect::<Vec<_>>()
+            })
+            .unwrap();
+            walked.per_file.concat()
+        };
+        assert_eq!(calls(Lang::Ruby, false), ["a.rb:1", "a.rb:2"]);
+        assert_eq!(calls(Lang::Elixir, false), ["b.ex:3", "M"]);
+        let in_c = ["c.c:1", "d.cpp:1", "d.cpp:1", "d.cpp:1"];
+        assert_eq!(calls(Lang::C, false), in_c);
+        assert_eq!(calls(Lang::Cpp, true), in_c[..3]);
+        assert_eq!(calls(Lang::Python, true), ["e.py:2", "e.py:4"]);
     }
 }

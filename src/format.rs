@@ -1,9 +1,9 @@
 use std::fmt::{Display, Write};
 use std::path::{Path, PathBuf};
 
-use crate::types::{Skip, Skipped, UnreadSide, ViewMode, estimate_tokens};
+use crate::types::{Skip, Skipped, ViewMode, estimate_tokens};
 use tilth_core::program::shown;
-use tilth_core::{LineRange, Unit};
+use tilth_core::{LineRange, Unit, UnreadSide};
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
 /// `many` otherwise, as in "0 lines", "1 line", "2 lines". In "3 of 5 lines"
@@ -21,6 +21,25 @@ pub(crate) fn noun<'a, N: Copy + PartialEq + From<u8>>(
 /// so a reader never takes a shortened list for the whole.
 pub(crate) fn and_more(total: usize, limit: usize) -> Option<String> {
     (total > limit).then(|| format!("and {} more", total - limit))
+}
+
+/// `n` as a count, one that is a lower bound where `is_partial`.
+pub(crate) fn lower_bound(n: usize, is_partial: bool) -> String {
+    if is_partial {
+        format!("at least {n}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// What follows a name that is called `n` times: ` ×3`, and nothing after one
+/// that is called once.
+pub(crate) fn times(n: usize) -> String {
+    if n > 1 {
+        format!(" ×{n}")
+    } else {
+        String::new()
+    }
 }
 
 /// What marks a row that is there because of its name alone.
@@ -45,7 +64,7 @@ pub(crate) fn calls_by_name_note(name: &str) -> String {
     ))
 }
 
-/// The note that counts the `calls` of `names` a list of callers leaves out
+/// The sentence that counts the `calls` of `names` a list of callers leaves out
 /// because an import rules them out.
 pub(crate) fn elsewhere_note<'a>(
     calls: usize,
@@ -58,7 +77,7 @@ pub(crate) fn elsewhere_note<'a>(
     };
     let names = names_phrase(names);
     Some(format!(
-        "> {calls} {call} of {names} left out: {reach} to another definition of the name."
+        "{calls} {call} of {names} left out: {reach} to another definition of the name."
     ))
 }
 
@@ -150,14 +169,33 @@ pub(crate) fn unread_sides_note(
     })
 }
 
-/// [`unread_sides_note`] for sides that define names, their files relative
-/// to `scope`.
+/// [`unread_sides_note`] for sides that define the names they are listed for,
+/// their files relative to `scope`.
 pub(crate) fn unread_definitions_note(sides: &[UnreadSide], scope: &Path) -> Option<String> {
-    let names = names_phrase(sides.iter().map(|side| side.defines.as_str()));
-    let places = sides
-        .iter()
-        .map(|side| format!("{}:{}", rel(&side.path, scope), span(side.lines)));
-    unread_sides_note(places, &format!("a definition of {names}"))
+    unread_names_note("a definition", sides, scope)
+}
+
+fn unread_names_note(what: &str, sides: &[UnreadSide], scope: &Path) -> Option<String> {
+    let names = names_phrase(sides.iter().map(|side| side.name.as_str()));
+    let mut places: Vec<_> = sides.iter().map(|side| (&side.path, side.lines)).collect();
+    places.dedup();
+    let places = places
+        .into_iter()
+        .map(|(path, lines)| format!("{}:{}", rel(path, scope), span(lines)));
+    unread_sides_note(places, &format!("{what} of {names}"))
+}
+
+/// A sentence for each reason a search for the calls of `names` did not read
+/// what `skipped` holds, relative to `scope`.
+pub(crate) fn unread_calls_notes<'a>(
+    skipped: &Skipped,
+    names: impl IntoIterator<Item = &'a str>,
+    scope: &Path,
+) -> impl Iterator<Item = String> {
+    let files = &skipped.too_large;
+    let files = skipped_files_note(Skip::TooLarge, files, &names_phrase(names), scope);
+    let sides = unread_names_note("a call", &skipped.unread_sides, scope);
+    files.into_iter().chain(sides)
 }
 
 /// The first and last of `lines`, as in `7-8`, or the one line there is.

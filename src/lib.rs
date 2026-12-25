@@ -115,6 +115,7 @@ pub mod __fuzz {
             call: Call {
                 boundary: Boundary::of(path.parent(), None),
                 server_root: None,
+                callers_in: Ok(path.parent().unwrap_or(path).to_path_buf()),
                 diff: true,
             },
         };
@@ -439,7 +440,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("lib.rs"),
-            "pub fn alpha() {}\npub fn beta() { alpha(); }\n",
+            "pub fn alpha() {}\npub fn beta() {\n    alpha();\n}\n",
         )
         .expect("write fixture");
         let walk = || Walk::new(dir.path(), WalkConfig::default());

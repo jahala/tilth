@@ -69,7 +69,7 @@ pub struct LangSpec {
     /// Tree-sitter grammar, or `None` for languages without a shipped grammar
     /// (Dockerfile / Make). `outline_language` does `.map(Into::into)`.
     pub(crate) grammar: Option<LanguageFn>,
-    /// Tree-sitter query for callee extraction (`callee_query_str`).
+    /// Tree-sitter query for callee extraction (`search::callee_query`).
     pub(crate) callee_query: Option<&'static str>,
     /// How a member of a type reaches the others (`search::siblings`). `None`
     /// where tilth does not read it.
@@ -96,19 +96,27 @@ pub struct LangSpec {
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
     /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
-    /// function heads, and the C++ and Swift names that are not the callee of
-    /// a call, whose callee no fixed-depth pattern can reach. Consumers of the
-    /// capture apply it when present.
+    /// function heads and keywords, and the C++ and Swift names that are not
+    /// the callee of a call, whose callee no fixed-depth pattern can reach.
+    /// Read through [`LangSpec::is_call`].
     pub(crate) callee_filter: Option<CalleeFilterFn>,
-    /// Whether a name is a keyword whose use parses as a call, which a list
-    /// of callees leaves out. A search for its callers still finds it.
-    pub(crate) is_callee_keyword: fn(&str) -> bool,
+    /// The other languages whose functions its code calls by their names, as
+    /// parts of one program.
+    pub(crate) calls_into: &'static [Lang],
     /// What the form of a call says of what it calls.
     pub(crate) call_forms: CallForms,
     /// Where its tests are, and how a test file lists them.
     pub tests: TestRules,
     /// The words an outline prints before a name.
     pub words: OutlineWords,
+}
+
+impl LangSpec {
+    /// Whether `callee`, a name `callee_query` captured in `text`, is called.
+    pub(crate) fn is_call(&self, callee: &Node, text: &str) -> bool {
+        let filter = self.callee_filter;
+        filter.is_none_or(|is_call| is_call(callee, text.as_bytes()))
+    }
 }
 
 /// How an import source is recognised as standard-library (and thus noise that

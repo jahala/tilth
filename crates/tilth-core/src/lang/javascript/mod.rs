@@ -10,6 +10,7 @@ use crate::lang::spec::{
     StripFamily, TestRules,
 };
 use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
+use crate::types::Lang;
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -210,7 +211,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::TypeScript, Lang::Tsx],
     call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: WORDS,
@@ -221,7 +222,6 @@ mod tests {
     use super::*;
     use crate::lang::definitions::{Definition, Reader};
     use crate::parsed::parse;
-    use crate::types::Lang;
 
     /// An `export` goes by the declaration it wraps, or by the class it is
     /// given as a value. Any other value has no name an export could go by.

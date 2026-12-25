@@ -195,16 +195,25 @@ fn a_missing_scope_is_refused_on_every_path() {
 
 /// Run the binary in `cwd`, its home folder too, and return its exit code,
 /// stdout and stderr.
+fn run<S: AsRef<OsStr>>(args: &[S], cwd: &Path) -> (Option<i32>, String, String) {
+    run_at_home(cwd, args, cwd)
+}
+
+/// [`run`] for a user whose home folder is `home`.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
-fn run<S: AsRef<OsStr>>(args: &[S], cwd: &Path) -> (Option<i32>, String, String) {
+fn run_at_home<S: AsRef<OsStr>>(
+    home: &Path,
+    args: &[S],
+    cwd: &Path,
+) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_tilth"))
         .args(args)
         .current_dir(cwd)
-        .env("HOME", cwd)
-        .env("USERPROFILE", cwd)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
         .stdin(Stdio::null())
         .output()
         .expect("run tilth");
@@ -438,6 +447,30 @@ fn committed_project() -> tempfile::TempDir {
     .expect("write file");
     git(&["commit", "-qam", "change main"]);
     dir
+}
+
+/// A home folder can be a repository of settings. A scope in it, given from
+/// elsewhere, names the settings and not every project beside them.
+#[test]
+fn a_diff_looks_for_no_callers_in_the_whole_home_folder() {
+    let (home, work) = (committed_project(), committed_project());
+    let changed = home.path().join("src/lib.rs");
+    let text = std::fs::read_to_string(&changed).unwrap();
+    std::fs::write(
+        &changed,
+        text.replacen("shared_helper()", "shared_helper(n: u8)", 1),
+    )
+    .unwrap();
+    let scope = home.path().join("src");
+    let args = ["diff", "--blast", "--scope", scope.to_str().unwrap()];
+    let (code, stdout, stderr) = run_at_home(home.path(), &args, work.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("callers not counted"), "{stdout}");
+    assert!(!stdout.contains("may need updating"), "{stdout}");
+
+    // From the home folder itself, that is what the call names.
+    let (_, stdout, _) = run_at_home(home.path(), &args, home.path());
+    assert!(stdout.contains("may need updating"), "{stdout}");
 }
 
 #[test]

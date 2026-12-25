@@ -145,8 +145,8 @@ pub(crate) fn unread_sides(
 }
 
 /// `text` parsed with `grammar` without its conflict markers, as [`tree`]
-/// does, for a grammar that reads any text and so gives no sign that the
-/// markers misled it.
+/// does, for a grammar that reads a marker as text and so gives no sign that
+/// it was misled.
 pub(crate) fn tree_without_markers(
     grammar: &tree_sitter::Language,
     text: &str,

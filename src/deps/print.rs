@@ -1,12 +1,14 @@
 //! Writes a deps [`Answer`] to its budget, and reads nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::{Display, Write as _};
 use std::path::Path;
 
 use super::Answer;
 use crate::fit::{counted, left_out, longest};
-use crate::format::{and_more, by_name_note, capped_list, noun, rel, rel_unit, skipped_files_note};
+use crate::format::{
+    and_more, by_name_note, capped_list, noun, rel, rel_unit, skipped_files_note, times,
+};
 use crate::scope::Fallback;
 use crate::types::Skip;
 use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
@@ -90,8 +92,8 @@ fn count(steps: &[Step], step: Step) -> usize {
 /// `fallback` and the closing token count included.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
-/// package confirms first, then those found by name only, and a row says
-/// how it is tied to the target. `full` lists every dependent;
+/// package confirms first, then those found by name only, the rarest name
+/// first, and a row says how it is tied to the target. `full` lists every dependent;
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where the
 /// target is not `importable`, every dependent found by name is listed:
@@ -120,8 +122,8 @@ struct Page<'a> {
     /// The scope warning, the header and the by-name note, and when nothing
     /// depends on the target, the note on the files skipped.
     head: String,
-    dependents: Vec<Row>,
-    tests: Vec<Row>,
+    dependents: Vec<Row<'a>>,
+    tests: Vec<Row<'a>>,
     /// The other notes on what was not searched.
     notes: String,
     /// The most names a local import's line lists.
@@ -285,16 +287,21 @@ impl<'a> Page<'a> {
     fn unlisted_dependents(&self, left: &[Step]) -> String {
         let dependents = self.dependents.len() - count(left, Step::Dependent);
         let tests = self.tests.len() - count(left, Step::Test);
-        let rows = || {
-            self.dependents[..dependents]
-                .iter()
-                .chain(&self.tests[..tests])
-        };
+        let rows = self.dependents[..dependents]
+            .iter()
+            .chain(&self.tests[..tests]);
+        let listed: HashSet<&Path> = rows.filter_map(|row| row.first_of).collect();
         let lines = LINKS.into_iter().filter_map(|link| {
-            let total = self.result.used_by.iter().filter(|d| d.link() == link);
-            let listed = rows().filter(|row| row.first_of == Some(link));
-            and_more(total.count(), listed.count())
-                .map(|more| format!("... {more} {}", unlisted(link)))
+            let used_by = self.result.used_by.iter();
+            let rest: Vec<&Dependent> = used_by
+                .filter(|d| d.link() == link && !listed.contains(&*d.path))
+                .collect();
+            let more = and_more(rest.len(), 0)?;
+            let why = match link {
+                Link::Imports | Link::SamePackage => String::new(),
+                Link::ByName => how_rare(&rest),
+            };
+            Some(format!("... {more} {}{why}", unlisted(link)))
         });
         lines.collect::<Vec<_>>().join("\n")
     }
@@ -318,6 +325,27 @@ impl<'a> Page<'a> {
             Some(self.budget),
             "Raise budget, or narrow with scope.",
         )
+    }
+}
+
+/// What the names say of `rest`, dependents by name only with no row: how many
+/// of them use one that no other file defines, or, where each uses shared
+/// names, how many other files define the rarest.
+fn how_rare(rest: &[&Dependent]) -> String {
+    let mut counts: Vec<usize> = rest.iter().map(|d| d.other_definers).collect();
+    counts.sort_unstable();
+    let own = counts.partition_point(|&others| others == 0);
+    match counts[..] {
+        [_, ..] if own == counts.len() => ", each by a name no other file defines".to_owned(),
+        _ if own > 0 => format!(", {own} by a name no other file defines"),
+        [fewest, .., most] if fewest < most => {
+            format!(", each by a name that {fewest} to {most} other files define too")
+        }
+        [others, ..] => {
+            let define = noun(others, "other file defines", "other files define");
+            format!(", each by a name that {others} {define} too")
+        }
+        [] => String::new(),
     }
 }
 
@@ -383,18 +411,18 @@ fn section(heading: &str, items: impl IntoIterator<Item = impl AsRef<str>>) -> S
 }
 
 /// One line of a "Used by" section.
-struct Row {
+struct Row<'a> {
     text: String,
-    /// How the row's dependent is tied to the target, on its first row.
-    first_of: Option<Link>,
+    /// The path of the row's dependent, on its first row.
+    first_of: Option<&'a Path>,
 }
 
 /// The rows of `deps`, in their order. Of one file the first `cap` callers
 /// have a row, and the others one for each kind of `Link` that ties them.
-fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row> {
+fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row<'a>> {
     let mut out = Vec::new();
     for dep in deps {
-        let mut first_of = Some(dep.link());
+        let mut first_of = Some(&*dep.path);
         let mut push = |text| {
             out.push(Row {
                 text,
@@ -472,21 +500,18 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
 fn names<'a>(line: u32, calls: impl IntoIterator<Item = &'a Call>) -> String {
     let mut names: BTreeMap<&str, (u32, usize)> = BTreeMap::new();
     for call in calls {
-        let (first, times) = names.entry(&call.name).or_insert((call.line, 0));
+        let (first, calls) = names.entry(&call.name).or_insert((call.line, 0));
         *first = call.line.min(*first);
-        *times += 1;
+        *calls += 1;
     }
     let mut names: Vec<(&str, (u32, usize))> = names.into_iter().collect();
     names.sort_by_key(|&(_, (first, _))| first);
-    let names = names.into_iter().map(|(name, (first, times))| {
+    let names = names.into_iter().map(|(name, (first, calls))| {
         let mut said = name.to_string();
         if first != line {
             let _ = write!(said, ":{first}");
         }
-        if times > 1 {
-            let _ = write!(said, " ×{times}");
-        }
-        said
+        said + &times(calls)
     });
     names.collect::<Vec<_>>().join(", ")
 }
@@ -568,6 +593,7 @@ mod tests {
                 import_lines: vec![1],
                 via: None,
                 same_package: false,
+                other_definers: 0,
             })
             .collect();
         DepsResult {
@@ -593,6 +619,7 @@ mod tests {
             import_lines: vec![3],
             via: via.map(|v| PathBuf::from(format!("/r/{v}"))),
             same_package: false,
+            other_definers: 0,
         };
         let result = DepsResult {
             target: PathBuf::from("/r/lib.py"),
@@ -959,6 +986,36 @@ mod tests {
         assert!(!full.contains("more by name only"), "{full}");
     }
 
+    /// A bare count of the rest did not say whether to ask for them.
+    #[test]
+    fn the_count_of_the_rest_by_name_says_how_rare_their_names_are() {
+        let rest = |others: [usize; 8]| {
+            let mut result = mostly_by_name();
+            for (dependent, others) in result.used_by.iter_mut().zip(others) {
+                dependent.other_definers = others;
+            }
+            let out = print(&answered(result, false), None, u64::MAX);
+            let line = out.lines().find(|line| line.starts_with("... and "));
+            line.unwrap().to_owned()
+        };
+        assert_eq!(
+            rest([0, 0, 0, 0, 0, 0, 0, 44]),
+            "... and 3 more by name only, 2 by a name no other file defines"
+        );
+        assert_eq!(
+            rest([0; 8]),
+            "... and 3 more by name only, each by a name no other file defines"
+        );
+        assert_eq!(
+            rest([0, 0, 0, 0, 0, 1, 1, 1]),
+            "... and 3 more by name only, each by a name that 1 other file defines too"
+        );
+        assert_eq!(
+            rest([0, 0, 2, 2, 7, 12, 44, 44]),
+            "... and 3 more by name only, each by a name that 12 to 44 other files define too"
+        );
+    }
+
     /// The note explains the header's count of dependents found by name
     /// only: an importer's calls marked by name add no count, and no note.
     #[test]
@@ -1229,6 +1286,7 @@ mod tests {
                     import_lines: Vec::new(),
                     via: None,
                     same_package: false,
+                    other_definers: i % 4,
                 };
                 tie(&mut dependent, links[i / 2 % 3]);
                 dependent
@@ -1298,7 +1356,8 @@ mod tests {
         let tied = answer.result.used_by.iter().filter(|d| d.link() == link);
         let counted = out.lines().find_map(|line| {
             let (count, how) = line.strip_prefix("... and ")?.split_once(" more ")?;
-            (how == unlisted(link)).then(|| count.parse().unwrap())
+            let is_of_link = how.split(", ").next() == Some(unlisted(link));
+            is_of_link.then(|| count.parse().unwrap())
         });
         (tied.filter(is_listed).count(), counted.unwrap_or(0))
     }

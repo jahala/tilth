@@ -95,7 +95,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::CppC),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Cpp],
     call_forms: CallForms {
         dot_follows_value: true,
         ..CallForms::PLAIN
