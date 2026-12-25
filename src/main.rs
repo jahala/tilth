@@ -65,7 +65,8 @@ struct Cli {
     ///
     /// `--callers`: raise the call-site cap from 10 to 100.
     ///
-    /// `--deps`: list every dependent instead of the first 15.
+    /// `--deps`: list every dependent, every row of each and every name
+    /// used from a local import, where the default stops at a cap for each.
     ///
     /// Glob: no effect (glob queries already return a flat file list).
     #[arg(long)]

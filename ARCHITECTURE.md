@@ -85,7 +85,7 @@ crates/tilth-core/src/
 │                        (Unit) they name
 ├── manifests.rs     Manifests: the go.mod, Cargo workspace manifests,
 │                    gemspecs and Gemfile import resolution reads, each
-│                    found and read once per value
+│                    found and read once per value; a workspace's members
 ├── test_structure.rs test_entries: the suites and cases of a test file
 ├── source.rs        OpenFile, the one way tilth opens a file to read
 │                    it; into_text, the one rule for text and binary
@@ -756,7 +756,8 @@ defaults from a `Walk`: the scope, an optional file in it to visit
 alone, an optional glob, and the run's `WalkConfig`. A file, like the
 scope, is a root the caller named: no ignore file hides it and the glob
 does not apply to it. `base_walk_builder(scope, config)` builds the same walker,
-without the glob, for the sequential map, overview and scope-hint walks. `walk_builder(walk)`
+without the glob, for the sequential map, overview and scope-hint walks;
+`narrow` leaves entries out of one. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep, and the list
 bounds it to its `depth` and runs it in parallel through
@@ -1136,8 +1137,7 @@ machinery:
   mean a file or a name in one, as Rust's and Python's can, says which
   (`Target::ByName`). A member of a value is left out, as nothing in the
   file says what the value's type is.
-  The overview's `hot` line counts a package once per importer. Deps,
-  the `hot` line and a read's `Related:` hint show it as `dir/`. A file
+  Deps and a read's `Related:` hint show it as `dir/`. A file
   of the target's own package stays a file of its own. One `Manifests`
   per call reads each manifest once. The imports of Java, Kotlin, Scala,
   C#, PHP `use` and Elixir do not resolve to files: they name a type, a
@@ -1186,12 +1186,17 @@ machinery:
   A file that a second package compiles through `include!` belongs to
   both, so that package's calls of such names are lost. A file's rows
   follow its callers in line order, one per caller and kind of tie, a
-  caller's rows on one line in the order of `Link`; a row shows its mark
+  caller's rows on one line in the order of `Link`; a row says each name
+  once, in line order, with its first line where that is not the row's
+  and its count of calls past one; it shows its mark
   (`imports it`, `same package`, `by name`) where it differs from the
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
-  the second, or all of them with `--full` (`full` on `tilth_deps`), and
-  says how many of each no row shows. Over its budget (`DEFAULT_BUDGET`
+  the second, and says how many of each no row shows. Of one dependent it
+  lists the first 10 rows, and one more for each kind of tie among the
+  rest sums them up, so no name and no tie goes unsaid; of the names used
+  from one local import it lists 25. `--full` (`full` on `tilth_deps`)
+  lifts every one of these caps. Over its budget (`DEFAULT_BUDGET`
   when none is given, on the CLI too) it keeps the longest prefix that
   fits of one order: the local imports' paths, their symbols, the
   external imports, the "Used by" rows, the test rows. The scope
@@ -1965,9 +1970,13 @@ the epoch, from the request's clock) each commit's age counts to.
 `tilth_write` takes up to 20 files in one call. The door (`tool_write`)
 reads every entry once into a `write::Request` before anything is
 written; `write::write` then does every read and every write and gives a
-`Report`, and `print` turns that into the response. Each file has one of three modes. `hash` (the
-default) applies anchored line edits through `edit::apply_batch`.
-`overwrite` writes the whole file and is create-only unless the entry
+`Report`, and `print` turns that into the response. Each file has one of
+three modes, and an entry that sets an argument only another mode reads
+(`edits` beside an overwrite) is refused as that file's failure: the
+caller meant one of the two. An argument that is not given, or is
+`overwrite: false`, sets nothing. `MODE_ARGUMENTS` in the door says which
+mode reads what. `hash` (the default) applies anchored line edits
+through `edit::apply_batch`. `overwrite` writes the whole file and is create-only unless the entry
 passes `overwrite: true`; the replacement goes through a sibling temp
 file and a rename, and a file that already holds the content byte for
 byte is not written: the file reports `unchanged`, as a hash edit that
@@ -2137,9 +2146,9 @@ emitted at `tools/list`. These are the canonical source for argument
 shapes. Each tool's handler first reads its arguments into its own
 `Request` through `tools/args.rs`, and reads only that afterwards. A
 reader treats an argument that is absent, `null`, an empty string or an
-empty array as not given. It refuses a value of the wrong type or out
-of range with one message shape, `<name> must be <what it accepts>, got
-<what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
+empty array as not given; only text to write may be empty. It refuses a
+value of the wrong type or out of range with one message shape, `<name>
+must be <what it accepts>, got <what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
 name the tool's schema does not list, and `tool_write` refuses one in a
 `files` or `edits` entry as that file's failure (#513). The names come
 from the schemas themselves, read once (`tools/unknown.rs`). For each
@@ -2161,7 +2170,7 @@ Grep/Read/Glob" rules. Edit mode appends an `EDIT_MODE_EXTRA` block
 from `prompts/mcp-edit.md` with the `tilth_write` instructions.
 `overview::fingerprint(dir, walk, deadline)` is prepended unless `Config::overview` is
 off, or the server was launched outside any project with no `--scope` —
-a brief summary of language counts, manifests, hot files, and git
+a brief summary of language counts, directories, manifests, and git
 context, opened by the directory it describes.
 
 `AGENTS.md` at the repo root is the user-facing copy of these
@@ -2250,24 +2259,28 @@ user-facing.
   its first line, and counts source files
   with the shared walker, up to 10,000 walk entries (a count cut short
   reads "N+ source files"), and takes the primary language from that
-  count. A second walk of the top two directory levels feeds the
-  `dirs`, `hot` and `tests` lines. It parses the project manifest (`Cargo.toml`,
-  `package.json`, `go.mod`, `pyproject.toml`); one that is not valid in
-  its format shows as `manifest: <file>, unreadable`, is not a cut, and
+  count. It parses the project manifest (`Cargo.toml`,
+  `package.json`, `go.mod`, `pyproject.toml`), which lists the members
+  of a Cargo or npm workspace (`cargo_members` and `npm_members` in the
+  library's `manifests.rs`). A second walk of the top two directory
+  levels, of the project and of each member (`Units`), feeds the `dirs`
+  and `tests` lines; `dirs` shows a member as one directory. A manifest
+  that is not valid in its format shows as `manifest: <file>, unreadable`, is not a cut, and
   leaves every other line as it is. A field of another shape than the
   overview uses (a workspace member's `version.workspace = true`) is
   left out, and the rest is read. It reads `git` context
   (branch and uncommitted file count from one `git status`, each
-  untracked file counted as the uncommitted diff lists it), and emits a
-  few hot-file lines (a Go package counts as one, shown as its
-  directory). Every part takes one deadline, 250 ms
-  (`overview::LIMIT`) from the call, and checks it between its steps: a
+  untracked file counted as the uncommitted diff lists it). It says
+  nothing of which files are imported most: a true count parses every
+  file, which the time limit does not allow on a large tree, and a count
+  over some of them ranks the wrong files (#532). Every part takes one
+  deadline, 250 ms (`overview::LIMIT`) from the call, and checks it between its steps: a
   count cut short reads as a lower bound, and any other part not done in
   time is left out, so a deadline already past gives an empty overview.
   A step that blocks (a slow read or stat) can still run past it. It
   returns an `Overview`: the text, and the `Part`s the deadline cut
   short; it writes nothing itself. Its caller writes one stderr line
-  naming those parts, in the words the lines use (`git`, `hot`, `tests`),
+  naming those parts, in the words the lines use (`git`, `tests`),
   and none when no part was cut, however late the last part ended. A
   count stopped by its 10,000-entry cap is not a cut: every run over that
   tree shows the same lower bound. Wrapped in `catch_unwind`: a panic
