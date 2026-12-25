@@ -1107,8 +1107,9 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
 /// only where one starts or ends: a stretch of lines between two such
 /// points is copied at once to the ranges open over it, or, when none is,
 /// only counted. Past the last requested line the rest of the file is only
-/// counted, so the header can give the file's length. Each range is
-/// valid or the error that rejected it; only valid ranges select, and with none valid feeding stops at once.
+/// counted, so the header can give the file's length. Each range is valid or
+/// the error that rejected it; only valid ranges select, and with none valid
+/// feeding stops at once.
 struct LineSelector {
     /// The valid ranges no line has reached yet, as `(start, end, index)`,
     /// latest start first, so the next to open is the last.
