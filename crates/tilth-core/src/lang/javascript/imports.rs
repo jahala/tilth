@@ -1,5 +1,6 @@
 //! How JavaScript, TypeScript and TSX name other modules: ES imports and
-//! re-exports, `require` calls, and what a file exports of what it requires.
+//! re-exports, `require` and `import()` calls, and what a file exports of what
+//! it requires.
 
 use std::path::{Path, PathBuf};
 
@@ -16,11 +17,14 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         // A file that does not parse can hold an `import` alone.
         outlined: &["import_statement", "import"],
         // ES statements are at the top of a module; a `require` call of
-        // one string literal is wherever the code runs it.
+        // one string literal, and an `import()`, whose module a comment for
+        // the bundler or the options of the import can stand beside, is
+        // wherever the code runs it.
         query: "(program [(import_statement) (export_statement source: (_))] @statement)
                 (call_expression
                   function: (identifier)
-                  arguments: (arguments . (string) .)) @statement",
+                  arguments: (arguments . (string) .)) @statement
+                (call_expression function: (import)) @statement",
         max_depth: None,
         read,
     },
@@ -73,7 +77,7 @@ fn is_external(source: &str) -> bool {
     !(source.starts_with('.') || source.starts_with("@/") || source.starts_with("~/"))
 }
 
-/// Read an `import` or a re-export, or a call when it is Node's `require`.
+/// Read an `import` or a re-export, or a call when it loads a module.
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
     match node.kind() {
         // Only a re-export names a module: `export { x } from "m"`,
@@ -105,34 +109,59 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
             }
         }
         _ => {
-            if let Some(source) = required_module(node, src) {
-                let bindings = required_bindings(node, src);
-                let statement = require_statement(node);
+            if let Some(source) = loaded_module(node, src) {
+                let module = module_value(node);
+                let bindings = module.map_or_else(Vec::new, |m| required_bindings(m, src));
+                let statement = module.map_or(node, require_statement);
+                let exported = module.and_then(|module| commonjs_export(module, src));
                 out.push(Reference::Import {
                     import: Import::new(statement, source, unquote(source, src), bindings),
                     within: Vec::new(),
                     modules: Vec::new(),
-                    passes: commonjs_export(node, src).map_or(Passes::Nothing, Passes::CommonJs),
+                    passes: exported.map_or(Passes::Nothing, Passes::CommonJs),
                 });
             }
         }
     }
 }
 
-/// The string literal a `require("m")` call names its module by, when the
-/// call is Node's. The query matched a call of a bare name with one string
-/// argument; a call of any other name, or of a `require` the file declares
-/// as a function in a scope around the call, is no import. A `require` bound
-/// any other way (a parameter, a variable) is taken as Node's: a bundle's
-/// module wrapper and `createRequire` both bind one that is.
-fn required_module<'tree>(call: Node<'tree>, src: &str) -> Option<Node<'tree>> {
-    let callee = call.child_by_field_name("function")?;
-    if text(callee, src) != "require" || declares_require_around(call, src) {
+/// The string literal that an `import("m")` names its module by, or a
+/// `require("m")` call that is Node's. The query matched a call of a bare name
+/// with one string argument; a call of any other name, or of a `require` the
+/// file declares as a function in a scope around the call, is no import. A
+/// `require` bound any other way (a parameter, a variable) is taken as Node's:
+/// a bundle's module wrapper and `createRequire` both bind one that is.
+fn loaded_module<'tree>(call: Node<'tree>, src: &str) -> Option<Node<'tree>> {
+    let is_nodes = |callee| text(callee, src) == "require" && !declares_require_around(call, src);
+    if !is_dynamic_import(call) && !is_nodes(call.child_by_field_name("function")?) {
         return None;
     }
-    call.child_by_field_name("arguments")?
-        .named_child(0)
-        .filter(|argument| argument.kind() == "string")
+    let arguments = call.child_by_field_name("arguments")?;
+    let mut cursor = arguments.walk();
+    let first = arguments
+        .named_children(&mut cursor)
+        .find(|argument| argument.kind() != "comment");
+    first.filter(|argument| argument.kind() == "string")
+}
+
+/// Whether `call` is `import("m")`, which a type can be read off too.
+fn is_dynamic_import(call: Node) -> bool {
+    let callee = call.child_by_field_name("function");
+    callee.is_some_and(|callee| callee.kind() == "import")
+}
+
+/// The expression that has the module a call loads for its value: the call
+/// itself, but for an `import()`, which gives a promise, the `await` of it.
+/// `None` where nothing awaits it there.
+fn module_value(call: Node) -> Option<Node> {
+    if !is_dynamic_import(call) {
+        return Some(call);
+    }
+    let awaited = call.parent().filter(|p| p.kind() == "await_expression")?;
+    let in_parentheses = awaited
+        .parent()
+        .filter(|p| p.kind() == "parenthesized_expression");
+    Some(in_parentheses.unwrap_or(awaited))
 }
 
 /// Whether a block or the module around `node` declares a function named
@@ -151,13 +180,14 @@ fn declares_require_around(node: Node, src: &str) -> bool {
         })
 }
 
-/// The statement a `require` call's value flows into through property reads,
-/// calls, and an assignment or declaration: `const { a } = require("m");`,
-/// `var b = require("m").b;`, `exports.c = require("m");`, `require("m");`.
-/// It names what the file takes. A call whose value goes anywhere else, such
-/// as an argument or an arrow function's body, is its own statement.
-fn require_statement(call: Node) -> Node {
-    let mut node = call;
+/// The statement that a module loaded by a call, the value of `module`, flows
+/// into through property reads, calls, and an assignment or declaration:
+/// `const { a } = require("m");`, `var b = require("m").b;`,
+/// `exports.c = require("m");`, `require("m");`. It names what the file takes.
+/// One that goes anywhere else, such as an argument or an arrow function's
+/// body, is its own statement.
+fn require_statement(module: Node) -> Node {
+    let mut node = module;
     while let Some(parent) = node.parent() {
         match parent.kind() {
             "lexical_declaration" | "variable_declaration" | "expression_statement" => {
@@ -372,15 +402,16 @@ fn re_exported(statement: Node, src: &str) -> Vec<Binding> {
     named.collect()
 }
 
-/// The names a `require("m")` call's value is declared under.
+/// The names that the module a call loads, the value of `module`, is declared
+/// under.
 /// `const m = require("m")` binds the module;
 /// `const { a, b: c } = require("m")` and `const a = require("m").a` bind
 /// members of it. A value put anywhere else binds no name.
-fn required_bindings(call: Node, src: &str) -> Vec<Binding> {
-    let read = call.parent().filter(|p| {
-        p.kind() == "member_expression" && p.child_by_field_name("object") == Some(call)
+fn required_bindings(module: Node, src: &str) -> Vec<Binding> {
+    let read = module.parent().filter(|p| {
+        p.kind() == "member_expression" && p.child_by_field_name("object") == Some(module)
     });
-    let value = read.unwrap_or(call);
+    let value = read.unwrap_or(module);
     let Some(pattern) = value
         .parent()
         .filter(|d| {
@@ -787,6 +818,28 @@ mod tests {
         assert_eq!(script_imports(shadowed), spans(&[]));
     }
 
+    /// An `import()` loads its module when it runs, and in a type names it. Its
+    /// statement is the one that takes the module, or the call itself where
+    /// nothing awaits it, as what follows is the code's own.
+    #[test]
+    fn a_dynamic_import_is_an_import() {
+        let js = "const Page = lazy(() => import(\"./Page\"));\nconst {\n  tally,\n} = await import(/* chunk: x */ \"./ledger\");\nimport(\"./data.json\", { with: { type: \"json\" } })\n  .then((data) => show(data));\n";
+        assert_eq!(
+            script_imports(js),
+            spans(&[
+                ("./Page", 1, 1, 1),
+                ("./ledger", 4, 2, 4),
+                ("./data.json", 5, 5, 5)
+            ])
+        );
+        let ts = "type Till = import(\"./till\").Till;\nlet tax: typeof import(\"./tax\");\n";
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(sources(ts, lang), ["./till", "./tax"], "{lang:?}");
+        }
+        let unnamed = "import(name);\nimport(`./tpl/${name}`);\nimport.meta.url;\n";
+        assert_eq!(script_imports(unnamed), spans(&[]));
+    }
+
     /// What a file exports of each module it requires (#446).
     /// Assigning `module.exports` the module makes its exports the file's;
     /// a spread passes every name on beside the file's own; a property of
@@ -964,6 +1017,25 @@ mod tests {
                 ("./g", vec![member("g", "g")]),
                 ("./effect", vec![]),
                 ("./h", vec![]),
+            ],
+        );
+    }
+
+    /// What an `import()` gives is a promise, and the module once it is awaited.
+    #[test]
+    fn an_awaited_import_binds_the_names_it_is_declared_under() {
+        let js = "const fs = await import(\"fs\");\n\
+                  const { join, resolve: r } = await import(\"path\");\n\
+                  const g = (await import(\"./g\")).g;\n\
+                  const later = import(\"./later\");\n";
+        assert_binds(
+            js,
+            Lang::JavaScript,
+            &[
+                ("fs", vec![whole("fs")]),
+                ("path", vec![member("join", "join"), member("r", "resolve")]),
+                ("./g", vec![member("g", "g")]),
+                ("./later", vec![]),
             ],
         );
     }

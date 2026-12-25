@@ -1004,7 +1004,8 @@ machinery:
   submodule `pkg/mod.py` when there is one. A JavaScript or TypeScript
   `require("m")` call of one string literal, at any depth, is an
   import of `m` like an ES `import`, unless the file declares a
-  function `require` in a scope around it. A specifier naming a
+  function `require` in a scope around it, and so is an `import("m")`. A
+  specifier naming a
   JavaScript file that is not there names its TypeScript source, by the
   compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`), and in a
   TypeScript file it does so where both are there. A

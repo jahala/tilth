@@ -2006,6 +2006,30 @@ fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
     (local, result.uses_external)
 }
 
+/// A page that is loaded only when it is shown has a file that uses it.
+#[test]
+fn a_file_loaded_by_a_dynamic_import_has_a_dependent() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Page.tsx",
+        "export default function Page() {}\nexport const title = 1;\n",
+    );
+    write(
+        tmp.path(),
+        "App.tsx",
+        "const Page = lazy(() => import(\"./Page\"));\nexport async function name() {\n  const { title } = await import(\"./Page\");\n  return title;\n}\n",
+    );
+    assert_eq!(
+        links_of(tmp.path(), "Page.tsx"),
+        [("App.tsx".to_string(), true, None)]
+    );
+    assert_eq!(
+        units_used_by(tmp.path(), "App.tsx"),
+        [("Page.tsx".to_string(), vec!["title".to_string()])]
+    );
+}
+
 #[test]
 fn a_file_of_any_kind_has_the_files_that_import_it() {
     for (target, content, importer, import) in [

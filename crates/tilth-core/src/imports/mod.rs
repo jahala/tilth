@@ -40,7 +40,7 @@ pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
 /// source. A JavaScript or TypeScript re-export (`export … from "m"`)
 /// imports `m` too, and so does a `require("m")` call anywhere in the
 /// file, unless the file declares a function `require` in a scope around
-/// the call. A Rust `mod m;` is no statement; see
+/// the call, and an `import("m")`, which a type can be read off too. A Rust `mod m;` is no statement; see
 /// [`rust_mod_declarations`]. In C and C++ an `#include` or `#import` is an
 /// import, in Bash a `source` or `.` command, in Ruby a `require`,
 /// `require_relative`, `load` or `autoload` call, and in PHP a `use`, and an
@@ -337,6 +337,7 @@ mod tests {
         "export { a } from \"a\";",
         "export * from \"a\";",
         "export*from\"a\";",
+        "import(\"a\").then(f);",
     ];
 
     const TS_STATEMENTS: &[&str] = &[
@@ -348,7 +349,6 @@ mod tests {
     #[test]
     fn a_statement_that_opens_like_an_import_is_none() {
         for (lang, line) in [
-            (Lang::JavaScript, "import(\"a\").then(f);"),
             (Lang::JavaScript, "import.meta.url;"),
             (Lang::JavaScript, "export { a };"),
             (Lang::JavaScript, "export { fromEvent };"),
