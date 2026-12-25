@@ -11,46 +11,7 @@ use std::sync::{Arc, LazyLock, mpsc};
 use ignore::{DirEntry, WalkBuilder, WalkState};
 
 use crate::error::TilthError;
-
-// Directories that are always skipped — build artifacts, dependencies, VCS internals.
-// Keep this list even when ignore files are disabled; it covers common
-// high-volume directories that are rarely useful search targets.
-pub(crate) const SKIP_DIRS: &[&str] = &[
-    ".git",
-    ".jj",
-    ".hg",
-    ".svn",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "__pycache__",
-    ".pycache",
-    "vendor",
-    ".next",
-    ".nuxt",
-    "coverage",
-    ".cache",
-    ".tox",
-    ".venv",
-    "site-packages",
-    ".eggs",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".pytest_cache",
-    ".turbo",
-    ".parcel-cache",
-    ".svelte-kit",
-    "out",
-    ".output",
-    ".vercel",
-    ".netlify",
-    ".gradle",
-    ".idea",
-    ".scala-build",
-    ".bloop",
-    ".metals",
-];
+use crate::source::SKIP_DIRS;
 
 /// The flag that stops a walk: once it is set, the walker hands out no
 /// further entry below the walk's root. Clones share the flag.
