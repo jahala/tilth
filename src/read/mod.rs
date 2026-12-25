@@ -104,6 +104,7 @@ struct Head {
     /// The file's length.
     bytes: u64,
     lines: u32,
+    lossy: bool,
 }
 
 /// What a read holds of one file, so it can print without reading it again.
@@ -316,11 +317,17 @@ fn answered(path: &Path, bytes: u64, lines: u32, body: Body) -> FileAnswer {
         path: path.to_path_buf(),
         bytes,
         lines,
+        lossy: false,
     };
     FileAnswer { head, body }
 }
 
 impl FileAnswer {
+    fn decoded(mut self, lossy: bool) -> Self {
+        self.head.lossy = lossy;
+        self
+    }
+
     /// Whether the file shows whole in `view` for being small, so may need
     /// an outline to show where it does not fit. Only a smart view chooses.
     fn is_small(&self, view: View) -> bool {
@@ -385,27 +392,28 @@ fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<FileAnswer,
 /// The line ranges or headings `ranges` of `path`.
 fn answer_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<FileAnswer, Error> {
     Ok(match collect_blocks(path, ranges)? {
-        Some((blocks, bytes, lines)) => {
-            let lines = u32::try_from(lines).unwrap_or(u32::MAX);
-            answered(path, bytes, lines, Body::Ranges { blocks, anchors })
-        }
+        Some((blocks, head)) => FileAnswer {
+            head,
+            body: Body::Ranges { blocks, anchors },
+        },
         None => empty(path),
     })
 }
 
-/// The whole text of `path` by the rule of [`into_text`], and the file's
-/// length, for a view that reshapes the whole file. `None` for a file with
+/// The text of `path` by [`into_text`], its byte length and whether decoding
+/// replaced any bytes, for a view that reshapes the whole file. `None` for a file with
 /// no text to reshape: an empty or a binary file, or a pipe, socket or
 /// device, which [`default_view`] shows. It opens and fails the way
 /// [`answer_file`] does.
 ///
 /// [`into_text`]: tilth_core::program::source::into_text
-fn read_text(path: &Path) -> Result<Option<(String, u64)>, Error> {
+fn read_text(path: &Path) -> Result<Option<(String, u64, bool)>, Error> {
     let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
         return Ok(None);
     };
     let bytes = file.read_all().map_err(|e| path_error(path, e))?;
-    Ok(tilth_core::program::source::into_text(bytes).map(|text| (text, file.len())))
+    let lossy = invalid_utf8(&bytes);
+    Ok(tilth_core::program::source::into_text(bytes).map(|text| (text, file.len(), lossy)))
 }
 
 /// The default view of `path`, for the signature and stripped views of a
@@ -481,12 +489,12 @@ fn answer_file(
         };
     if let Some(mode) = header_only {
         let mut counter = LineCounter::default();
-        stream(&head, &mut reader, |chunk| {
+        let lossy = stream(&head, &mut reader, |chunk| {
             counter.feed(chunk);
             ControlFlow::Continue(())
         })
         .map_err(|e| path_error(path, e))?;
-        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)));
+        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)).decoded(lossy));
     }
 
     // A log, CSV or unknown-type file that gets its outline shows only its
@@ -507,7 +515,7 @@ fn answer_file(
         // The views see the text without its byte-order mark.
         let (mark, unmarked) = head.split_at(head.len() - strip_bom_bytes(&head).len());
         let mut collector = EndsCollector::new(view.shape());
-        stream(unmarked, &mut reader, |chunk| {
+        let lossy = stream(unmarked, &mut reader, |chunk| {
             collector.feed(chunk);
             ControlFlow::Continue(())
         })
@@ -526,7 +534,7 @@ fn answer_file(
                 if let Some(cap) = full_cap {
                     let outline = FileOutline::Text(outline.into());
                     let body = Body::OverCap { cap, outline };
-                    return Ok(answered(path, byte_len, line_count, body));
+                    return Ok(answered(path, byte_len, line_count, body).decoded(lossy));
                 }
                 if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
                     let outline = Outlined {
@@ -537,7 +545,7 @@ fn answer_file(
                         outline,
                         whole: None,
                     };
-                    return Ok(answered(path, byte_len, line_count, body));
+                    return Ok(answered(path, byte_len, line_count, body).decoded(lossy));
                 }
                 // OGATE prefers the full view, which needs the lines these
                 // ends left out: the file is read whole below, and outlined
@@ -554,6 +562,7 @@ fn answer_file(
     let tokens = estimate_tokens(byte_len);
     // The head was not binary, so the bytes are text, unless the file was
     // rewritten since the head was read.
+    let lossy = invalid_utf8(&bytes);
     let Some(content) = tilth_core::program::source::into_text(bytes) else {
         let mime = format::mime_from_ext(path);
         return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
@@ -563,6 +572,7 @@ fn answer_file(
         path: path.to_path_buf(),
         bytes: byte_len,
         lines: count_lines(content.as_bytes()),
+        lossy,
     };
     let body = 'body: {
         let over_cap = full_cap.filter(|&cap| byte_len > cap);
@@ -716,17 +726,69 @@ impl LineCounter {
 /// input ends or `each` breaks. This is the one streamed pass of the read
 /// paths: `head` is what a caller already holds of the file, and the rest
 /// streams through one buffer, so a pass that keeps only what it needs
-/// never holds the file in memory.
+/// never holds the file in memory. Returns whether the bytes seen were invalid UTF-8.
 fn stream(
     head: &[u8],
     rest: impl Read,
     mut each: impl FnMut(&[u8]) -> ControlFlow<()>,
-) -> io::Result<()> {
-    if each(head).is_break() {
-        return Ok(());
+) -> io::Result<bool> {
+    let mut check = Utf8Check::default();
+    let mut feed = |chunk: &[u8]| {
+        check.feed(chunk);
+        each(chunk)
+    };
+    if feed(head).is_continue() {
+        let mut buf = vec![0u8; STREAM_CHUNK];
+        read_chunks(rest, &mut buf, feed)?;
     }
-    let mut buf = vec![0u8; STREAM_CHUNK];
-    read_chunks(rest, &mut buf, each)
+    Ok(check.lossy())
+}
+
+fn invalid_utf8(bytes: &[u8]) -> bool {
+    bytes
+        .utf8_chunks()
+        .next()
+        .is_some_and(|part| !part.invalid().is_empty())
+}
+
+/// Hash edits require the entire file to be valid, even for a read of one line.
+/// Keep only an unfinished character across chunks, never a whole line.
+#[derive(Default)]
+struct Utf8Check {
+    pending: Vec<u8>,
+    invalid: bool,
+}
+
+impl Utf8Check {
+    fn feed(&mut self, mut bytes: &[u8]) {
+        if self.invalid {
+            return;
+        }
+        while !self.pending.is_empty() {
+            let Some((&next, rest)) = bytes.split_first() else {
+                return;
+            };
+            self.pending.push(next);
+            bytes = rest;
+            if !invalid_utf8(&self.pending) {
+                self.pending.clear();
+            } else if self.pending.len() == 4 {
+                self.invalid = true;
+                return;
+            }
+        }
+        if let Some(part) = bytes.utf8_chunks().next() {
+            if part.valid().len() + part.invalid().len() < bytes.len() {
+                self.invalid = true;
+            } else {
+                self.pending.extend_from_slice(part.invalid());
+            }
+        }
+    }
+
+    fn lossy(&self) -> bool {
+        self.invalid || !self.pending.is_empty()
+    }
 }
 
 /// Open `path` through [`OpenFile`], the one open path of every read, with
@@ -937,7 +999,7 @@ struct Block {
 /// or `None` for an empty file and for a pipe, socket or device, which has
 /// no fixed contents: both show as empty, whatever their well-formed
 /// ranges.
-fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, u64, usize)>, Error> {
+fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, Head)>, Error> {
     if ranges.is_empty() {
         return Err(Error::InvalidSection {
             section: String::new(),
@@ -977,7 +1039,7 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, u6
         .collect();
 
     let mut selector = LineSelector::new(&resolved);
-    match &text {
+    let lossy = match &text {
         Some(text) => stream(text, io::empty(), |chunk| selector.feed(chunk)),
         None => file
             .reader()
@@ -1004,7 +1066,13 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, u6
         let text = String::from_utf8_lossy(&selected).into_owned();
         blocks.push(Block { start, end, text });
     }
-    Ok(Some((blocks, file.len(), total)))
+    let head = Head {
+        path: path.to_path_buf(),
+        bytes: file.len(),
+        lines: u32::try_from(total).unwrap_or(u32::MAX),
+        lossy,
+    };
+    Ok(Some((blocks, head)))
 }
 
 /// Slices the requested line ranges out of a file fed to it in order, in
@@ -2309,6 +2377,7 @@ pub(crate) mod tests {
                     path: path.clone(),
                     bytes: len,
                     lines,
+                    lossy: false,
                 };
                 let head = print::full_skipped_head(&head, full_cap());
                 format!("{head}\n\n{outline}")
@@ -2348,14 +2417,23 @@ pub(crate) mod tests {
             assert!(estimate_tokens(len) > TOKEN_THRESHOLD);
             let content = tilth_core::program::source::into_text(bytes.clone()).unwrap();
             let lines = count_lines(&bytes);
-            let full_header = format::file_header(&path, len, lines, ViewMode::Full);
+            let warning = if name == "invalid.log" {
+                print::LOSSY
+            } else {
+                ""
+            };
+            let full_header = format::file_header(&path, len, lines, ViewMode::Full) + warning;
             let cache = OutlineCache::new();
 
             let out = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
             assert_eq!(out, format!("{full_header}\n\n{content}"), "{name}");
 
             let out = read_whole(&path, View::Auto { anchors: true }, None, &cache).unwrap();
-            let numbered = format::hashlines(&content, 1);
+            let numbered = if warning.is_empty() {
+                format::hashlines(&content, 1)
+            } else {
+                content.clone()
+            };
             assert_eq!(out, format!("{full_header}\n\n{numbered}"), "{name}, edit");
 
             let budget = 2_000;
@@ -2364,10 +2442,59 @@ pub(crate) mod tests {
             let text = strip_bom(&content);
             let file_type = detect_file_type(&path);
             let outline = outline::generate(&path, file_type, text, usize::MAX);
-            let header = format::file_header(&path, len, lines, ViewMode::Outline);
+            let header = format::file_header(&path, len, lines, ViewMode::Outline) + warning;
             let outline = outline::Outline::Text(&outline);
             let expected = outline::shown(&header, &outline, len, budget);
             assert_eq!(out, expected, "{name}, budget");
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_warns_even_outside_the_requested_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("name.rs");
+        let cache = OutlineCache::new();
+        std::fs::write(&path, b"fn coffee() {}\n// caf\xe9\n").unwrap();
+        let anchors = true;
+        let whole = read_whole(&path, View::Auto { anchors }, None, &cache).unwrap();
+        assert!(whole.contains("caf�"), "{whole}");
+        for out in [
+            whole,
+            read_section(&path, "1", anchors, &cache).unwrap(),
+            read_whole(&path, View::Signature, None, &cache).unwrap(),
+            read_whole(&path, View::Stripped, None, &cache).unwrap(),
+        ] {
+            assert!(
+                out.contains("not valid UTF-8") && out.contains("hash edit"),
+                "{out}"
+            );
+            assert!(!out.contains("|fn coffee"), "{out}");
+        }
+
+        // A replacement character written literally is editable.
+        std::fs::write(&path, "fn coffee() {}\n// caf�\n").unwrap();
+        let out = read_whole(&path, View::Auto { anchors }, None, &cache).unwrap();
+        assert!(
+            !out.contains("not valid UTF-8") && out.contains("|fn coffee"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_across_chunk_boundaries() {
+        for (bytes, lossy) in [
+            ("aé茶🌱".as_bytes(), false),
+            (&b"before\xf0\x9f\x8c"[..], true),
+            (&b"a\x80after"[..], true),
+            (&b"a\xe9\nafter"[..], true),
+        ] {
+            for size in 1..=bytes.len() {
+                let mut check = Utf8Check::default();
+                for chunk in bytes.chunks(size) {
+                    check.feed(chunk);
+                }
+                assert_eq!(check.lossy(), lossy, "{bytes:?}, {size}");
+            }
         }
     }
 

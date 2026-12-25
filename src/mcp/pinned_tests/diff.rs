@@ -192,8 +192,7 @@ fn build(root: &Path) {
                 "fixtures/pair_b.rs",
                 b"pub fn one() -> u32 {\n    2\n}\n\npub fn two() -> u32 {\n    2\n}\n",
             ),
-            // Text git diffs, but not UTF-8, which the structural diff reads
-            // strictly.
+            // A Latin-1 comment must not hide the changed function.
             (
                 "fixtures/latin1.rs",
                 b"pub fn one() -> u32 {\n    2 // \xe9\n}\n",

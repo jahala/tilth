@@ -20,8 +20,7 @@ allow-dbg-in-tests = true
 # first 512 bytes, else lossy UTF-8. A strict decode drops a whole file, or a
 # search's later matches, over one byte.
 # The hash-anchored writes decode strictly, through
-# `tilth_core::program::source::read_to_string`, and each other strict read
-# carries an #[expect] that names its issue.
+# `tilth_core::program::source::read_to_string`, and nothing else does.
 
 # A path becomes text only through `tilth_core::program::shown::path`, which
 # prints `/` between components on every platform (#426), and quotes and escapes a

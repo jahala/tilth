@@ -6,8 +6,7 @@
 //! Search, symbols, outlines and reads all follow it, so a Latin-1 file is
 //! searched, parsed and shown alike, and a binary one is skipped alike.
 //! Only the hash-anchored writes read strictly, through [`read_to_string`]:
-//! they write lines back, and must never turn a byte into U+FFFD. The
-//! structural diff reads strictly too, until #536.
+//! they write lines back, and must never turn a byte into U+FFFD.
 //!
 //! A UTF-8 byte-order mark (U+FEFF, bytes `EF BB BF`) is an encoding marker,
 //! not text. Left in place it sits in front of line 1, so `str::trim_start`
