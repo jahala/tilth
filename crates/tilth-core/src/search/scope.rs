@@ -437,7 +437,7 @@ impl Holder {
 /// first node to start on the line, in source order, whose enclosing
 /// definition defines it. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
-fn definition_at<'t>(
+pub(super) fn definition_at<'t>(
     root: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,

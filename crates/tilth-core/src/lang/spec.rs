@@ -261,9 +261,9 @@ pub(crate) enum OwnObject {
     InQuery,
     /// By a name the grammar reads as any other: Python's `self`.
     Named(&'static str),
-    /// By the name a method of the file gives it, read from the file's root
-    /// and its text. `None` in a file without a method.
-    Receiver(fn(Node, &str) -> Option<String>),
+    /// By the name the method gives it, whose node this reads from the
+    /// method's. `None` where it gives none.
+    Receiver(for<'t> fn(Node<'t>) -> Option<Node<'t>>),
 }
 
 /// How a language's definitions read as the entries of an outline.
