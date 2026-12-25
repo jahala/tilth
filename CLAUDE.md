@@ -59,7 +59,11 @@ src/
   error.rs             Error: why a read, a search, --deps or grok has no answer. Takes in TilthError; from_io() is the one mapping of a system error.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
-    mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
+    mod.rs             MCP server (JSON-RPC on stdio): run(), and the instructions, SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
+    message.rs         Request and Response, the messages over the wire. A Response holds a result or an error, never both.
+    connection.rs      Connection: one client's session. Acts on each message, holds tool calls while the client is asked for its roots, and keeps the server's root.
+    roots.rs           RootsRequests (the roots/list requests and their answers), the folders an answer offers, and launch_root(), the root of a server no client has named one for.
+    calls.rs           call(): one tool call within its time limit. dispatch_tool() runs the tool a name stands for, on the Services every call shares.
     tools/
       mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given (only text to write may be ""); a wrong type or range is refused, naming the argument and what was sent.
