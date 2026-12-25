@@ -830,7 +830,7 @@ every walk visits files by the same policy:
 - **Always-skipped directories** (`SKIP_DIRS`): build artifacts,
   dependency caches, VCS internals — `.git`, `node_modules`, `target`,
   `dist`, `build`, `__pycache__`, `vendor`, `.next`, `.venv`,
-  `.mypy_cache`, etc. ~30 entries.
+  `site-packages`, `.mypy_cache`, etc. ~30 entries.
 - **`.tilthignore`** files are always honored, at the scope and above it.
 - **`.gitignore`, global gitignore, `.git/info/exclude` and `.ignore`
   files are off by default**, because grep-style queries need to see
