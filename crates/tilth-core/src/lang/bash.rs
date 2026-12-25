@@ -47,14 +47,12 @@ fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 /// -p` declares none.
 fn declared(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     let mut cursor = node.walk();
-    let name = node
-        .children(&mut cursor)
+    node.children(&mut cursor)
         .find_map(|child| match child.kind() {
             "variable_assignment" => extract_definition_name(child, lines),
             "variable_name" => Some(node_text_simple(child, lines, NodeTextMode::Full)),
             _ => None,
-        });
-    name
+        })
 }
 
 /// Whether `node` is a `local`, `declare` or `typeset` command, without the

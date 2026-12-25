@@ -144,10 +144,10 @@ fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
         }
     }
     let mut named = submodules;
-    if !members.is_empty() {
-        if let Some(module) = module_file(dir, &import.source) {
-            named.extend(members.into_iter().map(|binding| (module.clone(), binding)));
-        }
+    if !members.is_empty()
+        && let Some(module) = module_file(dir, &import.source)
+    {
+        named.extend(members.into_iter().map(|binding| (module.clone(), binding)));
     }
     (!named.is_empty()).then_some(Target::ByName(named))
 }

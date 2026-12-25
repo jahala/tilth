@@ -314,15 +314,13 @@ pub(super) fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(S
     let mut cursor = parsed.root().walk();
     loop {
         let node = cursor.node();
-        if let Some(definition) = super::scope::definition(node, lines, lang) {
-            if names.contains(&definition.name)
-                && !definition.is_bodiless()
-                && !definition.thing().is_binding()
-            {
-                if let Some(owner) = super::scope::definition_owner(node, lines, lang) {
-                    owners.push((definition.name, owner));
-                }
-            }
+        if let Some(definition) = super::scope::definition(node, lines, lang)
+            && names.contains(&definition.name)
+            && !definition.is_bodiless()
+            && !definition.thing().is_binding()
+            && let Some(owner) = super::scope::definition_owner(node, lines, lang)
+        {
+            owners.push((definition.name, owner));
         }
         if cursor.goto_first_child() || cursor.goto_next_sibling() {
             continue;

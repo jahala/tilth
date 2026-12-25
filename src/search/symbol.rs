@@ -439,10 +439,10 @@ fn definitions_in(
 ) -> FileDefs {
     // Try tree-sitter structural detection
     let file_type = detect_file_type_with_content(path, content);
-    if let FileType::Code(lang) = file_type {
-        if let Some(ts_lang) = outline_language(lang) {
-            return find_defs_treesitter(path, wanted, &ts_lang, lang, content, file_lines, mtime);
-        }
+    if let FileType::Code(lang) = file_type
+        && let Some(ts_lang) = outline_language(lang)
+    {
+        return find_defs_treesitter(path, wanted, &ts_lang, lang, content, file_lines, mtime);
     }
 
     // Without a syntax tree no definition has a known owner, so the query is

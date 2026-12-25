@@ -156,11 +156,11 @@ fn multiset_subtract(pre: &[ParseError], post: Vec<ParseError>) -> Vec<ParseErro
     let mut new_errors = Vec::new();
     for e in post {
         let key = (e.kind, e.detail.clone());
-        if let Some(count) = remaining.get_mut(&key) {
-            if *count > 0 {
-                *count -= 1;
-                continue;
-            }
+        if let Some(count) = remaining.get_mut(&key)
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
         }
         new_errors.push(e);
     }

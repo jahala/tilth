@@ -142,10 +142,10 @@ fn named(code: &[Token], home: &[String]) -> Vec<Named> {
         let Some(start) = base.and_then(|depth| home.get(..depth)) else {
             continue;
         };
-        if let [colons, tree @ ..] = &code[at + 1..] {
-            if colons.text == "::" {
-                leaves(tree, start, &mut names);
-            }
+        if let [colons, tree @ ..] = &code[at + 1..]
+            && colons.text == "::"
+        {
+            leaves(tree, start, &mut names);
         }
     }
     names

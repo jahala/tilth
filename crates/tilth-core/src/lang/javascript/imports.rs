@@ -122,13 +122,12 @@ fn declares_require_around(node: Node, src: &str) -> bool {
         .filter(|scope| matches!(scope.kind(), "program" | "statement_block"))
         .any(|scope| {
             let mut cursor = scope.walk();
-            let declares = scope.named_children(&mut cursor).any(|declaration| {
+            scope.named_children(&mut cursor).any(|declaration| {
                 declaration.kind() == "function_declaration"
                     && declaration
                         .child_by_field_name("name")
                         .is_some_and(|name| text(name, src) == "require")
-            });
-            declares
+            })
         })
 }
 

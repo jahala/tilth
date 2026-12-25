@@ -366,11 +366,11 @@ fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) 
 fn hidden(hit: &Hit, content: &str) -> HashSet<u32> {
     let range = hit.range();
     let mut hidden = strip::strip_noise(content, &hit.path, range);
-    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path)) {
-        if let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit)) {
-            let keep: HashSet<u32> = keep.into_iter().collect();
-            hidden.extend((start..=end).filter(|n| !keep.contains(n)));
-        }
+    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path))
+        && let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit))
+    {
+        let keep: HashSet<u32> = keep.into_iter().collect();
+        hidden.extend((start..=end).filter(|n| !keep.contains(n)));
     }
     hidden
 }

@@ -330,10 +330,10 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
     // The mark is invisible in the line an agent reads, so content put in
     // place of the first line rarely holds it.
     let mark = &content[..content.len() - tilth_core::program::source::strip_bom(content).len()];
-    if let Some(first) = lines.first_mut() {
-        if !first.text.starts_with(mark) {
-            first.text = Cow::Owned(format!("{mark}{}", first.text));
-        }
+    if let Some(first) = lines.first_mut()
+        && !first.text.starts_with(mark)
+    {
+        first.text = Cow::Owned(format!("{mark}{}", first.text));
     }
     lines
 }

@@ -178,8 +178,8 @@ fn attribute_name<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> Option<
 fn arguments(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     let mut cursor = node.walk();
     // Node is Copy (arena index) — the returned node survives cursor drop.
-    let result = node.children(&mut cursor).find(|c| c.kind() == "arguments");
-    result
+
+    node.children(&mut cursor).find(|c| c.kind() == "arguments")
 }
 
 /// Extract function name from the first argument of a `def`/`defp`/`defmacro` call.

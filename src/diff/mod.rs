@@ -494,11 +494,11 @@ fn expand_parent_shorthand(rev: &str) -> Result<String, DiffError> {
     if let Some(commit) = rev.strip_suffix("^!") {
         return Ok(format!("{commit}^..{commit}"));
     }
-    if let Some((commit, n)) = rev.rsplit_once("^-") {
-        if n.bytes().all(|b| b.is_ascii_digit()) {
-            let n = if n.is_empty() { "1" } else { n };
-            return Ok(format!("{commit}^{n}..{commit}"));
-        }
+    if let Some((commit, n)) = rev.rsplit_once("^-")
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        let n = if n.is_empty() { "1" } else { n };
+        return Ok(format!("{commit}^{n}..{commit}"));
     }
     Ok(rev.to_string())
 }
@@ -692,12 +692,13 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
     let raw = run_git_diff(source, &sides, repo)?;
     let mut files = patch_overlays(&raw, &sides, repo);
     // A patch with text in it but no file header is not a clean result.
-    if let Source::Patch(path) = source {
-        if files.is_empty() && !raw.trim().is_empty() {
-            return Err(DiffError::NoFileInPatch {
-                patch: path.clone(),
-            });
-        }
+    if let Source::Patch(path) = source
+        && files.is_empty()
+        && !raw.trim().is_empty()
+    {
+        return Err(DiffError::NoFileInPatch {
+            patch: path.clone(),
+        });
     }
     let mut untracked_left_out = 0;
     if sides.new == Side::WorkingTree {
@@ -849,10 +850,10 @@ fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), Diff
         return Ok((base.to_path_buf(), top?));
     };
     let full = lexical_normalize(&base.join(path));
-    if let Ok(t) = top {
-        if relative_to(&full, &t).is_some() {
-            return Ok((base.to_path_buf(), t));
-        }
+    if let Ok(t) = top
+        && relative_to(&full, &t).is_some()
+    {
+        return Ok((base.to_path_buf(), t));
     }
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
@@ -1236,12 +1237,11 @@ fn log(
     let scope = scope.as_ref();
     // A directory known before any commit is read is refused once, here,
     // whether or not the range touched it.
-    if let Some(spec) = scope {
-        if let Some(f) = &spec.function {
-            if spec.is_dir || spec.is_dir_on_disk {
-                return Err(spec.function_needs_a_file(f));
-            }
-        }
+    if let Some(spec) = scope
+        && let Some(f) = &spec.function
+        && (spec.is_dir || spec.is_dir_on_disk)
+    {
+        return Err(spec.function_needs_a_file(f));
     }
 
     // Fields end in NUL so a subject may hold any other character; the

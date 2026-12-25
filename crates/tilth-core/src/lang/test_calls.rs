@@ -95,10 +95,8 @@ fn test_call<'a>(node: Node, text: &'a str) -> Option<(&'a str, String)> {
 /// The first child of `node` of one of `kinds`.
 fn child_of<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
     let mut cursor = node.walk();
-    let found = node
-        .children(&mut cursor)
-        .find(|child| kinds.contains(&child.kind()));
-    found
+    node.children(&mut cursor)
+        .find(|child| kinds.contains(&child.kind()))
 }
 
 #[cfg(test)]

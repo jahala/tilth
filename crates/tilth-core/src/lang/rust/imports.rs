@@ -197,10 +197,10 @@ fn inline_modules(node: Node, src: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut ancestor = node.parent();
     while let Some(module) = ancestor {
-        if module.kind() == "mod_item" {
-            if let Some(name) = module.child_by_field_name("name") {
-                names.push(text(name, src).to_string());
-            }
+        if module.kind() == "mod_item"
+            && let Some(name) = module.child_by_field_name("name")
+        {
+            names.push(text(name, src).to_string());
         }
         ancestor = module.parent();
     }
@@ -421,10 +421,10 @@ fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
     for end in ends {
         let (module, left) = path.split_at(end);
         let rel: PathBuf = module.split("::").collect();
-        if let Some(found) = try_module(&base.join(&rel)) {
-            if spelled_exactly(base, &found) {
-                return Some((found, left.trim_start_matches("::")));
-            }
+        if let Some(found) = try_module(&base.join(&rel))
+            && spelled_exactly(base, &found)
+        {
+            return Some((found, left.trim_start_matches("::")));
         }
     }
     None

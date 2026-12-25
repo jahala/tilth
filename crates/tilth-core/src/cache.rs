@@ -165,10 +165,10 @@ impl OutlineCache {
         render: impl FnOnce(usize) -> String,
     ) -> Arc<str> {
         let slot = self.texts.entry((path.to_path_buf(), max_lines));
-        if let Entry::Occupied(ref occupied) = slot {
-            if occupied.get().mtime == mtime {
-                return Arc::clone(&occupied.get().outline);
-            }
+        if let Entry::Occupied(ref occupied) = slot
+            && occupied.get().mtime == mtime
+        {
+            return Arc::clone(&occupied.get().outline);
         }
         let outline: Arc<str> = render(max_lines).into();
         self.store(
@@ -197,10 +197,10 @@ impl OutlineCache {
         }
 
         let slot = self.trees.entry(path.to_path_buf());
-        if let Entry::Occupied(ref occupied) = slot {
-            if occupied.get().mtime == mtime {
-                return Some(Arc::clone(&occupied.get().parsed));
-            }
+        if let Entry::Occupied(ref occupied) = slot
+            && occupied.get().mtime == mtime
+        {
+            return Some(Arc::clone(&occupied.get().parsed));
         }
 
         // Stale or absent — parse and fill the held entry. Every `?` below

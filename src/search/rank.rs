@@ -314,10 +314,10 @@ fn context_proximity(
         let match_root = pkg_cache.entry(match_dir).or_insert_with_key(|dir| {
             tilth_core::program::lang::package_root(dir).map(std::path::Path::to_path_buf)
         });
-        if let Some(mr) = match_root {
-            if mr == cp_root {
-                score += 75;
-            }
+        if let Some(mr) = match_root
+            && mr == cp_root
+        {
+            score += 75;
         }
     }
 

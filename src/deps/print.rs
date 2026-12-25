@@ -418,17 +418,17 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
             (first_line(caller), caller.to_string(), line, link)
         });
         // A file whose imports of the target tie none of its calls.
-        if !dep.calls.iter().any(|call| call.link == Link::Imports) {
-            if let Some(line) = dep.import_lines.first() {
-                let loc = format!("{file}:{line}");
-                match &dep.via {
-                    Some(via) => {
-                        let via = rel(via, scope);
-                        push(format!("{loc:<30} imports it through {via}"));
-                    }
-                    None => {
-                        push(format!("{loc:<30} imports it"));
-                    }
+        if !dep.calls.iter().any(|call| call.link == Link::Imports)
+            && let Some(line) = dep.import_lines.first()
+        {
+            let loc = format!("{file}:{line}");
+            match &dep.via {
+                Some(via) => {
+                    let via = rel(via, scope);
+                    push(format!("{loc:<30} imports it through {via}"));
+                }
+                None => {
+                    push(format!("{loc:<30} imports it"));
                 }
             }
         }

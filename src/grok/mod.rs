@@ -116,13 +116,12 @@ fn parse_target_spec(s: &str) -> TargetSpec {
         if !right.is_empty()
             && right.bytes().all(|b| b.is_ascii_digit())
             && (left.contains('/') || left.contains('.'))
+            && let Ok(line) = right.parse::<u32>()
         {
-            if let Ok(line) = right.parse::<u32>() {
-                return TargetSpec::PathLine {
-                    path: PathBuf::from(left),
-                    line,
-                };
-            }
+            return TargetSpec::PathLine {
+                path: PathBuf::from(left),
+                line,
+            };
         }
     }
     TargetSpec::Symbol(s.to_string())

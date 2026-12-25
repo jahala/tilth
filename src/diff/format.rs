@@ -486,10 +486,10 @@ fn format_symbol_line(change: &SymbolChange) -> String {
     let mut s = format!("{marker:<8} {}", change.qualified_name());
 
     // A signature already holds the name, so it follows the name whole.
-    if change.change.edit() == Some(Edit::Signature) {
-        if let (Some(old), Some(new)) = (&change.old_sig, &change.new_sig) {
-            let _ = write!(s, " — {old} → {new}");
-        }
+    if change.change.edit() == Some(Edit::Signature)
+        && let (Some(old), Some(new)) = (&change.old_sig, &change.new_sig)
+    {
+        let _ = write!(s, " — {old} → {new}");
     }
 
     // Line number at column ~50, at least two spaces after the text.

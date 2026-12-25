@@ -12,7 +12,7 @@
 //! panics on unusual symbol names, off-by-ones in the `max_lines` budget.
 
 use libfuzzer_sys::fuzz_target;
-use tilth::__fuzz::{outline, test_outline, Lang};
+use tilth::__fuzz::{Lang, outline, test_outline};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(content) = std::str::from_utf8(data) else {

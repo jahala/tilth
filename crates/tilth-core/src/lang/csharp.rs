@@ -50,10 +50,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 fn is_constant(node: Node) -> bool {
     node.parent().is_some_and(|declaration| {
         let mut cursor = declaration.walk();
-        let found = declaration
+        declaration
             .children(&mut cursor)
-            .any(|c| c.kind() == "modifier" && has_child(c, "const"));
-        found
+            .any(|c| c.kind() == "modifier" && has_child(c, "const"))
     })
 }
 

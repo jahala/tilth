@@ -1349,111 +1349,98 @@ mod tests {
     /// package's class, and one by an alias.
     #[test]
     fn a_language_whose_imports_do_not_say_keeps_every_call() {
-        let cases: &[(&str, &[(&str, &str)])] = &[
+        let cases = [
             (
                 "open",
-                &[
-                    ("a.kt", "package a\n\nfun java.nio.file.Path.open() = 1\n"),
-                    (
-                        "b.kt",
-                        "package b\n\nimport java.nio.file.Path\nimport a.open\n\nfun f(p: Path) {\n    p.open()\n    Path.open()\n}\n",
-                    ),
-                ],
+                ("a.kt", "package a\n\nfun java.nio.file.Path.open() = 1\n"),
+                (
+                    "b.kt",
+                    "package b\n\nimport java.nio.file.Path\nimport a.open\n\nfun f(p: Path) {\n    p.open()\n    Path.open()\n}\n",
+                ),
             ),
             (
                 "open",
-                &[
-                    (
-                        "a.swift",
-                        "import Foundation\nextension URL { static func open() {} }\n",
-                    ),
-                    (
-                        "b.swift",
-                        "import Foundation\nfunc f(u: URL) { URL.open(); u.open() }\n",
-                    ),
-                ],
+                (
+                    "a.swift",
+                    "import Foundation\nextension URL { static func open() {} }\n",
+                ),
+                (
+                    "b.swift",
+                    "import Foundation\nfunc f(u: URL) { URL.open(); u.open() }\n",
+                ),
             ),
             (
                 "open",
-                &[
-                    (
-                        "a.rb",
-                        "require 'json'\nmodule JSON\n  def self.open\n  end\nend\n",
-                    ),
-                    ("b.rb", "require 'json'\nJSON.open()\n"),
-                ],
+                (
+                    "a.rb",
+                    "require 'json'\nmodule JSON\n  def self.open\n  end\nend\n",
+                ),
+                ("b.rb", "require 'json'\nJSON.open()\n"),
             ),
             (
                 "open",
-                &[
-                    (
-                        "a.js",
-                        "const lib = require('lib');\nlib.prototype.open = function () {};\n",
-                    ),
-                    ("b.js", "const lib = require('lib');\nlib.open();\n"),
-                ],
+                (
+                    "a.js",
+                    "const lib = require('lib');\nlib.prototype.open = function () {};\n",
+                ),
+                ("b.js", "const lib = require('lib');\nlib.open();\n"),
             ),
             (
                 "run",
-                &[
-                    (
-                        "Engine.java",
-                        "class Engine {\n  static void run() {}\n  void go(Engine e) { run(); e.run(); this.run(); }\n}\n",
-                    ),
-                    (
-                        "Use.java",
-                        "import x.Engine;\nclass Use { void f() { Engine.run(); } }\n",
-                    ),
-                ],
+                (
+                    "Engine.java",
+                    "class Engine {\n  static void run() {}\n  void go(Engine e) { run(); e.run(); this.run(); }\n}\n",
+                ),
+                (
+                    "Use.java",
+                    "import x.Engine;\nclass Use { void f() { Engine.run(); } }\n",
+                ),
             ),
             (
                 "show",
-                &[
-                    (
-                        "order.ex",
-                        "defmodule Shop.Order do\n  def show(id), do: id\nend\n",
-                    ),
-                    (
-                        "web.ex",
-                        "defmodule Web do\n  alias Shop.Order\n  alias Other.Repo\n  def page(id) do\n    Order.show(id)\n    Repo.show(id)\n  end\nend\n",
-                    ),
-                ],
+                (
+                    "order.ex",
+                    "defmodule Shop.Order do\n  def show(id), do: id\nend\n",
+                ),
+                (
+                    "web.ex",
+                    "defmodule Web do\n  alias Shop.Order\n  alias Other.Repo\n  def page(id) do\n    Order.show(id)\n    Repo.show(id)\n  end\nend\n",
+                ),
             ),
             (
                 "run",
-                &[
-                    (
-                        "e.php",
-                        "<?php\nclass Engine {\n  static function run() {}\n}\n",
-                    ),
-                    ("f.php", "<?php\nuse Lib\\Engine;\nEngine::run();\n"),
-                ],
+                (
+                    "e.php",
+                    "<?php\nclass Engine {\n  static function run() {}\n}\n",
+                ),
+                ("f.php", "<?php\nuse Lib\\Engine;\nEngine::run();\n"),
             ),
             (
                 "Run",
-                &[
-                    ("E.cs", "class Engine { public static void Run() {} }\n"),
-                    (
-                        "F.cs",
-                        "using Engine = Other.Engine;\nclass F { void G() { Engine.Run(); } }\n",
-                    ),
-                ],
+                ("E.cs", "class Engine { public static void Run() {} }\n"),
+                (
+                    "F.cs",
+                    "using Engine = Other.Engine;\nclass F { void G() { Engine.Run(); } }\n",
+                ),
             ),
             (
                 "run",
-                &[
-                    ("E.scala", "object Engine { def run() = 1 }\n"),
-                    (
-                        "F.scala",
-                        "import x.Engine\nobject F { val a = Engine.run() }\n",
-                    ),
-                ],
+                ("E.scala", "object Engine { def run() = 1 }\n"),
+                (
+                    "F.scala",
+                    "import x.Engine\nobject F { val a = Engine.run() }\n",
+                ),
             ),
         ];
-        for (name, files) in cases {
-            assert_eq!(lead_away(files, name, None), [""; 0], "{}", files[0].0);
-            let target = Some(files[0].0);
-            assert_eq!(lead_away(files, name, target), [""; 0], "{}", files[0].0);
+        for (name, target, user) in cases {
+            let files = [target, user];
+            assert_eq!(lead_away(&files, name, None), [""; 0], "{}", target.0);
+            assert_eq!(
+                lead_away(&files, name, Some(target.0)),
+                [""; 0],
+                "{}",
+                target.0
+            );
         }
     }
 

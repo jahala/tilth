@@ -38,10 +38,9 @@ fn is_enum(node: Node) -> bool {
     let modifiers = node.child(0).filter(|c| c.kind() == "modifiers");
     modifiers.is_some_and(|modifiers| {
         let mut cursor = modifiers.walk();
-        let found = modifiers
+        modifiers
             .children(&mut cursor)
-            .any(|modifier| has_child(modifier, "enum"));
-        found
+            .any(|modifier| has_child(modifier, "enum"))
     })
 }
 

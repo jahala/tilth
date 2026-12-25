@@ -73,11 +73,11 @@ fn write_via_temp(
     // file after the caller verified it, so drop the temp and report staleness
     // rather than clobbering their write. An unreadable target counts as
     // changed — the file the caller verified is no longer there to write over.
-    if let Some(expected) = expected {
-        if !tilth_core::program::source::read(path).is_ok_and(|current| current == expected) {
-            let _ = std::fs::remove_file(&tmp);
-            return Ok(WriteOutcome::Stale);
-        }
+    if let Some(expected) = expected
+        && !tilth_core::program::source::read(path).is_ok_and(|current| current == expected)
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(WriteOutcome::Stale);
     }
     std::fs::rename(&tmp, path)
         .inspect_err(|_| {

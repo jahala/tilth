@@ -174,10 +174,10 @@ enum Overwrite {
 fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<Overwrite> {
     use std::io::Write as _;
 
-    if let Some(p) = path.parent() {
-        if !p.as_os_str().is_empty() {
-            fs::create_dir_all(p)?;
-        }
+    if let Some(p) = path.parent()
+        && !p.as_os_str().is_empty()
+    {
+        fs::create_dir_all(p)?;
     }
     match fs::File::create_new(path) {
         Ok(mut f) => f.write_all(content.as_bytes()).map(|()| Overwrite::Created),
@@ -249,10 +249,10 @@ fn refuse_symlink_target(_path: &Path) -> std::io::Result<()> {
 /// `overwrite` path, so neither mode can write through an in-scope symlink.
 fn write_append(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    if let Some(p) = path.parent() {
-        if !p.as_os_str().is_empty() {
-            fs::create_dir_all(p)?;
-        }
+    if let Some(p) = path.parent()
+        && !p.as_os_str().is_empty()
+    {
+        fs::create_dir_all(p)?;
     }
     let mut f = open_append(path)?;
     f.write_all(content.as_bytes())

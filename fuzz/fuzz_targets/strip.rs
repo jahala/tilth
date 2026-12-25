@@ -6,17 +6,12 @@
 //! a single panic on a `.split_at()` at a non-char boundary would surface
 //! here.
 
-use std::path::Path;
 use libfuzzer_sys::fuzz_target;
+use std::path::Path;
 use tilth::__fuzz::strip_noise;
 
 const PATHS: &[&str] = &[
-    "a.rs",
-    "a.py",
-    "a.go",
-    "a.js",
-    "a.ts",
-    "a.txt", // falls through to None lang
+    "a.rs", "a.py", "a.go", "a.js", "a.ts", "a.txt", // falls through to None lang
 ];
 
 fuzz_target!(|data: &[u8]| {
