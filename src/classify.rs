@@ -124,7 +124,7 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
     // 8. A list of symbol names. Text, a regex (/foo,bar/) or a glob
     //    (*.{rs,ts}) may hold a comma too, so every part must be a name. A
     //    list of one distinct name is that name's query.
-    if Names::split(query).nth(1).is_some() && Names::split(query).all(is_symbol_name) {
+    if lists_names(query) {
         let names = Names::parse(query)?;
         return match names[..] {
             [name] => classify(name, scope),
@@ -134,6 +134,11 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
 
     // 9. Everything else
     Ok(Classified::Search(Find::Text(query)))
+}
+
+/// Whether `query` is two or more symbol names with commas between them.
+pub(crate) fn lists_names(query: &str) -> bool {
+    Names::split(query).nth(1).is_some() && Names::split(query).all(is_symbol_name)
 }
 
 /// Does this single-token query look like an exact symbol name?
@@ -290,6 +295,27 @@ fn is_regex_shaped(query: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// Does a query read as literal text hold a sign of a regex? Each is one that
+/// text cut from code seldom holds:
+///
+/// - `^` at the start or `$` at the end;
+/// - `.*` or `.+`;
+/// - a backslash before `b`, `d`, `s` or `w`, or before a character it makes
+///   literal (`\(`, `\.`);
+/// - a `|` that joins what stands on both sides (`Abort()|Next()`). One beside
+///   a space, another `|` or the bracket of a closure is an operator.
+pub(crate) fn has_pattern_sign(query: &str) -> bool {
+    let b = query.as_bytes();
+    b.len() > 1 && (b.starts_with(b"^") || b.ends_with(b"$"))
+        || b.windows(2).any(|pair| match pair {
+            [b'.', b'*' | b'+'] => true,
+            [b'\\', c] => br"bdsw.()[]{}|*+?".contains(c),
+            _ => false,
+        })
+        || b.windows(3)
+            .any(|w| w[1] == b'|' && !b" \t|({".contains(&w[0]) && !b" \t|)=>".contains(&w[2]))
 }
 
 /// `rest` starts right after a `{`: is it `n}`, `n,}` or `n,m}`, a regex
@@ -531,6 +557,45 @@ mod tests {
                 "{query:?} should stay a glob, got {:?}",
                 classify(query, &scope)
             );
+        }
+    }
+
+    #[test]
+    fn a_pattern_sign_is_syntax_that_code_seldom_holds() {
+        for query in [
+            "^use ",
+            "return;$",
+            "fn .*answer",
+            "fn .+answer",
+            r"\bfoo",
+            r"handle\w+",
+            r"router\.get",
+            r"foo\(",
+            "a|b",
+            "Abort()|Next()",
+            "TODO:|FIXME:",
+        ] {
+            assert!(has_pattern_sign(query), "{query}");
+        }
+        for query in [
+            "",
+            "^",
+            "$",
+            "a ^ b",
+            "$this->run",
+            "string | null",
+            "a || b",
+            "a||b",
+            "x |= y",
+            "x|>run",
+            ".map(|x| x.id)",
+            "each { |x| x.id }",
+            "each {|x| x.id }",
+            r"line\n",
+            r"C:\Temp",
+            "foo(bar)[0]?",
+        ] {
+            assert!(!has_pattern_sign(query), "{query}");
         }
     }
 

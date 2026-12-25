@@ -114,7 +114,7 @@ src/
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
   search/
-    mod.rs             Query, Find and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
+    mod.rs             Query, Find, Door and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
@@ -122,7 +122,7 @@ src/
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
-    answer.rs          The search answer as data: Part, Layout, Facet, Entry, Section, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, CallerBody, Impact.
+    answer.rs          The search answer as data: Part, OtherReading (what else a query that found nothing may mean), Layout, Facet, Entry, Section, Body, Fence; for callers, Callers, CallerPart, CallSites, Site, CallerBody, Impact.
     enrich.rs          Every read a search answer needs past the search itself: scopes, bodies, callees, siblings, Markdown sections, the file overview.
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     locations.rs       Where every match is, in an answer that does not show them all: every location, or counts per file, in 1,000 tokens.

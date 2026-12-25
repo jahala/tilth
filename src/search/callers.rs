@@ -507,7 +507,7 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
-    use crate::search::{window, Find, Names};
+    use crate::search::{window, Door, Find, Names};
     use std::fmt::Write as _;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::WalkConfig;
@@ -517,6 +517,7 @@ mod tests {
     fn callers_of(query: &str, walk: Walk<'_>, expand: usize, full: bool) -> String {
         let query = Query {
             find: Find::Callers(Names::parse(query).unwrap()),
+            door: Door::Mcp,
             walk,
             context: None,
             full,
@@ -539,6 +540,7 @@ mod tests {
         .unwrap();
         let query = Query {
             find: Find::Callers(Names::parse("target").unwrap()),
+            door: Door::Mcp,
             walk: Walk::new(dir.path(), WalkConfig::default()),
             context: None,
             full: false,
@@ -653,6 +655,7 @@ mod tests {
         }
         let query = Query {
             find: Find::Callers(Names::parse("hot").unwrap()),
+            door: Door::Mcp,
             walk: Walk::new(dir.path(), WalkConfig::default()),
             context: None,
             full: false,

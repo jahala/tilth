@@ -2372,6 +2372,7 @@ fn h() {}
             let search = || {
                 let query = crate::search::Query {
                     find: crate::search::Find::Symbol(crate::search::Names::parse(query).unwrap()),
+                    door: crate::search::Door::Mcp,
                     walk: Walk::new(tmp.path(), Config::default().walk),
                     context: None,
                     full: false,
