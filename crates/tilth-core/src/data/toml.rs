@@ -73,9 +73,9 @@ fn written(node: Node, text: &str) -> Option<DataEntry> {
 fn of_value(key: DataKey, lines: LineRange, value: Node, text: &str) -> DataEntry {
     let holds = matches!(value.kind(), "array" | "inline_table");
     let mut written = &text[value.byte_range()];
-    // A text of several lines starts below its quotes.
+    // A text of several lines stands between its quotes.
     if let Some(quotes @ ("\"\"\"" | "'''")) = written.lines().next() {
-        written = &written[quotes.len()..];
+        written = written[quotes.len()..].trim_end_matches(quotes);
     }
     DataEntry {
         key,

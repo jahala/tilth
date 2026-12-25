@@ -502,6 +502,13 @@ lto = { fat = true }
     }
 
     #[test]
+    fn a_toml_text_of_several_lines_shows_without_its_quotes() {
+        let text = "a = \"\"\"\none\"\"\"\nb = '''\none\ntwo'''\n";
+        let shown = ["1-2 a = one", "3-5 b = one..."];
+        assert_eq!(told(text, DataFormat::Toml), shown);
+    }
+
+    #[test]
     fn toml_reads_on_past_a_line_it_cannot_read() {
         let text = "a = 1\nb = = 2\n[c]\nd = 3\n";
         assert_eq!(
