@@ -307,10 +307,10 @@ still has `tilth --map`; the MCP boundary was retired after testing
 showed that agents overused structural maps.
 
 Concurrency: each `tools/call` spawns a worker thread
-(`src/timeout.rs`), which sends its answer on a crossbeam `bounded(1)`
-channel, and the loop waits for it with `select!` and a deadline. The
-default per-tool
-timeout is `Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
+(`src/timeout.rs`), and the loop waits until it hands over its answer or
+the time limit runs out. One lock decides which came first, so an answer
+that is there is never dropped. The default per-tool timeout is
+`Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
 goes back immediately with an `isError: true` payload; the worker thread
 is **abandoned** (not joined, not killed) — this is the safest option in
 Rust since cancelling a thread mid-tree-sitter-parse is unsound. The
@@ -2158,10 +2158,10 @@ serve many agents (#434), and the roots belong to the client, not to an
 agent, so every agent's calls wait for the same answer in the same order.
 
 **Per-request thread model.** Every `tools/call` is run on a fresh
-`std::thread::spawn`-ed worker. The main loop waits on a crossbeam
-`bounded(1)` channel with a `select!` deadline (90s default). On
-timeout, the response goes back; the worker is **abandoned**, not
-joined. `ThreadTracker` counts the abandoned workers still running,
+`std::thread::spawn`-ed worker. The main loop waits for its answer up to
+the time limit (90s default). On timeout, the response goes back; the
+worker is **abandoned**, not joined. `ThreadTracker` counts the abandoned
+workers still running,
 warns on stderr once at 3, and refuses new calls at 8. The reason this design is
 necessary: aborting a thread mid-tree-sitter-parse is unsafe, so
 "forget about it" is the only correct option short of a full async
