@@ -263,17 +263,17 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
         match entry {
             Entry::Definition {
                 hit,
+                range,
                 owner,
                 section,
                 body,
             } => {
                 let path = rel(&hit.path, &facts.scope);
-                let lines = hit.range().map_or_else(|| hit.line.to_string(), ends);
                 let noun = match hit.kind {
                     HitKind::Impl { .. } => "impl",
                     _ => "definition",
                 };
-                heading(out, &path, &lines, noun, owner.as_deref());
+                heading(out, &path, &ends(*range), noun, owner.as_deref());
                 let code = match body {
                     Some(Body::Source { fence, .. }) => Some(fence),
                     Some(Body::Above) | None => None,
@@ -283,7 +283,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                     section_lines(out, section, &facts.hits);
                 }
                 if let Some(body) = body {
-                    body_lines(out, body, hit, &path, facts);
+                    body_lines(out, body, *range, &path, facts);
                 }
             }
             Entry::Usages {
@@ -357,14 +357,12 @@ fn section_lines(out: &mut String, section: &Section, hits: &RegexMatcher) {
     }
 }
 
-/// The source under the definition `hit`, or the pointer to where it is
-/// shown above.
-fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchResult) {
+/// The source under the definition on the lines of `range`, or the pointer to
+/// where it is shown above.
+fn body_lines(out: &mut String, body: &Body, range: LineRange, path: &str, facts: &SearchResult) {
     match body {
         Body::Above => {
-            if let Some(range) = hit.range() {
-                let _ = write!(out, "\n\n{}", shown_above(path, range));
-            }
+            let _ = write!(out, "\n\n{}", shown_above(path, range));
         }
         Body::Source {
             fence: code,
@@ -993,7 +991,7 @@ pub(crate) mod tests {
         let def = |line: u32, weight: u16, name: &str| {
             let kind = HitKind::Definition {
                 name: name.to_string(),
-                range: LineRange::new(line, line),
+                range: LineRange::one(line),
                 weight,
             };
             Hit::new(

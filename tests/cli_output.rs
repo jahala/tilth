@@ -667,7 +667,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
                 3,
                 false,
                 "grok error: tilth has no grammar for the language of ROOT/docker/Dockerfile",
-                &["grok build", "grok docker/Dockerfile:2"],
+                &["grok docker/Dockerfile:2"],
             ),
             (
                 3,

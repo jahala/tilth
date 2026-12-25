@@ -150,6 +150,7 @@ pub(super) enum Entry<'a> {
     /// it. A Markdown heading shows the section it opens instead.
     Definition {
         hit: &'a Hit,
+        range: LineRange,
         owner: Option<String>,
         section: Option<Section>,
         body: Option<Body>,

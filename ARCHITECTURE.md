@@ -979,8 +979,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
      nothing matches, the definitions other owners hold come back in
      `other_owners`; grok lists them, and search notes them when one of
      them has an owner.
-   - `find_defs_heuristic_buf` is a regex-free fallback for languages
-     without grammars (Dockerfile, Make).
+   - A language without a grammar (Dockerfile, Make) has no definitions:
+     every mention there is a usage.
    - `headings_naming` gives a `HitKind::Heading` for each heading of a
      Markdown file that holds the query as a whole word, with the lines
      of its section up to the last that is not blank.
