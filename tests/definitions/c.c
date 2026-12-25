@@ -60,3 +60,17 @@ typedef int coin, *coins_of;
 enum coin {
 PENNY, DIME = 2
 };
+
+// declaration
+static int opened = 0, *last;
+extern int elsewhere;
+extern int here = 1;
+int shut(void);
+static const struct purse purses[] = {
+{ .coins = 1 },
+};
+int (*on_ring)(int) = 0;
+DEFINE_LOCK(till);
+#ifdef DEBUG
+int traced;
+#endif

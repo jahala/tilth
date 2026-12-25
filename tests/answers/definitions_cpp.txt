@@ -69,13 +69,13 @@ void inside() {                             inside 100                  function
 
 // declaration
 int prototype(int a);                       -                           -                               -
-int global = 1;                             -                           -                               -
+int global = 1;                             global 40                   variable global                 Variable global
 
 // declaration
-struct Bill {                               Bill 100                    struct Bill                     Struct Bill
+struct Bill {                               Bill 100                    struct Bill                     Variable bill, Struct Bill
 struct Deep {                               Deep 100                    struct Bill.Deep                -
 };                                          -                           struct Bill.Deep                -
-} bill;                                     -                           struct Bill                     -
+} bill;                                     bill 40                     struct Bill                     -
 
 // linkage_specification
 extern "C" {                                -                           -                               -
@@ -125,3 +125,14 @@ work();                                     -                           function
 enum class Coin {                           Coin 100                    enum Coin                       Enum Coin
 Penny, Dime = 2                             Dime 70, Penny 70           enum Coin                       -
 };                                          -                           enum Coin                       -
+
+// declaration
+int Till::opened = 0;                       opened 40                   variable opened                 Variable opened
+extern "C" int elsewhere;                   -                           -                               -
+extern "C" {                                -                           -                               -
+int linked_one;                             linked_one 40               variable linked_one             Variable linked_one
+}                                           -                           -                               -
+namespace shop {                            shop 70                     module shop                     Module shop
+const int limit = 3;                        limit 40                    variable shop.limit             Variable limit
+std::vector<int> bills{1, 2};               bills 40                    variable shop.bills             Variable bills
+}                                           -                           module shop                     -

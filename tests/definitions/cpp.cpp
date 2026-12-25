@@ -124,3 +124,14 @@ work();
 enum class Coin {
 Penny, Dime = 2
 };
+
+// declaration
+int Till::opened = 0;
+extern "C" int elsewhere;
+extern "C" {
+int linked_one;
+}
+namespace shop {
+const int limit = 3;
+std::vector<int> bills{1, 2};
+}

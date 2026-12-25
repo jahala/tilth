@@ -2,6 +2,7 @@
 
 use tree_sitter::Node;
 
+use crate::lang::c::{defines_variables, variables};
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
@@ -95,11 +96,15 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("field_declaration", Thing::Signature).when(declares_function),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
     Row::new("enumerator", Thing::Field),
-    // Elsewhere a `declaration` is a prototype of a function defined apart, a
-    // variable, or a `friend` that names a function of another scope.
     Row::new("declaration", Thing::Signature)
         .when(is_member)
         .named(member_name)
+        .differs(&[Difference::FreeAtTop]),
+    // Elsewhere it can also be a prototype of a function defined apart, or a
+    // `friend` that names a function of another scope.
+    Row::new("declaration", Thing::Variable)
+        .when(defines_variables)
+        .binding(variables, |_, _| true)
         .differs(&[Difference::FreeAtTop]),
 ]);
 

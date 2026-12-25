@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tree_sitter::{Node, Point};
 
-use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::{header, header_end};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
@@ -15,7 +15,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
-    PASS_THROUGH_KINDS, declarators, declares_function, extract_definition_name,
+    PASS_THROUGH_KINDS, declarators, declares_function, extract_definition_name, has_child,
 };
 use crate::lines::line_of;
 use crate::manifests::Manifests;
@@ -26,8 +26,41 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (field_expression field: (field_identifier) @callee))\n",
 );
 
-/// A prototype is a `declaration`, so it defines nothing; neither does a
-/// `struct point` with no body.
+/// Whether `declaration` defines variables. A prototype defines nothing, nor
+/// does an `extern` that gives no value: another file defines the variable.
+/// One that does not parse is as a rule a macro and the code after it.
+pub(super) fn defines_variables(declaration: Node) -> bool {
+    let is_extern = |node: &Node| {
+        let word = node.child(0).map(|word| word.kind());
+        node.kind() == "storage_class_specifier" && word == Some("extern")
+    };
+    let mut cursor = declaration.walk();
+    let parts: Vec<Node> = declaration.children(&mut cursor).collect();
+    // C++ writes `extern "C" int bills;` too.
+    let is_elsewhere = parts.iter().any(is_extern)
+        || declaration
+            .parent()
+            .is_some_and(|around| around.kind() == "linkage_specification");
+    let is_misread = parts
+        .iter()
+        .any(|part| part.is_error() || part.is_missing());
+    !is_misread
+        && !declares_function(declaration)
+        && (!is_elsewhere || has_child(declaration, "init_declarator"))
+}
+
+/// The names of the variables that `declaration` defines. `DEFINE_LOCK(till);`
+/// reads as a type and a name in parentheses, and calls a macro.
+pub(super) fn variables(declaration: Node) -> Vec<Node> {
+    if has_child(declaration, "parenthesized_declarator") {
+        return Vec::new();
+    }
+    let mut names = declarators(declaration);
+    names.retain(|name| name.kind() == "identifier");
+    names
+}
+
+/// A `struct point` with no body defines nothing.
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
     Row::new("struct_specifier", Thing::Struct),
@@ -38,6 +71,10 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
     Row::new("enumerator", Thing::Field),
+    Row::new("declaration", Thing::Variable)
+        .when(defines_variables)
+        .binding(variables, |_, _| true)
+        .differs(&[Difference::FreeAtTop]),
 ]);
 
 /// The entry rules of C and C++.
@@ -360,6 +397,20 @@ mod tests {
 
     fn header(content: &str) -> FileType {
         detect_file_type_with_content(Path::new("x.h"), content)
+    }
+
+    /// Without what the macros stand for, the first two lines read as a
+    /// variable `PURE` of the type `INLINE_IT`.
+    #[test]
+    fn a_macro_that_does_not_parse_is_no_variable() {
+        let code = "INLINE_IT PURE\nint tail(void) { return 1; }\nint total;\n";
+        let parsed = parse(code, Lang::C);
+        let mut cursor = parsed.root().walk();
+        let declarations = parsed.root().named_children(&mut cursor);
+        let kept =
+            declarations.filter(|node| node.kind() == "declaration" && defines_variables(*node));
+        let lines: Vec<u32> = kept.map(line_of).collect();
+        assert_eq!(lines, [3]);
     }
 
     #[test]
