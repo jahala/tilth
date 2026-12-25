@@ -2,8 +2,8 @@
 
 Files in `projects/tilth/` are ready to submit to [google/oss-fuzz][oss-fuzz]
 to enable continuous fuzzing on Google's infrastructure. Submission is a
-manual step — these artifacts are kept here so the in-tree fuzz harness
-and the OSS-Fuzz config stay aligned.
+manual step. `build.sh` asks `cargo fuzz` for the targets, so a new one needs
+no change here.
 
 ## What's here
 
@@ -12,7 +12,7 @@ and the OSS-Fuzz config stay aligned.
 - `projects/tilth/Dockerfile` — clones tilth into the OSS-Fuzz build
   environment. Starts from `gcr.io/oss-fuzz-base/base-builder-rust`.
 - `projects/tilth/build.sh` — runs `cargo +nightly fuzz build` and
-  copies each target binary + corpus into `$OUT`.
+  copies each target's binary and seeds into `$OUT`.
 
 ## Submission workflow
 
@@ -35,12 +35,5 @@ OSS-Fuzz onboarding asks for two human maintainers if available, a
 description, and confirmation that the project is suitable. We're solo —
 mention that in the PR description; Google accepts solo-maintained
 projects with a brief explanation.
-
-## Keeping in sync
-
-If `fuzz/fuzz_targets/*.rs` gains a new target, update:
-
-1. `projects/tilth/build.sh` — add the target name to the `for target in …` loops.
-2. The OSS-Fuzz fork PR (or a follow-up PR after initial acceptance).
 
 [oss-fuzz]: https://github.com/google/oss-fuzz

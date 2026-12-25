@@ -4,8 +4,11 @@ Real findings preserved as regression inputs. Unlike `fuzz/corpus/` (the
 working corpus, gitignored and cached across CI runs), files here are
 checked in so they survive across machines.
 
-Add a new seed when triaging a fuzz finding: copy the artifact here with
-a descriptive name, and document below what it triggers.
+Each run of a target in CI starts with its folder here.
+
+Add a new seed when triaging a fuzz finding: copy the artifact into the
+folder of its target with a descriptive name, and document below what it
+triggers.
 
 ## Inventory
 

@@ -11,6 +11,6 @@ npx tilth <symbol> --callers      # every call site of a symbol
 npx tilth install claude-code     # add tilth to an agent host as an MCP server
 ```
 
-The full documentation is in the [GitHub README](https://github.com/jahala/tilth#readme), and there is an overview at [plotplot.ai/tilth](https://plotplot.ai/tilth/).
+See the [command-line guide](https://github.com/jahala/tilth/blob/main/guide/cli.md) and the [agent guide](https://github.com/jahala/tilth/blob/main/guide/agents.md) for the rest.
 
 MIT licensed.

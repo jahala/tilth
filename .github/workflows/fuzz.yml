@@ -70,7 +70,11 @@ jobs:
       - name: Run ${{ matrix.target }}
         run: |
           DURATION="${{ github.event.inputs.duration_seconds || '120' }}"
-          cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time="$DURATION"
+          # The first folder takes the new inputs. Those of the second, past
+          # findings that git keeps, run before any new one is made.
+          folders=("fuzz/corpus/${{ matrix.target }}" "fuzz/seeds/${{ matrix.target }}")
+          mkdir -p "${folders[@]}"
+          cargo +nightly fuzz run ${{ matrix.target }} "${folders[@]}" -- -max_total_time="$DURATION"
 
       - name: Upload findings on failure
         if: failure()
