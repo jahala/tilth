@@ -349,7 +349,7 @@ fn diff(diff: &Diff) -> String {
 fn hunk(Hunk { old, new }: &Hunk) -> String {
     let mut out = format!(":{}", old.first);
     if old.text.len() > 1 || new.text.len() > 1 {
-        let last = |lines: &Lines| lines.first + lines.text.len().saturating_sub(1);
+        let last = |lines: &Lines| lines.first + (lines.text.len() as u32).saturating_sub(1);
         let _ = write!(out, "-{}", last(old).max(last(new)));
     }
     for (sign, lines) in [('-', old), ('+', new)] {
@@ -460,7 +460,7 @@ mod tests {
 
     /// Edits of the first `count` lines of a file, one by one, that leave it
     /// holding `text`.
-    fn edits(path: &str, count: usize, text: &str) -> Outcome {
+    fn edits(path: &str, count: u32, text: &str) -> Outcome {
         let span = |line| Span {
             start: line,
             end: line,
@@ -607,7 +607,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let line = |line: usize, was: &str, content: &str| Edit {
+        let line = |line: u32, was: &str, content: &str| Edit {
             start: Anchor::of(line, was),
             end: Anchor::of(line, was),
             content: content.to_owned(),

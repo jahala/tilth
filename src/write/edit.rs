@@ -64,6 +64,11 @@ impl Edit {
     fn lines(&self) -> Vec<&str> {
         self.content.lines().collect()
     }
+
+    /// Where the lines the edit replaces stand in a slice of the file's.
+    const fn rows(&self) -> Range<usize> {
+        self.start.line as usize - 1..self.end.line as usize
+    }
 }
 
 /// One file's hash edits.
@@ -127,7 +132,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
 
     let replaced: Vec<Lines> = by_line
         .iter()
-        .map(|edit| numbered(&lines, edit.start.line - 1..edit.end.line))
+        .map(|edit| numbered(&lines, edit.rows()))
         .collect();
     let new = splice(&content, lines, edits);
     let output: String = new
@@ -164,7 +169,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
     // How far the edits before this one moved its lines.
     let mut offset: isize = 0;
     for (edit, old) in by_line.into_iter().zip(replaced) {
-        let start = ((edit.start.line as isize - 1) + offset).max(0) as usize;
+        let start = (edit.rows().start as isize + offset).max(0) as usize;
         let count = edit.lines().len();
         offset += count as isize - old.text.len() as isize;
         hunks.push(Hunk {
@@ -191,7 +196,10 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
 fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
     let total = lines.len();
     let ends = [edit.start, edit.end];
-    if let Some(end) = ends.iter().find(|end| end.line < 1 || end.line > total) {
+    if let Some(end) = ends
+        .iter()
+        .find(|end| end.line < 1 || end.line as usize > total)
+    {
         return Some(Mismatch::OutOfBounds {
             line: end.line,
             total,
@@ -210,7 +218,7 @@ fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
         &ends
     };
     checked.iter().find_map(|&expected| {
-        let at = expected.line - 1;
+        let at = expected.line as usize - 1;
         let got = LineHash::of(lines[at].text());
         (got != expected.hash).then(|| Mismatch::Stale {
             expected,
@@ -235,7 +243,7 @@ fn refuse_overlap(by_line: &[&Edit]) -> Result<(), WriteError> {
 /// The lines of `lines` at the places `at`, counted from 0, with their
 /// numbers.
 fn numbered(lines: &[Line], at: Range<usize>) -> Lines {
-    Lines::numbered(at.start + 1, lines[at].iter().map(Line::text))
+    Lines::numbered(at.start as u32 + 1, lines[at].iter().map(Line::text))
 }
 
 /// A file's text before and after an edit.
@@ -306,13 +314,13 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
     // Last first, so the line numbers of the edits still to apply hold.
     by_start.sort_by_key(|edit| std::cmp::Reverse(edit.start.line));
     for edit in by_start {
-        let start = edit.start.line - 1;
-        let end = Line::break_at(&lines, start);
+        let rows = edit.rows();
+        let end = Line::break_at(&lines, rows.start);
         let new = edit.lines().into_iter().map(|text| Line {
             text: Cow::Borrowed(text),
             end,
         });
-        lines.splice(start..edit.end.line, new);
+        lines.splice(rows, new);
     }
     match lines.last_mut() {
         Some(last) if ends_open => last.end = "",
@@ -455,13 +463,13 @@ mod tests {
     }
 
     /// The anchor of line `line` of `text`, as a read of it shows.
-    fn anchor_at(text: &str, line: usize) -> Anchor {
-        Anchor::of(line, text.lines().nth(line - 1).unwrap())
+    fn anchor_at(text: &str, line: u32) -> Anchor {
+        Anchor::of(line, text.lines().nth(line as usize - 1).unwrap())
     }
 
     /// The edit that puts `content` in place of lines `start` to `end` of
     /// `text`.
-    fn edit_lines(text: &str, start: usize, end: usize, content: &str) -> Edit {
+    fn edit_lines(text: &str, start: u32, end: u32, content: &str) -> Edit {
         Edit {
             start: anchor_at(text, start),
             end: anchor_at(text, end),
@@ -470,17 +478,17 @@ mod tests {
     }
 
     /// The edit that puts `content` in place of line `line` of `text`.
-    fn edit_line(text: &str, line: usize, content: &str) -> Edit {
+    fn edit_line(text: &str, line: u32, content: &str) -> Edit {
         edit_lines(text, line, line, content)
     }
 
     /// The number of the first line of `lines`, and their text.
-    fn numbers(lines: &Lines) -> (usize, Vec<&str>) {
+    fn numbers(lines: &Lines) -> (u32, Vec<&str>) {
         (lines.first, lines.text.iter().map(String::as_str).collect())
     }
 
     /// What each edit removed and added, in line order.
-    fn hunks(edited: &Edited) -> Vec<[(usize, Vec<&str>); 2]> {
+    fn hunks(edited: &Edited) -> Vec<[(u32, Vec<&str>); 2]> {
         edited
             .hunks
             .iter()
@@ -1166,7 +1174,7 @@ mod tests {
 
     /// The lines of `path` whose anchors in `edit` it is refused for, each
     /// with the lines around it.
-    fn stale_lines(path: &Path, edit: &Edit) -> Vec<(usize, Lines)> {
+    fn stale_lines(path: &Path, edit: &Edit) -> Vec<(u32, Lines)> {
         let result = edit_file(path, std::slice::from_ref(edit));
         let Err(WriteError::Mismatch(mismatches)) = result else {
             panic!("a stale anchor must mismatch: {result:?}");
@@ -1227,7 +1235,7 @@ was
             if stale_end {
                 edit.end.hash = stale;
             }
-            let stale: Vec<usize> = stale_lines(&path, &edit).iter().map(|s| s.0).collect();
+            let stale: Vec<u32> = stale_lines(&path, &edit).iter().map(|s| s.0).collect();
             assert_eq!(stale, [named], "{case}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
         }
@@ -1352,7 +1360,7 @@ was
                         let before = pieces[..line - 1].concat();
                         let after = pieces[line..].concat();
                         for content in ["EDIT", "E1\nE2"] {
-                            let out = after_edits(&text, &[edit_line(&text, line, content)]);
+                            let out = after_edits(&text, &[edit_line(&text, line as u32, content)]);
                             assert!(
                                 out.starts_with(&before) && out.ends_with(&after),
                                 "{text:?}, line {line} with {content:?}: {out:?}"
@@ -1361,7 +1369,7 @@ was
                         let old = &pieces[line - 1];
                         let end = &old[old.trim_end_matches(['\r', '\n']).len()..];
                         assert_eq!(
-                            after_edits(&text, &[edit_line(&text, line, "EDIT")]),
+                            after_edits(&text, &[edit_line(&text, line as u32, "EDIT")]),
                             format!("{before}EDIT{end}{after}"),
                             "{text:?}, line {line}"
                         );

@@ -88,12 +88,12 @@ pub mod __fuzz {
     pub fn edit_lines(
         path: &Path,
         text: &str,
-        start: usize,
-        end: usize,
+        start: u32,
+        end: u32,
         content: &str,
     ) -> Result<(), String> {
-        let anchor = |line: usize| {
-            let shown = text.lines().nth(line.checked_sub(1)?)?;
+        let anchor = |line: u32| {
+            let shown = text.lines().nth(line.checked_sub(1)? as usize)?;
             Some(Anchor::of(line, shown))
         };
         let (Some(start), Some(end)) = (anchor(start), anchor(end)) else {

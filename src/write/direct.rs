@@ -133,7 +133,7 @@ fn appended(before: Option<String>, content: &str, diff: bool) -> (Option<Tail>,
     // On to a last line with no break, the first appended line is that line.
     let open = !before.is_empty() && !before.ends_with('\n');
     let kept = (before.lines().count() - usize::from(open)).min(total);
-    let lines = Lines::numbered(kept + 1, after.lines().skip(kept));
+    let lines = Lines::numbered(kept as u32 + 1, after.lines().skip(kept));
     let tail = Tail {
         lines: lines.text.len(),
         total,

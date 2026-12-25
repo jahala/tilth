@@ -126,13 +126,13 @@ fn run(
     let scratch = Scratch::new().map_err(|e| e.to_string())?;
     let path = scratch.0.join("f.txt");
     fs::write(&path, text).map_err(|e| e.to_string())?;
-    edit_lines(&path, text, start, end, content)?;
+    edit_lines(&path, text, start as u32, end as u32, content)?;
     let edited = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let Some(undo) = undo else {
         return Ok((edited, None));
     };
     let last = start + content.lines().count() - 1;
-    edit_lines(&path, &edited, start, last, undo)?;
+    edit_lines(&path, &edited, start as u32, last as u32, undo)?;
     let restored = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     Ok((edited, Some(restored)))
 }

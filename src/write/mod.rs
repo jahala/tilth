@@ -165,8 +165,8 @@ struct Tail {
 /// size of what it put there.
 #[derive(Debug)]
 struct Span {
-    start: usize,
-    end: usize,
+    start: u32,
+    end: u32,
     new: Size,
 }
 
@@ -195,13 +195,13 @@ struct Echo {
 #[derive(Debug)]
 struct Lines {
     /// The number of the first.
-    first: usize,
+    first: u32,
     text: Vec<String>,
 }
 
 impl Lines {
     /// `text`, whose first line is number `first`.
-    fn numbered<'a>(first: usize, text: impl Iterator<Item = &'a str>) -> Self {
+    fn numbered<'a>(first: u32, text: impl Iterator<Item = &'a str>) -> Self {
         Self {
             first,
             text: text.map(str::to_owned).collect(),
@@ -253,8 +253,8 @@ enum WriteError {
     Mismatch(Vec<Mismatch>),
     /// Two edits, given by their first and last line, share a line.
     Overlap {
-        first: (usize, usize),
-        next: (usize, usize),
+        first: (u32, u32),
+        next: (u32, u32),
     },
     /// The file changed between the check of its anchors and the write.
     Changed(PathBuf),
@@ -266,12 +266,12 @@ enum WriteError {
 #[derive(Debug)]
 enum Mismatch {
     OutOfBounds {
-        line: usize,
+        line: u32,
         total: usize,
     },
     Reversed {
-        start: usize,
-        end: usize,
+        start: u32,
+        end: u32,
     },
     Stale {
         expected: Anchor,
