@@ -43,6 +43,11 @@ tree-sitter-elixir = "0.3"
 tree-sitter-bash = "0.25.1"
 tree-sitter-md = "0.5"
 
+# Tree-sitter (data outlines)
+tree-sitter-json = "0.24"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+
 # The shared directory walker (ripgrep's ignore rules)
 ignore = { workspace = true }
 
