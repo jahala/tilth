@@ -437,8 +437,8 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
     };
     // Callers are searched in the file's package.
     let scope = tilth_core::program::lang::package_root(landed).unwrap_or_else(|| place.boundary());
-    // Its language is told by the name the call used, as a read tells it.
-    let query = blast_query(place.name(), &before, &after, scope);
+    let name = place.telling_name();
+    let query = blast_query(name, &before, &after, scope);
     let written = Outcome::Written {
         path: landed.to_path_buf(),
         said: Said::Edited(spans(edits)),
@@ -446,7 +446,7 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
             lines: context,
             diff: call.diff.then_some(Diff::Edits(hunks)),
         },
-        parse: parse_check::check(place.name(), &before, &after),
+        parse: parse_check::check(name, &before, &after),
         blast: None,
         crossed,
     };
@@ -945,6 +945,33 @@ mod tests {
             out.contains("\u{2500}\u{2500} parse \u{2500}\u{2500}"),
             "introduced error should surface a parse block: {out}"
         );
+    }
+
+    /// A file is code when its own name says so, though the call reached it by
+    /// one that does not: a link's, or its own in another case.
+    #[test]
+    fn an_edit_by_a_name_that_tells_no_language_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("m.rs");
+        let mut names = Vec::new();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("m.rs", dir.path().join("notes.txt")).unwrap();
+            names.push("notes.txt");
+        }
+        if cfg!(any(target_os = "macos", windows)) {
+            names.push("M.RS");
+        }
+        for name in names {
+            let content = "fn a() { 1 }\n";
+            std::fs::write(&file, content).unwrap();
+            let edit = edit_line(content, 1, "fn a() { 1");
+            let out = answer(batch(
+                vec![(&dir.path().join(name), vec![edit])],
+                dir.path(),
+            ));
+            assert!(out.contains("── parse ──"), "{name}: {out}");
+        }
     }
 
     /// #307: a file outside any package had its callers searched in the

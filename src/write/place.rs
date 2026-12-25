@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use tilth_core::program::canonical;
+use tilth_core::{FileType, detect_file_type};
 
 use super::{Call, Entry, Refused, WriteError};
 use crate::scope::{ScopeError, anchor_path, require_root};
@@ -74,6 +75,16 @@ impl Place<'_> {
     /// writes. A link to nothing is its own file.
     pub(super) fn file(&self) -> &Path {
         &self.file
+    }
+
+    /// The name that says what the file holds: the one the call used, as a read
+    /// goes by, or the file's own where that one names no language. The two
+    /// differ by a link, or by case on a disk that ignores it.
+    pub(super) fn telling_name(&self) -> &Path {
+        match detect_file_type(&self.name) {
+            FileType::Code(_) => &self.name,
+            _ => &self.file,
+        }
     }
 
     /// The call's boundary, which holds the file.
