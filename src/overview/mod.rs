@@ -1,5 +1,5 @@
-//! Project fingerprint for MCP initialization.
-//! Gives agents instant orientation without a tool call.
+//! The overview of a project that an MCP session opens with: its languages,
+//! manifest, folders, tests and git state, all within one deadline.
 
 use std::fmt::Write;
 use std::path::Path;

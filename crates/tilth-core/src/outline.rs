@@ -1,3 +1,7 @@
+//! The outline of a code file as data: what it declares, imports and
+//! tests. `lang/definitions.rs` says what a node defines; the walk here
+//! makes an entry of it.
+
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;

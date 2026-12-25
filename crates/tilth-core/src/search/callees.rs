@@ -1,3 +1,7 @@
+//! What a definition calls: each call inside it, tied to the definitions
+//! it can mean by how it is written. A call on a value is tied by its name
+//! alone, and marked so.
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 

@@ -1,3 +1,6 @@
+//! The outline of a CSV or TSV file: its columns, its row count, and its
+//! first and last rows.
+
 use crate::fit::lines_left_out;
 use crate::read::ends::{Ends, Shape};
 

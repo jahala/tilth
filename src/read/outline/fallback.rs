@@ -1,3 +1,6 @@
+//! The first and last lines of a file that has no outline: a log, or a
+//! file of unknown type.
+
 use crate::fit::lines_left_out;
 use crate::read::ends::{Ends, Shape};
 

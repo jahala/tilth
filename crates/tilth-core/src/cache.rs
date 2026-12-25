@@ -1,3 +1,8 @@
+//! What was made of each file's text, kept for the next question of the
+//! same text: its parse, its outline and its text outlines. It reads no
+//! file: the caller hands in the text, and an entry answers only for the
+//! text it was made of.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

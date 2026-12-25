@@ -1,3 +1,6 @@
+//! `tilth_grok`'s door: reads a call's arguments, and hands them on as a
+//! request to `grok`.
+
 use std::path::Path;
 use std::sync::Arc;
 

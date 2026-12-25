@@ -1,3 +1,6 @@
+//! `tilth_search`'s door: reads a call's arguments, and hands them on as a
+//! query to `search`.
+
 use std::path::Path;
 use std::sync::Arc;
 

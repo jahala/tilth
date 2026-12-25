@@ -1,3 +1,6 @@
+//! What a query typed on the command line asks for: a file to read, a glob
+//! to list, or a search and its kind.
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 

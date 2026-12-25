@@ -1,3 +1,6 @@
+//! What a symbol search finds in each language, and how it counts and
+//! ranks it.
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 

@@ -1,3 +1,5 @@
+//! A text with its language and its tree: the one door to a parse of code.
+
 use crate::lang::outline_language;
 use crate::lines::LineRange;
 use crate::parser::{tree, unread_sides};

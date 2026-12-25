@@ -1,3 +1,6 @@
+//! What a client is told of each tool: its name, its description and the
+//! JSON schema of its arguments.
+
 use std::sync::LazyLock;
 
 use serde_json::Value;

@@ -1,3 +1,6 @@
+//! `tilth_diff`'s door: reads a call's arguments, and hands them on as a
+//! request to `diff`, its paths resolved against the call's `root`.
+
 use std::path::Path;
 use std::time::SystemTime;
 

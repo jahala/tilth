@@ -1,3 +1,7 @@
+//! The command line: its arguments, one function per command, and the one
+//! place an answer is written to stdout and a failure turned into words
+//! and an exit code.
+
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;

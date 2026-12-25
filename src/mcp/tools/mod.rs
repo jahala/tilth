@@ -1,3 +1,6 @@
+//! The MCP tools, a file each: a tool reads its arguments into a request,
+//! and the module of its name answers it.
+
 mod args;
 mod definitions;
 mod deps;

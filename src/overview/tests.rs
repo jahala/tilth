@@ -1,3 +1,6 @@
+//! The overview of small projects, line by line, and what its deadline
+//! cuts short.
+
 use super::*;
 use crate::git::tests::git;
 use std::cell::Cell;

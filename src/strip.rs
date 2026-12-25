@@ -1,7 +1,6 @@
-//! Cognitive load stripping — removes noise (logging, redundant comments,
-//! consecutive blank lines) from expanded function bodies to reduce token count.
-//!
-//! All detection is line-by-line text matching; no tree-sitter needed.
+//! Which lines of a source text are noise: plain comments, debug logs and
+//! repeated blank lines. The stripped view of a file and a search's expanded
+//! body leave them out. It tells them line by line, without a parse.
 
 use std::collections::HashSet;
 use std::path::Path;

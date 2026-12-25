@@ -1,3 +1,6 @@
+//! `tilth_read`'s door: reads a call's arguments into a request to `read`,
+//! and refuses the combinations that request cannot hold.
+
 use std::path::Path;
 
 use serde_json::Value;

@@ -1,3 +1,8 @@
+//! Search: one [`Query`], as either door asks it, and the [`answer`] to it
+//! as text. Here a query's kind is chosen, a guess tries one kind after
+//! another, and an answer that found nothing gets the reading that would
+//! find something.
+
 mod answer;
 pub mod callers;
 pub mod content;

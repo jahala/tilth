@@ -1,3 +1,7 @@
+//! The `tilth` program as its command line and its MCP server call it.
+//! [`run`] answers one query of the command line: it reads the file, lists
+//! the glob or searches.
+
 #![forbid(unsafe_code)]
 
 pub(crate) mod anchor;

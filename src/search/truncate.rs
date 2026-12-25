@@ -1,8 +1,6 @@
-//! Smart truncation — for functions >80 lines, select maximally diverse/important
-//! lines instead of showing everything. Caps at ~40 lines to reduce token cost
-//! while preserving the most useful signal.
-//!
-//! All detection is line-by-line text matching; no tree-sitter needed.
+//! Which lines of a long function an expanded body shows: the ones that say
+//! the most of it and differ the most, up to a cap. It scores them line by
+//! line, without a parse.
 
 use tilth_core::LineRange;
 

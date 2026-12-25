@@ -1,3 +1,6 @@
+//! `tilth_deps`'s door: reads a call's arguments, and hands them on as a
+//! request to `deps`.
+
 use std::path::Path;
 use std::sync::Arc;
 
