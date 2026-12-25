@@ -611,7 +611,8 @@ builds. `answer` searches it by a cascade:
 
 - **File** (`Guess::File`, a file's name that names no file:
   `nosuch.go`, `Makefile`): any symbol hit, else a text search. When both
-  find nothing, the answer says that no file has the path.
+  find nothing, the answer says that no file has the path, and which
+  files below the scope have the name.
 
 With `expand` above 0 a word is a symbol search and a phrase a text
 search, since the inline source already makes the

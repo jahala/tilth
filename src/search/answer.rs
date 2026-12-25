@@ -41,7 +41,9 @@ pub(super) enum OtherReading {
     /// The path of a file, which no file has.
     File {
         path: String,
-        /// A file beside it with a close name.
+        /// The files searched that have its name, in path order.
+        named: Vec<PathBuf>,
+        /// Where none has it, a file beside it with a close name.
         similar: Option<String>,
     },
 }

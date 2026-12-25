@@ -25,6 +25,7 @@ use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
 use answer::{OtherReading, Reading};
 use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::walk::walk_builder;
 use tilth_core::{BloomFilterCache, Walk};
 
 /// A definition whose body a response shows: its file and the first line of
@@ -362,12 +363,35 @@ fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading
         return None;
     }
     as_regex(found, query).or_else(|| match query.find {
-        Find::Guess(Guess::Path(path) | Guess::File(path)) => Some(OtherReading::File {
-            path: path.to_owned(),
-            similar: suggest_similar(&query.walk.scope.join(path)),
-        }),
+        Find::Guess(Guess::Path(path) | Guess::File(path)) => {
+            let missing = query.walk.scope.join(path);
+            let named = files_named_as(&missing, query.walk);
+            let similar = named.is_empty().then(|| suggest_similar(&missing));
+            Some(OtherReading::File {
+                path: path.to_owned(),
+                named,
+                similar: similar.flatten(),
+            })
+        }
         _ => None,
     })
+}
+
+/// The files `walk` visits that have the name of the one at `path`, in path
+/// order.
+fn files_named_as(path: &Path, walk: Walk<'_>) -> Vec<PathBuf> {
+    // The search already ran this walk, so its glob is valid.
+    let Ok(builder) = walk_builder(walk) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = builder
+        .build()
+        .flatten()
+        .map(ignore::DirEntry::into_path)
+        .filter(|file| file.file_name() == path.file_name() && file.is_file())
+        .collect();
+    files.sort_unstable();
+    files
 }
 
 /// The regex a query that found nothing may have meant, when a search for it

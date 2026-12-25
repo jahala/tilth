@@ -1070,6 +1070,10 @@ fn a_command_wraps_its_answer_in_json_as_a_query_does() {
 #[test]
 fn a_file_name_that_no_file_has_is_said_to_be_missing_and_searched() {
     let dir = project();
+    std::fs::create_dir(dir.path().join("src/in")).unwrap();
+    for file in ["src/deep.rs", "src/in/deep.rs"] {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
     let line = |name: &str, similar: &str| {
         format!("— 0 matches\n\n> No file has the path `{name}`, so its text was searched.{similar}\n\n(")
     };
@@ -1078,6 +1082,10 @@ fn a_file_name_that_no_file_has_is_said_to_be_missing_and_searched() {
         (".zzqqrc.json", ""),
         ("404.md", ""),
         ("Makefile", ""),
+        (
+            "deep.rs",
+            " Files of that name: src/deep.rs, src/in/deep.rs",
+        ),
         ("Crago.toml", " A file has a similar name: Cargo.toml"),
     ] {
         for args in [&[name][..], &[name, "--full"]] {

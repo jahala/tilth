@@ -37,7 +37,7 @@ The shape of the query picks the mode:
 
 When the shape misleads, `--kind symbol|content|regex|callers` says what to search for: `tilth config --kind content` finds the text `config` inside longer words too, and `tilth src/main.rs --kind content` finds the places that name the file.
 
-A path that names no file is searched as text, and so is a file's name (`nosuch.go`, of a type tilth knows). When that finds nothing, the answer says that the file is missing.
+A path that names no file is searched as text, and so is a bare file name (`nosuch.go`, of a type tilth knows). When that finds nothing, `src/nosuch.go` is `not found` (exit 2), and for a bare name the answer lists the files of that name in other folders.
 
 Symbol search matches the identifier exactly, including case.
 
