@@ -119,3 +119,8 @@ void print() {
 work();
 }
 };
+
+// enumerator
+enum class Coin {
+Penny, Dime = 2
+};

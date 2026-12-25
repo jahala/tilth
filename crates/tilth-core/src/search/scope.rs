@@ -443,7 +443,7 @@ impl Holder {
 }
 
 /// The definition of `name` around `line` of a file parsed as `tree`: the
-/// first node to start on the line, in source order, whose enclosing
+/// first node to start on the line, in source order, whose nearest
 /// definition defines it. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
 pub(super) fn definition_at<'t>(
@@ -454,12 +454,20 @@ pub(super) fn definition_at<'t>(
     name: &str,
 ) -> Option<tree_sitter::Node<'t>> {
     let row = line.checked_sub(1)? as usize;
+    // As a search finds it: the scope of a line passes over a field.
+    let defines = &spec(lang).defines;
+    let found = |node| {
+        let definition = defines.read(node, lines, Reader::Search);
+        definition.filter(|definition| !definition.is_local(lines))
+    };
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
         if node.start_position().row == row
-            && let Some((around, ..)) = walk_to_enclosing_definition(node, lines, lang)
-            && definition(around, lines, lang).is_some_and(|found| found.defines(name))
+            && let Some((around, found)) =
+                std::iter::successors(Some(node), tree_sitter::Node::parent)
+                    .find_map(|around| Some((around, found(around)?)))
+            && found.defines(name)
         {
             return Some(around);
         }
@@ -1160,6 +1168,22 @@ mod tests {
                 1,
                 "lookup",
                 module(&["cache", "pkg"]),
+            ),
+            (
+                "src/types.rs",
+                "pub enum Kind { Symbol, Callers }\n",
+                Lang::Rust,
+                1,
+                "Callers",
+                owner("Kind"),
+            ),
+            (
+                "src/desk.ts",
+                "class Desk {\n  width = 1;\n}\n",
+                Lang::TypeScript,
+                2,
+                "width",
+                owner("Desk"),
             ),
             (
                 "src/util.rs",

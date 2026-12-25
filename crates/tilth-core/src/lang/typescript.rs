@@ -29,6 +29,14 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     declaration("variable_declaration", Thing::Variable),
     Row::new("property_signature", Thing::Property),
     Row::new("public_field_definition", Thing::Field),
+    // `enum Side { Left, Right = 2 }`: one without a value is its name alone.
+    Row::new("enum_assignment", Thing::Field),
+    Row::new("property_identifier", Thing::Field)
+        .when(|node| {
+            node.parent()
+                .is_some_and(|parent| parent.kind() == "enum_body")
+        })
+        .named_at(|node, _| Some(node)),
     EXPORT,
     MEMBER_FUNCTION,
     function_value("arrow_function"),

@@ -114,3 +114,8 @@ class Drawer {
 void Open() {}
 }
 }
+
+// enum_member_declaration
+enum Coin {
+Penny, Dime = 2
+}

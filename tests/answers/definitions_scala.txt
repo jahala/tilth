@@ -29,10 +29,17 @@ type Money = Int                            Money 100                   type Mon
 
 // enum_definition
 enum Side {                                 Side 100                    enum Side                       Enum Side
-case Left                                   -                           enum Side                       -
+case Left                                   Left 70                     enum Side                       -
 def turned() =                              turned 100                  function Side.turned            Function turned
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
+
+// simple_enum_case
+enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
+case Penny, Dime                            Dime 70, Penny 70           enum Coin                       -
+// full_enum_case
+case Note(size: Int)                        Note 70                     enum Coin                       -
+}                                           -                           enum Coin                       -
 
 // val_declaration
 trait Page {                                Page 100                    trait Page                      Trait Page

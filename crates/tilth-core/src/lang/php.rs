@@ -45,6 +45,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_definition", Thing::Module),
     Row::new("const_declaration", Thing::Constant).binding(elements, |_, _| true),
     Row::new("property_declaration", Thing::Property).binding(elements, |_, _| true),
+    Row::new("enum_case", Thing::Field),
 ]);
 
 /// The name in each element of `const LEFT = 1, RIGHT = 2;` or of

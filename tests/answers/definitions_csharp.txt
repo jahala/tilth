@@ -31,7 +31,7 @@ void Check();                               Check 50                    function
 
 // enum_declaration
 enum Side {                                 Side 100                    enum Side                       Enum Side
-Left                                        -                           enum Side                       -
+Left                                        Left 70                     enum Side                       -
 }                                           -                           enum Side                       -
 
 // variable_declaration
@@ -115,3 +115,8 @@ class Drawer {                              Drawer 100                  class Bo
 void Open() {}                              Open 100                    function Drawer.Open            Function Open
 }                                           -                           class Books.Till.Drawer         -
 }                                           -                           module Books.Till               -
+
+// enum_member_declaration
+enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
+Penny, Dime = 2                             Dime 70, Penny 70           enum Coin                       -
+}                                           -                           enum Coin                       -

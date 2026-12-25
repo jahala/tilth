@@ -55,3 +55,8 @@ enum { UP } way;
 
 // type_definition
 typedef int coin, *coins_of;
+
+// enumerator
+enum coin {
+PENNY, DIME = 2
+};

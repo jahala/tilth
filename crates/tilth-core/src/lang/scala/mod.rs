@@ -386,6 +386,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("enum_definition", Thing::Enum),
     Row::new("type_definition", Thing::Type),
     Row::new("object_definition", Thing::Object),
+    // `case Left, Right` and `case Note(size: Int)`.
+    Row::new("simple_enum_case", Thing::Field),
+    Row::new("full_enum_case", Thing::Field),
     // An outline says which of the two it is, in Scala's own word.
     Row::new("val_definition", Thing::Property)
         .binding(bound, binds)

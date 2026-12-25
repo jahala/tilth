@@ -25,7 +25,7 @@ fun interface Check {                       Check 100                   interfac
 
 // class_declaration
 enum class Side {                           Side 100                    enum Side                       Enum Side
-LEFT;                                       -                           enum Side                       -
+LEFT;                                       LEFT 70                     enum Side                       -
 fun turned() {                              turned 100                  function Side.turned            Function turned
 }                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
@@ -84,3 +84,11 @@ fun make() {}                               make 100                    function
 
 // multi_variable_declaration
 val (first, _, third) = pair                first 70, third 70          property first                  Property (first, _, third)
+
+// enum_entry
+enum class Coin {                           Coin 100                    enum Coin                       Enum Coin
+PENNY, DIME,                                DIME 70, PENNY 70           enum Coin                       -
+NOTE {                                      NOTE 70                     enum Coin                       -
+fun worth() = 5                             worth 100                   function Coin.worth             -
+}                                           -                           enum Coin                       -
+}                                           -                           enum Coin                       -

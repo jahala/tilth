@@ -46,7 +46,7 @@ char byte;                                  byte 70                     union Wo
 
 // enum_specifier
 enum Side {                                 Side 100                    enum Side                       Enum Side
-LEFT                                        -                           enum Side                       -
+LEFT                                        LEFT 70                     enum Side                       -
 };                                          -                           enum Side                       -
 
 // type_definition
@@ -120,3 +120,8 @@ void print() {                              print 100                   function
 work();                                     -                           function Format<T, Char, Enabled<T>>.print-
 }                                           -                           function Format<T, Char, Enabled<T>>.print-
 };                                          -                           struct Format<T, Char, Enabled<T>>-
+
+// enumerator
+enum class Coin {                           Coin 100                    enum Coin                       Enum Coin
+Penny, Dime = 2                             Dime 70, Penny 70           enum Coin                       -
+};                                          -                           enum Coin                       -

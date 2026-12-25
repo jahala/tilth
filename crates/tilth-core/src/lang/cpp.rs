@@ -94,6 +94,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Signature).when(declares_function),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
+    Row::new("enumerator", Thing::Field),
     // Elsewhere a `declaration` is a prototype of a function defined apart, a
     // variable, or a `friend` that names a function of another scope.
     Row::new("declaration", Thing::Signature)

@@ -37,6 +37,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
+    Row::new("enumerator", Thing::Field),
 ]);
 
 /// The entry rules of C and C++.
