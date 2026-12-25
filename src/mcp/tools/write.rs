@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::args::Args;
+use super::args::{refusal, Args};
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
 use crate::budget::DEFAULT_BUDGET;
+use crate::format::parse_anchor;
 use crate::scope::{default_dir, ScopeError, ServerRoot};
 use crate::timeout::TimeLimit;
 use crate::write::edit::Edit;
@@ -88,31 +89,36 @@ pub(in crate::mcp) fn tool_write(
 /// order is the one reported: an argument it does not take, no path, a path
 /// with nothing to anchor it, a path outside the call's boundary or a file
 /// another entry names (both checked when its turn to be written comes), its
-/// mode, its content or edits.
+/// mode, an argument of another mode, its content or edits.
 fn read_entry(
     index: usize,
     file: &Value,
     base: &Result<&Path, ScopeError>,
 ) -> Result<Entry, Refused> {
-    let given = file.get("path").and_then(Value::as_str);
     let unnamed = || format!("files[{index}]");
-    FILE_TAKES.refuse_unknown(file).map_err(|reason| Refused {
-        label: given.map_or_else(unnamed, |path| shown::path(path).to_string()),
-        reason,
-    })?;
-    let given = given.ok_or_else(|| Refused {
+    let args = Args::new(file).map_err(|reason| Refused {
         label: unnamed(),
-        reason: "missing 'path'".to_owned(),
-    })?;
-    let path = resolve_write_path(given, base).map_err(|reason| Refused {
-        label: shown::path(given).to_string(),
         reason,
     })?;
+    let given = required(args.string("path"), "path");
+    let label = given
+        .as_ref()
+        .map_or_else(|_| unnamed(), |given| shown::path(given).to_string());
+    let (path, given) = FILE_TAKES
+        .refuse_unknown(file)
+        .and(given)
+        .and_then(|given| Ok((resolve_write_path(given, base)?, given)))
+        .map_err(|reason| Refused { label, reason })?;
     Ok(Entry {
         path,
         given: given.to_owned(),
-        op: read_op(file),
+        op: read_op(&args),
     })
+}
+
+/// What a reader found for `name`, which cannot be left out.
+fn required<T>(read: Result<Option<T>, String>, name: &str) -> Result<T, String> {
+    read?.ok_or_else(|| format!("missing '{name}'"))
 }
 
 /// Resolve a write path: a relative `path_str` is anchored under `base` (the
@@ -129,20 +135,16 @@ fn resolve_write_path(path_str: &str, base: &Result<&Path, ScopeError>) -> Resul
     }
 }
 
-/// What the entry `file` does to its file.
-fn read_op(file: &Value) -> Result<Op, String> {
-    let (mode, replace) = mode_of(file)?;
-    let content = || {
-        let content = file.get("content").and_then(Value::as_str);
-        content
-            .map(str::to_owned)
-            .ok_or("'content' must be a string")
-    };
+/// What `entry` does to its file.
+fn read_op(entry: &Args) -> Result<Op, String> {
+    let mode = entry.one_of("mode", &MODES)?.unwrap_or(Mode::Hash);
+    refuse_other_modes(entry, mode)?;
+    let content = || required(entry.text("content"), "content").map(str::to_owned);
     Ok(match mode {
-        Mode::Hash => Op::Hash(read_edits(file)),
+        Mode::Hash => Op::Hash(read_edits(entry)),
         Mode::Overwrite => Op::Overwrite {
             content: content()?,
-            replace,
+            replace: entry.boolean("overwrite")?.unwrap_or(false),
         },
         Mode::Append => Op::Append {
             content: content()?,
@@ -151,39 +153,70 @@ fn read_op(file: &Value) -> Result<Op, String> {
 }
 
 /// How a `files` entry writes its file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Hash,
     Overwrite,
     Append,
 }
 
-/// The `mode` and `overwrite` of a `files` entry.
-fn mode_of(entry: &Value) -> Result<(Mode, bool), String> {
-    const MODES: [(&str, Mode); 6] = [
-        ("hash", Mode::Hash),
-        ("h", Mode::Hash),
-        ("overwrite", Mode::Overwrite),
-        ("w", Mode::Overwrite),
-        ("append", Mode::Append),
-        ("a", Mode::Append),
-    ];
-    let entry = Args::new(entry)?;
-    let mode = entry.one_of("mode", &MODES)?.unwrap_or(Mode::Hash);
-    Ok((mode, entry.boolean("overwrite")?.unwrap_or(false)))
+impl Mode {
+    /// Its name in full, which messages use.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Hash => "hash",
+            Self::Overwrite => "overwrite",
+            Self::Append => "append",
+        }
+    }
+}
+
+/// What `mode` accepts.
+const MODES: [(&str, Mode); 6] = [
+    (Mode::Hash.name(), Mode::Hash),
+    ("h", Mode::Hash),
+    (Mode::Overwrite.name(), Mode::Overwrite),
+    ("w", Mode::Overwrite),
+    (Mode::Append.name(), Mode::Append),
+    ("a", Mode::Append),
+];
+
+/// The arguments of an entry that not every mode reads: each with the modes
+/// that do, and its default, `null` for none.
+const MODE_ARGUMENTS: [(&str, &[Mode], Value); 3] = [
+    ("edits", &[Mode::Hash], Value::Null),
+    ("content", &[Mode::Overwrite, Mode::Append], Value::Null),
+    ("overwrite", &[Mode::Overwrite], Value::Bool(false)),
+];
+
+/// Refuse an entry of `mode` that sets an argument only another mode reads:
+/// the caller meant one of the two, and the wrong one can destroy work.
+fn refuse_other_modes(entry: &Args, mode: Mode) -> Result<(), String> {
+    let refusals: Vec<String> = MODE_ARGUMENTS
+        .iter()
+        .filter(|(name, modes, default)| !modes.contains(&mode) && entry.sets(name, default))
+        .map(|(name, modes, _)| {
+            let modes: Vec<&str> = modes.iter().map(|mode| mode.name()).collect();
+            format!(
+                "\"{name}\" is an argument of mode {}; this entry's mode is {}",
+                modes.join(" or "),
+                mode.name()
+            )
+        })
+        .collect();
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(refusals.join("\n"))
+    }
 }
 
 /// The `edits` of a hash-mode entry. One that cannot be read fails them
 /// all, so a file is never edited in part.
-fn read_edits(file: &Value) -> Result<Vec<Edit>, String> {
-    let edits = file
-        .get("edits")
-        .and_then(Value::as_array)
-        .ok_or("missing 'edits' array")?;
-    if edits.is_empty() {
-        return Err("'edits' array is empty — omit this file or add at least one edit".to_owned());
-    }
-    edits
+fn read_edits(entry: &Args) -> Result<Vec<Edit>, String> {
+    entry
+        .objects("edits")?
+        .ok_or("missing 'edits': mode hash needs at least one")?
         .iter()
         .enumerate()
         .map(|(i, edit)| read_edit(edit).map_err(|reason| format!("edit[{i}]: {reason}")))
@@ -193,29 +226,24 @@ fn read_edits(file: &Value) -> Result<Vec<Edit>, String> {
 /// One entry of `edits`.
 fn read_edit(edit: &Value) -> Result<Edit, String> {
     EDIT_TAKES.refuse_unknown(edit)?;
-    let start = edit
-        .get("start")
-        .and_then(Value::as_str)
-        .ok_or("missing 'start'")?;
-    let (start_line, start_hash) = crate::format::parse_anchor(start)
-        .ok_or_else(|| format!("invalid start anchor '{start}'"))?;
-    let (end_line, end_hash) = match Args::new(edit)?.string("end")? {
-        Some(end) => {
-            crate::format::parse_anchor(end).ok_or_else(|| format!("invalid end anchor '{end}'"))?
-        }
-        None => (start_line, start_hash),
-    };
-    let content = edit
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or("missing 'content'")?;
+    let edit = Args::new(edit)?;
+    let start = required(read_anchor(&edit, "start"), "start")?;
+    let end = read_anchor(&edit, "end")?.unwrap_or(start);
     Ok(Edit {
-        start_line,
-        start_hash,
-        end_line,
-        end_hash,
-        content: content.to_owned(),
+        start_line: start.0,
+        start_hash: start.1,
+        end_line: end.0,
+        end_hash: end.1,
+        content: required(edit.text("content"), "content")?.to_owned(),
     })
+}
+
+/// The line and hash of the anchor `name` of an edit.
+fn read_anchor(edit: &Args, name: &'static str) -> Result<Option<(usize, u16)>, String> {
+    let accepts = "an anchor from tilth_read, such as 42:a3f";
+    edit.string(name)?
+        .map(|sent| parse_anchor(sent).ok_or_else(|| refusal(name, accepts, &Value::from(sent))))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -225,8 +253,13 @@ fn read_edit(edit: &Value) -> Result<Edit, String> {
 )]
 mod tests {
     use super::*;
+
     use std::fmt::Write as _;
+
+    use serde_json::json;
     use tilth_core::program::canonical;
+
+    use super::super::definitions::tool_definitions;
 
     /// A time limit no blast walk in these tests comes near.
     fn no_limit() -> TimeLimit {
@@ -248,27 +281,233 @@ mod tests {
         let Ok(Op::Hash(Err(msg))) = entry.op else {
             panic!("an empty edits array must not be read as edits");
         };
-        assert!(msg.contains("empty"), "unexpected msg: {msg}");
+        assert_eq!(msg, "missing 'edits': mode hash needs at least one");
     }
 
-    /// An entry's `mode` and `overwrite` take their own types: absent, they
-    /// are a hash edit that replaces nothing, and the string `"true"` is no
-    /// boolean, so it is refused rather than coerced.
+    /// Why the entry `file` is refused, if it is.
+    fn refused(file: &Value) -> Option<String> {
+        let op = read_entry(0, file, &Ok(Path::new("/r")))
+            .map_err(|refused| refused.reason)
+            .and_then(|entry| entry.op);
+        match op {
+            Err(reason) | Ok(Op::Hash(Err(reason))) => Some(reason),
+            Ok(_) => None,
+        }
+    }
+
+    /// `file` with `name` set to `value`.
+    fn with(file: &Value, name: &str, value: &Value) -> Value {
+        let mut file = file.clone();
+        file[name] = value.clone();
+        file
+    }
+
+    /// An entry of each spelling of each mode, holding what the mode needs,
+    /// and the canonical name of the mode.
+    fn entry_of_each_mode() -> [(Value, &'static str); 7] {
+        let edits = json!([{ "start": "1:abc", "content": "" }]);
+        [
+            (json!({ "path": "f", "edits": edits }), "hash"),
+            (
+                json!({ "path": "f", "mode": "hash", "edits": edits }),
+                "hash",
+            ),
+            (json!({ "path": "f", "mode": "h", "edits": edits }), "hash"),
+            (
+                json!({ "path": "f", "mode": "overwrite", "content": "" }),
+                "overwrite",
+            ),
+            (
+                json!({ "path": "f", "mode": "w", "content": "" }),
+                "overwrite",
+            ),
+            (
+                json!({ "path": "f", "mode": "append", "content": "" }),
+                "append",
+            ),
+            (json!({ "path": "f", "mode": "a", "content": "" }), "append"),
+        ]
+    }
+
+    /// The schema and the reader agree on the modes, on the arguments an
+    /// entry takes, and on the value of each that asks for nothing.
     #[test]
-    fn mode_of_takes_strict_types() {
-        let read = |entry: Value| mode_of(&entry);
-        assert_eq!(read(serde_json::json!({})), Ok((Mode::Hash, false)));
+    fn the_modes_and_their_arguments_are_the_schemas() {
+        let tools = tool_definitions(true);
+        let fields = tools
+            .iter()
+            .find_map(|tool| tool.pointer("/inputSchema/properties/files/items/properties"))
+            .unwrap();
+        assert_eq!(fields["mode"]["enum"], json!(MODES.map(|(name, _)| name)));
+        let mut names = vec!["path", "mode"];
+        for (name, _, default) in &MODE_ARGUMENTS {
+            assert_eq!(fields[name]["default"], *default, "{name}");
+            names.push(name);
+        }
+        names.sort_unstable();
+        let listed: Vec<&String> = fields.as_object().unwrap().keys().collect();
+        assert_eq!(listed, names);
+    }
+
+    /// Each argument that not every mode reads is refused in the others,
+    /// by a message that names it, the modes that read it and the entry's.
+    #[test]
+    fn a_mode_refuses_each_argument_of_another() {
+        let arguments = [
+            (
+                "edits",
+                json!([{ "start": "1:abc", "content": "x" }]),
+                "hash",
+            ),
+            ("content", json!("x"), "overwrite or append"),
+            ("overwrite", json!(true), "overwrite"),
+            // A wrong type is no reason to read it.
+            ("content", json!(5), "overwrite or append"),
+        ];
+        for (entry, mode) in entry_of_each_mode() {
+            assert_eq!(refused(&entry), None, "{entry}");
+            for (name, value, modes) in &arguments {
+                let entry = with(&entry, name, value);
+                if modes.split(" or ").any(|of| of == mode) {
+                    continue;
+                }
+                assert_eq!(
+                    refused(&entry),
+                    Some(format!(
+                        "\"{name}\" is an argument of mode {modes}; this entry's mode is {mode}"
+                    )),
+                    "{entry}"
+                );
+            }
+        }
+        let entry = json!({ "path": "f", "content": "x", "overwrite": true });
         assert_eq!(
-            read(serde_json::json!({ "mode": "w", "overwrite": true })),
-            Ok((Mode::Overwrite, true))
+            refused(&entry).as_deref(),
+            Some(
+                "\"content\" is an argument of mode overwrite or append; this entry's mode is hash\n\
+                 \"overwrite\" is an argument of mode overwrite; this entry's mode is hash"
+            )
         );
-        assert_eq!(
-            read(serde_json::json!({ "overwrite": "true" })),
-            Err("overwrite must be a boolean, got \"true\"".to_string())
+    }
+
+    /// A client that fills in every argument sends values that ask for
+    /// nothing, and they refuse no write.
+    #[test]
+    fn a_value_that_asks_for_nothing_is_no_argument_of_another_mode() {
+        for (entry, mode) in entry_of_each_mode() {
+            for name in ["edits", "content", "overwrite"] {
+                if entry.get(name).is_some() {
+                    continue;
+                }
+                for value in [json!(null), json!(""), json!([])] {
+                    let entry = with(&entry, name, &value);
+                    assert_eq!(refused(&entry), None, "{entry}");
+                }
+            }
+            let entry = with(&entry, "overwrite", &json!(false));
+            assert_eq!(refused(&entry), None, "{mode}: {entry}");
+        }
+    }
+
+    #[test]
+    fn each_field_refuses_a_wrong_type_in_one_wording() {
+        let hash = json!({ "path": "f", "edits": [{ "start": "1:abc", "content": "x" }] });
+        let whole = json!({ "path": "f", "mode": "w", "content": "x" });
+        let entries = [
+            (&hash, "path", json!(5), "path must be a string, got 5"),
+            (
+                &hash,
+                "mode",
+                json!(5),
+                "mode must be one of hash, h, overwrite, w, append, a, got 5",
+            ),
+            (
+                &hash,
+                "edits",
+                json!("x"),
+                "edits must be an array of objects, got \"x\"",
+            ),
+            (
+                &hash,
+                "edits",
+                json!([5]),
+                "edits must be an array of objects, got [5]",
+            ),
+            (
+                &whole,
+                "content",
+                json!(5),
+                "content must be a string, got 5",
+            ),
+            (
+                &whole,
+                "overwrite",
+                json!("true"),
+                "overwrite must be a boolean, got \"true\"",
+            ),
+        ];
+        for (entry, name, value, why) in entries {
+            let entry = with(entry, name, &value);
+            assert_eq!(refused(&entry).as_deref(), Some(why), "{entry}");
+        }
+        let anchor = "an anchor from tilth_read, such as 42:a3f";
+        let edits = [
+            ("start", json!(1), "a string", "1"),
+            ("end", json!(1), "a string", "1"),
+            ("content", json!(["x"]), "a string", "[\"x\"]"),
+            ("start", json!("1"), anchor, "\"1\""),
+            ("end", json!("a\n## b"), anchor, "\"a\\n## b\""),
+        ];
+        for (name, value, accepts, got) in edits {
+            let edit = with(&hash["edits"][0], name, &value);
+            let entry = with(&hash, "edits", &json!([edit]));
+            assert_eq!(
+                refused(&entry),
+                Some(format!("edit[0]: {name} must be {accepts}, got {got}")),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_field_is_named() {
+        let rows = [
+            (json!({}), "missing 'path'"),
+            (json!({ "path": "" }), "missing 'path'"),
+            (json!({ "path": "f", "mode": "w" }), "missing 'content'"),
+            (
+                json!({ "path": "f", "mode": "a", "content": null }),
+                "missing 'content'",
+            ),
+            (
+                json!({ "path": "f", "edits": [{ "content": "x" }] }),
+                "edit[0]: missing 'start'",
+            ),
+            (
+                json!({ "path": "f", "edits": [{ "start": "1:abc" }] }),
+                "edit[0]: missing 'content'",
+            ),
+        ];
+        for (entry, why) in rows {
+            assert_eq!(refused(&entry).as_deref(), Some(why), "{entry}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_mixes_modes_writes_nothing_and_the_others_are_written() {
+        let (_tmp, root) = checkout();
+        let [hash, whole, _] = each_mode(Path::new(""), "c.txt");
+        let mixed = with(&whole, "edits", &hash["edits"]);
+        let other = json!({ "path": "new.txt", "mode": "w", "content": "n\n" });
+        let out = write_under(&root, &[mixed, other]).unwrap();
+        assert!(
+            out.contains("c.txt\nerror: \"edits\" is an argument of mode hash;"),
+            "{out}"
         );
+        let held = |name| std::fs::read_to_string(root.join(name)).unwrap();
         assert_eq!(
-            read(serde_json::json!({ "mode": 5 })),
-            Err("mode must be one of hash, h, overwrite, w, append, a, got 5".to_string())
+            (held("c.txt"), held("new.txt")),
+            ("one\n".into(), "n\n".into())
         );
     }
 

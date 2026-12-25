@@ -1955,9 +1955,13 @@ the epoch, from the request's clock) each commit's age counts to.
 `tilth_write` takes up to 20 files in one call. The door (`tool_write`)
 reads every entry once into a `write::Request` before anything is
 written; `write::write` then does every read and every write and gives a
-`Report`, and `print` turns that into the response. Each file has one of three modes. `hash` (the
-default) applies anchored line edits through `edit::apply_batch`.
-`overwrite` writes the whole file and is create-only unless the entry
+`Report`, and `print` turns that into the response. Each file has one of
+three modes, and an entry that sets an argument only another mode reads
+(`edits` beside an overwrite) is refused as that file's failure: the
+caller meant one of the two. An argument that is not given, or is
+`overwrite: false`, sets nothing. `MODE_ARGUMENTS` in the door says which
+mode reads what. `hash` (the default) applies anchored line edits
+through `edit::apply_batch`. `overwrite` writes the whole file and is create-only unless the entry
 passes `overwrite: true`; the replacement goes through a sibling temp
 file and a rename, and a file that already holds the content byte for
 byte is not written: the file reports `unchanged`, as a hash edit that
@@ -2127,9 +2131,9 @@ emitted at `tools/list`. These are the canonical source for argument
 shapes. Each tool's handler first reads its arguments into its own
 `Request` through `tools/args.rs`, and reads only that afterwards. A
 reader treats an argument that is absent, `null`, an empty string or an
-empty array as not given. It refuses a value of the wrong type or out
-of range with one message shape, `<name> must be <what it accepts>, got
-<what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
+empty array as not given; only text to write may be empty. It refuses a
+value of the wrong type or out of range with one message shape, `<name>
+must be <what it accepts>, got <what was sent>` (#350). Before any of that, `dispatch_tool` refuses a
 name the tool's schema does not list, and `tool_write` refuses one in a
 `files` or `edits` entry as that file's failure (#513). The names come
 from the schemas themselves, read once (`tools/unknown.rs`). For each

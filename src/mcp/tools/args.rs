@@ -3,9 +3,10 @@
 //! Each tool reads its arguments once, through [`Args`], into its own request
 //! type, and its handler reads only that. An argument that is absent, `null`,
 //! an empty string or an empty array is not given: some clients send one of
-//! those for every optional argument. Any other value of the wrong type, or
-//! out of range, is refused by [`refusal`], which names the argument, what it
-//! accepts and what was sent. A name the tool's schema does not list never
+//! those for every optional argument. Only [`Args::text`] takes an empty
+//! string as given. Any other value of the wrong type, or out of range, is
+//! refused by [`refusal`], which names the argument, what it accepts and
+//! what was sent. A name the tool's schema does not list never
 //! reaches a reader: `dispatch_tool` refuses it first ([`super::unknown`]).
 
 use serde_json::{Map, Value};
@@ -61,6 +62,17 @@ impl<'a> Args<'a> {
                     .ok_or_else(|| refusal(name, "a string", value))
             })
             .transpose()
+    }
+
+    /// The string `name`, an empty one too: text to write, which may be none.
+    pub(super) fn text(&self, name: &'static str) -> Result<Option<&'a str>, String> {
+        let empty = || self.map?.get(name)?.as_str();
+        Ok(self.string(name)?.or_else(empty))
+    }
+
+    /// Whether `name` is given, and is not `default`, its value when absent.
+    pub(super) fn sets(&self, name: &'static str, default: &Value) -> bool {
+        self.given(name).is_some_and(|value| value != default)
     }
 
     /// The boolean `name`.
@@ -190,6 +202,29 @@ mod tests {
             assert_eq!(args.one_of("a", &[("x", 1)]), Ok(None), "{value}");
         }
         assert_eq!(args(&Value::Null).string("a"), Ok(None));
+    }
+
+    #[test]
+    fn an_empty_text_is_given() {
+        let value = json!({ "empty": "", "x": "x", "null": null, "list": [], "n": 5 });
+        let args = args(&value);
+        assert_eq!(args.text("empty"), Ok(Some("")));
+        assert_eq!(args.text("x"), Ok(Some("x")));
+        for name in ["null", "list", "absent"] {
+            assert_eq!(args.text(name), Ok(None), "{name}");
+        }
+        assert_eq!(args.text("n"), Err("n must be a string, got 5".to_string()));
+    }
+
+    #[test]
+    fn a_default_sets_nothing() {
+        let value = json!({ "no": false, "yes": true, "null": null, "empty": "" });
+        let args = args(&value);
+        assert!(args.sets("yes", &json!(false)));
+        assert!(args.sets("no", &json!(null)));
+        for name in ["no", "null", "empty", "absent"] {
+            assert!(!args.sets(name, &json!(false)), "{name}");
+        }
     }
 
     #[test]
