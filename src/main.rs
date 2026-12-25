@@ -89,7 +89,7 @@ struct Cli {
     #[arg(long, group = "mode")]
     mcp: bool,
 
-    /// Enable edit mode: hashline output + tilth_write tool.
+    /// Enable edit mode, with --mcp only: hashline output + tilth_write tool.
     #[arg(long)]
     #[expect(
         clippy::doc_markdown,
@@ -127,11 +127,11 @@ struct Cli {
     kind: Option<Kind>,
 
     /// Find all callers of a symbol, or of each in a comma list of up to five.
-    #[arg(long, group = "mode", conflicts_with = "edit")]
+    #[arg(long, group = "mode")]
     callers: bool,
 
     /// Analyze blast-radius dependencies of a file.
-    #[arg(long, group = "mode", conflicts_with = "edit")]
+    #[arg(long, group = "mode")]
     deps: bool,
 
     /// Generate a structural codebase map.
@@ -261,7 +261,7 @@ fn exit_codes() -> String {
 
 /// The command line. A command reads only the arguments after it, so one
 /// before it is an error, except `--respect-gitignore`, which sets how every
-/// walk goes.
+/// walk goes. `--edit` is an error where nothing can write.
 fn parse() -> Result<Cli, clap::Error> {
     let matches = Cli::command().try_get_matches()?;
     if let Some(command) = matches.subcommand_name() {
@@ -279,7 +279,14 @@ fn parse() -> Result<Cli, clap::Error> {
             return Err(cli.error(ErrorKind::ArgumentConflict, message));
         }
     }
-    Cli::from_arg_matches(&matches)
+    let cli = Cli::from_arg_matches(&matches)?;
+    if cli.edit && !cli.mcp {
+        let message = "'--edit' goes with '--mcp': it adds the tool that writes files and \
+                       the line anchors that tool takes, and a query on the command line \
+                       cannot write";
+        return Err(Cli::command().error(ErrorKind::MissingRequiredArgument, message));
+    }
+    Ok(cli)
 }
 
 fn main() -> ExitCode {

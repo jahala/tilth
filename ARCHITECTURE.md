@@ -386,9 +386,10 @@ wide to look through unasked with another, `ScopeError::WideServerRoot`.
 
 A clap `derive`-style parser (`Cli` struct) accepts a free-form `query`
 plus flags. `--kind`, `--callers`, `--deps`, `--map` and `--mcp` pick a
-mode (clap's group `mode`) and exclude each other; `--callers` and
-`--deps` also refuse `--edit`, `--kind` refuses `--section`, and `--map`
-refuses `--expand`, `--section` and `--full`. The other flags combine
+mode (clap's group `mode`) and exclude each other; `--edit` needs
+`--mcp`, since only the server writes files, `--kind` refuses
+`--section`, and `--map` refuses `--expand`, `--section` and `--full`.
+The other flags combine
 (`--full --expand=0` is one combination). Four subcommands sit
 alongside the free-form path:
 

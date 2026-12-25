@@ -988,6 +988,9 @@ fn flags_that_contradict_each_other_are_refused_by_name() {
             ["/pattern/", "--kind callers"],
         ),
         (&["/ma.*n/", "--callers"], ["/pattern/", "--callers"]),
+        (&["main", "--edit"], ["--edit", "--mcp"]),
+        (&["main", "--callers", "--edit"], ["--edit", "--mcp"]),
+        (&["--edit"], ["--edit", "--mcp"]),
     ] {
         let (code, stdout, stderr) = run(args, dir.path());
         assert_eq!((code, stdout.as_str()), (Some(3), ""), "{args:?}: {stderr}");
