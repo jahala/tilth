@@ -44,6 +44,39 @@ pub(super) fn write_fixture(dir: &Path, rel: &str, body: &str) -> PathBuf {
     path
 }
 
+/// The note on an ambiguous name says how to ask for one definition, and
+/// each way does, also where one file holds them all and no scope could.
+#[test]
+fn the_note_on_an_ambiguous_name_says_how_to_name_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_fixture(
+        tmp.path(),
+        "runs.rs",
+        "struct A;\nimpl A {\n    fn go() {}\n}\nstruct B;\nimpl B {\n    fn go() {}\n}\n",
+    );
+    let grok = |target: &str| {
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let bloom = BloomFilterCache::default();
+        let answer = gather(
+            target,
+            walk,
+            &bloom,
+            GrokCaps::default(),
+            &Config::default(),
+        );
+        whole(&answer.unwrap(), tmp.path())
+    };
+    let note = "\n> ambiguous: 1 other definition matches this name; \
+                set the target to `path:line` or `Type.name` for one of them\n";
+    let bare = grok("go");
+    assert!(bare.contains(note), "{bare}");
+    for (target, line) in [("runs.rs:7", 7), ("B.go", 7), ("A.go", 3)] {
+        let one = grok(target);
+        assert!(!one.contains("ambiguous"), "{one}");
+        assert!(one.contains(&format!("[runs.rs:{line}]")), "{one}");
+    }
+}
+
 /// A recursive method call is the method calling itself, not a caller,
 /// though its label carries the owner (`Walker.walk`).
 #[test]
