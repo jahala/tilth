@@ -192,12 +192,6 @@ impl<'t> User<'t> {
                 uses.add(taken);
             }
         }
-        for known in &mut uses.local {
-            let through = uses.elsewhere.iter();
-            let through = through.filter_map(|import| known.takes_through(import));
-            let through: Vec<Binding> = through.collect();
-            known.bindings.extend(through);
-        }
         uses
     }
 
