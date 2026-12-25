@@ -165,10 +165,13 @@ impl StdlibRule {
 /// What a language's names are made of, as its grammar reads them: letters,
 /// digits and `_` in every language (letters and digits of any script), and
 /// not starting with a digit. A language may add characters that count as
-/// letters (JavaScript's `$`, a shell function's `-`) and marks a name may
-/// end with (Ruby's and Elixir's `valid?` and `save!`).
+/// letters (JavaScript's `$`, a shell function's `-`), signs a name may start
+/// with (JavaScript's `#count`) and marks a name may end with (Ruby's and
+/// Elixir's `valid?` and `save!`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NameRule {
+    /// Characters one of which may start a name, before its first letter.
+    pub(crate) signs: &'static [char],
     /// Characters that count as letters, anywhere in a name.
     pub(crate) letters: &'static [char],
     /// Characters one of which may end a name.
@@ -179,11 +182,12 @@ impl NameRule {
     /// Letters, digits and `_` alone: the rule of most languages, and of a
     /// file in no known language.
     pub(crate) const PLAIN: Self = Self {
+        signs: &[],
         letters: &[],
         marks: &[],
     };
 
-    /// Whether `c` can start a name.
+    /// Whether `c` can be the first letter of a name.
     #[must_use]
     pub(crate) fn starts(self, c: char) -> bool {
         c.is_alphabetic() || c == '_' || self.letters.contains(&c)
@@ -193,6 +197,12 @@ impl NameRule {
     #[must_use]
     pub(crate) fn continues(self, c: char) -> bool {
         c.is_alphanumeric() || c == '_' || self.letters.contains(&c)
+    }
+
+    /// Whether `c` can stand before the first letter of a name.
+    #[must_use]
+    pub(crate) fn signs(self, c: char) -> bool {
+        self.signs.contains(&c)
     }
 
     /// Whether `c` can end a name after the characters [`Self::continues`]
@@ -205,7 +215,8 @@ impl NameRule {
     /// Whether `s` is one whole name.
     #[must_use]
     pub(crate) fn is_name(self, s: &str) -> bool {
-        let body = s.strip_suffix(|c| self.ends(c)).unwrap_or(s);
+        let unsigned = s.strip_prefix(self.signs).unwrap_or(s);
+        let body = unsigned.strip_suffix(self.marks).unwrap_or(unsigned);
         let mut chars = body.chars();
         chars.next().is_some_and(|c| self.starts(c)) && chars.all(|c| self.continues(c))
     }
@@ -508,7 +519,9 @@ mod tests {
         assert!(ruby.is_name("save!") && ruby.is_name("valid?") && ruby.is_name("größe"));
         assert!(!ruby.is_name("!") && !ruby.is_name("a!b") && !ruby.is_name("1st"));
         assert!(!NameRule::PLAIN.is_name("save!") && !NameRule::PLAIN.is_name("$ref"));
-        assert!(spec(Lang::JavaScript).names.is_name("$ref"));
+        let javascript = spec(Lang::JavaScript).names;
+        assert!(javascript.is_name("$ref") && javascript.is_name("#count"));
+        assert!(!javascript.is_name("#") && !javascript.is_name("a#count"));
         assert!(!NameRule::PLAIN.is_name(""));
     }
 }
