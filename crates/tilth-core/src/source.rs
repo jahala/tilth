@@ -38,6 +38,46 @@ const BOM: &str = "\u{feff}";
 /// they search one of any size.
 pub const MAX_FILE_SIZE: u64 = 500_000;
 
+/// The directories no walk enters: build output, dependencies and the insides
+/// of version control. They are skipped with ignore files disabled too, as
+/// they are large and rarely what a search is for.
+pub(crate) const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".jj",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    ".pycache",
+    "vendor",
+    ".next",
+    ".nuxt",
+    "coverage",
+    ".cache",
+    ".tox",
+    ".venv",
+    "site-packages",
+    ".eggs",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".turbo",
+    ".parcel-cache",
+    ".svelte-kit",
+    "out",
+    ".output",
+    ".vercel",
+    ".netlify",
+    ".gradle",
+    ".idea",
+    ".scala-build",
+    ".bloop",
+    ".metals",
+];
+
 /// The most of one line that a streamed text search holds, matches and
 /// shows: a longer line is cut to its first `MAX_LINE_LEN` bytes. It equals
 /// [`MAX_FILE_SIZE`], so a line of any file under the parse limit is

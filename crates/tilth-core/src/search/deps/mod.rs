@@ -922,17 +922,12 @@ fn choose_names(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// `entries` and their members, each before what it holds. What is in a module
-/// or a namespace has its members too, as it would without one around it.
+/// `entries` and all they hold, each before what it holds. The outline lists the
+/// members of a type in a module, as of one in a file, and none of a type in
+/// another.
 fn with_members<'a>(entries: &'a [OutlineEntry]) -> Vec<&'a OutlineEntry> {
-    let members = |entry: &'a OutlineEntry| {
-        let held = if entry.kind == OutlineKind::Module {
-            with_members(&entry.children)
-        } else {
-            entry.children.iter().collect()
-        };
-        std::iter::once(entry).chain(held)
-    };
+    let members =
+        |entry: &'a OutlineEntry| std::iter::once(entry).chain(with_members(&entry.children));
     entries.iter().flat_map(members).collect()
 }
 
@@ -1865,11 +1860,11 @@ mod tests {
                 "module Shop\n  class Till\n    def open\n    end\n  end\nend\n",
                 &["Shop", "Till", "open"],
             ),
-            // The fields of a variant are no members of its enum.
+            // Rust's outline has no entry for a variant, in a module or not.
             (
                 Lang::Rust,
                 "mod shop {\n    pub enum Fault {\n        Read { path: u8 },\n    }\n}\n",
-                &["Fault", "Read", "shop"],
+                &["Fault", "shop"],
             ),
         ];
         for (lang, source, names) in cases {

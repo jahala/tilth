@@ -5,13 +5,11 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
-use crate::lang::detect_file_type;
 use crate::lang::import_rules::{
     Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, Passes, ReExports,
     Reference, Resolver, Statements, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
-use crate::types::{FileType, Lang};
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -478,11 +476,11 @@ fn module_file(file: &Path, source: &str) -> Option<PathBuf> {
     None
 }
 
-/// The TypeScript source that `base`, a JavaScript file, is the output of. TypeScript keeps a relative specifier as written, so
-/// an ES module source names `./types.js` for `types.ts`. By the
-/// compiler's resolution rule, `.js` is looked for as `.ts`, `.tsx` and
-/// `.d.ts`; `.jsx` as `.tsx`, `.ts` and `.d.ts`; `.mjs` as `.mts` and
-/// `.d.mts`; `.cjs` as `.cts` and `.d.cts`.
+/// The TypeScript source that `base`, a JavaScript file, is the output of.
+/// TypeScript keeps a relative specifier as written, so an ES module source
+/// names `./types.js` for `types.ts`. By the compiler's resolution rule, `.js`
+/// is looked for as `.ts`, `.tsx` and `.d.ts`; `.jsx` as `.tsx`, `.ts` and
+/// `.d.ts`; `.mjs` as `.mts` and `.d.mts`; `.cjs` as `.cts` and `.d.cts`.
 fn typescript_source(base: &Path) -> Option<PathBuf> {
     let sources: &[&str] = match base.extension()?.to_str()? {
         "js" => &["ts", "tsx", "d.ts"],
@@ -498,10 +496,8 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
 }
 
 fn is_typescript(file: &Path) -> bool {
-    matches!(
-        detect_file_type(file),
-        FileType::Code(Lang::TypeScript | Lang::Tsx)
-    )
+    let extension = file.extension().and_then(|extension| extension.to_str());
+    matches!(extension, Some("ts" | "tsx" | "mts" | "cts"))
 }
 
 /// Whether `file` is declarations alone: `types.d.ts`.
@@ -606,6 +602,7 @@ mod tests {
     use crate::imports::{extract_imports, references, resolve_related_files};
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, member, related, sources, whole, write_tree};
+    use crate::types::Lang;
 
     /// An import written across several lines names its module on the last
     /// one. Read off the first line alone, the source was `{`.

@@ -13,7 +13,7 @@ use dashmap::DashMap;
 
 use crate::canonical::normalize_path;
 use crate::data::{DataEntry, DataFormat, DataKey, DataOutline, unquoted};
-use crate::search::walk::SKIP_DIRS;
+use crate::source::{SKIP_DIRS, read_source};
 
 const CARGO_MANIFEST: &str = "Cargo.toml";
 const NPM_MANIFEST: &str = "package.json";
@@ -188,7 +188,7 @@ fn read_go_module(dir: &Path) -> ControlFlow<Option<Arc<GoModule>>> {
     if !manifest.is_file() {
         return ControlFlow::Continue(());
     }
-    let path = crate::source::read_source(&manifest)
+    let path = read_source(&manifest)
         .ok()
         .flatten()
         .and_then(|text| go_module_path(&text));
@@ -286,7 +286,7 @@ fn cargo_packages(root: &Path, manifest: &toml::Table) -> Option<Vec<(PathBuf, t
 /// lists, as [`npm_members`] reads its patterns. `None` without that file.
 #[must_use]
 pub fn pnpm_members(dir: &Path) -> Option<Vec<PathBuf>> {
-    let manifest = crate::source::read_source(&dir.join("pnpm-workspace.yaml")).ok()??;
+    let manifest = read_source(&dir.join("pnpm-workspace.yaml")).ok()??;
     let outline = DataOutline::of(&manifest, DataFormat::Yaml)?;
     let is_list = |entry: &&DataEntry| entry.key == DataKey::Name("packages".to_owned());
     let list = outline.entries.iter().find(is_list);
@@ -394,7 +394,7 @@ fn read_manifest(dir: &Path) -> Option<toml::Table> {
     if !path.is_file() {
         return None;
     }
-    toml::from_str(&crate::source::read_source(&path).ok()??).ok()
+    toml::from_str(&read_source(&path).ok()??).ok()
 }
 
 /// The strings of the array at `key` in `table`.

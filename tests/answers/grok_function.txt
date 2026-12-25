@@ -9,8 +9,14 @@ pub fn use_0_0(ctx: &Context) -> u32 {
     ctx.id + local.id
 }
 
-## callees (0 internal, 1 extern)
-new                  extern
+## delegate body — core/context.rs:6
+    pub fn new() -> Self {
+        Self { id: 0 }
+    }
+
+## callees (1 internal, 0 extern)
+  core/context.rs
+    new                  [6-8]   pub fn new() -> Self
 
 ## callers (1)
   pkg_00/use_000.rs
