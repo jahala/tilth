@@ -32,6 +32,16 @@ pub(crate) fn lower_bound(n: usize, is_partial: bool) -> String {
     }
 }
 
+/// What follows a name that is called `n` times: ` ×3`, and nothing after one
+/// that is called once.
+pub(crate) fn times(n: usize) -> String {
+    if n > 1 {
+        format!(" ×{n}")
+    } else {
+        String::new()
+    }
+}
+
 /// What marks a row that is there because of its name alone.
 pub(crate) const BY_NAME: &str = "(by name)";
 

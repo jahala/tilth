@@ -6,7 +6,9 @@ use std::path::Path;
 
 use super::Answer;
 use crate::fit::{counted, left_out, longest};
-use crate::format::{and_more, by_name_note, capped_list, noun, rel, rel_unit, skipped_files_note};
+use crate::format::{
+    and_more, by_name_note, capped_list, noun, rel, rel_unit, skipped_files_note, times,
+};
 use crate::scope::Fallback;
 use crate::types::Skip;
 use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
@@ -465,21 +467,18 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
 fn names<'a>(line: u32, calls: impl IntoIterator<Item = &'a Call>) -> String {
     let mut names: BTreeMap<&str, (u32, usize)> = BTreeMap::new();
     for call in calls {
-        let (first, times) = names.entry(&call.name).or_insert((call.line, 0));
+        let (first, calls) = names.entry(&call.name).or_insert((call.line, 0));
         *first = call.line.min(*first);
-        *times += 1;
+        *calls += 1;
     }
     let mut names: Vec<(&str, (u32, usize))> = names.into_iter().collect();
     names.sort_by_key(|&(_, (first, _))| first);
-    let names = names.into_iter().map(|(name, (first, times))| {
+    let names = names.into_iter().map(|(name, (first, calls))| {
         let mut said = name.to_string();
         if first != line {
             let _ = write!(said, ":{first}");
         }
-        if times > 1 {
-            let _ = write!(said, " ×{times}");
-        }
-        said
+        said + &times(calls)
     });
     names.collect::<Vec<_>>().join(", ")
 }
