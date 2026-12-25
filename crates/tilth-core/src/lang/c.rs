@@ -3,10 +3,10 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Point};
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::entries::{header, signature_of};
+use crate::lang::entries::{header, header_end};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
     header_name, module_by_stem, source_by_shape, text,
@@ -14,7 +14,9 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{declarators, extract_definition_name};
+use crate::lang::treesitter::{
+    PASS_THROUGH_KINDS, declarators, declares_function, extract_definition_name,
+};
 use crate::lines::line_of;
 use crate::manifests::Manifests;
 use crate::types::{Lang, OutlineKind};
@@ -41,20 +43,38 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 pub(crate) const ENTRIES: EntryRules = EntryRules {
     // `struct bill { ... } bills[1];` defines a type as well as a variable.
     groups: &["declaration"],
+    header_end: macro_or_header_end,
     signature,
     ..EntryRules::COMMON
 };
 
+/// The parameters of a macro that takes any.
+fn macro_parameters(node: Node) -> Option<Node> {
+    let is_macro = node.kind() == "preproc_function_def";
+    is_macro.then(|| node.child_by_field_name("parameters"))?
+}
+
 /// A macro reads by its parameters: the text it stands for starts on their
 /// line.
-fn signature(node: Node, kind: OutlineKind, bodies: &[&str], lines: &[&str]) -> Option<String> {
-    if node.kind() != "preproc_function_def" {
-        return signature_of(node, kind, bodies, lines);
-    }
-    let name = extract_definition_name(node, lines)?;
-    let parameters = node.child_by_field_name("parameters")?;
-    let parameters = header(parameters, parameters.end_position(), lines);
-    Some(format!("#define {name}{parameters}"))
+fn macro_or_header_end(
+    node: Node,
+    kind: OutlineKind,
+    bodies: &[&str],
+    lines: &[&str],
+) -> Option<Point> {
+    macro_parameters(node).map_or_else(
+        || header_end(node, kind, bodies, lines),
+        |parameters| Some(parameters.end_position()),
+    )
+}
+
+/// `#define` stands before the name of a macro however the source spaces it.
+fn signature(node: Node, end: Point, lines: &[&str]) -> String {
+    let named = macro_parameters(node).zip(extract_definition_name(node, lines));
+    named.map_or_else(
+        || header(node, end, lines),
+        |(parameters, name)| format!("#define {name}{}", header(parameters, end, lines)),
+    )
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {
@@ -110,12 +130,35 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         outside: None,
     }),
     module_name: module_by_stem,
+    around: None,
     package: None,
     names_type: None,
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: Some(prototypes),
 };
+
+/// The name of each prototype at the top level, or in a namespace or an
+/// `extern "C"` there.
+fn prototypes(root: Node) -> Vec<Node> {
+    let mut names = Vec::new();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let kind = child.kind();
+            if kind == "declaration" && declares_function(child) {
+                names.extend(declarators(child));
+            } else if PASS_THROUGH_KINDS.contains(&kind)
+                || matches!(kind, "namespace_definition" | "declaration_list")
+            {
+                nodes.push(child);
+            }
+        }
+    }
+    names
+}
 
 /// Read the include `directive` opens. The path is the first node after it
 /// that is no comment, and makes every name the header declares visible.

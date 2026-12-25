@@ -119,16 +119,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_header", src),
         members: Members::Jvm,
         root: None,
         continues: is_in_two_source_sets,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Whether `definition` is an `expect` one, or the `actual` one it stands for.

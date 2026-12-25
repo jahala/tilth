@@ -93,6 +93,11 @@ impl SymbolChange {
         std::iter::once(&self.name).chain(&self.binds)
     }
 
+    /// Whether [`Self::span`] is in the new file.
+    pub fn is_in_new_file(&self) -> bool {
+        self.spans.after().is_some() && !self.change.moved_away()
+    }
+
     /// The span to show, in the file that shows the change: the new one, or
     /// the old one for a symbol that is gone from there.
     pub fn span(&self) -> LineRange {
@@ -124,10 +129,12 @@ pub(crate) enum ChangeType {
     Added,
     Deleted,
     Edited(Edit),
+    /// The symbol has another name, or is in another type or module.
     Renamed {
         old_name: String,
         /// Its enclosing types and modules then, as in [`SymbolChange`].
         old_parent: String,
+        edit: Option<Edit>,
     },
     /// The symbol is in another file now. Both files show the change.
     Moved {
@@ -145,13 +152,13 @@ pub(crate) enum OtherEnd {
 }
 
 impl ChangeType {
-    /// What changed in the text of a symbol that is on both sides under its
-    /// name.
+    /// What changed in a symbol that is on both sides, besides its name and
+    /// its place.
     pub(crate) fn edit(&self) -> Option<Edit> {
         match self {
             Self::Edited(edit) => Some(*edit),
-            Self::Moved { edit, .. } => *edit,
-            _ => None,
+            Self::Renamed { edit, .. } | Self::Moved { edit, .. } => *edit,
+            Self::Added | Self::Deleted | Self::Unchanged => None,
         }
     }
 
@@ -193,8 +200,7 @@ pub(crate) struct FileOverlay {
     pub other_lines: Vec<ViewLine>,
     /// `None` for a binary file, and for an untracked one that was not read.
     pub lines: Option<LineCounts>,
-    /// The merge conflicts in the working-tree file, read for an uncommitted
-    /// diff.
+    /// The merge conflicts in the new file, where that is the working tree's.
     pub conflicts: Vec<Conflict>,
     /// A lockfile or other generated file, summarized by its line counts.
     pub is_generated: bool,

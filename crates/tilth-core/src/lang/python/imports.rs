@@ -7,9 +7,9 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements,
-    Takes, Target, compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly,
-    text,
+    Around, Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
+    Statements, Target, compact, module_by_directory, module_by_stem, source_by_shape,
+    spelled_exactly, text,
 };
 use crate::manifests::Manifests;
 use crate::source::read_source;
@@ -46,14 +46,25 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             module_by_stem(file, manifests)
         }
     },
+    around: Some(Around {
+        holds: |file| {
+            file.parent()
+                .filter(|_| is_init(file))
+                .map(Path::to_path_buf)
+        },
+        words: &["from ."],
+    }),
     package: None,
     names_type: None,
     program_wide: None,
     reexports: Some(ReExports {
-        is_barrel: is_init,
-        takes,
+        // A name an import binds is the module's as one it defines is.
+        passes_imports: |_| true,
+        may_pass_all: |_, text| text.contains("import *"),
+        exported: |_, _| Vec::new(),
     }),
     private_names: None,
+    prototypes: None,
 };
 
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
@@ -269,21 +280,12 @@ fn is_init(file: &Path) -> bool {
     file.file_name().is_some_and(|name| name == "__init__.py")
 }
 
-/// `from m import *` takes every name. What it takes is passed on only by a
-/// package's `__init__.py`.
-fn takes(statement: &str) -> Takes {
-    Takes {
-        every_name: statement
-            .split_once(" import ")
-            .is_some_and(|(_, names)| names.trim() == "*"),
-        exported: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::canonical;
+    use crate::imports::extract_imports;
+    use crate::parsed::parse;
     use crate::test_imports::{assert_binds, member, related, whole, write_tree};
     use crate::types::Lang;
 
@@ -405,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_star_takes_every_name() {
+    fn only_a_star_binds_every_name() {
         for (statement, every_name) in [
             ("from .m import *", true),
             ("from .m import  * ", true),
@@ -413,12 +415,9 @@ mod tests {
             ("from .m import a, b", false),
             ("import m", false),
         ] {
-            let takes = takes(statement);
-            assert_eq!(
-                (takes.every_name, takes.exported),
-                (every_name, false),
-                "{statement}"
-            );
+            let import = extract_imports(&parse(statement, Lang::Python)).remove(0);
+            let binds_all = import.bindings == [Binding::Glob];
+            assert_eq!(binds_all, every_name, "{statement}");
         }
     }
 }

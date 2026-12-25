@@ -138,16 +138,19 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     // A module's files share its names, and only the build says which they are.
+    around: None,
     package: Some(Package {
         around: |_, _| vec![String::new()],
         members: Members::Program,
         root: None,
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand, and a

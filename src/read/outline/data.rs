@@ -8,7 +8,7 @@ use tilth_core::{DataEntry, DataFormat, DataKey, DataOutline, LineRange};
 use super::{SHARE_PERCENT, closing_line};
 use crate::fit::{bytes, longest};
 use crate::format::{capped_list, noun, span};
-use crate::read::TOKEN_THRESHOLD;
+use crate::read::size::TOKEN_THRESHOLD;
 use crate::types::estimate_tokens;
 
 /// The tokens a data outline may take whatever share of its file they are,

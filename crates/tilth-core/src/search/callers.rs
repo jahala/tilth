@@ -148,7 +148,7 @@ where
     F: Fn(Vec<(String, CallerMatch)>) -> T + Sync,
 {
     let tally = Tally::new(targets, limits);
-    let named = walk_naming(
+    let named = walk_until_spent(
         &tally,
         walk,
         |_| {},
@@ -272,9 +272,32 @@ pub(super) struct Named<T> {
 }
 
 /// What `per_file` gives of each code file `walk` visits whose text holds one
-/// of the targets of `tally` that is still looked for, which it is given too.
-/// A file is parsed once. `visit` is given every file it comes by.
-pub(super) fn walk_naming<T, F>(
+/// of the words `words_in` gives for it, in path order, and the files that hold
+/// one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once. `visit` is
+/// given every file the walk comes by.
+pub(super) fn walk_naming<'w, T, F>(
+    words_in: impl Fn(&Path) -> &'w HashSet<String> + Sync,
+    walk: Walk<'_>,
+    visit: impl Fn(&Path) + Sync,
+    bloom: &crate::index::bloom::BloomFilterCache,
+    per_file: F,
+) -> Result<(Vec<T>, Vec<PathBuf>), TilthError>
+where
+    T: Send,
+    F: Fn(&Path, &Parsed, &HashSet<String>) -> Option<T> + Sync,
+{
+    let files = walker(walk)?.collect(|| {
+        |path: &Path| {
+            visit(path);
+            ControlFlow::Continue(read_naming(path, words_in(path), bloom, &per_file))
+        }
+    });
+    Ok(split_scans(files))
+}
+
+/// What [`walk_naming`] finds for the targets of `tally`, each looked for until
+/// it has its limit of call sites.
+pub(super) fn walk_until_spent<T, F>(
     tally: &Tally,
     walk: Walk<'_>,
     visit: impl Fn(&Path) + Sync,
@@ -285,24 +308,28 @@ where
     T: Send,
     F: Fn(&Path, &Parsed, &HashSet<String>) -> Option<T> + Sync,
 {
+    if tally.limits.is_none() {
+        let (files, skipped_large) = walk_naming(|_| tally.targets, walk, visit, bloom, per_file)?;
+        return Ok(Named {
+            files,
+            skipped_large,
+            retired: HashSet::new(),
+        });
+    }
     let read = |path: &Path, live: &HashSet<String>| {
         visit(path);
         read_naming(path, live, bloom, &per_file)
     };
     let mut live = Cow::Borrowed(tally.targets);
     let mut files = Vec::new();
-    if tally.limits.is_none() {
-        files = walker(walk)?.collect(|| |path: &Path| ControlFlow::Continue(read(path, &live)));
-    } else {
-        for round in rounds(walk)? {
-            if live.iter().any(|target| tally.is_spent(target)) {
-                live.to_mut().retain(|target| !tally.is_spent(target));
-            }
-            if live.is_empty() {
-                break;
-            }
-            files.extend(read_each(&round, walk.config, |path| read(path, &live)));
+    for round in rounds(walk)? {
+        if live.iter().any(|target| tally.is_spent(target)) {
+            live.to_mut().retain(|target| !tally.is_spent(target));
         }
+        if live.is_empty() {
+            break;
+        }
+        files.extend(read_each(&round, walk.config, |path| read(path, &live)));
     }
     let (files, skipped_large) = split_scans(files);
     Ok(Named {

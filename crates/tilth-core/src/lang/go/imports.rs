@@ -31,6 +31,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }),
     }),
     module_name,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_clause", src),
         members: Members::Directory {
@@ -38,11 +39,13 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         },
         root: None,
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand. A conversion

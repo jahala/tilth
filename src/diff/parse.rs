@@ -71,8 +71,9 @@ pub(super) fn is_generated(path: &Path) -> bool {
 }
 
 /// Parse a unified diff into a list of `FileDiff`s. A file starts at a
-/// `diff --git` line, as git writes it, or at a `--- `/`+++ ` header pair
-/// followed by a hunk, as `diff -u` writes it.
+/// `diff --git` line, as git writes it, or, as `diff -u` writes it, at a
+/// `--- `/`+++ ` header pair followed by a hunk or at the one line that says
+/// two binary files differ.
 pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
     let mut parser = Parser::default();
     let mut lines = raw.lines();
@@ -105,6 +106,8 @@ impl Parser {
             self.start_file(Some(OpenFile::from_git_header(names)));
         } else if let Some(src) = line.strip_prefix("--- ") {
             self.read_old_side(src, rest);
+        } else if let Some((src, dst)) = binary_names(line) {
+            self.read_binary(src, dst);
         } else if let Some(ranges) = line.strip_prefix("@@ ") {
             self.end_hunk();
             self.hunk = OpenHunk::from_header(ranges);
@@ -120,9 +123,7 @@ impl Parser {
     /// opened, or the start of a file without one, as `diff -u` writes it:
     /// `--- old`, `+++ new`, then a hunk.
     fn read_old_side(&mut self, src: &str, rest: &mut Lines) {
-        let file = self.file.as_mut();
-        let in_git_header = file.is_some_and(|f| std::mem::take(&mut f.awaits_old_side));
-        if !in_git_header {
+        if !self.ends_git_header() {
             let mut ahead = rest.clone();
             let dst = ahead.next().and_then(|line| line.strip_prefix("+++ "));
             let hunk_follows = ahead.next().is_some_and(|line| line.starts_with("@@ "));
@@ -134,6 +135,24 @@ impl Parser {
         }
         if let Some(file) = &mut self.file {
             file.read_old_side(src);
+        }
+    }
+
+    /// Whether the line being read names the file that a `diff --git` line
+    /// opened. Only the first that could does.
+    fn ends_git_header(&mut self) -> bool {
+        let file = self.file.as_mut();
+        file.is_some_and(|f| std::mem::take(&mut f.awaits_old_side))
+    }
+
+    /// Read the line that the binary files `src` and `dst` differ: it is of
+    /// the file a `diff --git` line opened, or the whole of a file without one.
+    fn read_binary(&mut self, src: &str, dst: &str) {
+        if !self.ends_git_header() {
+            self.start_file(OpenFile::from_plain_header(src, dst));
+        }
+        if let Some(file) = &mut self.file {
+            file.diff.is_binary = true;
         }
     }
 
@@ -159,8 +178,8 @@ struct OpenFile {
     diff: FileDiff,
     /// The mode an `old mode` line gave, until `new mode` completes it.
     old_mode: Option<u32>,
-    /// A `diff --git` line opened the file, and the `--- ` line naming the
-    /// same file has not come yet.
+    /// A `diff --git` line opened the file, and the `--- ` line, or the line
+    /// of a binary file, that names it again has not come yet.
     awaits_old_side: bool,
 }
 
@@ -186,8 +205,8 @@ impl OpenFile {
         Self::new(git_header_path(names), FileStatus::Modified, true)
     }
 
-    /// The file that a `--- src`/`+++ dst` pair opens. `None` when neither
-    /// side names one.
+    /// The file that a header naming `src` and `dst` opens. `None` when
+    /// neither side names one.
     fn from_plain_header(src: &str, dst: &str) -> Option<Self> {
         let (path, status) = plain_header_file(src, dst);
         Some(Self::new(path?, status, false))
@@ -229,9 +248,7 @@ impl OpenFile {
         } else if let Some(from) = line.strip_prefix("copy from ") {
             diff.status = FileStatus::Copied;
             diff.old_path = Some(path_from_bytes(&name(from)));
-        } else if line == "GIT binary patch"
-            || (line.starts_with("Binary files ") && line.ends_with("differ"))
-        {
+        } else if line == "GIT binary patch" {
             // `git diff --binary` writes the file's bytes instead of naming it.
             diff.is_binary = true;
         } else if let Some(dst) = line.strip_prefix("+++ ") {
@@ -340,7 +357,20 @@ fn file_mode(text: &str) -> Option<u32> {
     u32::from_str_radix(text, 8).ok()
 }
 
-/// The path and status of a file that a `--- src`/`+++ dst` header pair
+/// The two names in a line `Binary files <old> and <new> differ`. The names
+/// of one file in two folders hold as many ` and ` as each other, so the
+/// middle one stands between them.
+fn binary_names(line: &str) -> Option<(&str, &str)> {
+    const AND: &str = " and ";
+    let names = line
+        .strip_prefix("Binary files ")?
+        .strip_suffix(" differ")?;
+    let mut between = names.match_indices(AND);
+    let (at, _) = between.nth(names.matches(AND).count() / 2)?;
+    Some((&names[..at], &names[at + AND.len()..]))
+}
+
+/// The path and status of a file that a header naming `src` and `dst`
 /// starts. When both sides carry the `a/` and `b/` prefixes, they are
 /// dropped, as git drops its own.
 fn plain_header_file(src: &str, dst: &str) -> (Option<PathBuf>, FileStatus) {
@@ -991,6 +1021,40 @@ diff --git a/q.sql b/q.sql
                 (DiffLineKind::Removed, 2, "    1;"),
                 (DiffLineKind::Added, 2, "    2;"),
                 (DiffLineKind::Context, 3, "}"),
+            ]
+        );
+    }
+
+    /// `diff -ru` gives a binary file one line and no header.
+    #[test]
+    fn a_binary_file_of_a_plain_diff_is_a_file_of_its_own() {
+        let raw = "\
+diff -ru old/a.rs new/a.rs
+--- old/a.rs\t2026-11-11 21:48:12
++++ new/a.rs\t2026-11-11 21:48:13
+@@ -1 +1 @@
+-fn one() {}
++fn uno() {}
+Binary files old/logo.png and new/logo.png differ
+Binary files old/salt and pepper.png and new/salt and pepper.png differ
+diff --git a/icon.png b/icon.png
+index 111..222 100644
+Binary files a/icon.png and b/icon.png differ
+Binary files a/last.png and b/last.png differ
+";
+        let files = parse_unified_diff(raw);
+        let read: Vec<_> = files
+            .iter()
+            .map(|f| (f.path.to_str().unwrap(), f.is_binary, f.hunks.len()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("new/a.rs", false, 1),
+                ("new/logo.png", true, 0),
+                ("new/salt and pepper.png", true, 0),
+                ("icon.png", true, 0),
+                ("last.png", true, 0),
             ]
         );
     }

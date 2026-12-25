@@ -8,7 +8,7 @@
 //! otherwise make git overwrite that file (#277).
 //!
 //! A failure is a [`GitError`]. Its text is git's own words after the
-//! command that failed, or names the revision git does not know. Nothing
+//! command that failed, or names the revision git cannot use. Nothing
 //! reads meaning out of git's stderr, because git translates it; the variants
 //! come from what was asked and how git exited.
 
@@ -22,15 +22,27 @@ use thiserror::Error;
 
 use crate::exit::Exit;
 
-/// Settings pinned on every command. User config can otherwise blank out
-/// empty context lines, which the diff parser misreads as changed lines
-/// (#208). `core.quotePath=false` writes a non-ASCII name as itself rather
-/// than as octal escapes; the parser reads either form (#414).
-const PINNED: [&str; 4] = [
-    "-c",
+/// Settings pinned on every command, most to git's own default, so the
+/// reader's config never changes an answer: which lines a patch holds, which
+/// files it pairs and in what order, and the text of a log.
+const PINNED: [&str; 14] = [
+    // A non-ASCII name as itself, not as octal escapes; the parser reads both.
     "core.quotePath=false",
-    "-c",
+    // An empty context line keeps its leading space, which the parser needs.
     "diff.suppressBlankEmpty=false",
+    "diff.context=3",
+    "diff.interHunkContext=0",
+    "diff.algorithm=default",
+    "diff.indentHeuristic=true",
+    "diff.renames=true",
+    "status.renames=true",
+    "diff.renameLimit=1000",
+    // An empty value names a file git then fails to read.
+    "diff.orderFile=/dev/null",
+    "diff.submodule=short",
+    "diff.ignoreSubmodules=untracked",
+    "log.showSignature=false",
+    "i18n.logOutputEncoding=UTF-8",
 ];
 
 /// How often a command with a deadline checks whether git has exited.
@@ -80,8 +92,8 @@ impl<'a> Git<'a> {
     }
 
     /// A [`revision`](Self::revision) or range the caller wrote. A command
-    /// that fails because git does not know it says so, with
-    /// [`GitError::UnknownRevision`].
+    /// that fails because of it says so, with [`GitError::UnknownRevision`]
+    /// or [`GitError::OneFile`].
     pub(crate) fn range(mut self, range: &'a str) -> Self {
         self.ranges.push(range);
         self.revision(range)
@@ -133,14 +145,12 @@ impl<'a> Git<'a> {
                 .ok_or(GitError::TimedOut { command })?,
         };
         if !(output.status.success() || output.status.code() == self.also_success) {
-            let unknown = self.ranges.iter().find_map(|r| unknown_end(self.dir, r));
-            return Err(match unknown {
-                Some(revision) => GitError::UnknownRevision { revision },
-                None => GitError::Failed {
-                    command,
-                    stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                },
-            });
+            let mut ranges = self.ranges.iter();
+            let refused = ranges.find_map(|range| refused_range(self.dir, range));
+            return Err(refused.unwrap_or_else(|| GitError::Failed {
+                command,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            }));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -157,8 +167,10 @@ impl<'a> Git<'a> {
         // variable, unlike `--no-optional-locks`, is ignored by a git
         // older than 2.15 instead of failing the command.
         cmd.env("GIT_OPTIONAL_LOCKS", "0")
+            // It sets a diff's context over any config and option.
+            .env_remove("GIT_DIFF_OPTS")
             .current_dir(self.dir)
-            .args(PINNED)
+            .args(PINNED.iter().flat_map(|setting| ["-c", setting]))
             .arg(self.command)
             .args(&self.args);
         if !self.revisions.is_empty() {
@@ -243,11 +255,32 @@ fn drained(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8
     )
 }
 
-/// The first end of `range` that names nothing in the repository at `dir`.
-/// Git exits 128 for any fatal error, so a command that failed does not tell;
+/// What is wrong with `range`, where a command failed on it: an end that
+/// names nothing in the repository at `dir`, or a single file where a command
+/// takes a whole revision.
+fn refused_range(dir: &Path, range: &str) -> Option<GitError> {
+    let mut ends = range
+        .split("..")
+        // The third dot of `a...b`.
+        .map(|end| end.strip_prefix('.').unwrap_or(end))
+        .filter(|end| !end.is_empty());
+    if let Some(revision) = ends.find(|end| is_unknown(dir, end)) {
+        let revision = revision.to_owned();
+        return Some(GitError::UnknownRevision { revision });
+    }
+    let kind = Git::new(dir, "cat-file").args(&["-t"]).revision(range);
+    kind.run()
+        .is_ok_and(|kind| kind.trim() == "blob")
+        .then(|| GitError::OneFile {
+            revision: range.to_owned(),
+        })
+}
+
+/// Whether `end` names nothing in the repository at `dir`. Git exits 128 for
+/// any fatal error, so a command that failed does not tell;
 /// `rev-parse --verify --quiet` exits 1 for this alone.
-fn unknown_end(dir: &Path, range: &str) -> Option<String> {
-    let is_unknown = |end: &str| {
+fn is_unknown(dir: &Path, end: &str) -> bool {
+    let named = |end: &str| {
         // Git takes any full hash for a revision until it needs the object. A
         // `<rev>:<path>` takes no suffix, which would be part of the path.
         let spec = if end.contains(':') {
@@ -255,19 +288,23 @@ fn unknown_end(dir: &Path, range: &str) -> Option<String> {
         } else {
             format!("{end}^{{object}}")
         };
-        let id = Git::new(dir, "rev-parse")
+        Git::new(dir, "rev-parse")
             .args(&["--verify", "--quiet"])
             .revision(&spec)
             .success_on(1)
-            .run();
-        id.is_ok_and(|id| id.is_empty())
+            .run()
+            .map(|id| !id.is_empty())
     };
-    range
-        .split("..")
-        // The third dot of `a...b`.
-        .map(|end| end.strip_prefix('.').unwrap_or(end))
-        .find(|end| !end.is_empty() && is_unknown(end))
-        .map(str::to_owned)
+    match (named(end), end.split_once("@{")) {
+        (Ok(named), _) => !named,
+        // It is fatal too when a branch has no such entry in its log, or no
+        // upstream, though the branch itself is there.
+        (Err(_), Some((branch, _))) => {
+            let branch = if branch.is_empty() { "HEAD" } else { branch };
+            named(branch).unwrap_or(false)
+        }
+        (Err(_), None) => false,
+    }
 }
 
 /// The top of the work tree `dir` is in. Git prints every diff path
@@ -317,6 +354,12 @@ pub enum GitError {
     /// Git knows no `revision`, which the caller named.
     #[error("git knows no revision '{revision}'")]
     UnknownRevision { revision: String },
+    /// `revision`, which the caller named, is `<rev>:<file>`, where the
+    /// command takes a whole revision.
+    #[error(
+        "'{revision}' names one file. Name the revision alone, and give the file as the scope."
+    )]
+    OneFile { revision: String },
     /// Git exited with a failure; `stderr` is what it said.
     #[error("git {command} failed: {stderr}")]
     Failed {
@@ -337,6 +380,7 @@ impl GitError {
             | Self::Failed { .. }
             | Self::TimedOut { .. } => Exit::Failed,
             Self::UnknownRevision { .. } => Exit::Missing,
+            Self::OneFile { .. } => Exit::Refused,
         }
     }
 }
@@ -361,6 +405,79 @@ pub(crate) mod tests {
             .find(|(name, _)| *name == "GIT_OPTIONAL_LOCKS")
             .and_then(|(_, value)| value);
         assert_eq!(locks, Some(std::ffi::OsStr::new("0")));
+    }
+
+    /// Git reads a diff's context from this variable over any option and
+    /// config, so no command inherits it.
+    #[test]
+    fn no_command_inherits_the_context_of_a_diff() {
+        let cmd = Git::new(Path::new("."), "diff").to_command();
+        let context = cmd.get_envs().find(|(name, _)| *name == "GIT_DIFF_OPTS");
+        assert_eq!(context, Some((std::ffi::OsStr::new("GIT_DIFF_OPTS"), None)));
+    }
+
+    /// A repository's config, whatever it sets, leaves what a command prints
+    /// as it is without it. Each setting is checked on git itself first: one
+    /// that changes nothing there would prove nothing here.
+    #[test]
+    fn the_reader_s_config_changes_no_output() {
+        let dir = repo();
+        let p = dir.path();
+        let write = |name: &str, text: &str| std::fs::write(p.join(name), text).unwrap();
+        let submodule = |commit: &str| {
+            let entry = format!("160000,{},vendor", commit.repeat(40));
+            git(p, &["update-index", "--add", "--cacheinfo", &entry]);
+        };
+        let lines = |range: std::ops::Range<u32>| -> String {
+            let lines: Vec<String> = range.map(|n| format!("line {n}\n")).collect();
+            lines.concat()
+        };
+        let far = lines(0..30);
+        write("far.txt", &far);
+        write("swap.txt", "one\ntwo\nthree\n");
+        write("one.txt", &lines(100..120));
+        write("two.txt", &lines(200..220));
+        write("loop.txt", "\nfor\n  a\nend\n\nlast\n");
+        submodule("1");
+        git(p, &["add", "*.txt"]);
+        git(p, &["commit", "-qm", "caf\u{e9}"]);
+        let edited = far.replace("line 5\n", "five\n");
+        write("far.txt", &edited.replace("line 15\n", "fifteen\n"));
+        write("swap.txt", "four\nthree\nthree\ntwo\n");
+        for (from, to) in [("one.txt", "uno.txt"), ("two.txt", "\u{fc}no.txt")] {
+            git(p, &["mv", from, to]);
+            let text = std::fs::read_to_string(p.join(to)).unwrap();
+            write(to, &format!("{text}more\n"));
+        }
+        write("loop.txt", "\nfor\n  b\nend\n\nfor\n  a\nend\n\nlast\n");
+        submodule("2");
+        write("order", "uno.txt\n*\n");
+        let order = p.join("order");
+        let diff = ["diff", "--no-color", "--cached"];
+        git(p, &["add", "*.txt"]);
+        let status = ["status", "--porcelain=v2"];
+        let log = ["log", "--format=%s"];
+        for (setting, value, args) in [
+            ("diff.suppressBlankEmpty", "true", &diff[..]),
+            ("diff.context", "0", &diff),
+            ("diff.interHunkContext", "20", &diff),
+            ("diff.algorithm", "patience", &diff),
+            ("diff.indentHeuristic", "false", &diff),
+            ("diff.renames", "false", &diff),
+            ("status.renames", "false", &status),
+            ("diff.renameLimit", "1", &diff),
+            ("diff.orderFile", order.to_str().unwrap(), &diff),
+            ("diff.submodule", "log", &diff),
+            ("diff.ignoreSubmodules", "all", &diff),
+            ("i18n.logOutputEncoding", "ISO-8859-1", &log),
+        ] {
+            let prints = || Git::new(p, args[0]).args(&args[1..]).run().unwrap();
+            let (before, by_git) = (prints(), git(p, args));
+            git(p, &["config", setting, value]);
+            assert!(git(p, args) != by_git, "{setting} changes nothing in git");
+            assert_eq!(prints(), before, "{setting}");
+            git(p, &["config", "--unset", setting]);
+        }
     }
 
     /// `git <args>` in `dir`, built so that nothing outside the repository
@@ -510,6 +627,8 @@ pub(crate) mod tests {
             ("..nosuch", "nosuch"),
             ("HEAD...nosuch", "nosuch"),
             ("HEAD~9", "HEAD~9"),
+            ("HEAD@{9999}", "HEAD@{9999}"),
+            ("HEAD..other@{upstream}", "other@{upstream}"),
             ("HEAD:gone.rs", "HEAD:gone.rs"),
             (hash.as_str(), hash.as_str()),
         ] {
@@ -525,7 +644,7 @@ pub(crate) mod tests {
         // It is there, and a diff takes no single file of a revision.
         let one_file = Git::new(repo.path(), "diff").range("HEAD:there.rs").run();
         assert!(
-            matches!(one_file, Err(GitError::Failed { .. })),
+            matches!(&one_file, Err(GitError::OneFile { revision }) if revision == "HEAD:there.rs"),
             "{one_file:?}"
         );
         let unrelated = merge_base(repo.path(), "main", "other").unwrap_err();

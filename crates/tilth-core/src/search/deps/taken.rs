@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use tree_sitter::Node;
 
+use super::bound::Names;
 use super::names::{Exports, Written, parts};
 use super::read_code;
-use crate::imports::{Taken, references, written_out};
+use crate::imports::{Taken, written_out};
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::detect_file_type_with_content;
@@ -31,7 +32,7 @@ use crate::types::FileType;
 pub(crate) struct User<'t> {
     path: &'t Path,
     parsed: &'t Parsed,
-    references: Vec<Reference>,
+    names: Names<'t>,
     /// What it writes outside its imports, by the first name of each path.
     words: OnceCell<HashMap<&'t str, Vec<Word<'t>>>>,
     own: OnceCell<Defined>,
@@ -56,7 +57,10 @@ impl Uses<'_> {
     /// Adds what a reference takes to what is known of its unit.
     pub(crate) fn add(&mut self, taken: Taken) {
         match self.local.iter_mut().find(|known| known.unit == taken.unit) {
-            Some(known) => known.bindings.extend(taken.bindings),
+            Some(known) => {
+                known.bindings.extend(taken.bindings);
+                known.passes.extend(taken.passes);
+            }
             None => self.local.push(taken),
         }
     }
@@ -123,6 +127,9 @@ impl<'a> Files<'a> {
 pub(crate) struct Defined {
     names: HashMap<String, Vec<Place>>,
     modules: HashSet<String>,
+    /// The functions they declare for another file to define, each with the
+    /// modules that hold one of the name. `None` is no module.
+    declared: HashMap<String, Vec<Option<String>>>,
 }
 
 /// Where a file defines a name.
@@ -172,10 +179,14 @@ impl<'t> User<'t> {
         Self {
             path,
             parsed,
-            references: references(parsed),
+            names: Names::new(parsed),
             words: OnceCell::new(),
             own: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn names(&self) -> &Names<'t> {
+        &self.names
     }
 
     /// What its imports lead to, reading project manifests through
@@ -185,7 +196,7 @@ impl<'t> User<'t> {
             local: Vec::new(),
             elsewhere: Vec::new(),
         };
-        for reference in &self.references {
+        for reference in self.names.references() {
             let taken = reference.takes(self.path, self.parsed.lang(), manifests);
             if taken.is_empty() {
                 uses.elsewhere.extend(reference.import());
@@ -206,7 +217,7 @@ impl<'t> User<'t> {
     }
 
     fn words(&self) -> &HashMap<&'t str, Vec<Word<'t>>> {
-        let read = || words(self.parsed, &self.references);
+        let read = || words(self.parsed, &self.names);
         self.words.get_or_init(read)
     }
 
@@ -214,7 +225,9 @@ impl<'t> User<'t> {
     pub(super) fn takes(&self, taken: &Taken) -> BTreeSet<String> {
         let files = Files::new(&taken.files);
         let mut names = BTreeSet::new();
-        for binding in &taken.bindings {
+        let words = self.words().values().flatten();
+        let words: Vec<&Word> = words.filter(|word| !self.is_own(word)).collect();
+        for binding in taken.bindings.iter().chain(&taken.passes) {
             match binding {
                 // Only the file that imports it has a name for a default.
                 Binding::Member { name, member } if member == "default" => {
@@ -228,12 +241,20 @@ impl<'t> User<'t> {
                 }
                 Binding::Source { .. } | Binding::Glob => {}
             }
-            for word in self.words().values().flatten() {
+        }
+        for binding in &taken.bindings {
+            for word in &words {
                 let led = self.led(word, binding, &files).unwrap_or_default();
                 names.extend(word.path[led].iter().map(ToString::to_string));
             }
         }
         names
+    }
+
+    /// Whether the file itself gives the first name of `word` its meaning there.
+    fn is_own(&self, word: &Word<'t>) -> bool {
+        let is_scoped = self.parsed.text()[word.node.end_byte()..].starts_with("::");
+        self.names.is_own(word.node, is_scoped)
     }
 
     pub(crate) fn own(&self) -> &Defined {
@@ -316,10 +337,15 @@ impl<'t> User<'t> {
         let modules = path.iter().take_while(is_module).count();
         let first = path.get(modules)?;
         let is_taken = path[..modules].last().map_or_else(
-            || defined.has_alone(first) && !self.own().names(first),
+            || {
+                let is_theirs = defined.has_alone(first) || defined.declared.contains_key(*first);
+                is_theirs && !self.own().names(first)
+            },
             |module| {
                 let mut places = defined.places(first).iter();
+                let mut declared = defined.declared.get(*first).into_iter().flatten();
                 places.any(|place| matches!(&place.held, Held::Alone(Some(of)) if of == module))
+                    || declared.any(|of| of.as_deref() == Some(module))
             },
         );
         is_taken.then_some(modules)
@@ -363,26 +389,6 @@ impl<'t> User<'t> {
         })
     }
 
-    /// The files whose names it exports without binding one: `export { Till }
-    /// from "./till"`.
-    fn exported_from(&self, manifests: &Manifests) -> Vec<PathBuf> {
-        let lang = self.parsed.lang();
-        let Some(rules) = &spec(lang).imports.reexports else {
-            return Vec::new();
-        };
-        let lines = self.parsed.lines();
-        let exports = self.references.iter().filter(|reference| {
-            let statement = reference.lines().of(&lines).join("\n");
-            let binds_none = reference
-                .import()
-                .is_some_and(|import| import.bindings.is_empty());
-            binds_none && (rules.takes)(&statement).exported
-        });
-        exports
-            .flat_map(|reference| reference.resolve(self.path, lang, manifests))
-            .collect()
-    }
-
     /// The other files its package is built from, where a package is a
     /// directory, so that it needs no import of them.
     pub(crate) fn beside(&self) -> Vec<PathBuf> {
@@ -418,8 +424,8 @@ impl<'t> User<'t> {
         };
         // `go-json` can bind `json`: which name it does is in no file here.
         let bound: HashSet<String> = self
-            .references
-            .iter()
+            .names
+            .references()
             .filter_map(Reference::import)
             .flat_map(|import| &import.bindings)
             .filter_map(|binding| match binding {
@@ -476,14 +482,20 @@ pub(crate) fn passed_on(
         if let Some(place) = places.find(|place| place.is_held_by(holder)) {
             return Some((file.clone(), place.lines.first()));
         }
+        let reexports = spec(parsed.lang()).imports.reexports.as_ref();
+        let exported = reexports.map(|rules| (rules.exported)(parsed.root(), parsed.text()));
+        let mut exported = exported.iter().flatten();
+        let within = exported.find_map(|export| beyond(export, path.clone()));
+        let within = within.unwrap_or_else(|| path.clone());
         for taken in user.uses(manifests).local {
-            let mut on = taken.bindings.iter();
-            if let Some(path) = on.find_map(|binding| beyond(binding, path.clone())) {
+            let on = |bindings: &[Binding], path: &[String]| {
+                let mut bindings = bindings.iter();
+                bindings.find_map(|binding| beyond(binding, path.to_vec()))
+            };
+            let further = on(&taken.passes, &path).or_else(|| on(&taken.bindings, &within));
+            if let Some(path) = further {
                 open.extend(taken.files.into_iter().map(|file| (file, path.clone())));
             }
-        }
-        for file in user.exported_from(manifests) {
-            open.push((file, path.clone()));
         }
     }
     None
@@ -531,6 +543,7 @@ impl Defined {
             let LangSpec {
                 defines,
                 call_forms,
+                imports,
                 ..
             } = spec(lang);
             // Each node to look in, the module around it, whether it is in a
@@ -595,6 +608,13 @@ impl Defined {
                     }
                 }
             }
+            let prototypes = imports.prototypes.map(|read| read(parsed.root()));
+            for name in prototypes.into_iter().flatten() {
+                let module = definition_owner(name, &lines, lang);
+                let module = module.and_then(|module| parts(&module).pop());
+                let name = parsed.text()[name.byte_range()].to_owned();
+                defined.declared.entry(name).or_default().push(module);
+            }
         }
         defined
     }
@@ -635,14 +655,14 @@ impl Defined {
     }
 
     fn has(&self, name: &str) -> bool {
-        self.names.contains_key(name)
+        self.names.contains_key(name) || self.declared.contains_key(name)
     }
 }
 
 /// Where each path of names starts that `parsed` writes outside its imports,
 /// but for the variables its functions declare.
-fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, Vec<Word<'t>>> {
-    let mut imports: Vec<LineRange> = references.iter().map(Reference::lines).collect();
+fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>>> {
+    let mut imports: Vec<LineRange> = names.references().map(Reference::lines).collect();
     imports.sort_unstable();
     let text = parsed.text();
     let mut found = Vec::new();
@@ -809,6 +829,37 @@ mod tests {
                 "src/shop.rs: Till open"
             ]
         );
+    }
+
+    /// The names a statement passes on are taken as those one binds.
+    #[test]
+    fn a_re_export_takes_the_names_it_passes_on() {
+        let files = [
+            ("a.ts", "export function open_it() {}\nexport default 1;\n"),
+            ("b.ts", "export const rate = 1;\n"),
+            ("c.ts", "export const own = 1;\n"),
+            (
+                "main.ts",
+                "export { open_it as ring, default as one } from \"./a\";\nexport * from \"./b\";\nexport * as c from \"./c\";\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.ts", &files),
+            ["a.ts: one open_it", "b.ts:", "c.ts:"]
+        );
+    }
+
+    /// What a parameter of the module's name holds, no file says.
+    #[test]
+    fn a_name_the_file_binds_again_leads_to_no_file() {
+        let files = [
+            ("shop.py", "def ring():\n    pass\ndef close():\n    pass\n"),
+            (
+                "app.py",
+                "import shop\n\ndef a(shop):\n    shop.ring()\n\ndef b():\n    shop.close()\n",
+            ),
+        ];
+        assert_eq!(takes("app.py", &files), ["shop.py: close"]);
     }
 
     #[test]
@@ -995,6 +1046,32 @@ mod tests {
             takes("main.cpp", &files),
             ["shop.hpp: Till open size", "tax.hpp:"]
         );
+    }
+
+    /// A header can hold a function's prototype alone. A file that defines the
+    /// function itself takes none.
+    #[test]
+    fn c_names_are_also_those_the_included_file_declares() {
+        let files = [
+            (
+                "main.c",
+                "#include \"shop.h\"\n\nint own(void) { return ring(1); }\n\nint main(void) {\n    return own() + *find(\"a\") + later();\n}\n",
+            ),
+            (
+                "main.cpp",
+                "#include \"shop.hpp\"\n\nint main() { return shop::ring(1) + tax::rate() + shop::rate(); }\n",
+            ),
+            (
+                "shop.h",
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint ring(int n), *find(const char *name);\nint own(void);\nextern int later;\n#ifdef __cplusplus\n}\n#endif\n",
+            ),
+            (
+                "shop.hpp",
+                "namespace shop { int ring(int n); }\nnamespace tax { int rate(); }\n",
+            ),
+        ];
+        assert_eq!(takes("main.c", &files), ["shop.h: find ring"]);
+        assert_eq!(takes("main.cpp", &files), ["shop.hpp: rate ring"]);
     }
 
     #[test]

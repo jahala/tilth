@@ -8,11 +8,11 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Point};
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
-use crate::lang::entries::{doc_comment, signature_of};
+use crate::lang::entries::{doc_comment, header, header_end};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::test_calls::called_tests;
 use crate::types::{Lang, OutlineKind, TestEntry};
@@ -278,9 +278,11 @@ pub(crate) struct EntryRules {
     /// The kinds of the nodes that hold a definition's code where the grammar
     /// gives them no `body` field: the accessors of a property.
     pub(crate) bodies: &'static [&'static str],
-    /// The signature of a node that is an entry of this kind, given `bodies`
-    /// and the lines of its file.
-    pub(crate) signature: fn(Node, OutlineKind, &[&str], &[&str]) -> Option<String>,
+    /// Where the signature of a node that is an entry of this kind ends, given
+    /// `bodies` and the lines of its file. `None` for an entry without one.
+    pub(crate) header_end: fn(Node, OutlineKind, &[&str], &[&str]) -> Option<Point>,
+    /// The signature of a node, given where it ends and the lines of its file.
+    pub(crate) signature: fn(Node, Point, &[&str]) -> String,
 }
 
 impl EntryRules {
@@ -290,7 +292,8 @@ impl EntryRules {
         is_entry: |_| true,
         doc: doc_comment,
         bodies: &[],
-        signature: signature_of,
+        header_end,
+        signature: header,
     };
 }
 

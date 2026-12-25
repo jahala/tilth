@@ -620,8 +620,14 @@ fn what_a_command_names_and_is_not_there_exits_2() {
             (
                 2,
                 false,
+                "diff error: git knows no revision 'HEAD@{9999}'",
+                &["diff HEAD@{9999}", "diff --log HEAD@{9999}..HEAD"],
+            ),
+            (
+                2,
+                false,
                 "diff error: 'none' not found in diff",
-                &["diff HEAD~1 --scope none"],
+                &["diff HEAD~1 --scope none", "diff --log HEAD --scope none"],
             ),
         ],
     );
@@ -664,6 +670,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "diff --log=-x",
         "diff --a src/lib.rs",
         "diff --patch src/lib.rs",
+        "diff --log HEAD --a src/lib.rs --b src/main.rs",
     ];
     assert_endings(
         dir.path(),

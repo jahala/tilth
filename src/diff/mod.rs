@@ -21,6 +21,7 @@ pub(crate) mod warnings;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tilth_core::WalkConfig;
+use tilth_core::program::shown;
 
 pub(crate) use self::answer::Answer;
 use self::answer::Nothing;
@@ -68,10 +69,10 @@ pub enum Ask<'a> {
 }
 
 impl<'a> Ask<'a> {
-    /// The question a door's arguments ask. One source is read, in this
-    /// order: a patch, a log, the file pair `a` and `b`, then `source`, which
-    /// is the uncommitted changes when absent. An error names an argument
-    /// that is option-shaped, or `a` or `b` given alone.
+    /// The question a door's arguments ask of one source: a patch, a log, the
+    /// file pair `a` and `b`, or else `source`, which is the uncommitted
+    /// changes when absent. An error names an argument that is option-shaped,
+    /// `a` or `b` given alone, or two sources given at once.
     #[expect(
         clippy::too_many_arguments,
         reason = "by design: one parameter per argument both doors take, so they pick the same source"
@@ -95,6 +96,16 @@ impl<'a> Ask<'a> {
             if value.is_some_and(|v| v.starts_with('-')) {
                 return Err(DiffError::OptionLike { argument });
             }
+        }
+        let has_pair = a.is_some() || b.is_some();
+        let given = match (patch, log) {
+            (Some(_), Some(_)) => Some("patch and log"),
+            (Some(_), None) if has_pair => Some("patch and the pair a and b"),
+            (None, Some(_)) if has_pair => Some("log and the pair a and b"),
+            _ => None,
+        };
+        if let Some(given) = given {
+            return Err(DiffError::TwoSources { given });
         }
         let scope = scope.map(str::to_owned);
         let from = if let Some(p) = patch {
@@ -145,6 +156,8 @@ struct Changes {
     files: Vec<FileOverlay>,
     /// Untracked files past [`untracked::CAP`], neither read nor shown.
     untracked_left_out: usize,
+    /// Where each file's new side was read from.
+    new_side: Side,
 }
 
 /// The files `source` changed in `repo`, with moves matched across all of
@@ -173,6 +186,7 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
     Ok(Changes {
         files: cross_file_matching(files),
         untracked_left_out,
+        new_side: sides.new,
     })
 }
 
@@ -222,6 +236,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     let Changes {
         mut files,
         untracked_left_out,
+        new_side,
     } = changes(from, repo, scope.as_ref())?;
     if files.is_empty() && scope.is_none() {
         return Ok(Answer::Nothing(Nothing::Changes));
@@ -258,7 +273,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     }
 
     // Git writes conflict markers only into files it tracks.
-    if *from == Source::Uncommitted {
+    if new_side == Side::WorkingTree {
         for file in files
             .iter_mut()
             .filter(|f| f.status != FileStatus::Untracked)
@@ -284,16 +299,22 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
             Answer::Function {
                 function: function(&file, name),
                 file,
+                on_disk: matches!(new_side, Side::WorkingTree | Side::File(_)),
             }
         }
     })
 }
 
 /// Keep the changed symbols whose name or diff lines contain the search term
-/// (case-insensitive). Returns whether the file still has one, or has the
-/// term in its lines outside symbols.
+/// (case-insensitive), or the whole file when its path, or its path before,
+/// does. Returns whether the file still has a symbol, or has the term in its
+/// lines outside symbols.
 fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
     let term = term.to_lowercase();
+    let names_it = |path: &Path| shown::path(path).to_string().to_lowercase().contains(&term);
+    if names_it(&overlay.path) || names_it(overlay.path_before()) {
+        return true;
+    }
     let has_term = |lines: &[ViewLine]| {
         lines.iter().any(|line| match line {
             ViewLine::Line(line) => line.content.to_lowercase().contains(&term),

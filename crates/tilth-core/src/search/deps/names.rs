@@ -11,7 +11,7 @@ use tree_sitter::{Node, Point};
 use super::{Call, Link};
 use crate::imports::references;
 use crate::lang::definitions::{Reader, Thing};
-use crate::lang::import_rules::{Binding, Import, ImportRules, Members, Reference};
+use crate::lang::import_rules::{Binding, Import, ImportRules, Members, Reference, ancestors};
 use crate::lang::table::spec;
 use crate::lines::line_of;
 use crate::parsed::Parsed;
@@ -21,7 +21,7 @@ use crate::source::mentions_of;
 use crate::types::Lang;
 
 /// A name part by part, the outermost first: `x`, `y`, `Till`.
-type Parts = Vec<String>;
+pub(super) type Parts = Vec<String>;
 
 /// What the target defines at its top level, by the names other files reach
 /// it under.
@@ -229,12 +229,41 @@ pub(super) struct Reading {
     /// An import of the file gives every file of its program the names of a
     /// package of the target.
     pub(super) is_program_wide: bool,
+    /// What `Meaning::UnlessNearer` tells of, by its place here.
+    pub(super) nearer: Vec<Nearer>,
+    /// The types it defines by a name of one of the target's, each with its
+    /// package.
+    pub(super) defines: Vec<(Parts, String)>,
+}
+
+/// The packages whose own type of a name is meant before the target's.
+#[derive(PartialEq, Eq)]
+pub(super) struct Nearer {
+    pub(super) word: String,
+    pub(super) packages: Vec<Parts>,
+    /// First line of the import that gives the name the target's meaning
+    /// where none of them has such a type.
+    pub(super) import_line: Option<u32>,
+}
+
+impl Nearer {
+    /// Its place in `known`, which it joins if it is new there.
+    fn place_in(self, known: &mut Vec<Self>) -> usize {
+        let place = known.iter().position(|one| *one == self);
+        place.unwrap_or_else(|| {
+            known.push(self);
+            known.len() - 1
+        })
+    }
 }
 
 /// What a name in a file says of the target, the surest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Meaning {
     Target(Link),
+    /// It is the target's, unless one of the packages at this place in
+    /// `Reading::nearer` has a type of the name, which other files say.
+    UnlessNearer(Link, usize),
     /// It is the target's if an import that holds for the whole program says
     /// so, and else another thing. Which files are of one program only its
     /// build says, so it is then by name.
@@ -444,6 +473,17 @@ struct Own<'t> {
     /// Where the plain name means it: the whole file, but for a type's
     /// parameter only what declares it.
     seen_in: Range<usize>,
+    /// The package whose files can use it by the plain name too.
+    package: Option<Parts>,
+}
+
+/// How a name comes to mean a type of the target.
+struct Tie<'t, 'f> {
+    item: &'t Item,
+    meaning: Meaning,
+    import: Option<&'f Imported>,
+    /// The packages whose own type of the name would be meant before it.
+    nearer: Vec<Parts>,
 }
 
 /// The nodes that declare a parameter for a type, in the grammars that have one.
@@ -453,14 +493,6 @@ const TYPE_PARAMETER_KINDS: &[&str] = &[
     "type_parameter_declaration",
 ];
 
-/// The name an import binds to all or one thing of what it names.
-fn bound_name(binding: &Binding) -> Option<&str> {
-    match binding {
-        Binding::Source { name } | Binding::Member { name, .. } => Some(name),
-        Binding::Glob => None,
-    }
-}
-
 impl<'t> File<'t> {
     /// Each place that spells a name a type of the target may go by here: its
     /// own, or one that an import gives it. An import's own words are none,
@@ -468,7 +500,7 @@ impl<'t> File<'t> {
     fn occurrences(&self, references: &[Reference]) -> Vec<Occurrence<'t>> {
         let types = self.exports.items.iter().filter(|item| item.is_type());
         let imported = self.imports.iter().filter(|import| import.names_type);
-        let bound = imported.flat_map(|import| import.bindings.iter().filter_map(bound_name));
+        let bound = imported.flat_map(|import| import.bindings.iter().filter_map(Binding::name));
         let words: HashSet<&str> = types.map(|item| item.word.as_str()).chain(bound).collect();
         let root = self.rules.package.as_ref().and_then(|package| package.root);
         let text = self.parsed.text();
@@ -513,6 +545,7 @@ impl<'t> File<'t> {
             return Some(Own {
                 word: at.word,
                 seen_in: holder.byte_range(),
+                package: None,
             });
         }
         let (node, thing, path) = around?;
@@ -524,9 +557,19 @@ impl<'t> File<'t> {
             continues.is_some_and(|continues| continues(node, self.parsed.text()))
                 && items.any(|i| i.word == at.word && Some(&i.package) == package.as_ref())
         };
+        let package = || {
+            let defines = &spec(self.parsed.lang()).defines;
+            let is_type = |around: Node| {
+                defines.is_type(around, &self.lines) && !defines.is_module(around, &self.lines)
+            };
+            let is_nested = ancestors(node).any(is_type);
+            let package = self.packages_around(node).next();
+            package.filter(|package| !is_nested && !package.is_empty())
+        };
         (thing.is_type() && path.name == at.word && !is_the_targets()).then(|| Own {
             word: at.word,
             seen_in: self.parsed.root().byte_range(),
+            package: package(),
         })
     }
 
@@ -537,13 +580,15 @@ impl<'t> File<'t> {
         around.into_iter().flatten().map(|name| parts(&name))
     }
 
-    /// The type of the target that the name at `at` means, how it is tied to
-    /// it, and the import that does. `own` are the file's own types.
-    fn meaning(
-        &self,
-        at: &Occurrence<'t>,
-        own: &[Own],
-    ) -> Option<(&'t Item, Meaning, Option<&Imported>)> {
+    /// The type of the target that the name at `at` means, and how. `own` are
+    /// the file's own types.
+    fn meaning(&self, at: &Occurrence<'t>, own: &[Own]) -> Option<Tie<'t, '_>> {
+        let tie = |item, meaning, import| Tie {
+            item,
+            meaning,
+            import,
+            nearer: Vec::new(),
+        };
         let Written {
             before, from_root, ..
         } = &at.written;
@@ -555,7 +600,7 @@ impl<'t> File<'t> {
         let mut types = self.exports.items.iter().filter(|item| item.is_type());
         let head = before.first().copied().unwrap_or(at.word);
         let binds_head = |import: &&Imported| {
-            let mut names = import.bindings.iter().filter_map(bound_name);
+            let mut names = import.bindings.iter().filter_map(Binding::name);
             !from_root && names.any(|name| name == head)
         };
         let mut bound = self.imports.iter().filter(binds_head).peekable();
@@ -568,7 +613,7 @@ impl<'t> File<'t> {
                 let item = types
                     .clone()
                     .find(|item| item.is_named_by(&full, self.rules) && item.holds(next))?;
-                Some((item, Meaning::Target(Link::Imports), Some(import)))
+                Some(tie(item, Meaning::Target(Link::Imports), Some(import)))
             });
         }
         let ends = |package: &[String], path: &[String]| {
@@ -587,30 +632,39 @@ impl<'t> File<'t> {
                 Some(Some(_)) => *from_root,
             };
             if is_written_out && ends(&[], &item.package) {
-                return Some((item, Meaning::Target(Link::Imports), None));
+                return Some(tie(item, Meaning::Target(Link::Imports), None));
             }
             if *from_root {
                 return None;
             }
-            let mut around = self.packages_around(at.node);
-            if let Some(package) = around.find(|package| ends(package, &item.package)) {
-                let link = match (package.is_empty(), before.is_empty()) {
+            let mut around: Vec<Parts> = self.packages_around(at.node).collect();
+            let place = around.iter().position(|p| ends(p, &item.package));
+            if let Some(place) = place {
+                let link = match (around[place].is_empty(), before.is_empty()) {
                     (false, _) => Link::SamePackage,
                     // Two files that declare no package may be of two programs.
                     (true, true) => Link::ByName,
                     (true, false) => Link::Imports,
                 };
-                return Some((item, Meaning::Target(link), None));
+                around.truncate(if before.is_empty() { place } else { 0 });
+                return Some(Tie {
+                    nearer: around,
+                    ..tie(item, Meaning::Target(link), None)
+                });
             }
             let mut globs = self.imports.iter().filter(|import| import.is_glob());
             if let Some(import) = globs.find(|import| ends(&import.source, &item.package)) {
-                return Some((item, Meaning::Target(Link::Imports), Some(import)));
+                let is_before = package.is_some_and(|package| package.is_before_globs);
+                around.truncate(usize::from(is_before && before.is_empty()));
+                // Two files that declare no package may be of two programs.
+                around.retain(|package| !package.is_empty());
+                return Some(Tie {
+                    nearer: around,
+                    ..tie(item, Meaning::Target(Link::Imports), Some(import))
+                });
             }
-            (self.rules.program_wide.is_some() && at.written.is_plain()).then_some((
-                item,
-                Meaning::IfProgramWide,
-                None,
-            ))
+            (self.rules.program_wide.is_some() && at.written.is_plain())
+                .then(|| tie(item, Meaning::IfProgramWide, None))
         })
     }
 
@@ -633,13 +687,25 @@ impl<'t> File<'t> {
             .filter_map(|import| import.line)
             .collect();
         let mut uses = Vec::new();
+        let mut nearer: Vec<Nearer> = Vec::new();
         for at in named {
             let found = self.meaning(at, own);
-            let meaning = match found {
+            let line_of_import = |tie: &Tie| tie.import.and_then(|import| import.line);
+            let meaning = match &found {
                 None => Meaning::Another,
                 Some(_) if loads_target => Meaning::Target(Link::Imports),
                 Some(_) if !self.has_certain_members() => Meaning::Target(Link::ByName),
-                Some((_, meaning, _)) => meaning,
+                Some(tie) => match tie.meaning {
+                    Meaning::Target(link) if !tie.nearer.is_empty() => {
+                        let one = Nearer {
+                            word: at.word.to_owned(),
+                            packages: tie.nearer.clone(),
+                            import_line: line_of_import(tie),
+                        };
+                        Meaning::UnlessNearer(link, one.place_in(&mut nearer))
+                    }
+                    meaning => meaning,
+                },
             };
             // A name can be written two ways, and one of them says more.
             let line = line_of(at.node);
@@ -648,15 +714,18 @@ impl<'t> File<'t> {
                 let known = meanings.entry(word).or_insert(meaning);
                 *known = meaning.min(*known);
             }
-            if let Some((item, _, import)) = found {
-                import_lines.extend(import.and_then(|import| import.line));
+            if let Some(tie) = found {
                 let link = match meaning {
-                    Meaning::Target(link) => link,
+                    Meaning::Target(link) => {
+                        import_lines.extend(line_of_import(&tie));
+                        link
+                    }
+                    Meaning::UnlessNearer(link, _) => link,
                     _ => Link::ByName,
                 };
                 let call = Call {
                     caller: self.scope_of(at.node),
-                    name: item.name.clone(),
+                    name: tie.item.name.clone(),
                     line,
                     link,
                 };
@@ -704,6 +773,11 @@ impl<'t> File<'t> {
                 .or_else(|| self.node_at(sites.first()?.1.line))
                 .is_some_and(|node| self.is_in_package(node)),
             is_program_wide: self.has_program_wide_import(),
+            nearer,
+            defines: own
+                .iter()
+                .filter_map(|own| Some((own.package.clone()?, own.word.to_owned())))
+                .collect(),
         }
     }
 
@@ -732,7 +806,7 @@ impl<'t> File<'t> {
                 import
                     .bindings
                     .iter()
-                    .filter_map(bound_name)
+                    .filter_map(Binding::name)
                     .any(|b| b == name)
             })
             .peekable();
@@ -873,6 +947,90 @@ mod tests {
             .map(|(path, text)| (path.as_str(), text.as_str(), &[(3, "Till", Imports)][..]))
             .collect();
         assert_uses(JAVA, &cases);
+    }
+
+    /// A type of the importer's own package is meant before one that an import
+    /// of all of another package gives, and of two packages around it the
+    /// nearer one's. In Scala a type of the package in another file is meant
+    /// last.
+    #[test]
+    fn a_type_of_a_nearer_package_is_meant_before_the_targets() {
+        let types = |lang: &str| match lang {
+            "java" => (
+                "x/Till.java",
+                "package x;\npublic class Till {\n  public static void open() {}\n}\n",
+            ),
+            "kt" => (
+                "x/Till.kt",
+                "package x\nclass Till {\n  companion object { fun open() {} }\n}\n",
+            ),
+            "scala" => (
+                "x/Till.scala",
+                "package x\nobject Till {\n  def open(): Unit = ()\n}\n",
+            ),
+            _ => (
+                "x/Till.cs",
+                "namespace X;\npublic class Till {\n  public static void Open() {}\n}\n",
+            ),
+        };
+        let both = |open| {
+            let mut found = [(4, "Till", Imports), (4, open, Imports)];
+            found.sort_unstable();
+            found
+        };
+        for (lang, own, nested, uses, found) in [
+            (
+                "java",
+                "package y;\nclass Till {}\n",
+                "package y;\nclass Rack { static class Till {} }\n",
+                "package y;\nimport x.*;\nclass Use {\n  void f() { Till.open(); }\n}\n",
+                both("open"),
+            ),
+            (
+                "kt",
+                "package y\nclass Till\n",
+                "package y\nclass Rack { class Till }\n",
+                "package y\nimport x.*\nclass Use {\n  fun f() { Till.open() }\n}\n",
+                both("open"),
+            ),
+            (
+                "cs",
+                "namespace Y;\nclass Till {}\n",
+                "namespace Y;\nclass Rack { class Till {} }\n",
+                "using X;\nnamespace Y;\nclass Use {\n  void F() { Till.Open(); }\n}\n",
+                both("Open"),
+            ),
+        ] {
+            let (own_file, use_file) = (format!("y/Till.{lang}"), format!("y/Use.{lang}"));
+            assert_uses(
+                types(lang),
+                &[(&own_file, own, &[]), (&use_file, uses, &[])],
+            );
+            assert_uses(
+                types(lang),
+                &[(&own_file, nested, &[]), (&use_file, uses, &found)],
+            );
+        }
+        let scala = "package y\nimport x._\nclass Use {\n  def f() = Till.open()\n}\n";
+        assert_uses(
+            types("scala"),
+            &[
+                ("y/Till.scala", "package y\nobject Till {}\n", &[]),
+                ("y/Use.scala", scala, &both("open")),
+            ],
+        );
+        assert_uses(
+            types("cs"),
+            &[
+                ("a.cs", "namespace X.Y;\nclass Till {}\n", &[]),
+                ("b.cs", "namespace X.Y;\nclass Use { Till t; }\n", &[]),
+                (
+                    "c.cs",
+                    "namespace X.Z;\nclass Use { Till t; }\n",
+                    &[(2, "Till", SamePackage)],
+                ),
+            ],
+        );
     }
 
     #[test]
@@ -1038,7 +1196,7 @@ mod tests {
                 ),
                 (
                     "Own.kt",
-                    "package a\nimport x.y.*\nclass Till\nfun f(a: Till) {}\n",
+                    "package own\nimport x.y.*\nclass Till\nfun f(a: Till) {}\n",
                     &[],
                 ),
                 (
@@ -1220,7 +1378,7 @@ mod tests {
                 ),
                 (
                     "Own.cs",
-                    "using X.Y;\nnamespace A;\nclass Till {}\nclass A : Till {}\n",
+                    "using X.Y;\nnamespace Own;\nclass Till {}\nclass A : Till {}\n",
                     &[],
                 ),
                 (
