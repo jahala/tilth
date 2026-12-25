@@ -698,9 +698,12 @@ mod tests {
                 let mut answer = answer(&request, &OutlineCache::new()).unwrap();
                 let whole = print_within(&mut answer, None);
                 let mut before = vec![Vec::new()];
-                // Every budget takes seconds for the 20.
-                let step = if count == 20 { 7 } else { 1 };
-                for budget in (1..).step_by(step) {
+                // Every budget takes seconds for the 20, so some of them, and
+                // those where the budget each file names gains a digit.
+                let tried = |budget: &u64| {
+                    count < 20 || budget % 7 == 1 || [99, 100, 999, 1_000].contains(budget)
+                };
+                for budget in (1..).filter(tried) {
                     let out = print_within(&mut answer, Some(budget));
                     let (parts, named) = parts(&out, &files);
                     assert_eq!(parts.len() + named, count, "{budget}:\n{out}");
@@ -771,14 +774,17 @@ mod tests {
                 let request = batch(&files, view.view(), Some(budget));
                 let out = read(&request, &OutlineCache::new()).unwrap();
                 let left_out = format!(" left out (budget: {budget}). ");
+                let is_cut =
+                    |part: &str| part.lines().last().is_some_and(|l| l.contains(&left_out));
                 let (parts, _) = parts(&out, &files);
                 let cut = parts.iter().zip(&files);
-                let cut: Vec<_> = cut.filter(|(part, _)| part.contains(&left_out)).collect();
+                let cut: Vec<_> = cut.filter(|(part, _)| is_cut(part)).collect();
                 let largest = cut.iter().map(|(part, _)| tokens(part)).max();
                 for (part, file) in cut {
                     let of = format!(" of {}", shown::path(&file.path));
                     let lines = shown(part);
-                    let names_it = part.contains(&(of.clone() + &left_out));
+                    let last = part.lines().last().unwrap();
+                    let names_it = last.contains(&of);
                     assert_eq!(names_it, !lines.is_empty(), "{budget}:\n{out}");
                     // One token for the digits of the budget each names.
                     let room = largest.unwrap() - tokens(&of) - 1;
