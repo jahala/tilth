@@ -1,4 +1,5 @@
-//! Failures tilth used to drop in silence, checked on the built binary.
+//! A server without a root it can use, and other failures tilth used to drop
+//! in silence.
 //!
 //! Each case puts the binary where a working-directory call fails, and checks
 //! that the failure is reported instead of being replaced by an empty path or
@@ -11,47 +12,46 @@
     reason = "by design: tests read the files they check, start the binary and read what it prints"
 )]
 
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
+
+use serde_json::{Value, json};
 use tilth_core::program::canonical;
 
-const TILTH: &str = env!("CARGO_BIN_EXE_tilth");
+use crate::server::{Run, Server, call, initialize, roots_answer, roots_changed};
 
-/// Run `tilth args` from `parent/gone`, a working directory that no longer
-/// exists. The shell enters the directory, removes it, and then becomes
-/// tilth, so tilth starts in a directory whose path cannot be read. A
-/// relative path through `..` still reaches `parent`.
+/// `tilth`, about to start in `parent/gone`, a working directory that no
+/// longer exists. The shell enters the directory, removes it, and then
+/// becomes tilth, so tilth starts in a directory whose path cannot be read.
+/// A relative path through `..` still reaches `parent`.
 #[expect(
     clippy::expect_used,
     reason = "by design: a test helper, where a panic is the test failure"
 )]
-fn run_in_removed_dir(parent: &Path, args: &[&str], stdin: &str) -> Output {
+fn in_removed_dir(parent: &Path) -> Command {
     let gone = parent.join("gone");
     std::fs::create_dir(&gone).expect("create dir to remove");
-    let mut child = Command::new("sh")
+    let mut command = Command::new("sh");
+    command
         .arg("-c")
         .arg(r#"cd "$1" && rmdir "$1" && shift && exec "$@""#)
         .arg("sh")
         .arg(&gone)
-        .arg(TILTH)
-        .args(args)
-        .env_remove("TILTH_NO_OVERVIEW")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run tilth");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(stdin.as_bytes())
-        .expect("write stdin");
-    let out = child.wait_with_output().expect("wait for tilth");
+        .arg(env!("CARGO_BIN_EXE_tilth"));
+    command
+}
+
+/// What a server started by [`in_removed_dir`] writes when sent `messages`,
+/// its start-up overview on.
+fn run_without_a_root(parent: &Path, messages: &[Value]) -> Run {
+    let run = Server::of(in_removed_dir(parent))
+        .args(&["--edit"])
+        .with_overview()
+        .run(messages);
+    let gone = parent.join("gone");
     assert!(!gone.exists(), "the shell must remove the directory first");
-    out
+    run
 }
 
 /// A directory nobody may enter. Dropping it restores its permissions, so
@@ -93,42 +93,16 @@ impl Drop for LockedDir {
     }
 }
 
-/// Run `tilth args` from `cwd` with `stdin` as its input. Calls never wait
-/// for a roots answer, so each runs where it falls among the messages.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn mcp(args: &[&str], cwd: &Path, stdin: &str) -> Output {
-    let mut child = Command::new(TILTH)
-        .args(args)
-        .current_dir(cwd)
-        .env("TILTH_NO_OVERVIEW", "1")
-        .env("TILTH_ROOTS_WAIT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run tilth --mcp");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(stdin.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("wait for tilth")
-}
-
-const INITIALIZE: &str =
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
-
 /// `tilth overview` used to fingerprint the empty path and blame the
 /// project ("No project fingerprint could be generated.").
 #[test]
 fn a_command_reports_an_unreadable_working_directory() {
     let tmp = tempfile::tempdir().expect("create temp dir");
     for command in ["overview", "diff"] {
-        let out = run_in_removed_dir(tmp.path(), &[command], "");
+        let out = in_removed_dir(tmp.path())
+            .arg(command)
+            .output()
+            .expect("run tilth");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
         assert!(
@@ -146,9 +120,8 @@ fn a_command_reports_an_unreadable_working_directory() {
 #[test]
 fn mcp_warns_about_an_unreadable_working_directory() {
     let tmp = tempfile::tempdir().expect("create temp dir");
-    let out = run_in_removed_dir(tmp.path(), &["--mcp"], &format!("{INITIALIZE}\n"));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    let run = run_without_a_root(tmp.path(), &[initialize(false)]);
+    let stderr = &run.stderr;
     assert!(
         stderr.contains("cannot read the current directory") && stderr.contains("--scope"),
         "startup must say why paths will not resolve, got: {stderr}"
@@ -158,10 +131,7 @@ fn mcp_warns_about_an_unreadable_working_directory() {
         1,
         "one missing root is one warning, got: {stderr}"
     );
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains(r#""id":1"#),
-        "the server must still answer"
-    );
+    assert_eq!(run.written(), ["0"], "the server must still answer");
 }
 
 /// #307: the warning that relative paths will not resolve fired at startup
@@ -172,22 +142,20 @@ fn mcp_no_root_warning_waits_for_the_clients_roots() {
     let tmp = tempfile::tempdir().expect("create temp dir");
     let client = tempfile::tempdir().expect("create temp dir");
     std::fs::write(client.path().join("lib.rs"), "fn in_client_zq() {}\n").expect("write lib.rs");
-    let session = format!(
-        "{INITIALIZE_WITH_ROOTS}\n{}\n{}",
-        roots_response(client.path()),
-        tool_call(
-            2,
-            "tilth_search",
-            &serde_json::json!({ "query": "in_client_zq" })
-        ),
+    let run = run_without_a_root(
+        tmp.path(),
+        &[
+            initialize(true),
+            roots_answer(1, client.path()),
+            call(2, "tilth_search", &json!({ "query": "in_client_zq" })),
+        ],
     );
-    let out = run_in_removed_dir(tmp.path(), &["--mcp"], &session);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = &run.stderr;
     assert!(
         !stderr.contains("cannot read the current directory"),
         "the client's root arrived, so nothing is missing: {stderr}"
     );
-    let text = tool_text(&out.stdout, 2);
+    let text = run.text(2);
     assert!(text.contains("lib.rs:1"), "{text}");
 }
 
@@ -200,24 +168,15 @@ fn mcp_refuses_a_scope_it_cannot_enter() {
         return;
     };
     let scope = locked.path.to_str().expect("utf-8 temp path");
-    let out = mcp(&["--mcp", "--scope", scope], tmp.path(), "");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "stderr: {stderr}");
+    let server = Server::at(tmp.path()).args(&["--scope", scope]).send(&[]);
+    let Err((ended, stderr)) = Run::of(server) else {
+        panic!("the scope was taken");
+    };
+    assert_eq!(ended.code(), Some(4), "stderr: {stderr}");
     assert!(
         stderr.contains(&format!("{scope} [permission denied]")),
         "the scope must be named as the cause, got: {stderr}"
     );
-}
-
-const INITIALIZE_WITH_ROOTS: &str =
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"roots":{}}}}"#;
-
-/// The client's answer to the server's roots/list request, naming `root`.
-fn roots_response(root: &Path) -> String {
-    format!(
-        r#"{{"jsonrpc":"2.0","id":"tilth_roots_1","result":{{"roots":[{{"uri":"file://{}"}}]}}}}"#,
-        root.display()
-    )
 }
 
 /// The directory an MCP server launched in `dir` searches: the package root
@@ -243,16 +202,15 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
     let Some(locked) = LockedDir::new(tmp.path()) else {
         return;
     };
-    let list = |id| tool_call(id, "tilth_list", &serde_json::json!({ "patterns": ["*"] }));
-    let session = format!(
-        "{INITIALIZE_WITH_ROOTS}\n{}\n{}{}",
-        roots_response(&locked.path),
+    let list = |id| call(id, "tilth_list", &json!({ "patterns": ["*"] }));
+    let session = [
+        initialize(true),
+        roots_answer(1, &locked.path),
         list(2),
         list(3),
-    );
-    let out = mcp(&["--mcp"], tmp.path(), &session);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    ];
+    let run = Server::at(tmp.path()).run(&session);
+    let stderr = &run.stderr;
     let kept = format!("the server's root is {}.", search_dir(tmp.path()).display());
     assert!(
         stderr.contains("cannot enter the client's root"),
@@ -262,17 +220,17 @@ fn mcp_warns_about_a_client_root_it_cannot_enter() {
         stderr.contains(&kept),
         "the directory searches use must be named, got: {stderr}"
     );
-    let first = tool_text(&out.stdout, 2);
+    let first = run.text(2);
     assert!(
         first.starts_with("cannot enter the client's root") && first.contains(&kept),
         "a tool result must say it first, got: {first}"
     );
-    let second = tool_text(&out.stdout, 3);
+    let second = run.text(3);
     assert_eq!(first, second, "the same call gave another answer");
 
     // With no readable working directory, there is no directory to name.
-    let out = run_in_removed_dir(tmp.path(), &["--mcp"], &session);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let run = run_without_a_root(tmp.path(), &session);
+    let stderr = &run.stderr;
     assert!(
         stderr.contains("cannot enter the client's root")
             && stderr.contains("the server has no project root."),
@@ -290,28 +248,21 @@ fn mcp_stops_warning_when_the_client_names_a_root_it_can_enter() {
     };
     let client = tempfile::tempdir().expect("create temp dir");
     std::fs::write(client.path().join("lib.rs"), "fn in_client_zq() {}\n").expect("write lib.rs");
-    let search = |id| {
-        tool_call(
-            id,
-            "tilth_search",
-            &serde_json::json!({ "query": "in_client_zq" }),
-        )
-    };
-    let changed = r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#;
-    let second_answer = roots_response(client.path()).replace("tilth_roots_1", "tilth_roots_2");
-    let session = format!(
-        "{INITIALIZE_WITH_ROOTS}\n{}\n{}{changed}\n{second_answer}\n{}",
-        roots_response(&locked.path),
+    let search = |id| call(id, "tilth_search", &json!({ "query": "in_client_zq" }));
+    let run = Server::at(tmp.path()).run(&[
+        initialize(true),
+        roots_answer(1, &locked.path),
         search(2),
+        roots_changed(),
+        roots_answer(2, client.path()),
         search(3),
-    );
-    let out = mcp(&["--mcp"], tmp.path(), &session);
-    let refused = tool_text(&out.stdout, 2);
+    ]);
+    let refused = run.text(2);
     assert!(
         refused.starts_with("cannot enter the client's root"),
         "{refused}"
     );
-    let entered = tool_text(&out.stdout, 3);
+    let entered = run.text(3);
     assert!(
         !entered.contains("cannot enter the client's root") && entered.contains("lib.rs:1"),
         "{entered}"
@@ -328,60 +279,24 @@ fn mcp_applies_a_roots_answer_that_arrives_after_a_tool_ran() {
     let launch = tempfile::tempdir().expect("create temp dir");
     let client = tempfile::tempdir().expect("create temp dir");
     std::fs::write(client.path().join("late.rs"), "fn late_root_zq() {}\n").expect("write late.rs");
-    let search = |id| {
-        tool_call(
-            id,
-            "tilth_search",
-            &serde_json::json!({ "query": "late_root_zq" }),
-        )
-    };
-    let session = format!(
-        "{INITIALIZE_WITH_ROOTS}\n{}{}\n{}",
+    let search = |id| call(id, "tilth_search", &json!({ "query": "late_root_zq" }));
+    let run = Server::at(launch.path()).roots_wait(0).run(&[
+        initialize(true),
         search(2),
-        roots_response(client.path()),
+        roots_answer(1, client.path()),
         search(3),
-    );
-    let out = mcp(&["--mcp"], launch.path(), &session);
-    let before = tool_text(&out.stdout, 2);
+    ]);
+    let before = run.text(2);
     assert!(
         before.starts_with("the client has not answered roots/list")
             && before.contains("0 matches"),
         "before the answer, the launch directory is searched: {before}"
     );
-    let after = tool_text(&out.stdout, 3);
+    let after = run.text(3);
     assert!(
         after.contains("late.rs:1"),
         "after it, the client's root is: {after}"
     );
-}
-
-/// One `tools/call` request for `tool` with `arguments`, as a stdin line.
-fn tool_call(id: u32, tool: &str, arguments: &serde_json::Value) -> String {
-    let request = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    });
-    format!("{request}\n")
-}
-
-/// The text of the tool result with `id` in an MCP session's stdout.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn tool_text(stdout: &[u8], id: u32) -> String {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|response| response["id"] == id)
-        .and_then(|response| {
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .expect("a tool result with this id")
 }
 
 /// The hash anchor `tilth_read` gives the line `text` of `file`.
@@ -391,9 +306,11 @@ fn tool_text(stdout: &[u8], id: u32) -> String {
 )]
 fn hash_anchor(file: &Path, text: &str) -> String {
     let dir = file.parent().expect("the file has a parent");
-    let read = tool_call(2, "tilth_read", &serde_json::json!({ "path": file }));
-    let out = mcp(&["--mcp", "--edit"], dir, &format!("{INITIALIZE}\n{read}"));
-    tool_text(&out.stdout, 2)
+    let read = call(1, "tilth_read", &json!({ "path": file }));
+    let server = Server::at(dir).args(&["--edit"]);
+    server
+        .run(&[initialize(false), read])
+        .text(1)
         .lines()
         .find_map(|line| line.strip_suffix(&format!("|{text}")))
         .expect("the hashline of the line")
@@ -407,19 +324,15 @@ fn hash_anchor(file: &Path, text: &str) -> String {
 fn write_names_an_unreadable_working_directory_as_the_refusal_cause() {
     let tmp = tempfile::tempdir().expect("create temp dir");
     let target = tmp.path().join("new.txt");
-    let write = tool_call(
+    let write = call(
         2,
         "tilth_write",
-        &serde_json::json!({
+        &json!({
             "files": [{ "path": target, "mode": "overwrite", "content": "x\n" }],
         }),
     );
-    let out = run_in_removed_dir(
-        tmp.path(),
-        &["--mcp", "--edit"],
-        &format!("{INITIALIZE}\n{write}"),
-    );
-    let text = tool_text(&out.stdout, 2);
+    let run = run_without_a_root(tmp.path(), &[initialize(false), write]);
+    let text = run.text(2);
     assert!(
         text.contains("refusing write") && text.contains("the server has no project root"),
         "the refusal must name the missing root, got: {text}"
@@ -435,20 +348,16 @@ fn write_names_an_unreadable_working_directory_as_the_refusal_cause() {
 fn write_names_an_unreadable_working_directory_for_a_relative_scope() {
     let tmp = tempfile::tempdir().expect("create temp dir");
     let target = tmp.path().join("new.txt");
-    let write = tool_call(
+    let write = call(
         2,
         "tilth_write",
-        &serde_json::json!({
+        &json!({
             "scope": "..",
             "files": [{ "path": target, "mode": "overwrite", "content": "x\n" }],
         }),
     );
-    let out = run_in_removed_dir(
-        tmp.path(),
-        &["--mcp", "--edit"],
-        &format!("{INITIALIZE}\n{write}"),
-    );
-    let text = tool_text(&out.stdout, 2);
+    let run = run_without_a_root(tmp.path(), &[initialize(false), write]);
+    let text = run.text(2);
     assert!(
         text.contains("refusing write") && text.contains("the server has no project root"),
         "the refusal must name the missing root, got: {text}"
@@ -482,10 +391,10 @@ fn edit_blast_radius_outside_a_package_searches_the_calls_scope() {
     }
     let anchor = hash_anchor(&file, "fn old() {}");
 
-    let edit = tool_call(
+    let edit = call(
         2,
         "tilth_write",
-        &serde_json::json!({
+        &json!({
             "scope": tmp.path(),
             "files": [{
                 "path": file,
@@ -493,12 +402,8 @@ fn edit_blast_radius_outside_a_package_searches_the_calls_scope() {
             }],
         }),
     );
-    let out = run_in_removed_dir(
-        tmp.path(),
-        &["--mcp", "--edit"],
-        &format!("{INITIALIZE}\n{edit}"),
-    );
-    let text = tool_text(&out.stdout, 2);
+    let run = run_without_a_root(tmp.path(), &[initialize(false), edit]);
+    let text = run.text(2);
     assert_eq!(
         std::fs::read_to_string(&file).expect("read the edited file"),
         "fn old(x: u32) {}\n",
@@ -525,10 +430,10 @@ fn relative_writes_without_any_root_are_refused_in_the_result() {
     std::fs::write(files.join("abs.txt"), "old abs\n").expect("write abs.txt");
     let anchor = hash_anchor(&files.join("a.txt"), "old a");
     let abs_anchor = hash_anchor(&files.join("abs.txt"), "old abs");
-    let batch = tool_call(
+    let batch = call(
         2,
         "tilth_write",
-        &serde_json::json!({
+        &json!({
             "scope": files,
             "files": [
                 { "path": "../files/a.txt", "edits": [{ "start": anchor, "content": "new" }] },
@@ -537,13 +442,9 @@ fn relative_writes_without_any_root_are_refused_in_the_result() {
             ],
         }),
     );
-    let out = run_in_removed_dir(
-        tmp.path(),
-        &["--mcp", "--edit"],
-        &format!("{INITIALIZE}\n{batch}"),
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let text = tool_text(&out.stdout, 2);
+    let run = run_without_a_root(tmp.path(), &[initialize(false), batch]);
+    let stderr = &run.stderr;
+    let text = run.text(2);
     assert_eq!(
         text.matches("the server has no project root").count(),
         2,
@@ -595,25 +496,23 @@ fn a_failed_relative_edit_gets_no_cross_worktree_warning() {
     let target_anchor = hash_anchor(&there.join("target.txt"), "old target");
     let abs_anchor = hash_anchor(&there.join("abs.txt"), "old abs");
     let relative = |anchor: &str| {
-        serde_json::json!({
+        json!({
             "path": "there/target.txt",
             "edits": [{ "start": anchor, "content": "new" }],
         })
     };
-    let write = |entries: Vec<serde_json::Value>| {
-        let call = tool_call(2, "tilth_write", &serde_json::json!({ "files": entries }));
-        let out = mcp(
-            &["--mcp", "--edit"],
-            &here,
-            &format!("{INITIALIZE}\n{call}"),
-        );
-        tool_text(&out.stdout, 2)
+    let write = |entries: Vec<Value>| {
+        let write = call(2, "tilth_write", &json!({ "files": entries }));
+        let run = Server::at(&here)
+            .args(&["--edit"])
+            .run(&[initialize(false), write]);
+        run.text(2).to_owned()
     };
 
     // The absolute edit lands; the relative one fails on a stale anchor.
     let text = write(vec![
         relative(&abs_anchor),
-        serde_json::json!({
+        json!({
             "path": there.join("abs.txt"),
             "edits": [{ "start": abs_anchor, "content": "new" }],
         }),

@@ -10,3 +10,4 @@ mod no_root;
 mod panic;
 mod repeat;
 mod root;
+mod server;

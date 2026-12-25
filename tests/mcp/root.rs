@@ -12,162 +12,16 @@
     reason = "by design: a test starts the binary, names paths to it and reads what it prints"
 )]
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
-use tilth_core::program::{canonical, shown};
 
 use serde_json::{Value, json};
-/// What one server run printed: its responses.
-struct Run {
-    responses: Vec<Value>,
-}
+use tilth_core::program::{canonical, shown};
 
-impl Run {
-    /// What the server wrote, in order: the method of each request it sent,
-    /// and the id of each answer.
-    fn written(&self) -> Vec<String> {
-        self.responses
-            .iter()
-            .map(|line| {
-                line["method"]
-                    .as_str()
-                    .map_or_else(|| line["id"].to_string(), str::to_string)
-            })
-            .collect()
-    }
-
-    /// The text of the tool result with `id`.
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn text(&self, id: u64) -> &str {
-        self.result(id)["content"][0]["text"]
-            .as_str()
-            .expect("a tool result with this id")
-    }
-
-    /// The instructions the `initialize` answer (id 0) gave.
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn instructions(&self) -> &str {
-        self.result(0)["instructions"]
-            .as_str()
-            .expect("an initialize result")
-    }
-
-    /// The result of the response with `id`, or `null` when there is none.
-    fn result(&self, id: u64) -> &Value {
-        self.responses
-            .iter()
-            .find(|r| r["id"] == id)
-            .map_or(&Value::Null, |r| &r["result"])
-    }
-}
-
-/// Run `tilth --mcp <flags>` from `launch`, send it `messages`, and close its
-/// stdin. The start-up overview is on only when `overview` is set. A call
-/// held for the roots answer waits up to ten minutes, so on a loaded machine
-/// it still sees the answer the messages hold.
-fn serve(launch: &Path, flags: &[&str], overview: bool, messages: &[Value]) -> Run {
-    serve_at_home(None, launch, flags, overview, messages)
-}
-
-/// [`serve`] for a user whose home folder is `home`, when it is given.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn serve_at_home(
-    home: Option<&Path>,
-    launch: &Path,
-    flags: &[&str],
-    overview: bool,
-    messages: &[Value],
-) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tilth"));
-    if let Some(home) = home {
-        // Unix reads the first, Windows the second.
-        command.env("HOME", home).env("USERPROFILE", home);
-    }
-    command.env("TILTH_ROOTS_WAIT", "600");
-    if overview {
-        command.env_remove("TILTH_NO_OVERVIEW");
-    } else {
-        command.env("TILTH_NO_OVERVIEW", "1");
-    }
-    let mut child = command
-        .arg("--mcp")
-        .args(flags)
-        .current_dir(launch)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start tilth");
-    let mut stdin = child.stdin.take().expect("stdin");
-    for message in messages {
-        writeln!(stdin, "{message}").expect("write a message");
-    }
-    drop(stdin);
-    let out = child.wait_with_output().expect("run tilth");
-    assert!(out.status.success(), "tilth exited with {:?}", out.status);
-    Run {
-        responses: String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("a JSON-RPC line"))
-            .collect(),
-    }
-}
-
-fn initialize(roots: bool) -> Value {
-    let capabilities = if roots {
-        json!({ "roots": {} })
-    } else {
-        json!({})
-    };
-    json!({
-        "jsonrpc": "2.0", "id": 0, "method": "initialize",
-        "params": { "capabilities": capabilities },
-    })
-}
-
-/// The client's answer to the server's `request`th roots/list request.
-fn roots_answer(request: u64, root: &Path) -> Value {
-    roots_answer_of(request, &[json!({ "uri": uri(root) })])
-}
-
-/// [`roots_answer`] with every root as the client sends it.
-fn roots_answer_of(request: u64, roots: &[Value]) -> Value {
-    json!({
-        "jsonrpc": "2.0", "id": format!("tilth_roots_{request}"),
-        "result": { "roots": roots },
-    })
-}
-
-fn uri(dir: &Path) -> String {
-    format!("file://{}", dir.to_string_lossy())
-}
-
-fn roots_changed() -> Value {
-    json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" })
-}
+use crate::server::{Server, call, initialize, roots_answer, roots_answer_of, roots_changed, uri};
 
 /// The notification that ends the client's side of the handshake.
 fn initialized() -> Value {
     json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-}
-
-fn call(id: u64, tool: &str, arguments: &Value) -> Value {
-    json!({
-        "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    })
 }
 
 /// A directory holding one source file that defines `name`.
@@ -188,22 +42,17 @@ fn defining(name: &str) -> tempfile::TempDir {
 fn the_clients_root_replaces_the_launch_directory() {
     let launch = defining("in_launch_zq");
     let client = defining("in_client_zq");
-    let run = serve(
-        launch.path(),
-        &["--edit"],
-        false,
-        &[
-            initialize(true),
-            roots_answer(1, client.path()),
-            call(1, "tilth_search", &json!({ "query": "in_client_zq" })),
-            call(2, "tilth_search", &json!({ "query": "in_launch_zq" })),
-            call(
-                3,
-                "tilth_write",
-                &json!({ "files": [{ "path": "new.txt", "mode": "overwrite", "content": "x\n" }] }),
-            ),
-        ],
-    );
+    let run = Server::at(launch.path()).args(&["--edit"]).run(&[
+        initialize(true),
+        roots_answer(1, client.path()),
+        call(1, "tilth_search", &json!({ "query": "in_client_zq" })),
+        call(2, "tilth_search", &json!({ "query": "in_launch_zq" })),
+        call(
+            3,
+            "tilth_write",
+            &json!({ "files": [{ "path": "new.txt", "mode": "overwrite", "content": "x\n" }] }),
+        ),
+    ]);
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
     assert!(run.text(2).contains("0 matches"), "{}", run.text(2));
     assert!(run.text(3).contains("created"), "{}", run.text(3));
@@ -217,16 +66,13 @@ fn an_explicit_scope_outranks_the_clients_root() {
     let launch = tempfile::tempdir().unwrap();
     let scope = defining("in_scope_zq");
     let client = defining("in_client_zq");
-    let run = serve(
-        launch.path(),
-        &["--scope", scope.path().to_str().unwrap()],
-        false,
-        &[
+    let run = Server::at(launch.path())
+        .args(&["--scope", scope.path().to_str().unwrap()])
+        .run(&[
             initialize(true),
             roots_answer(1, client.path()),
             call(1, "tilth_search", &json!({ "query": "in_scope_zq" })),
-        ],
-    );
+        ]);
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
 }
 
@@ -239,25 +85,20 @@ fn every_client_root_the_server_cannot_enter_is_named_on_each_result() {
     let gone = launch.path().join("gone");
     let file = launch.path().join("lib.rs");
     let search = json!({ "query": "in_launch_zq" });
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(true),
-            roots_answer_of(
-                1,
-                &[
-                    json!({ "uri": "remote://build-box/srv/app" }),
-                    json!({ "uri": uri(&gone) }),
-                    json!({ "uri": uri(&file) }),
-                    json!({ "name": "unaddressed" }),
-                ],
-            ),
-            call(1, "tilth_search", &search),
-            call(2, "tilth_search", &search),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(true),
+        roots_answer_of(
+            1,
+            &[
+                json!({ "uri": "remote://build-box/srv/app" }),
+                json!({ "uri": uri(&gone) }),
+                json!({ "uri": uri(&file) }),
+                json!({ "name": "unaddressed" }),
+            ],
+        ),
+        call(1, "tilth_search", &search),
+        call(2, "tilth_search", &search),
+    ]);
     let (note, answer) = run.text(1).split_once("\n\n").unwrap();
     for root in [
         "remote://build-box/srv/app: ",
@@ -275,16 +116,11 @@ fn every_client_root_the_server_cannot_enter_is_named_on_each_result() {
 #[test]
 fn a_client_with_no_roots_gets_no_note() {
     let launch = defining("in_launch_zq");
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(true),
-            roots_answer_of(1, &[]),
-            call(1, "tilth_search", &json!({ "query": "in_launch_zq" })),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(true),
+        roots_answer_of(1, &[]),
+        call(1, "tilth_search", &json!({ "query": "in_launch_zq" })),
+    ]);
     assert!(run.text(1).starts_with("# Search"), "{}", run.text(1));
 }
 
@@ -297,19 +133,14 @@ fn the_first_usable_root_is_taken_and_only_an_unusable_one_is_named() {
     let gone = launch.path().join("gone");
     let taken = defining("in_taken_zq");
     let second = defining("in_second_zq");
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(true),
-            roots_answer_of(
-                1,
-                &[&gone, taken.path(), second.path()].map(|root| json!({ "uri": uri(root) })),
-            ),
-            call(1, "tilth_search", &json!({ "query": "in_taken_zq" })),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(true),
+        roots_answer_of(
+            1,
+            &[&gone, taken.path(), second.path()].map(|root| json!({ "uri": uri(root) })),
+        ),
+        call(1, "tilth_search", &json!({ "query": "in_taken_zq" })),
+    ]);
     let (note, answer) = run.text(1).split_once("\n\n").unwrap();
     assert!(
         note.contains(&format!("{}: ", shown::path(&gone))),
@@ -334,7 +165,7 @@ fn the_home_folder_is_searched_only_when_a_call_names_it() {
             .map(|root| json!({ "uri": uri(root) }))
             .collect();
         let messages = [&[initialize(true), roots_answer_of(1, &roots)], calls].concat();
-        serve_at_home(Some(home.path()), home.path(), &[], false, &messages)
+        Server::at(home.path()).at_home(home.path()).run(&messages)
     };
     let search = json!({ "query": "in_home_zq" });
     let named = json!({ "query": "in_home_zq", "root": home.path() });
@@ -369,16 +200,13 @@ fn the_home_folder_is_searched_only_when_a_call_names_it() {
 #[test]
 fn an_explicit_scope_may_be_the_home_folder() {
     let home = defining("in_home_zq");
-    let run = serve_at_home(
-        Some(home.path()),
-        home.path(),
-        &["--scope", home.path().to_str().unwrap()],
-        false,
-        &[
+    let run = Server::at(home.path())
+        .at_home(home.path())
+        .args(&["--scope", home.path().to_str().unwrap()])
+        .run(&[
             initialize(false),
             call(1, "tilth_search", &json!({ "query": "in_home_zq" })),
-        ],
-    );
+        ]);
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
 }
 
@@ -391,17 +219,11 @@ fn a_manifest_at_home_does_not_make_home_the_root() {
     let launch = home.path().join("work");
     std::fs::create_dir(&launch).unwrap();
     std::fs::write(launch.join("work.rs"), "fn in_work_zq() {}\n").unwrap();
-    let run = serve_at_home(
-        Some(home.path()),
-        &launch,
-        &[],
-        false,
-        &[
-            initialize(false),
-            call(1, "tilth_search", &json!({ "query": "in_work_zq" })),
-            call(2, "tilth_search", &json!({ "query": "in_home_zq" })),
-        ],
-    );
+    let run = Server::at(&launch).at_home(home.path()).run(&[
+        initialize(false),
+        call(1, "tilth_search", &json!({ "query": "in_work_zq" })),
+        call(2, "tilth_search", &json!({ "query": "in_home_zq" })),
+    ]);
     assert!(run.text(1).contains("work.rs:1"), "{}", run.text(1));
     assert!(run.text(2).contains("0 matches"), "{}", run.text(2));
 }
@@ -452,17 +274,12 @@ fn with_client_roots_the_overview_is_in_the_instructions_only() {
     let launch = python_project();
     let client = defining("in_client_zq");
     let search = json!({ "query": "in_client_zq" });
-    let run = serve(
-        launch.path(),
-        &[],
-        true,
-        &[
-            initialize(true),
-            roots_answer(1, client.path()),
-            call(1, "tilth_search", &search),
-            call(2, "tilth_search", &search),
-        ],
-    );
+    let run = Server::at(launch.path()).with_overview().run(&[
+        initialize(true),
+        roots_answer(1, client.path()),
+        call(1, "tilth_search", &search),
+        call(2, "tilth_search", &search),
+    ]);
     assert!(
         opens_with_overview_of(run.instructions(), "Python", launch.path()),
         "{}",
@@ -484,17 +301,12 @@ fn a_call_before_the_roots_answer_waits_for_it() {
     let launch = python_project();
     let client = defining("in_client_zq");
     let search = json!({ "query": "in_client_zq" });
-    let run = serve(
-        launch.path(),
-        &[],
-        true,
-        &[
-            initialize(true),
-            call(1, "tilth_search", &search),
-            roots_answer(1, client.path()),
-            call(2, "tilth_search", &search),
-        ],
-    );
+    let run = Server::at(launch.path()).with_overview().run(&[
+        initialize(true),
+        call(1, "tilth_search", &search),
+        roots_answer(1, client.path()),
+        call(2, "tilth_search", &search),
+    ]);
     assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
     assert!(!run.text(1).contains(OVERVIEW), "{}", run.text(1));
     assert_eq!(
@@ -518,7 +330,7 @@ fn outside_any_project_there_is_no_overview() {
             messages.push(roots_answer(1, client.path()));
         }
         messages.push(call(1, "tilth_search", &json!({ "query": "main" })));
-        let run = serve(launch.path(), &[], true, &messages);
+        let run = Server::at(launch.path()).with_overview().run(&messages);
         assert!(
             !run.instructions().contains(OVERVIEW),
             "roots: {roots}: {}",
@@ -550,103 +362,13 @@ fn says_it_used(text: &str, dir: &Path) -> bool {
         .is_some_and(|used| used.ends_with(&*name))
 }
 
-/// A server whose client sends one message at a time and reads each
-/// response as it comes, so the test decides when the client answers.
-struct Live {
-    child: Child,
-    stdin: ChildStdin,
-    lines: mpsc::Receiver<Value>,
-}
-
-impl Live {
-    /// Start `tilth --mcp` in `launch`, with calls waiting `roots_wait`
-    /// seconds for the roots answer.
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn start(launch: &Path, roots_wait: u64) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tilth"))
-            .env("TILTH_NO_OVERVIEW", "1")
-            .env("TILTH_ROOTS_WAIT", roots_wait.to_string())
-            .arg("--mcp")
-            .current_dir(launch)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start tilth");
-        let stdin = child.stdin.take().expect("stdin");
-        let stdout = child.stdout.take().expect("stdout");
-        let (tx, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let line = line.expect("a line from tilth");
-                let value = serde_json::from_str(&line).expect("a JSON-RPC line");
-                if tx.send(value).is_err() {
-                    return;
-                }
-            }
-        });
-        Self {
-            child,
-            stdin,
-            lines,
-        }
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").expect("write a message");
-    }
-
-    /// The next line the server writes whose `id` is `id`. The limit only
-    /// catches a server that hangs.
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn next(&self, id: &Value) -> Value {
-        loop {
-            let line = self
-                .lines
-                .recv_timeout(Duration::from_secs(120))
-                .expect("the server answers");
-            if &line["id"] == id {
-                return line;
-            }
-        }
-    }
-
-    /// The text of the next tool result with `id`.
-    fn text(&self, id: u64) -> String {
-        self.next(&id.into())["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
-    fn close(mut self) {
-        drop(self.stdin);
-        let status = self.child.wait().expect("run tilth");
-        assert!(status.success(), "tilth exited with {status:?}");
-    }
-}
-
 /// A client that never answers roots/list still gets its call answered,
 /// once the wait passed in runs out. The result says which directory it
 /// used and why.
 #[test]
 fn a_call_whose_roots_answer_never_comes_is_answered_at_the_deadline() {
     let launch = defining("in_launch_zq");
-    let mut server = Live::start(launch.path(), 1);
+    let mut server = Server::at(launch.path()).roots_wait(1).live();
     server.send(&initialize(true));
     server.next(&0.into());
     server.send(&initialized());
@@ -670,16 +392,11 @@ fn a_call_whose_roots_answer_never_comes_is_answered_at_the_deadline() {
 fn calls_held_for_the_roots_answer_are_answered_when_the_input_ends() {
     let launch = defining("in_launch_zq");
     let search = json!({ "query": "in_launch_zq" });
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(true),
-            call(1, "tilth_search", &search),
-            call(2, "tilth_search", &search),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(true),
+        call(1, "tilth_search", &search),
+        call(2, "tilth_search", &search),
+    ]);
     for id in [1, 2] {
         assert!(
             says_it_used(run.text(id), launch.path()) && run.text(id).contains("lib.rs:1"),
@@ -698,24 +415,19 @@ fn a_roots_change_is_asked_for_and_later_calls_use_the_new_root() {
     let first = defining("in_first_zq");
     let stale = defining("in_stale_zq");
     let newest = defining("in_newest_zq");
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(true),
-            roots_answer(1, first.path()),
-            call(1, "tilth_search", &json!({ "query": "in_first_zq" })),
-            roots_changed(),
-            roots_changed(),
-            roots_answer(3, newest.path()),
-            roots_answer(2, stale.path()),
-            call(2, "tilth_search", &json!({ "query": "in_newest_zq" })),
-            call(3, "tilth_search", &json!({ "query": "in_stale_zq" })),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(true),
+        roots_answer(1, first.path()),
+        call(1, "tilth_search", &json!({ "query": "in_first_zq" })),
+        roots_changed(),
+        roots_changed(),
+        roots_answer(3, newest.path()),
+        roots_answer(2, stale.path()),
+        call(2, "tilth_search", &json!({ "query": "in_newest_zq" })),
+        call(3, "tilth_search", &json!({ "query": "in_stale_zq" })),
+    ]);
     let asked: Vec<&str> = run
-        .responses
+        .lines
         .iter()
         .filter(|line| line["method"] == "roots/list")
         .filter_map(|line| line["id"].as_str())
@@ -735,14 +447,9 @@ fn a_roots_change_is_asked_for_and_later_calls_use_the_new_root() {
 #[test]
 fn roots_are_asked_for_once_the_client_is_initialized() {
     let launch = tempfile::tempdir().unwrap();
-    let handshake = serve(launch.path(), &[], false, &[initialize(true)]);
+    let handshake = Server::at(launch.path()).run(&[initialize(true)]);
     assert_eq!(handshake.written(), ["0"]);
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[initialize(true), initialized()],
-    );
+    let run = Server::at(launch.path()).run(&[initialize(true), initialized()]);
     assert_eq!(run.written(), ["0", "roots/list"]);
 }
 
@@ -753,7 +460,7 @@ fn roots_are_asked_for_once_the_client_is_initialized() {
 fn a_call_straight_after_initialize_is_asked_for_roots_and_waits_for_them() {
     let launch = defining("in_launch_zq");
     let client = defining("in_client_zq");
-    let mut server = Live::start(launch.path(), 600);
+    let mut server = Server::at(launch.path()).live();
     server.send(&initialize(true));
     server.next(&0.into());
     server.send(&call(
@@ -777,18 +484,13 @@ fn a_call_straight_after_initialize_is_asked_for_roots_and_waits_for_them() {
 fn a_client_without_roots_is_never_asked_for_them() {
     let launch = defining("in_launch_zq");
     let search = json!({ "query": "in_launch_zq" });
-    let run = serve(
-        launch.path(),
-        &[],
-        false,
-        &[
-            initialize(false),
-            initialized(),
-            call(1, "tilth_search", &search),
-            roots_changed(),
-            call(2, "tilth_search", &search),
-        ],
-    );
+    let run = Server::at(launch.path()).run(&[
+        initialize(false),
+        initialized(),
+        call(1, "tilth_search", &search),
+        roots_changed(),
+        call(2, "tilth_search", &search),
+    ]);
     assert_eq!(run.written(), ["0", "1", "2"]);
 }
 
@@ -802,12 +504,7 @@ fn a_second_initialize_moves_the_roots_request_after_its_answer() {
     let mut again = initialize(true);
     again["id"] = 5.into();
     for first in [initialize(true), initialize(false)] {
-        let run = serve(
-            launch.path(),
-            &[],
-            false,
-            &[first, again.clone(), initialized()],
-        );
+        let run = Server::at(launch.path()).run(&[first, again.clone(), initialized()]);
         assert_eq!(run.written(), ["0", "5", "roots/list"]);
     }
 }
@@ -818,15 +515,13 @@ fn a_second_initialize_moves_the_roots_request_after_its_answer() {
 fn with_a_scope_the_overview_describes_the_scope() {
     let launch = python_project();
     let scope = defining("in_scope_zq");
-    let run = serve(
-        launch.path(),
-        &["--scope", scope.path().to_str().unwrap()],
-        true,
-        &[
+    let run = Server::at(launch.path())
+        .args(&["--scope", scope.path().to_str().unwrap()])
+        .with_overview()
+        .run(&[
             initialize(true),
             call(1, "tilth_search", &json!({ "query": "in_scope_zq" })),
-        ],
-    );
+        ]);
     assert!(
         opens_with_overview_of(run.instructions(), "Rust", scope.path()),
         "{}",
@@ -840,15 +535,10 @@ fn with_a_scope_the_overview_describes_the_scope() {
 #[test]
 fn without_client_roots_the_overview_stays_in_the_instructions() {
     let launch = python_project();
-    let run = serve(
-        launch.path(),
-        &[],
-        true,
-        &[
-            initialize(false),
-            call(1, "tilth_search", &json!({ "query": "main" })),
-        ],
-    );
+    let run = Server::at(launch.path()).with_overview().run(&[
+        initialize(false),
+        call(1, "tilth_search", &json!({ "query": "main" })),
+    ]);
     assert!(
         opens_with_overview_of(run.instructions(), "Python", launch.path()),
         "{}",
