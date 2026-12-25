@@ -346,7 +346,7 @@ impl FileAnswer {
         let file_type = detect_file_type_with_content(path, &whole.text);
         let text = strip_bom(&whole.text);
         let code = declared(cache, path, file_type, text);
-        *outline = FileOutline::of(file_type, usize::MAX, code, || {
+        *outline = FileOutline::of(path, file_type, text, usize::MAX, code, || {
             outline::generate(path, file_type, text, usize::MAX).into()
         })
         .map(|outline| Outlined::of(file_type, outline));
@@ -540,7 +540,7 @@ fn by_ends(
     rest: impl Read,
     full_cap: Option<u64>,
 ) -> io::Result<ByEnds> {
-    let view = match outline::View::of(detect_file_type(path)) {
+    let view = match outline::View::of(path, detect_file_type(path)) {
         outline::View::Ends(view) if is_outlined(byte_len, full_cap) => view,
         _ => return Ok(ByEnds::Unread),
     };
@@ -645,7 +645,7 @@ fn outlined(
     let text = strip_bom(&whole.text);
     let code = declared(cache, path, file_type, text);
     let max_lines = outline::max_lines(is_capped(byte_len, full_cap));
-    let outline = FileOutline::of(file_type, max_lines, code, || {
+    let outline = FileOutline::of(path, file_type, text, max_lines, code, || {
         cache.text_outline(path, mtime, max_lines, |max_lines| {
             outline::generate(path, file_type, text, max_lines)
         })
@@ -2393,7 +2393,7 @@ pub(crate) mod tests {
 
             let file_type = detect_file_type(&path);
             assert!(
-                matches!(outline::View::of(file_type), outline::View::Ends(_)),
+                matches!(outline::View::of(&path, file_type), outline::View::Ends(_)),
                 "{name}"
             );
             let capped = full || content.len() as u64 > tilth_core::program::source::MAX_FILE_SIZE;

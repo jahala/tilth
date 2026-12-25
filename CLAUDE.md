@@ -45,6 +45,7 @@ crates/tilth-core/src/
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
+  data/                DataOutline: the keys, list items and documents of a JSON, YAML or TOML text as entries, each with its lines and a short value. A DataFormat is no Lang, so symbol search never lists a key. A file per format says what its grammar's tree means; yaml.rs reads a document again without the lines that stop its grammar.
   source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search.
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
@@ -109,10 +110,10 @@ src/
     views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           FileOutline (a code file's cached Outline, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
+      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline, its suites and tests among its entries, as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
-      structured.rs    JSON/YAML/TOML structured outlines.
+      data.rs          Rows: a JSON, YAML or TOML file's DataOutline as rows, cut level by level to a budget, with how many keys or items each leaves out.
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
   search/
@@ -162,6 +163,7 @@ What is true of one language is written in that language's file under `crates/ti
 
 Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir, Bash.
 Dockerfile, Make detected but have no tree-sitter grammar (outline returns None).
+JSON, YAML and TOML have grammars but are a `DataFormat`, not a `Lang`: an outline of keys and items, and nothing for symbol search.
 
 ## Build, test, install
 
