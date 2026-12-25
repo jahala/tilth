@@ -16,7 +16,7 @@ use super::change::qualified;
 #[derive(Debug, Clone)]
 pub(crate) struct DiffSymbol {
     pub identity: SymbolIdentity,
-    /// As [`OutlineEntry::binds`].
+    /// As [`tilth_core::OutlineEntry::binds`].
     pub binds: Vec<String>,
     pub span: LineRange,
     pub signature: Option<String>,
