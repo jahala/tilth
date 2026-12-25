@@ -553,6 +553,7 @@ mod tests {
             full,
             expand,
             budget: DEFAULT_BUDGET,
+            fallback: None,
         };
         crate::search::answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
     }
@@ -576,6 +577,7 @@ mod tests {
             full: false,
             expand: 1,
             budget: DEFAULT_BUDGET,
+            fallback: None,
         };
         let targets = ["target", "top", "absent"];
         let answer = answer(&targets, &query, &BloomFilterCache::new()).unwrap();
@@ -695,6 +697,7 @@ mod tests {
             full: false,
             expand: 0,
             budget: DEFAULT_BUDGET,
+            fallback: None,
         };
         // One bloom cache for every run, so the later runs meet it warm.
         let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());

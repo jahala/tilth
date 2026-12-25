@@ -6,7 +6,7 @@
 use tilth_core::{DataEntry, DataFormat, DataKey, DataOutline, LineRange};
 
 use super::{SHARE_PERCENT, closing_line};
-use crate::fit::{bytes, longest};
+use crate::fit::{Room, bytes, counted, longest};
 use crate::format::{capped_list, noun, span};
 use crate::read::size::TOKEN_THRESHOLD;
 use crate::types::estimate_tokens;
@@ -198,18 +198,18 @@ impl Rows {
         Some(rows)
     }
 
-    /// The outline under `head` in `budget` tokens, and a last line that says
+    /// The outline under `head` in `room`, and a last line that says
     /// what it leaves out and how to read on.
-    pub(super) fn shown(&self, head: &str, budget: u64) -> String {
+    pub(super) fn shown(&self, head: &str, room: Room) -> String {
         let under_head = |rows: String| match rows.as_str() {
             "" => head.to_owned(),
             rows => format!("{head}\n\n{rows}"),
         };
         longest(
             self.order.len(),
-            budget.min(self.most),
+            room.tokens.min(self.most),
             |kept| under_head(self.first(kept, false)),
-            |kept| under_head(self.first(kept, true)) + &self.closing(kept),
+            |kept| under_head(self.first(kept, true)) + &self.closing(kept, room),
         )
     }
 
@@ -240,8 +240,9 @@ impl Rows {
     }
 
     /// The closing line under the first `kept` rows. It names the lines of
-    /// the first that shows nothing of what stands on them.
-    fn closing(&self, kept: usize) -> String {
+    /// the first that shows nothing of what stands on them, and the
+    /// budget where a larger one shows more.
+    fn closing(&self, kept: usize, room: Room) -> String {
         let rows = self.list.iter().zip(self.below(kept));
         let mut lines = rows
             .filter_map(|(row, below)| below.map(|_| row.lines))
@@ -251,12 +252,12 @@ impl Rows {
             let is_open = lines.peek().is_some_and(|&next| row.holds_all(next));
             example = (row.count() > 1 && !is_open).then_some(row);
         }
-        let mut left_out = Vec::new();
-        if kept < self.total {
-            let unit = noun(self.total, "entry", "entries");
-            left_out.push(format!("{kept} of {} {unit} shown", self.total));
-        }
-        closing_line(&left_out, example.as_slice())
+        let left = counted([(self.total - kept, ("entry", "entries"))]);
+        closing_line(
+            &left,
+            (room.tokens < self.most).then_some(room.budget),
+            example.as_slice(),
+        )
     }
 
     /// See [`FileOutline::unread_note`](super::FileOutline::unread_note).
@@ -279,7 +280,9 @@ mod tests {
 
     /// The outline of `text`, YAML, under `#` in `budget` tokens.
     fn shown(text: &str, budget: u64) -> String {
-        Rows::of(text, DataFormat::Yaml).unwrap().shown("#", budget)
+        Rows::of(text, DataFormat::Yaml)
+            .unwrap()
+            .shown("#", Room::whole(budget))
     }
 
     /// A workflow of `jobs` jobs with a runner and four steps each.
@@ -320,7 +323,7 @@ mod tests {
 [27-43]     steps: 1 of 4 items
 [28-31]       - name: Step 0
 
-> Outline shortened: 14 of 27 entries shown. Read lines with section: \"9-12\"."
+... truncated: 13 entries left out (budget: 100). Read lines with section \"9-12\"."
         );
     }
 
@@ -331,7 +334,7 @@ mod tests {
         let rows = Rows::of(&workflow(6), DataFormat::Yaml).unwrap();
         let mut before = BTreeSet::new();
         for budget in 1..LEAST_TOKENS {
-            let out = rows.shown("#", budget);
+            let out = rows.shown("#", Room::whole(budget));
             let ranges = out.lines().filter(|line| line.starts_with('['));
             let ranges = ranges.filter_map(|line| line.split_once(']'));
             let now: BTreeSet<_> = ranges.map(|(range, _)| range.to_owned()).collect();
@@ -413,7 +416,9 @@ mod tests {
         assert!(!fits(&out, TOKEN_THRESHOLD - 20), "{} bytes", out.len());
         assert!(out.starts_with("#\n\n[1] key0: 0\n[2] key1: 1\n"), "{out}");
         let closing = out.lines().last().unwrap();
-        assert!(closing.contains(" of 30000 entries shown"), "{closing}");
+        let shown = out.lines().filter(|line| line.starts_with('[')).count();
+        let left = format!("... truncated: {} entries left out. ", 30_000 - shown);
+        assert!(closing.starts_with(&left), "{closing}");
     }
 
     #[test]

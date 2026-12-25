@@ -3,7 +3,6 @@
 
 mod imports;
 
-use streaming_iterator::StreamingIterator;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
@@ -12,7 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{compiled_query, has_child, is_bodiless, name_fields};
+use crate::lang::treesitter::{has_child, is_bodiless, name_fields};
 use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
@@ -188,19 +187,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     words: OutlineWords::COMMON,
 };
 
-/// The receiver name of the first method in the file: the `r` of
-/// `func (r *Type) Name()`.
-fn method_receiver(root: Node, text: &str) -> Option<String> {
-    const GO_RECV_QUERY: &str = "(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @recv)))";
-
-    let query = compiled_query(&tree_sitter_go::LANGUAGE.into(), GO_RECV_QUERY)?;
-    let recv_idx = query.capture_index_for_name("recv")?;
-    let bytes = text.as_bytes();
-    let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, root, bytes);
-    let m = matches.next()?;
-    let recv = m.captures().iter().find(|cap| cap.index == recv_idx)?;
-    recv.node.utf8_text(bytes).ok().map(String::from)
+/// The name `method` gives its receiver: the `r` of `func (r *Type) Name()`.
+fn method_receiver(method: Node) -> Option<Node> {
+    let receiver = method.child_by_field_name("receiver")?.named_child(0)?;
+    receiver.child_by_field_name("name")
 }
 
 /// Package-level Go declarations of every kind the outline, symbol search and

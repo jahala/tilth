@@ -30,9 +30,8 @@ pub(crate) enum Answer<'r> {
 /// What a batch read found, file by file, in the order asked.
 pub(crate) struct Batch {
     pub(super) files: Vec<Result<FileAnswer, (PathBuf, Error)>>,
-    /// How many files were asked for: more than `files` holds when the
-    /// deadline stopped the batch.
-    pub(super) asked: usize,
+    /// Those after `files`, which the deadline stopped the batch before.
+    pub(super) unread: Vec<PathBuf>,
 }
 
 /// What a read found in one file, before it is printed.

@@ -1,5 +1,6 @@
 //! Pinned answers of `tilth_read` over its budget, and of the CLI's read to
-//! a terminal and to a pipe, on the spec tree; and the read of a test file.
+//! a terminal and to a pipe, on the spec tree; and two reads of files unlike
+//! any it holds.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -75,12 +76,16 @@ const CLI: [&str; 2] = ["read_cli_terminal", "read_cli_piped_budget400"];
 /// the one view no read of the spec tree shows.
 const TEST_FILE: &str = "read_test_file";
 
+/// An outline over its budget by its docs alone. In the spec tree the docs are
+/// shorter than the words that say they are left out.
+const SIGNATURES: &str = "read_outline_signatures";
+
 pub(super) fn names() -> impl Iterator<Item = String> {
     pins()
         .into_iter()
         .map(|pin| pin.name())
         .chain(CLI.map(str::to_owned))
-        .chain([TEST_FILE.to_owned()])
+        .chain([TEST_FILE, SIGNATURES].map(str::to_owned))
 }
 
 /// What the CLI prints for `tilth jobs/report.py` to a terminal: no flag
@@ -112,6 +117,27 @@ fn test_file() -> String {
     tool_answer("tilth_read", &args, &root, false).replace(&shown::path(&root).to_string(), "TREE")
 }
 
+/// What `tilth_read` answers in a budget for four long functions, each with a
+/// doc.
+fn documented() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical::path(dir.path()).unwrap();
+    let mut source = String::new();
+    for name in ["opens", "reads", "writes", "closes"] {
+        writeln!(
+            source,
+            "/// Takes the queue, {name} it, and gives back what is in it."
+        )
+        .unwrap();
+        writeln!(source, "pub fn {name}(queue: &mut Queue) -> usize {{").unwrap();
+        source.push_str(&"    queue.step();\n".repeat(300));
+        source.push_str("}\n");
+    }
+    write_files(&root, &[("queue.rs", source.as_bytes())]);
+    let args = json!({"path": "queue.rs", "root": root, "budget": 150});
+    tool_answer("tilth_read", &args, &root, false).replace(&shown::path(&root).to_string(), "TREE")
+}
+
 #[test]
 fn read_answers_match_their_files() {
     let tree = Tree::new();
@@ -128,7 +154,10 @@ fn read_answers_match_their_files() {
             .iter()
             .map(|pin| (pin.name(), pin.answer(&tree)))
             .chain(CLI.map(str::to_owned).into_iter().zip(cli))
-            .chain([(TEST_FILE.to_owned(), test_file())]),
+            .chain([
+                (TEST_FILE.to_owned(), test_file()),
+                (SIGNATURES.to_owned(), documented()),
+            ]),
     );
 }
 

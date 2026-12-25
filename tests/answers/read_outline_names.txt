@@ -5,4 +5,4 @@
 [8-131]      impl Engine
   [10-130]     fn run
 
-> Outline shortened: signatures and docs left out. Read lines with section: "4-6", or several with sections: ["4-6", "10-130"].
+... truncated: all signatures and docs left out (budget: 127). Read lines with section "4-6", or several with sections ["4-6", "10-130"].

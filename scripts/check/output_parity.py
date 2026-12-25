@@ -473,6 +473,10 @@ def main() -> int:
         after = {name: git_status(repos / name) for name in REPOS}
         if before != after:
             die("a run changed a fixture repo's git status")
+    labels = [f"{label}{i}" for label in ("base", "new") for i in range(1, a.runs + 1)]
+    missing = [label for label in labels if not (work / label).is_dir()]
+    if missing:
+        die(f"{work} holds no run {', '.join(missing)}: --compare-only takes the --work and --runs of a full run")
     return compare(work, a.runs)
 
 

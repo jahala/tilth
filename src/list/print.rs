@@ -75,11 +75,15 @@ fn names(names: &[String]) -> String {
 }
 
 /// The tree with the first entries of each level, as many as `kept` counts,
-/// each under its folder and in tree order; a folder that shows only some
+/// each under its folder and in tree order, below the note on a scope that
+/// is not there; a folder that shows only some
 /// of its own says how many more it holds. Then the line that nothing
 /// matched, or what was left out.
 pub(super) fn tree(tree: &Tree, kept: &[Count], left: Option<&LeftOut>) -> String {
-    let mut out = String::new();
+    let mut out = tree
+        .fallback
+        .as_ref()
+        .map_or_else(String::new, ToString::to_string);
     folder_line(&mut out, &tree.root);
     inside(&mut out, &tree.root, &tree.levels, kept, "");
     out.push_str(&no_match(tree));
@@ -89,7 +93,7 @@ pub(super) fn tree(tree: &Tree, kept: &[Count], left: Option<&LeftOut>) -> Strin
             (count.folders, ("folder", "folders")),
         ]);
         let how = "Raise budget, or narrow with scope.";
-        let _ = write!(out, "\n{}", left_out(&what, *budget, how));
+        let _ = write!(out, "\n{}", left_out(&what, Some(*budget), how));
     }
     out
 }
@@ -195,19 +199,29 @@ pub(super) fn files(files: &Files<'_>, kept: usize, budget: u64) -> String {
         }
     }
     let rest = files.found - kept;
-    if kept < files.listed.len() {
+    if rest > 0 {
         let what = counted([(rest, ("file", "files"))]);
-        let how = format!("Raise budget for up to {MAX_FILES}, or narrow with scope.");
-        let _ = write!(out, "\n\n{}", left_out(&what, budget, &how));
-    } else if rest > 0 {
-        let noun = noun(rest, "file", "files");
-        let _ = write!(out, "\n\n... and {rest} more {noun}. Narrow with scope.");
+        let left = if kept < files.listed.len() {
+            let how = format!("Raise budget for up to {MAX_FILES}, or narrow with scope.");
+            left_out(&what, Some(budget), &how)
+        } else {
+            left_out(&what, None, "Narrow with scope.")
+        };
+        let _ = write!(out, "\n\n{left}");
     }
     if files.found == 0 && !files.extensions.is_empty() {
         let _ = write!(
             out,
             "\n\nNo matches. Available extensions in scope: {}",
             format::capped_list(files.extensions.iter(), EXTENSIONS_SHOWN)
+        );
+    }
+    if files.as_regex > 0 {
+        let _ = write!(
+            out,
+            "\n\n> Read as a glob. `--kind regex` reads it as a pattern: {} {}.",
+            files.as_regex,
+            noun(files.as_regex, "match", "matches")
         );
     }
     out

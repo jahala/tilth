@@ -191,8 +191,9 @@ mod tests {
 
     use super::{UNREAD_THEIRS_FIXTURE, find};
     use crate::lang::outline_language;
-    use crate::lines::{LineRange, line_of, lines_between};
-    use crate::outline::{Outline, heading_level, outline_entries, parse_markdown};
+    use crate::lines::{LineRange, lines_between};
+    use crate::markdown::Markdown;
+    use crate::outline::{Outline, outline_entries};
     use crate::parsed::{Parsed, parse};
     use crate::types::{Lang, OutlineEntry};
 
@@ -451,19 +452,10 @@ def three():
     }
 
     #[test]
-    fn a_marker_makes_no_heading() {
-        let text =
-            "# Top\n\n<<<<<<< HEAD\nours\n=======\n## Theirs\n>>>>>>> topic\n\nTitle\n=======\n";
-        let tree = parse_markdown(text).unwrap();
-        let mut headings = Vec::new();
-        let mut nodes = vec![tree.root_node()];
-        while let Some(node) = nodes.pop() {
-            if let Some(level) = heading_level(node) {
-                headings.push((line_of(node), level));
-            }
-            nodes.extend(node.children(&mut node.walk()));
-        }
-        headings.sort_unstable();
-        assert_eq!(headings, [(1, 1), (6, 2), (9, 1)]);
+    fn a_conflict_has_the_headings_of_both_sides_and_none_of_its_base() {
+        let text = "# Top\n\n<<<<<<< HEAD\n## Ours\n||||||| base\n## Base\n=======\n## Theirs\n>>>>>>> topic\n";
+        let headings = Markdown::of(text).expect("a tree").headings;
+        let found: Vec<_> = headings.iter().map(|h| (h.line(), h.level)).collect();
+        assert_eq!(found, [(1, 1), (4, 2), (8, 2)]);
     }
 }

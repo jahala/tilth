@@ -12,6 +12,6 @@
 ## pkg_00/use_001.rs:13 [caller: use_1_2]
 -> Context::new()
 
-... truncated: 6 call sites, 176 location rows and 2 expansions left out (budget: 150). Raise it.
+... truncated: 6 call sites, 175 location rows and 2 expansions left out (budget: 150). Raise budget.
 
-(~144 tokens)
+(~145 tokens)

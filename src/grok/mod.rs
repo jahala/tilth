@@ -113,18 +113,14 @@ enum TargetSpec {
 
 /// Parse a target spec string. `foo` → `Symbol`, `src/foo.rs:7` → `PathLine`.
 ///
-/// Disambiguates `path:line` from `Box::new` by requiring:
-///   1. The right side after the last `:` is purely digits, and
-///   2. The left side contains `/` or `.` (path indicators).
-///
-/// `Type::method` survives because `::method` won't parse as a digit.
+/// Digits after the last `:` are a line, since no name starts with one, and
+/// what stands before it is a path, with an ending or without (`Makefile:3`).
 fn parse_target_spec(s: &str) -> TargetSpec {
     if let Some(idx) = s.rfind(':') {
         let (left, right) = s.split_at(idx);
         let right = &right[1..];
         if !right.is_empty()
             && right.bytes().all(|b| b.is_ascii_digit())
-            && (left.contains('/') || left.contains('.'))
             && let Ok(line) = right.parse::<u32>()
         {
             return TargetSpec::PathLine {
@@ -161,7 +157,8 @@ fn resolve_by_name(name: &str, walk: Walk<'_>, config: &Config) -> Result<Resolv
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
     let result = crate::search::symbol::search(name, walk, None, false)?;
-    let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
+    let mut definitions = result.matches.iter();
+    let Some((top, range)) = definitions.find_map(|m| Some((m, m.range()?))) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
         return Err(if result.skipped.is_empty() {
@@ -179,9 +176,6 @@ fn resolve_by_name(name: &str, walk: Walk<'_>, config: &Config) -> Result<Resolv
         });
     };
     let other_def_count = result.candidates.saturating_sub(1);
-    let range = top.range().ok_or_else(|| Error::NoGrammar {
-        path: top.path.clone(),
-    })?;
     let def_name = top.name().unwrap_or(name).to_string();
     let mut resolved = enrich_from_outline(
         top.path.clone(),
@@ -493,6 +487,8 @@ pub(crate) struct TestMatch {
 /// thirds and the last third of the cap, or every line when they are no more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Body {
+    /// The number of its first line in the file.
+    first: u32,
     lines: Vec<String>,
     /// How many of `lines` stand before the ones the cap left out.
     head: usize,
@@ -513,6 +509,7 @@ impl Body {
         };
         let ends = all[..head].iter().chain(&all[all.len() - tail..]);
         Self {
+            first: range.first(),
             head,
             left_out: all.len() - head - tail,
             lines: ends.map(ToString::to_string).collect(),
@@ -1075,12 +1072,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_spec_numeric_suffix_without_path_separator_is_symbol() {
-        // `Foo:42` with no slash or dot in the left side is treated as a symbol —
-        // it's almost certainly a method call or unusual name, not a path.
+    fn parse_spec_path_without_an_ending_and_line() {
         assert_eq!(
-            parse_target_spec("Foo:42"),
-            TargetSpec::Symbol("Foo:42".to_string())
+            parse_target_spec("Makefile:42"),
+            TargetSpec::PathLine {
+                path: PathBuf::from("Makefile"),
+                line: 42,
+            }
         );
     }
 
@@ -2846,6 +2844,7 @@ fn h() {}
                     full: false,
                     expand: 1,
                     budget: crate::fit::DEFAULT_BUDGET,
+                    fallback: None,
                 };
                 crate::search::answer(&query, &cache, &bloom).unwrap()
             };

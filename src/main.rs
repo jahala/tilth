@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
@@ -8,19 +9,19 @@ use std::process::{self, ExitCode};
 use std::time::{Instant, SystemTime};
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{Config, env_var, launch_dir};
-use tilth::diff::DiffError;
+use tilth::diff::{DEFAULT_BUDGET, DiffError};
 use tilth::error::Error;
 use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
 use tilth::{Kind, diag, scope};
 use tilth_core::program::cache::OutlineCache;
-use tilth_core::{BloomFilterCache, WalkConfig};
+use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
 /// tilth — Tree-sitter indexed lookups, smart code reading for AI agents.
 /// One tool replaces `read_file`, grep, glob, `ast_grep`, and find.
@@ -55,9 +56,10 @@ struct Cli {
     #[arg(long)]
     section: Option<String>,
 
-    /// Max tokens in response. Reduces detail to fit: 24000 when not given,
-    /// except for a file read and --map, which have no default.
-    #[arg(long)]
+    #[arg(long, help = format!(
+        "Max tokens in response. Reduces detail to fit: {DEFAULT_BUDGET} when not given, \
+         except for a file read and --map, which have no default"
+    ))]
     budget: Option<u64>,
 
     /// Force full output (effect depends on query type — see --help).
@@ -97,7 +99,7 @@ struct Cli {
     )]
     edit: bool,
 
-    /// Disable project fingerprint in MCP init.
+    /// Disable project fingerprint in MCP init, with --mcp only.
     #[arg(long)]
     no_overview: bool,
 
@@ -127,11 +129,11 @@ struct Cli {
     kind: Option<Kind>,
 
     /// Find all callers of a symbol, or of each in a comma list of up to five.
-    #[arg(long, group = "mode")]
+    #[arg(long, group = "mode", conflicts_with = "section")]
     callers: bool,
 
     /// Analyze blast-radius dependencies of a file.
-    #[arg(long, group = "mode")]
+    #[arg(long, group = "mode", conflicts_with = "section")]
     deps: bool,
 
     /// Generate a structural codebase map.
@@ -209,7 +211,7 @@ struct DiffArgs {
     expand: usize,
 
     /// Max tokens in response; 0 for no limit.
-    #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
+    #[arg(long, default_value_t = DEFAULT_BUDGET)]
     budget: u64,
 
     /// Wrap the result in JSON: {"query": ..., "output": ...}, where query
@@ -231,8 +233,9 @@ struct GrokArgs {
     #[arg(long)]
     full: bool,
 
-    /// Max tokens in response. Reduces detail to fit: 24000 when not given.
-    #[arg(long)]
+    #[arg(long, help = format!(
+        "Max tokens in response. Reduces detail to fit: {DEFAULT_BUDGET} when not given"
+    ))]
     budget: Option<u64>,
 
     /// Wrap the result in JSON: {"query": ..., "output": ...}.
@@ -261,9 +264,12 @@ fn exit_codes() -> String {
 
 /// The command line. A command reads only the arguments after it, so one
 /// before it is an error, except `--respect-gitignore`, which sets how every
-/// walk goes. `--edit` is an error where nothing can write.
+/// walk goes. A flag of the MCP server is an error without it.
 fn parse() -> Result<Cli, clap::Error> {
-    let matches = Cli::command().try_get_matches()?;
+    let line: Vec<OsString> = std::env::args_os().collect();
+    let matches = Cli::command()
+        .try_get_matches_from(&line)
+        .map_err(|refusal| with_tip(refusal, &line))?;
     if let Some(command) = matches.subcommand_name() {
         let mut cli = Cli::command();
         cli.build();
@@ -280,13 +286,62 @@ fn parse() -> Result<Cli, clap::Error> {
         }
     }
     let cli = Cli::from_arg_matches(&matches)?;
-    if cli.edit && !cli.mcp {
-        let message = "'--edit' goes with '--mcp': it adds the tool that writes files and \
-                       the line anchors that tool takes, and a query on the command line \
-                       cannot write";
-        return Err(Cli::command().error(ErrorKind::MissingRequiredArgument, message));
+    let of_the_server = [
+        (
+            cli.edit,
+            "'--edit' goes with '--mcp': it adds the tool that writes files and the line \
+             anchors that tool takes, and a query on the command line cannot write",
+        ),
+        (
+            cli.no_overview,
+            "'--no-overview' goes with '--mcp': it leaves out the overview an MCP session \
+             opens with, and an answer on the command line has none",
+        ),
+    ];
+    for (given, message) in of_the_server {
+        if given && !cli.mcp {
+            return Err(Cli::command().error(ErrorKind::MissingRequiredArgument, message));
+        }
     }
     Ok(cli)
+}
+
+/// `refusal` of the command `line`, with how to write what was probably meant
+/// where it is a word too many: the value of the flag before it
+/// (`--expand 2`), or the query of a flag whose name stands first
+/// (`tilth deps src/main.rs`).
+fn with_tip(mut refusal: clap::Error, line: &[OsString]) -> clap::Error {
+    let tip = match refusal.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(word)) if refusal.kind() == ErrorKind::UnknownArgument => {
+            tip(line, word)
+        }
+        _ => None,
+    };
+    if let Some(tip) = tip {
+        let tips = ContextValue::StyledStrs(vec![tip.into()]);
+        refusal.insert(ContextKind::Suggested, tips);
+    }
+    refusal
+}
+
+/// How to write `line`, which holds a word `unexpected`, as one tilth takes.
+fn tip(line: &[OsString], unexpected: &str) -> Option<String> {
+    let takes = |line: &[OsString]| Cli::command().try_get_matches_from(line).is_ok();
+    let at = line.iter().skip(2).position(|word| word == unexpected)? + 2;
+    let before = line[at - 1].to_str()?;
+    if before.starts_with("--") {
+        let flag = format!("{before}={unexpected}");
+        let mut joined = line.to_vec();
+        joined.splice(at - 1..=at, [OsString::from(&flag)]);
+        if takes(&joined) {
+            return Some(format!("a value follows this flag after '=': '{flag}'"));
+        }
+    }
+    let name = line[1].to_str()?;
+    let flag = format!("--{name}");
+    let mut flagged = line.to_vec();
+    flagged[1] = OsString::from(&flag);
+    takes(&flagged).then(|| format!("'{name}' is a flag: '{flag} {unexpected}'"))
 }
 
 fn main() -> ExitCode {
@@ -523,7 +578,11 @@ fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(),
 fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
     let scope =
         cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Scope)?;
-    tilth::map(tilth_core::Walk::new(&scope, walk), cli.budget).map_err(Failure::Query)
+    let walk = Walk {
+        glob: cli.glob.as_deref(),
+        ..Walk::new(&scope, walk)
+    };
+    tilth::map(walk, cli.budget).map_err(Failure::Query)
 }
 
 /// The dependencies of the file `query` names.

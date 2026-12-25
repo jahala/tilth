@@ -13,11 +13,13 @@ use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
     Body, CallSites, CallerBody, CallerPart, Callers, Entry, Fence, FenceLine, Impact, Layout,
-    LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site, Uncalled,
+    LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site, Source,
+    Uncalled,
 };
 use super::callers::called_name;
 use super::symbol::word_pattern;
-use super::{Door, format_token_count, other_owners_note, unsearched_note, window};
+use super::{Door, other_owners_note, unsearched_note, window};
+use crate::fit;
 use crate::format::{
     self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, lower_bound, noun, rel,
     unread_calls_notes,
@@ -95,7 +97,7 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
 /// was read, how to ask for the other in the words of the caller's door, and
 /// what that finds.
 fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
-    let (reading, pattern, matches, door) = match other {
+    let (reading, query, matches, door) = match other {
         OtherReading::File {
             path,
             named,
@@ -114,24 +116,25 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
             }
             return;
         }
-        OtherReading::Regex {
+        OtherReading::Search {
             reading,
-            pattern,
+            query,
             matches,
             door,
-        } => (reading, pattern, *matches, door),
+        } => (reading, query, *matches, door),
     };
-    let (read, meant) = match reading {
-        Reading::Pattern => ("literal text", "a pattern"),
-        Reading::List => ("one text, comma included", "a list"),
+    let (read, kind, meant) = match reading {
+        Reading::Pattern => ("literal text", "regex", "a pattern"),
+        Reading::List => ("one text, comma included", "regex", "a list"),
+        Reading::Literal => ("a pattern", "content", "literal text"),
     };
     let mut ask = match door {
-        Door::Cli => "`--kind regex`",
-        Door::Mcp => "`kind: \"regex\"`",
-    }
-    .to_owned();
-    if let Reading::List = reading {
-        let _ = write!(ask, " with query `{pattern}`");
+        Door::Cli => format!("`--kind {kind}`"),
+        Door::Mcp => format!("`kind: \"{kind}\"`"),
+    };
+    // The command line may hold a pattern between slashes, or its flags.
+    if !matches!(reading, Reading::Pattern) {
+        let _ = write!(ask, " with query `{query}`");
     }
     let (one, many) = MATCHES;
     let _ = write!(
@@ -145,7 +148,7 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
 /// tokens.
 pub(super) fn footer(out: &mut String) {
     out.truncate(out.trim_end_matches('\n').len());
-    let tokens = format_token_count(estimate_tokens(out.len() as u64));
+    let tokens = format::rounded(estimate_tokens(out.len() as u64));
     let _ = write!(out, "\n\n({tokens} tokens)");
 }
 
@@ -216,11 +219,15 @@ pub(super) fn locations(
             if kept == files {
                 out.push_str("\nNarrow with scope or glob to list their lines.");
             } else if kept == first.len() {
-                let _ = write!(
-                    out,
-                    "\n... and {more_files} more {} with {more_matches} {}. Narrow with scope or glob.",
+                let what = format!(
+                    "{more_files} {} with {more_matches} {}",
                     noun(more_files, "file", "files"),
                     noun(more_matches, one, many)
+                );
+                let _ = write!(
+                    out,
+                    "\n{}",
+                    fit::left_out(&what, None, "Narrow with scope or glob.")
                 );
             }
         }
@@ -232,7 +239,7 @@ pub(super) fn locations(
 /// narrow with scope.`, its hits named by `hit`. The advice is short when
 /// the line counts location rows too, so that no hit gives way to them.
 fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
-    let what = crate::fit::counted([
+    let what = fit::counted([
         (left.hits, hit),
         (left.rows, ("location row", "location rows")),
         (left.bodies, ("expansion", "expansions")),
@@ -240,9 +247,9 @@ fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
     ]);
     let how = match left.rows {
         0 => "Raise budget, or narrow with scope.",
-        _ => "Raise it.",
+        _ => "Raise budget.",
     };
-    crate::fit::left_out(&what, left.budget, how)
+    fit::left_out(&what, Some(left.budget), how)
 }
 
 /// The overview of the file the query names: its path, size and outline.
@@ -263,27 +270,30 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
         match entry {
             Entry::Definition {
                 hit,
+                range,
                 owner,
                 section,
                 body,
             } => {
                 let path = rel(&hit.path, &facts.scope);
-                let lines = hit.range().map_or_else(|| hit.line.to_string(), ends);
                 let noun = match hit.kind {
                     HitKind::Impl { .. } => "impl",
                     _ => "definition",
                 };
-                heading(out, &path, &lines, noun, owner.as_deref());
+                heading(out, &path, &ends(*range), noun, owner.as_deref());
                 let code = match body {
-                    Some(Body::Source { fence, .. }) => Some(fence),
-                    Some(Body::Above) | None => None,
+                    Some(Body {
+                        code: Source::Here(fence),
+                        ..
+                    }) => Some(fence),
+                    _ => None,
                 };
                 matched_lines(out, &[hit], code, &facts.hits);
                 if let Some(section) = section {
-                    section_lines(out, section, &facts.hits);
+                    section_lines(out, section, &path, &facts.hits);
                 }
                 if let Some(body) = body {
-                    body_lines(out, body, hit, &path, facts);
+                    body_lines(out, body, *range, &path, facts);
                 }
             }
             Entry::Usages {
@@ -341,43 +351,33 @@ fn matched_lines(out: &mut String, hits: &[&Hit], code: Option<&Fence>, matcher:
     }
 }
 
-/// The lines of the section a heading opens.
-fn section_lines(out: &mut String, section: &Section, hits: &RegexMatcher) {
-    let Section { lines, more } = section;
+/// The lines of the section a heading opens in the file at `path`.
+fn section_lines(out: &mut String, section: &Section, path: &str, hits: &RegexMatcher) {
+    let Section { lines, rest } = section;
     out.push('\n');
     for line in lines {
         let _ = writeln!(out, "{}", window::line(line, Some(hits)));
     }
-    if *more > 0 {
-        let _ = write!(
-            out,
-            "… ({more} more {} — pass --expand to see the full section)",
-            format::noun(*more, "line", "lines")
-        );
+    if let Some(rest) = *rest {
+        out.push_str(&fit::lines_left_out(rest, ("line", "lines"), Some(path)));
     }
 }
 
-/// The source under the definition `hit`, or the pointer to where it is
-/// shown above.
-fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &SearchResult) {
-    match body {
-        Body::Above => {
-            if let Some(range) = hit.range() {
-                let _ = write!(out, "\n\n{}", shown_above(path, range));
-            }
+/// The source under the definition on the lines of `range`, or the pointer to
+/// where it is shown above, and what the definition uses.
+fn body_lines(out: &mut String, body: &Body, range: LineRange, path: &str, facts: &SearchResult) {
+    match &body.code {
+        Source::Above { .. } => {
+            let _ = write!(out, "\n\n{}", shown_above(path, range));
         }
-        Body::Source {
-            fence: code,
-            calls: called,
-            calls_by_name_only,
-            siblings: members,
-        } => {
+        Source::Here(code) => {
             out.push('\n');
             fence(out, code, path, &facts.hits, None);
-            calls(out, called, *calls_by_name_only, &facts.scope);
-            siblings(out, members, path);
         }
     }
+    let uses = &body.uses;
+    calls(out, &uses.calls, uses.calls_by_name_only, &facts.scope);
+    siblings(out, &uses.siblings, path);
 }
 
 /// The pointer to the source of `range` in the file at `path`.
@@ -828,7 +828,7 @@ pub(crate) mod tests {
         assert_eq!(
             printed(&counts(1, 1), 2),
             "\n## First 2 of 3 files by number of matches\na.rs (4)\nb.rs (1)\n\
-             ... and 1 more file with 1 match. Narrow with scope or glob."
+             ... truncated: 1 file with 1 match left out. Narrow with scope or glob."
         );
         assert_eq!(
             printed(&counts(7, 8), 1),
@@ -868,7 +868,7 @@ pub(crate) mod tests {
         assert_eq!(
             line(7, 40, 2, 0),
             "... truncated: 7 matches, 40 location rows and 2 expansions left out (budget: 1500). \
-             Raise it."
+             Raise budget."
         );
         for (hits, bodies) in [(7, 0), (7, 2)] {
             assert!(line(hits, 999, bodies, 0).len() <= line(hits, 0, bodies, 0).len());
@@ -892,24 +892,21 @@ pub(crate) mod tests {
     #[test]
     fn a_long_section_ends_with_the_lines_it_left_out() {
         let hits = RegexMatcher::new("Big").unwrap();
-        let print = |more| {
+        let print = |rest| {
             let section = Section {
                 lines: vec!["first".to_string(), "second".to_string()],
-                more,
+                rest,
             };
             let mut out = String::new();
-            section_lines(&mut out, &section, &hits);
+            section_lines(&mut out, &section, "a.md", &hits);
             out
         };
         assert_eq!(
-            print(20),
-            "\nfirst\nsecond\n… (20 more lines — pass --expand to see the full section)"
+            print(LineRange::new(4, 23)),
+            "\nfirst\nsecond\n... truncated: 20 lines left out. \
+             Read them with path \"a.md\" and section \"4-23\"."
         );
-        assert_eq!(
-            print(1),
-            "\nfirst\nsecond\n… (1 more line — pass --expand to see the full section)"
-        );
-        assert_eq!(print(0), "\nfirst\nsecond\n");
+        assert_eq!(print(None), "\nfirst\nsecond\n");
     }
 
     #[test]
@@ -991,7 +988,7 @@ pub(crate) mod tests {
         let def = |line: u32, weight: u16, name: &str| {
             let kind = HitKind::Definition {
                 name: name.to_string(),
-                range: LineRange::new(line, line),
+                range: LineRange::one(line),
                 weight,
             };
             Hit::new(

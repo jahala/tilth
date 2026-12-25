@@ -30,7 +30,7 @@
 ## pkg_00/use_004.rs:13 [caller: use_4_2]
 -> Context::new()
 
-## First 176 of 280 files by number of call sites
+## First 175 of 280 files by number of call sites
 pkg_00/use_000.rs (2)
 pkg_00/use_001.rs (2)
 pkg_00/use_002.rs (2)
@@ -206,7 +206,6 @@ pkg_08/use_171.rs (2)
 pkg_08/use_172.rs (2)
 pkg_08/use_173.rs (2)
 pkg_08/use_174.rs (2)
-pkg_08/use_175.rs (2)
-... and 104 more files with 168 call sites. Narrow with scope or glob.
+... truncated: 105 files with 170 call sites left out. Narrow with scope or glob.
 
 (~1.2k tokens)

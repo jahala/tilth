@@ -53,8 +53,8 @@ pub mod __fuzz {
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
     #[must_use]
-    pub fn strip_noise(content: &str, path: &Path, def_range: Option<LineRange>) -> HashSet<u32> {
-        crate::strip::strip_noise(content, path, def_range)
+    pub fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashSet<u32> {
+        crate::strip::strip_noise(content, path, range)
     }
 
     /// The outline of `content` as a test file in `lang`: the path's name
@@ -73,7 +73,7 @@ pub mod __fuzz {
             "",
             &Outline::Data(&rows),
             0,
-            u64::MAX,
+            crate::fit::Room::whole(u64::MAX),
         ))
     }
 
@@ -150,7 +150,7 @@ pub struct Flags<'a> {
     /// `--kind`, or `--callers`: what to search for. `None` leaves it to the
     /// query's shape.
     pub kind: Option<Kind>,
-    /// `--section`: the part of a file to read.
+    /// `--section`: the part of a file to read, which makes the query a path.
     pub section: Option<&'a str>,
     /// Read a file whole, up to this many bytes, instead of its smart view:
     /// with `--full`, or when the output is piped.
@@ -164,17 +164,19 @@ pub struct Flags<'a> {
     pub budget: Option<u64>,
 }
 
-/// Answer one CLI query: search for the declared kind, or classify the query,
-/// then read the file, list the glob's files, or search.
+/// Answer one CLI query: search for the declared kind, read the file a section
+/// is asked of, or classify the query, then read the file, list the glob's
+/// files, or search.
 pub fn run(
     query: &str,
     walk: Walk<'_>,
     flags: Flags<'_>,
     cache: &OutlineCache,
 ) -> Result<String, Error> {
-    let classified = match flags.kind {
-        Some(kind) => Classified::Search(declared(query, kind)?),
-        None => classify(query, walk.scope)?,
+    let classified = match (flags.kind, flags.section) {
+        (Some(kind), _) => Classified::Search(declared(query, kind)?),
+        (None, Some(_)) => Classified::Read(walk.scope.join(query)),
+        (None, None) => classify(query, walk.scope)?,
     };
     match classified {
         Classified::Read(path) => {
@@ -210,12 +212,23 @@ pub fn run(
                 })?
                 .compile_matcher();
             // The query is the pattern, so the walk's own glob is not applied.
+            let walk = Walk { glob: None, ..walk };
+            // A text that is no regex cannot be meant as one, and one with a
+            // slash is a path.
+            let as_regex = || {
+                if query.contains('/') {
+                    return 0;
+                }
+                let found = search::content::search(query, walk, true, None, false);
+                found.map_or(0, |found| found.total_found)
+            };
             list::list(list::Request {
                 ask: list::Ask::Files {
                     pattern,
                     budget: flags.budget.unwrap_or(fit::DEFAULT_BUDGET),
+                    as_regex: &as_regex,
                 },
-                walk: Walk { glob: None, ..walk },
+                walk,
             })
         }
         Classified::Search(find) => {
@@ -233,6 +246,7 @@ pub fn run(
                 full: flags.full,
                 expand,
                 budget,
+                fallback: None,
             };
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())
         }
@@ -364,10 +378,30 @@ mod tests {
         assert_eq!(phrase.total_found, 0, "the phrase must not match verbatim");
     }
 
-    /// `--full --expand=0` lands here: `expand == 0` sends a guess through the
-    /// cascade, and every search it reaches used to receive a hardcoded
-    /// `false`, handing back 10 of the up-to-100 matches `--full` had asked
-    /// for.
+    /// `--expand` adds source to an answer. What was searched and found is the
+    /// same without it.
+    #[test]
+    fn expand_changes_no_header() {
+        let dir = fixture();
+        let cache = OutlineCache::new();
+        let headers = |query: &str, expand: usize| -> Vec<String> {
+            let flags = Flags {
+                expand: Some(expand),
+                ..Flags::default()
+            };
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = run(query, walk, flags, &cache).expect(query);
+            let headers = out.lines().filter(|line| line.starts_with("# Search:"));
+            headers.map(str::to_owned).collect()
+        };
+        for &(query, path) in UNEXPANDED_QUERIES {
+            assert_eq!(headers(query, 2), headers(query, 0), "{path}: {query:?}");
+        }
+    }
+
+    /// Every search of the cascade takes `--full`: each used to receive a
+    /// hardcoded `false`, handing back 10 of the up-to-100 matches `--full`
+    /// had asked for.
     #[test]
     fn full_at_expand_zero_raises_match_cap_on_every_unexpanded_path() {
         let dir = fixture();

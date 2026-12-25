@@ -209,6 +209,6 @@ pkg_08/use_172.rs (2)
 pkg_08/use_173.rs (2)
 pkg_08/use_174.rs (2)
 pkg_08/use_175.rs (2)
-... and 104 more files with 168 matches. Narrow with scope or glob.
+... truncated: 104 files with 168 matches left out. Narrow with scope or glob.
 
 (~1.2k tokens)

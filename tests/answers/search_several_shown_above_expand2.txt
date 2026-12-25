@@ -49,6 +49,9 @@
 -- calls --
   route  core/router.rs:4-4  fn route(&self, ctx: &Context) (by name)
 
+-- siblings --
+  router  core/engine.rs:5-5  pub router: Box<dyn Router>
+
 ---
 # Search: "Engine::run" in TREE — 1 match (1 definition, 0 usages)
 > Usages match the text `Engine::run`, not calls through a receiver; callers finds those by the name `run`.

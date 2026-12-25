@@ -605,7 +605,7 @@ fn overview_counts_of_one_are_singular() {
 }
 
 #[test]
-fn ask_reads_source_only_where_nothing_else_names_what_to_diff() {
+fn ask_reads_what_to_diff_from_the_one_argument_that_names_it() {
     let rev = |r: &str| Source::Rev(r.to_string());
     assert_eq!(
         from_of(ask(None, None, None, None, None)),
@@ -625,19 +625,19 @@ fn ask_reads_source_only_where_nothing_else_names_what_to_diff() {
     );
     let pair = Source::Files(PathBuf::from("a.rs"), PathBuf::from("b.rs"));
     assert_eq!(
-        from_of(ask(Some("staged"), Some("a.rs"), Some("b.rs"), None, None)),
+        from_of(ask(None, Some("a.rs"), Some("b.rs"), None, None)),
         pair
     );
     let half = ask(None, Some("a.rs"), None, None, None);
     assert!(matches!(half, Err(DiffError::HalfAPair)), "{half:?}");
     let patch = Source::Patch(PathBuf::from("x.patch"));
     assert_eq!(
-        from_of(ask(Some("staged"), None, None, Some("x.patch"), None)),
+        from_of(ask(Some("uncommitted"), None, None, Some("x.patch"), None)),
         patch
     );
 
     // A log keeps no `search`, `blast` or `expand` (#585).
-    match ask(Some("staged"), None, None, None, Some("HEAD~5..HEAD")).unwrap() {
+    match ask(None, None, None, None, Some("HEAD~5..HEAD")).unwrap() {
         Ask::Log {
             range, scope: None, ..
         } => assert_eq!(range, "HEAD~5..HEAD"),
@@ -656,6 +656,11 @@ fn ask_refuses_two_sources_and_names_both() {
             "patch and the pair a and b",
         ),
         (ask(None, None, None, patch, log), "patch and log"),
+        (ask(Some("staged"), None, None, None, log), "source and log"),
+        (
+            ask(Some("HEAD"), pair, pair, None, None),
+            "source and the pair a and b",
+        ),
     ] {
         let words = format!("{given} cannot be combined: each names what to diff");
         assert_eq!(asked.unwrap_err().to_string(), words);

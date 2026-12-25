@@ -29,4 +29,4 @@
 ## src/parts/p7.rs (+3/−0, new, 3 symbols)
   ... and 3 more
 
-... truncated: 19 symbols left out (budget: 260). Narrow with search or scope, or pass a larger budget.
+... truncated: 19 symbols left out (budget: 260). Raise budget, or narrow with search or scope.

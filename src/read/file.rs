@@ -143,7 +143,7 @@ impl Asked<'_> {
         // The mark holds no line break, and this file has more lines than the
         // view shows, so the count without it is the file's.
         let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
-        let outline = view.generate(&ends, self.is_capped(byte_len));
+        let outline = view.generate(&ends);
         let saves_enough = outline_saves_enough(&outline, estimate_tokens(byte_len));
         let outline = FileOutline::Text(outline.into());
         let body = match self.full_cap {
@@ -282,6 +282,7 @@ fn declared(
 mod tests {
     use super::*;
     use crate::anchor::{Anchor, anchored};
+    use crate::fit::Room;
     use crate::read::answer::Head;
     use crate::read::size::TOKEN_THRESHOLD;
     use crate::read::tests::{full_cap, read_whole};
@@ -362,7 +363,7 @@ mod tests {
             result.lines().next().unwrap_or("")
         );
         assert!(
-            result.contains("[outline]") && result.contains("of 2000 entries shown"),
+            result.contains("[outline]") && result.contains(" left out (budget: 3000). "),
             "the outline must say how many of the functions it names: {result}"
         );
         assert!(
@@ -616,7 +617,7 @@ mod tests {
             let outline = outline::generate(&path, file_type, text, usize::MAX);
             let header = format::file_header(&path, len, lines, ViewMode::Outline) + warning;
             let outline = outline::Outline::Text(&outline);
-            let expected = outline::shown(&header, &outline, len, budget);
+            let expected = outline::shown(&header, &outline, len, Room::whole(budget));
             assert_eq!(out, expected, "{name}, budget");
         }
     }

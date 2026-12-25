@@ -8,11 +8,10 @@
 use std::collections::HashMap;
 
 use super::answer::{
-    Body, CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations,
-    Part, Site,
+    CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations, Part,
+    Site, Source,
 };
 use super::{ShownBody, print};
-use tilth_core::LineRange;
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,16 +213,13 @@ pub(super) fn parts<'a>(
 /// What `entry` shows below each of its hits.
 fn below(entry: &Entry<'_>) -> Vec<Below> {
     let first = match entry {
-        Entry::Definition { hit, body, .. } => {
-            let at = || {
-                (
-                    hit.path.clone(),
-                    hit.range().map_or(hit.line, LineRange::first),
-                )
-            };
-            match body {
-                Some(Body::Source { .. }) => Below::Source(at()),
-                Some(Body::Above) => Below::Above(at()),
+        Entry::Definition {
+            hit, range, body, ..
+        } => {
+            let at = |line| (hit.path.clone(), line);
+            match body.as_ref().map(|body| &body.code) {
+                Some(Source::Here(_)) => Below::Source(at(range.first())),
+                Some(Source::Above { of }) => Below::Above(at(*of)),
                 None => Below::Nothing,
             }
         }
@@ -295,10 +291,10 @@ fn keep_rows(list: Option<&Locations>, steps: &[Step]) -> Option<Locations> {
     list?.first(steps.iter().filter(|s| matches!(s, Step::Row(_))).count())
 }
 
-/// `answer` whole when it fits `budget`; otherwise its targets' call sites
-/// cut together as [`cut`] cuts, within the room the rest of the answer
-/// leaves.
-pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
+/// `answer` whole when it fits `room` bytes; otherwise its targets' call sites
+/// cut together as [`cut`] cuts, within what the rest of the answer leaves of
+/// them. A part cut says what it left out of `budget`.
+pub(super) fn callers<'a>(mut answer: Callers<'a>, room: usize, budget: u64) -> Callers<'a> {
     let whole = print::callers(&answer).len();
     let parts = std::mem::take(&mut answer.parts);
     let len = |part: &CallerPart<'_>| match part {
@@ -309,8 +305,7 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         }
         CallerPart::NoSites { .. } => 0,
     };
-    let room =
-        crate::fit::bytes(budget).saturating_sub(whole - parts.iter().map(len).sum::<usize>());
+    let room = room.saturating_sub(whole - parts.iter().map(len).sum::<usize>());
     let shapes: Vec<Shape> = parts
         .iter()
         .map(|part| match part {
@@ -387,14 +382,12 @@ mod tests {
     use grep_regex::RegexMatcher;
     use rayon::prelude::*;
 
-    use tilth_core::{BloomFilterCache, Walk, WalkConfig};
+    use tilth_core::{BloomFilterCache, LineRange, Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Fence, FenceLine, Rows};
+    use crate::search::answer::{Body, Fence, FenceLine, Rows, Uses};
     use crate::search::callers;
-    use crate::types::{
-        Capped, FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre,
-    };
+    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
@@ -431,7 +424,7 @@ mod tests {
             .map(|i| {
                 let kind = HitKind::Definition {
                     name: "target".to_owned(),
-                    range: LineRange::new(1, 41),
+                    range: LineRange::new(1, 41).unwrap(),
                     weight: 100,
                 };
                 let path = match shapes[i] {
@@ -488,27 +481,27 @@ mod tests {
     /// usages after the definitions.
     fn entry<'a>(facts: &'a SearchResult, shapes: &[Shape], i: usize) -> Entry<'a> {
         let hit = &facts.matches[i];
-        let source = |lines: u32| Body::Source {
-            fence: Fence {
-                range: LineRange::new(1, 41).unwrap(),
-                lines: (1..=lines)
-                    .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
-                    .collect(),
-            },
-            calls: Capped::default(),
-            calls_by_name_only: 0,
-            siblings: Capped::default(),
+        let fence = |lines: u32| Fence {
+            range: LineRange::new(1, 41).unwrap(),
+            lines: (1..=lines)
+                .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
+                .collect(),
         };
-        let one = |body| Entry::Definition {
+        let one = |code: Option<Source>| Entry::Definition {
             hit,
+            range: LineRange::new(1, 41).unwrap(),
             owner: None,
             section: None,
-            body,
+            body: code.map(|code| Body {
+                code,
+                uses: Uses::default(),
+            }),
         };
         match shapes[i] {
             Shape::Bare => one(None),
-            Shape::Source(lines) => one(Some(source(lines))),
-            Shape::Above(_) => one(Some(Body::Above)),
+            Shape::Source(lines) => one(Some(Source::Here(fence(lines)))),
+            // Every hit of the tests is a definition on the same lines.
+            Shape::Above(_) => one(Some(Source::Above { of: 1 })),
             Shape::Group => {
                 let usages = shapes.len() + 2 * i;
                 Entry::Usages {
@@ -733,12 +726,13 @@ mod tests {
             full: true,
             expand: 3,
             budget: 0,
+            fallback: None,
         };
         let bloom = BloomFilterCache::new();
         let answer = || callers::answer(&targets, &query, &bloom).unwrap();
         let whole = answer();
         for budget in (100..=4000).step_by(50) {
-            let fitted = super::callers(answer(), budget);
+            let fitted = super::callers(answer(), crate::fit::bytes(budget), budget);
             for (part, whole) in fitted.parts.iter().zip(&whole.parts) {
                 let (CallerPart::Sites(part), CallerPart::Sites(whole)) = (part, whole) else {
                     continue;
@@ -820,11 +814,13 @@ mod tests {
                 else {
                     continue;
                 };
-                match body {
-                    Body::Source { .. } => {
+                match body.code {
+                    Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
-                    Body::Above => assert!(sources.contains(&hit.path), "line {}", hit.line),
+                    Source::Above { .. } => {
+                        assert!(sources.contains(&hit.path), "line {}", hit.line);
+                    }
                 }
             }
         });
@@ -952,22 +948,21 @@ mod tests {
         each_several_fit(|_, room, fitted| {
             let mut sources = HashSet::new();
             for entry in fitted.iter().flat_map(|part| part.layout.entries()) {
-                match entry {
-                    Entry::Definition {
-                        hit,
-                        body: Some(Body::Source { .. }),
-                        ..
-                    } => {
+                let Entry::Definition {
+                    hit,
+                    body: Some(body),
+                    ..
+                } = entry
+                else {
+                    continue;
+                };
+                match body.code {
+                    Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
-                    Entry::Definition {
-                        hit,
-                        body: Some(Body::Above),
-                        ..
-                    } => {
+                    Source::Above { .. } => {
                         assert!(sources.contains(&hit.path), "line {} at {room}", hit.line);
                     }
-                    _ => {}
                 }
             }
         });
@@ -1012,7 +1007,11 @@ mod tests {
                     .filter_map(|entry| match entry {
                         Entry::Definition {
                             hit,
-                            body: Some(Body::Above),
+                            body:
+                                Some(Body {
+                                    code: Source::Above { .. },
+                                    ..
+                                }),
                             ..
                         } => Some(hit.line),
                         _ => None,

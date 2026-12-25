@@ -91,7 +91,7 @@ const LIBRARY: Order = &[
     &["error", "source"],
     // A text and a grammar give a tree.
     &["parser"],
-    &["data"],
+    &["data", "markdown"],
     &["manifests"],
     // What is true of each language.
     &["lang"],
@@ -138,11 +138,12 @@ const LANG: Order = &[
     &[ROOT],
 ];
 
-/// Where things are, then who calls a definition, then what that says of
-/// files, then what a definition calls by what its file takes from others.
+/// Where things are, then who calls a definition and which members of its
+/// type it uses, then what the calls say of files, then what a definition
+/// calls by what its file takes from others.
 const SEARCH: Order = &[
-    &["walk", "bloom_walk", "callee_query", "scope", "siblings"],
-    &["callers"],
+    &["walk", "bloom_walk", "callee_query", "scope"],
+    &["callers", "siblings"],
     &["deps"],
     &["callees"],
     &["leads"],

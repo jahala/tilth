@@ -14,7 +14,7 @@
 ### core/context.rs:5 [usage]
 -> [5]   impl Context {
 
-... truncated: 8 matches and 176 location rows left out (budget: 300). Raise it.
+... truncated: 8 matches and 176 location rows left out (budget: 300). Raise budget.
 
 ---
 # Search: "Engine" in TREE — 2 matches (1 definition, 1 usage)

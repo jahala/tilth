@@ -136,8 +136,7 @@ fn pins() -> Vec<Pin> {
             json!({"path": "core/engine.rs", "mode": "signature"}),
         ),
         outline("outline_full", 135),
-        outline("outline_signatures", 127),
-        outline("outline_names", 125),
+        outline("outline_names", 127),
         outline("outline_some_names", 120),
         outline("outline_none", 80),
         read(

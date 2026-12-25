@@ -545,7 +545,7 @@ fn the_git_line_names_the_branch_or_the_detached_commit() {
     let commit = git(dir, &["rev-parse", "--short", "HEAD"]);
     assert_eq!(
         git_context(dir, Deadline::new(far_off())),
-        Ok(Some(format!("branch {commit}, clean")))
+        Ok(Some(format!("detached at {commit}, clean")))
     );
 }
 

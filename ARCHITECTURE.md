@@ -77,9 +77,10 @@ crates/tilth-core/src/
 │                    Parsed::new is the one door to a parse of code
 ├── outline.rs       Outline: what a file declares, imports and tests.
 │                    node_to_entry builds an entry from what
-│                    lang/definitions.rs says a node defines;
-│                    parse_markdown / heading_level / heading_text
-│                    helpers shared by markdown outline + search defs
+│                    lang/definitions.rs says a node defines
+├── markdown.rs      Markdown: the headings of a text, each with its
+│                    level, text and the lines of its section, and how
+│                    many fenced code blocks it has
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
@@ -135,7 +136,7 @@ crates/tilth-core/src/
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
 │   │                    filter) factored out of callers/callees
-│   ├── siblings.rs      resolve_siblings: the parent's members a
+│   ├── siblings.rs      resolve_siblings: the members of its type a
 │   │                    definition reaches through self, this or its
 │   │                    Go receiver
 │   └── scope.rs         `enclosing_definition_at` — walks up the AST
@@ -315,7 +316,7 @@ src/
 │   └── outline/
 │       ├── mod.rs       Dispatch by FileType
 │       ├── code.rs      Tree-sitter outline for code, tests included
-│       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
+│       ├── markdown.rs  A Markdown text's headings as rows
 │       ├── data.rs      A DataOutline as rows, cut level by level
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       └── fallback.rs  Last-resort head/tail
@@ -702,9 +703,8 @@ builds. `answer` searches it by a cascade:
   find nothing, the answer says that no file has the path, and which
   files below the scope have the name.
 
-With `expand` above 0 a word is a symbol search and a phrase a text
-search, since the inline source already makes the
-definitions-vs-content distinction moot.
+`expand` has no part in this: it says how much source an answer shows,
+and never what is searched.
 
 A comma list of names follows one rule, `search::Names::parse`, in both
 doors and for both symbol and callers searches: the pieces are trimmed,
@@ -747,8 +747,12 @@ Consecutive usages share an entry only while they are in one such scope,
 told from another of the same name by the line it starts on. `expand`
 counts places to show: a usage shows ten lines either side, a second one
 within them adds its own to the same fence, and one further away spends
-the next slot. A body shows once in an answer, and a later hit of it, or
-a later call from it, reads `[shown above]`.
+the next slot. Source shows once in an answer. A later definition that
+lies in it, or a later call from it, reads `[shown above]`, and a later
+usage shows its line alone. What a definition calls and the members it uses
+(`Uses`) show once too, under its source or under that pointer. A small file shows whole under the first hit in
+it, so its other hits repeat none of it. A fence that leaves lines out holds
+no hit but its own.
 
 A part that shows fewer matches than it found holds `Locations`: where
 every match is, the shown ones too, a row per file. `locations.rs`
@@ -786,7 +790,15 @@ whole. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
 what the cut answer holds, and a cut part ends in one line that counts
-what was left out of it (`fit::left_out`).
+what was left out of it.
+
+Every tool says what it left out in the one line `fit::left_out` writes:
+what and how much, the budget when that is what cut it, and how to get it.
+The budget it names is always the one of the call. A part of an answer has
+a `fit::Room`: the tokens it may take, and that budget. So a note above an
+answer, or the other files of a batch, takes room and changes no number.
+`fit::lines_left_out` is the same line for lines of a file that an answer
+shows the lines around of.
 
 ## Classification (`src/classify.rs`)
 
@@ -985,14 +997,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
      nothing matches, the definitions other owners hold come back in
      `other_owners`; grok lists them, and search notes them when one of
      them has an owner.
-   - `find_defs_heuristic_buf` is a regex-free fallback for languages
-     without grammars (Dockerfile, Make).
-   - `find_defs_markdown_buf` handles ATX headings as
-     `HitKind::Heading` hits by walking `section` nodes from the
-     tree-sitter-md block grammar (no manual fence pre-pass needed —
-     the grammar owns the fenced/indented-code-block distinction).
-     The section span comes from the section node's end position;
-     trailing blank lines are trimmed.
+   - A language without a grammar (Dockerfile, Make) has no definitions:
+     every mention there is a usage.
+   - `headings_naming` gives a `HitKind::Heading` for each heading of a
+     Markdown file that holds the query as a whole word, with the lines
+     of its section up to the last that is not blank.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
    so a substring is not a hit. Two definitions of one file at the same
@@ -1002,13 +1011,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
    in `rank.rs` puts code defs of any weight above doc-heading defs, so
    the display cap never drops one for a heading.
 
-Both markdown paths (`read/outline/markdown.rs` for outlines and
-`find_defs_markdown_buf` for search defs) share the same parser and
-heading helpers via `outline.rs::{parse_markdown, heading_level,
-heading_text}`. Each walks `section` nodes from the same tree, so the
-fence-state tracking that used to live in two places now lives at the
-parser level — adding a markdown edge case (lazy continuations, info
-strings, …) means teaching the helpers, not chasing copies.
+`tilth_core`'s `Markdown::of` is the one reader of Markdown's grammar.
+Outlines, section reads, the headings a missed one is close to, heading
+hits and the section a usage is labelled with are each a look through its
+list. A `#` in a code block is no heading, and a setext heading (`Title`
+over `===`) is not listed: the grammar opens no section at it.
 
 ### Content / regex search (`content.rs`, regex paths)
 
@@ -1258,9 +1265,11 @@ machinery:
   method, an overload). What a language's calls look like is in its
   `CallForms`.
 - **Siblings** (`siblings.rs`, `tilth-core`) — `resolve_siblings`
-  lists the members of the expanded definition's parent that it uses
-  through `self`, `this` or its Go receiver, methods first. Drives the
-  `-- siblings --` footer.
+  lists the members of the expanded definition's own type that it uses
+  through `self`, `this` or its Go receiver, methods first: a Rust field
+  stands in the `struct` and a Go method beside its type, so it asks each
+  definition of the file for its owner. Drives the `-- siblings --` footer,
+  which leaves out what `-- calls --` shows.
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
@@ -1555,24 +1564,22 @@ budget, so a larger budget shows every line or entry a smaller one did.
 Nothing cuts a read after it.
 
 Lines are a `fit::Text`, a head and blocks of lines that know their numbers
-in the file, kept in the order asked (`Text::kept`). The last line names the lines left out as the argument that reads
-them, `section "25-131"` or `sections ["25-100", "110-112"]`: the rest of
+in the file, kept in the order asked (`Text::cut`). The last line names
+the lines left out as the argument that reads them, `section "25-131"` or `sections ["25-100", "110-112"]`: the rest of
 a range shown in part, and each range after it. A signature view says
 from which line on declarations are left out. When the next line would
-not show in a read from it on, being the first and not shown or longer
-than the whole budget, the last line gives a budget that shows it and the
-lines to read after it. An outline is cut by `outline::shown` (step 9
+not show in a read from it on in the budget of the call, the last line
+gives a budget that shows it and the lines to read after it. An outline is cut by `outline::shown` (step 9
 below) and a listing by whole entries, counting the rest.
 
 A batch over its budget gives each file a fair share (`fit::fair_share`):
 small files stay whole, and what they leave is split evenly between the
-bigger ones, none under its floor, its head and last line. Each file then
-prints what a read of it alone prints in that share, which its last line
-gives as the budget; under lines of a file, where the header may be far
-above, that line also names the file. The share never shrinks as the budget
+bigger ones, none under its floor, its head and last line. Under lines of a
+file, where the header may be far above, its last line also names the file. The share never shrinks as the budget
 grows (a unit test holds it). When not even the floors fit, whole files are
 left out from the end and one last line names them, as the `paths` of the
-next call; the first file always stays.
+next call; the first file always stays. The files the deadline stopped the
+batch before are named in that same line (`Batch::unread`).
 
 A view that would hold nothing of a file is no view of it. That is an
 outline or a signature view of nothing but imports
@@ -1601,10 +1608,8 @@ The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
 4. **`Show::Section` or `Show::Sections`** → `answer_ranges`.
    Each range is a line range (`"45-89"`), one line number (`"45"`,
    read as `"45-45"`) or a heading address
-   (`"## Architecture"`, resolved by `resolve_heading`'s walk over
-   tree-sitter-md `section` nodes — the same parser the search-side
-   `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). The `[section]` header names the lines
+   (`"## Architecture"`, the first of the text's headings with that level
+   and text). The `[section]` header names the lines
    shown and the file's length (`lines 40-89 of 940`, or `3 sections of
    940 lines`), with the token estimate of the lines shown. A
    single-section read has no delimiter; multiple ranges share one
@@ -1655,9 +1660,9 @@ The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
    outline with docs and signatures while they fit 15% of the file
    (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
    budget by whole entries from the end. Any other outline is cut by
-   whole lines. A closing line says what was left out, or that a capped
-   outline stops at the cap, and how to read lines with `section`,
-   naming the first entries without members when there are any.
+   whole lines. A closing line says what the budget, the share or the cap
+   left out and how to read lines with `section`, naming the first entries
+   without members when there are any.
 
 Every read opens the file through `tilth_core::program::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which
@@ -1694,9 +1699,8 @@ The `outline/` submodule dispatches on `FileType` through
 - `code.rs` — `Rows`: a `tilth_core::Outline`'s entries as rows up to
   a cap, formatted as `[start-end] symbol_name signature`. The suites and
   tests that calls name are rows too, each under the entry that holds it.
-- `markdown.rs` — ATX headings outline via tree-sitter-md `section`
-  walk (no manual fence pre-pass; the grammar handles fenced and
-  indented code blocks).
+- `markdown.rs`: a row for each heading of a Markdown text, and a count
+  of its fenced code blocks, from `tilth_core`'s `Markdown`.
 - `data.rs`: `Rows`, the keys, list items and documents of a JSON, YAML or
   TOML file with their lines, from `tilth_core::DataOutline`. A budget keeps
   them level by level, plain values after the lists and mappings beside
@@ -2024,9 +2028,9 @@ of equals, and stops at one that leaves none. The parser is given the
 ranges to read (`set_included_ranges`) of the text as it stands, so every
 node keeps its line and offset, and a body that spans a conflict prints
 with its markers. `Parsed::lines` empties the lines left out, so a
-signature holds none. Markdown's grammar reads any text and gives no sign
-of an error, but `=======` under a line makes that line a heading, so
-`parse_markdown` always leaves the markers out.
+signature holds none. Markdown's grammar reads a marker as text and gives
+no sign that it was misled, so `Markdown::of` always leaves the markers
+and the base out, and lists the headings of both sides.
 
 When both sides cannot be read together, a definition on the side left
 out is not found, and its name shows as a usage, so the answer names that
@@ -2123,9 +2127,9 @@ it.** Across calls that is never certain (#434):
 So the same call gives the same answer, whoever sends it and however
 often. A search response dedups within itself only, where the body is
 in the text the reader is given: a definition that comes up twice in
-one response is printed once, and the second place reads
-`[shown above]` (`Body::Above`, from the reader's `shown` set in
-`search/enrich.rs`, and `CallerBody::Above` across the names of a caller
+one response, or lies in source the response shows already, is printed
+once, and the second place reads `[shown above]` (`Source::Above`, from what
+the reader has `shown` in `search/enrich.rs`, and `CallerBody::Above` across the names of a caller
 search).
 
 Memory across calls could return only for a host that vouches for both
@@ -2157,8 +2161,8 @@ again after deleting the repository it came from, and another fails if
 `format.rs` names a read. The pipeline:
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
-   become an `Ask`) — a patch, a log or a file pair, of which a call
-   names one at most, or else `source`. A log keeps no search, blast or
+   become an `Ask`) — a source, a patch, a log or a file pair, of which
+   a call names one at most. A log keeps no search, blast or
    expand: both doors ignore them (#585). `Source` names the changes:
    `Uncommitted` (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git

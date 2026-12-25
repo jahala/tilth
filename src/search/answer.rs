@@ -30,12 +30,12 @@ pub(super) struct Part<'a> {
 
 /// Another way to read a query that found nothing.
 pub(super) enum OtherReading {
-    /// A pattern, which does find something in the same files.
-    Regex {
+    /// Another text search, which does find something in the same files.
+    Search {
         reading: Reading,
-        /// The pattern that asks for it.
-        pattern: String,
-        /// How many matches the pattern has.
+        /// The query that asks for it.
+        query: String,
+        /// How many matches it has.
         matches: usize,
         door: Door,
     },
@@ -49,13 +49,15 @@ pub(super) enum OtherReading {
     },
 }
 
-/// What a query read as literal text may have meant.
+/// What a query may have meant.
 #[derive(Clone, Copy)]
 pub(super) enum Reading {
-    /// Itself, as a pattern.
+    /// Itself, as a pattern and not as literal text.
     Pattern,
-    /// Any of the names between its commas.
+    /// Any of the names between its commas, and not the text with them.
     List,
+    /// Itself, as literal text and not as a pattern.
+    Literal,
 }
 
 /// What a fit left out of an answer to keep it within `budget` tokens.
@@ -150,6 +152,7 @@ pub(super) enum Entry<'a> {
     /// it. A Markdown heading shows the section it opens instead.
     Definition {
         hit: &'a Hit,
+        range: LineRange,
         owner: Option<String>,
         section: Option<Section>,
         body: Option<Body>,
@@ -208,30 +211,49 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// The first lines of the section a Markdown heading opens, and how many
-/// more it holds.
+/// The first lines of the section a Markdown heading opens, and where in the
+/// file the others are.
 #[derive(Clone)]
 pub(super) struct Section {
     pub lines: Vec<String>,
-    pub more: usize,
+    pub rest: Option<LineRange>,
 }
 
-/// The source under a definition.
+/// What shows under a definition.
 #[derive(Clone)]
-pub(super) enum Body {
-    Source {
-        fence: Fence,
-        /// The functions the definition calls, each with the ones it calls
-        /// in turn. Empty when it calls none that resolve.
-        calls: Capped<ResolvedCalleeNode>,
-        /// How many of the names it calls only have definitions that the
-        /// calls seldom mean.
-        calls_by_name_only: usize,
-        /// The members of the definition's parent that it refers to.
-        siblings: Capped<ResolvedSibling>,
+pub(super) struct Body {
+    pub code: Source,
+    pub uses: Uses,
+}
+
+/// Where the source of a definition is.
+#[derive(Clone)]
+pub(super) enum Source {
+    Here(Fence),
+    /// Higher up in the answer, under the definition that starts at line
+    /// `of`: it is that one's, or lies within it.
+    Above {
+        of: u32,
     },
-    /// The body at the hit's range is shown higher up in the answer.
-    Above,
+}
+
+/// What a definition uses, for a reader who has its source.
+#[derive(Clone, Default)]
+pub(super) struct Uses {
+    /// The functions it calls, each with the ones it calls in turn. Empty
+    /// when it calls none that resolve.
+    pub calls: Capped<ResolvedCalleeNode>,
+    /// How many of the names it calls only have definitions that the calls
+    /// seldom mean.
+    pub calls_by_name_only: usize,
+    /// The members of its parent that it refers to.
+    pub siblings: Capped<ResolvedSibling>,
+}
+
+impl Uses {
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.rows.is_empty() && self.calls_by_name_only == 0 && self.siblings.rows.is_empty()
+    }
 }
 
 /// The source lines a hit shows, between the fence's opening and closing

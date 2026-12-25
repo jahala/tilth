@@ -646,7 +646,11 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "--nonsense",
         "main --budget many",
         "main --expand 2",
+        "deps src/lib.rs",
+        "main --no-overview",
         "main --callers --deps",
+        "main --callers --section 1",
+        "src/lib.rs --deps --section 1",
         "main --kind text",
         "--map --full",
         "--completions nosuch",
@@ -664,6 +668,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "/(/",
         "a,b,c,d,e,f",
         "a,b,c,d,e,f --callers",
+        "main|shared_helper --callers",
     ];
     let a_bad_diff = [
         "diff HEAD^@",
@@ -707,7 +712,10 @@ fn a_command_line_tilth_cannot_take_exits_3() {
                 3,
                 false,
                 "grok error: tilth has no grammar for the language of ROOT/docker/Dockerfile",
-                &["grok build", "grok docker/Dockerfile:2"],
+                &[
+                    "grok docker/Dockerfile:2",
+                    "grok Dockerfile:2 --scope docker",
+                ],
             ),
             (
                 3,
@@ -752,6 +760,7 @@ fn a_missing_file_or_folder_is_one_fault_in_every_command() {
     // The second path runs through a file.
     for (path, hint) in [
         ("src/mian.rs", " — did you mean: main.rs"),
+        ("src/li", " — did you mean: lib.rs"),
         ("src/main.rs/none.rs", ""),
     ] {
         let lines = [
@@ -846,6 +855,17 @@ fn what_nobody_may_read_is_one_fault_in_every_command() {
     }
     let folder = format!("{} [permission denied]", shown::path(&root.join("shut/")));
     assert_one_ending(&root, 4, &folder, &["shut/"]);
+    assert_one_ending(
+        &root,
+        4,
+        "shut [permission denied]",
+        &[
+            "main --scope shut",
+            "main --callers --scope shut",
+            "--map --scope shut",
+            "grok main --scope shut",
+        ],
+    );
     assert_one_ending(
         &root,
         4,
@@ -1043,6 +1063,88 @@ fn flags_that_contradict_each_other_are_refused_by_name() {
             assert!(stderr.contains(name), "{args:?}: {stderr}");
         }
     }
+}
+
+/// A line with a word too many is refused with the line that was meant, where
+/// tilth takes that one, and else without a guess.
+#[test]
+fn a_word_too_many_is_refused_with_the_flag_it_belongs_to() {
+    let dir = project();
+    let of_a_flag = "a value follows this flag after '=': '--expand=2'";
+    for (args, tip) in [
+        (&["main", "--expand", "2"][..], Some(of_a_flag)),
+        (&["main", "--expand", "2", "--full"], Some(of_a_flag)),
+        (
+            &["deps", "src/lib.rs"],
+            Some("'deps' is a flag: '--deps src/lib.rs'"),
+        ),
+        (
+            &["callers", "main", "--full"],
+            Some("'callers' is a flag: '--callers main'"),
+        ),
+        (&["main", "--expand", "all"], None),
+        (&["two", "words"], None),
+    ] {
+        let (code, _, stderr) = run(args, dir.path());
+        assert_eq!(code, Some(3), "{args:?}: {stderr}");
+        let told = stderr.split_once("tip: ").map(|(_, tip)| tip);
+        let told = told.and_then(|tip| tip.lines().next());
+        assert_eq!(told, tip, "{args:?}: {stderr}");
+    }
+}
+
+/// A section is a part of a file, so the query with it is a path, and one
+/// that names no file is missing.
+#[test]
+fn a_section_is_read_from_the_file_the_query_names() {
+    let dir = project();
+    let root = canonical::path(dir.path()).unwrap();
+    let missing = shown::path(&root.join("Cargo")).to_string();
+    let words = format!("not found: {missing} — did you mean: Cargo.toml");
+    assert_one_ending(&root, 2, &words, &["Cargo --section 1"]);
+}
+
+/// A path with a wrong folder names the files that have its name.
+#[test]
+fn a_path_in_the_wrong_folder_names_the_files_of_its_name() {
+    let dir = project();
+    let root = canonical::path(dir.path()).unwrap();
+    let missing = shown::path(&root.join("app/main.rs")).to_string();
+    let words = format!("not found: {missing} — did you mean: src/main.rs");
+    assert_one_ending(&root, 2, &words, &["app/main.rs"]);
+}
+
+/// A query that finds nothing says so when it finds something as the other
+/// kind of text it may be.
+#[test]
+fn a_glob_and_a_pattern_that_find_nothing_say_what_they_find_read_otherwise() {
+    let dir = project();
+    let glob = "> Read as a glob. `--kind regex` reads it as a pattern: 10 matches.";
+    let pattern = "> Read as a pattern. `--kind content` with query `shared_helper() + 5 }` \
+                   reads it as literal text: 1 match.";
+    for (args, says) in [
+        (&["handler_39[0-9]"][..], glob),
+        (&["shared_helper() + 5 }", "--kind", "regex"], pattern),
+        (&["/shared_helper() + 5 }/"], pattern),
+    ] {
+        let out = answer(args, dir.path());
+        assert!(out.contains(says), "{args:?}: {out}");
+    }
+    for query in ["*.zzqq", "zzqq[0-9]", "zz/handler_39[0-9]"] {
+        let out = answer(&[query], dir.path());
+        assert!(!out.contains("Read as"), "{query}: {out}");
+    }
+}
+
+#[test]
+fn a_map_shows_the_files_its_glob_matches() {
+    let dir = project();
+    let out = answer(&["--map", "--glob", "main.*"], dir.path());
+    assert!(out.contains("main.rs"), "{out}");
+    assert!(
+        !out.contains("lib.rs") && !out.contains("Cargo.toml"),
+        "{out}"
+    );
 }
 
 #[test]

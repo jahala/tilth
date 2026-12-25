@@ -19,12 +19,12 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::error::{Error, QueryFault, suggest_similar};
+use crate::error::{Error, QueryFault, meant, suggest_similar};
 use crate::format::{
     self, FILES_SHOWN, names_phrase, rel, skipped_files_note, skipped_notes,
     unread_definitions_note,
 };
-use crate::scope::is_denied;
+use crate::scope::{Fallback, is_denied};
 use crate::types::{SearchResult, Skip};
 use answer::{OtherReading, Reading};
 use tilth_core::program::cache::OutlineCache;
@@ -150,6 +150,23 @@ pub(crate) struct Query<'a> {
     /// Tokens the answer may take. Each door supplies its default, and
     /// `u64::MAX` sets no cap.
     pub budget: u64,
+    /// Set when an MCP call's `scope` did not exist and its `root` is
+    /// searched instead; the answer opens with it.
+    pub fallback: Option<Fallback>,
+}
+
+impl Query<'_> {
+    /// What the answer opens with.
+    fn note(&self) -> String {
+        self.fallback
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string)
+    }
+
+    /// The bytes the budget leaves below the note.
+    fn room(&self) -> usize {
+        crate::fit::bytes(self.budget).saturating_sub(self.note().len())
+    }
 }
 
 /// The door a search came through. An answer that says how to ask again says
@@ -185,9 +202,24 @@ impl Kind {
             Self::Symbol => Find::Symbol(Names::parse(query)?),
             Self::Content => Find::Text(query),
             Self::Regex => Find::Regex(query.into()),
-            Self::Callers => Find::Callers(Names::parse(query)?),
+            Self::Callers => Find::Callers(Names::parse(called(query)?)?),
         })
     }
+}
+
+/// `query`, unless it is names joined as a regex joins them: no call is made
+/// by such a name, and an answer of no callers would read as a real one.
+fn called(query: &str) -> Result<&str, Error> {
+    let names: Vec<_> = query.split('|').map(str::trim).collect();
+    if names.len() > 1 && names.iter().copied().all(shape::is_symbol_name) {
+        return Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::NamesAsPattern {
+                names: names.join(","),
+            },
+        });
+    }
+    Ok(query)
 }
 
 /// What a search looks for.
@@ -222,6 +254,15 @@ pub(crate) fn answer(
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
 ) -> Result<String, Error> {
+    found(query, cache, bloom).map(|answer| query.note() + &answer)
+}
+
+/// What `query` finds, in the room below its note.
+fn found(
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> Result<String, Error> {
     let Query {
         walk,
         context,
@@ -239,14 +280,17 @@ pub(crate) fn answer(
         Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
         Find::Callers(names) => {
             let answer = callers::answer(names, query, bloom)?;
-            Ok(print::callers(&fit::callers(answer, query.budget)))
+            Ok(print::callers(&fit::callers(
+                answer,
+                query.room(),
+                query.budget,
+            )))
         }
     }
 }
 
 /// The CLI's cascade for a guess: each stage searches only when the one
-/// before found nothing it takes. A word or a phrase that shows source is
-/// searched as what it most likely is.
+/// before found nothing it takes.
 fn guessed(
     guess: &Guess<'_>,
     query: &Query<'_>,
@@ -257,7 +301,6 @@ fn guessed(
         walk,
         context,
         full,
-        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
@@ -286,10 +329,6 @@ fn guessed(
                 _ => show(&text),
             }
         }
-        Guess::Word(word) if expand > 0 => show(&symbol::search(word, walk, context, full)?),
-        Guess::Phrase(phrase) if expand > 0 => {
-            show(&content::search(phrase, walk, false, context, full)?)
-        }
         Guess::Word(word) => {
             let symbols = symbol::search(word, walk, context, full)?;
             if symbols.definitions > 0 || !symbols.skipped.unread_sides.is_empty() {
@@ -312,40 +351,19 @@ fn guessed(
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
             let other = other_reading(&text, query);
-            let as_regex = matches!(other, Some(OtherReading::Regex { .. }));
-            if text.total_found > 0 || !text.past_line_bound.is_empty() || as_regex {
+            let is_search = matches!(other, Some(OtherReading::Search { .. }));
+            if text.total_found > 0 || !text.past_line_bound.is_empty() || is_search {
                 return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
-            let missing = walk.scope.join(path);
-            Err(if is_denied(&missing) {
-                Error::PermissionDenied { path: missing }
-            } else {
-                Error::NotFound {
-                    suggestion: suggest_similar(&missing),
-                    path: missing,
-                }
-            })
+            Err(missing(path, other, walk.scope))
         }
         Guess::Phrase(phrase) => {
             let exact = content::search(phrase, walk, false, context, full)?;
             if exact.total_found > 0 {
                 return show(&exact);
             }
-            // Two words in either order; past two, any word, which ranking
-            // orders by how many of them a line holds.
             let words: Vec<&str> = phrase.split_whitespace().collect();
-            let near = match words[..] {
-                [a, b] => {
-                    let (a, b) = (regex_syntax::escape(a), regex_syntax::escape(b));
-                    format!("{a}.*{b}|{b}.*{a}")
-                }
-                _ => words
-                    .iter()
-                    .map(|w| regex_syntax::escape(w))
-                    .collect::<Vec<_>>()
-                    .join("|"),
-            };
-            let mut relaxed = content::search(&near, walk, true, context, full)?;
+            let mut relaxed = content::search(&near(&words), walk, true, context, full)?;
             phrase.clone_into(&mut relaxed.query);
             relaxed.held = words.iter().map(ToString::to_string).collect();
             if relaxed.total_found > 0 {
@@ -362,13 +380,40 @@ fn guessed(
     }
 }
 
-/// Another way to read a query that `found` nothing: as a regex that finds
+/// Why the `path` a query names under `scope` has no answer: it may not be
+/// read, or nothing is there, where `other` may hold the files of its name.
+fn missing(path: &str, other: Option<OtherReading>, scope: &Path) -> Error {
+    let path = scope.join(path);
+    if is_denied(&path) {
+        return Error::PermissionDenied { path };
+    }
+    let suggestion = match other {
+        Some(OtherReading::File { named, .. }) if !named.is_empty() => {
+            let named = named.iter().map(|file| rel(file, scope));
+            Some(format::capped_list(named, FILES_SHOWN))
+        }
+        _ => meant(&path),
+    };
+    Error::NotFound { path, suggestion }
+}
+
+/// The pattern for a line that holds two `words` in either order, or any of
+/// more, which ranking orders by how many of them a line holds.
+fn near(words: &[&str]) -> String {
+    let words: Vec<_> = words.iter().copied().map(regex_syntax::escape).collect();
+    match &words[..] {
+        [a, b] => format!("{a}.*{b}|{b}.*{a}"),
+        words => words.join("|"),
+    }
+}
+
+/// Another way to read a query that `found` nothing: as a search that finds
 /// something, else as the path of a file that is not there.
 fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
     if found.total_found > 0 {
         return None;
     }
-    as_regex(found, query).or_else(|| match query.find {
+    other_search(found, query).or_else(|| match query.find {
         Find::Guess(Guess::Path(path) | Guess::File(path)) => {
             let missing = query.walk.scope.join(path);
             let named = files_named_as(&missing, query.walk);
@@ -400,15 +445,19 @@ fn files_named_as(path: &Path, walk: Walk<'_>) -> Vec<PathBuf> {
     files
 }
 
-/// The regex a query that found nothing may have meant, when a search for it
-/// over the same walk finds something: a text or name with a sign of a pattern
-/// as that pattern, and a text that lists names as any of them.
-fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
-    if let Find::Regex(_) = query.find {
-        return None;
-    }
+/// The text search a query that found nothing may have meant, when it finds
+/// something over the same walk: a pattern as the literal text it is written
+/// with, a text or name with a sign of a pattern as that pattern, and a text
+/// that lists names as any of them.
+fn other_search(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
     let text = found.query.as_str();
-    let (reading, pattern) = if shape::has_pattern_sign(text) {
+    let (reading, other) = if let Find::Regex(_) = query.find {
+        // A pattern without syntax is the literal text it was searched for.
+        if regex_syntax::escape(text) == text {
+            return None;
+        }
+        (Reading::Literal, text.to_owned())
+    } else if shape::has_pattern_sign(text) {
         (Reading::Pattern, text.to_owned())
     } else if shape::lists_names(text) {
         let names: Vec<_> = Names::split(text).map(regex_syntax::escape).collect();
@@ -417,12 +466,13 @@ fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
         return None;
     };
     // A text that is no valid pattern cannot be read as one.
-    let matches = content::search(&pattern, query.walk, true, None, false)
+    let is_regex = !matches!(reading, Reading::Literal);
+    let matches = content::search(&other, query.walk, is_regex, None, false)
         .ok()?
         .total_found;
-    (matches > 0).then_some(OtherReading::Regex {
+    (matches > 0).then_some(OtherReading::Search {
         reading,
-        pattern,
+        query: other,
         matches,
         door: query.door,
     })
@@ -504,7 +554,9 @@ fn several_symbols(
     let mut reader = enrich::Reader::new(slots, cache, bloom);
     let mut parts: Vec<_> = found.iter().map(|result| reader.several(result)).collect();
     locations::add(&mut parts);
-    let room = crate::fit::bytes(budget).saturating_sub(SEPARATOR.len() * (names.len() - 1));
+    let room = query
+        .room()
+        .saturating_sub(SEPARATOR.len() * (names.len() - 1));
     let parts = fit::parts(parts, room, budget, |part| printed(part).len());
     Ok(parts
         .iter()
@@ -553,20 +605,12 @@ fn fitted(
         ..enrich::enrich(found, query, cache, bloom)
     }];
     locations::add(&mut parts);
-    let room = crate::fit::bytes(query.budget);
-    fit::parts(parts, room, query.budget, |part| with_footer(part).len())
-        .iter()
-        .map(with_footer)
-        .collect()
-}
-
-/// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
-pub(crate) fn format_token_count(tokens: u64) -> String {
-    if tokens >= 1000 {
-        format!("~{}.{}k", tokens / 1000, (tokens % 1000) / 100)
-    } else {
-        format!("~{tokens}")
-    }
+    fit::parts(parts, query.room(), query.budget, |part| {
+        with_footer(part).len()
+    })
+    .iter()
+    .map(with_footer)
+    .collect()
 }
 
 #[cfg(test)]
@@ -592,6 +636,7 @@ mod tests {
             full: false,
             expand,
             budget,
+            fallback: None,
         };
         answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
     }
@@ -1050,9 +1095,9 @@ mod tests {
     }
 
     /// A match in the middle of a 6,011-character line shows as a window
-    /// around the match with the line's length, both in its own block and
+    /// around the match with the line's length, both in its own row and
     /// where it is context for a neighbour's match. A short line prints
-    /// whole.
+    /// whole, once.
     #[test]
     fn a_long_matched_line_shows_as_a_window_in_every_block() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1071,7 +1116,7 @@ mod tests {
         );
 
         let shown: Vec<&str> = out.lines().filter(|l| l.contains("[6011 chars]")).collect();
-        assert_eq!(shown.len(), 2, "the long line is cut in both blocks: {out}");
+        assert_eq!(shown.len(), 2, "the long line is cut in both places: {out}");
         for line in shown {
             assert!(
                 line.contains(" needle_qq "),
@@ -1081,7 +1126,7 @@ mod tests {
         }
         assert_eq!(
             out.matches("   2 | short needle_qq here\n").count(),
-            2,
+            1,
             "a short line prints whole: {out}"
         );
         assert!(out.len() < 3 * window::LINE_WIDTH, "{}", out.len());
@@ -1606,23 +1651,23 @@ mod tests {
     }
 
     /// An expanded `target` whose body calls `free` free functions and
-    /// `methods` methods of its own type through `self`.
-    fn expand_target(free: usize, methods: usize) -> String {
+    /// reads `fields` fields of its own type.
+    fn expand_target(free: usize, fields: usize) -> String {
         let tmp = tempfile::tempdir().unwrap();
         let mut src = String::new();
         for i in 0..free {
             let _ = writeln!(src, "fn f{i}() {{}}");
         }
-        src.push_str("struct S;\nimpl S {\n");
-        for i in 0..methods {
-            let _ = writeln!(src, "    fn m{i}(&self) {{}}");
+        src.push_str("struct S {\n");
+        for i in 0..fields {
+            let _ = writeln!(src, "    m{i}: u8,");
         }
-        src.push_str("    fn target(&self) {\n");
+        src.push_str("}\nimpl S {\n    fn target(&self) {\n");
         for i in 0..free {
             let _ = writeln!(src, "        f{i}();");
         }
-        for i in 0..methods {
-            let _ = writeln!(src, "        self.m{i}();");
+        for i in 0..fields {
+            let _ = writeln!(src, "        self.m{i};");
         }
         src.push_str("    }\n}\n");
         std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
@@ -1796,6 +1841,22 @@ mod tests {
             "{siblings}"
         );
         assert!(!siblings.contains("more"), "{siblings}");
+    }
+
+    /// A method called through `self` stood in both footers, on the same line
+    /// of the same file.
+    #[test]
+    fn a_sibling_that_is_called_is_listed_among_the_calls_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = "struct S { kept: u8 }\nimpl S {\n    fn step(&self, n: u8) {}\n    \
+                   fn target(&self) {\n        self.step(self.kept);\n    }\n}\n";
+        std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let out = answer_to(symbols("target"), walk, 1, DEFAULT_BUDGET);
+        let calls = footer_block(&out, "-- calls --");
+        assert!(calls.contains("step  lib.rs:3-3"), "{calls}");
+        let siblings = footer_block(&out, "-- siblings --");
+        assert_eq!(siblings, "-- siblings --\n  kept  lib.rs:1-1  kept: u8");
     }
 
     /// The "File overview" a search adds for a file named after the query

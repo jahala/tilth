@@ -39,8 +39,8 @@ pub struct Rows<'a> {
     /// The index and range of the first two rows of more than one line
     /// without members: a container's range holds its members' too.
     pub(super) examples: Vec<(usize, LineRange)>,
-    /// Whether the rows stopped at the cap with some left over.
-    pub(super) capped: bool,
+    /// How many rows the cap left out.
+    pub(super) past_cap: usize,
     /// The outline at [`Detail::Full`].
     pub(super) full: String,
 }
@@ -73,13 +73,13 @@ impl<'a> Rows<'a> {
     /// The rows of `outline`, at most `max_lines` of them.
     pub fn new(outline: &'a Outline, max_lines: usize) -> Self {
         let mut list = with_tests(entry_rows(&outline.entries), &outline.tests);
-        let capped = list.len() > max_lines;
+        let past_cap = list.len().saturating_sub(max_lines);
         list.truncate(max_lines);
         let mut rows = Self {
             outline,
             examples: examples(&list),
             list,
-            capped,
+            past_cap,
             full: String::new(),
         };
         rows.full = rows.render(Detail::Full);

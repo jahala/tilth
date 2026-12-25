@@ -26,7 +26,7 @@ crates/tilth-core/src/
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
-    siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
+    siblings.rs        Sibling members: the fields and methods of its own type that a definition uses through self/this or its Go receiver, wherever they stand in the file.
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
@@ -44,7 +44,8 @@ crates/tilth-core/src/
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo manifests import resolution reads, each once per value, what a Cargo package depends on from outside the project, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), whose Declared holds an entry with its node, its names' places and its header's end; outline_entries(), the entries alone; and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
+  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), whose Declared holds an entry with its node, its names' places and its header's end; outline_entries(), the entries alone; and Outline (entries, imports, test entries) of a file.
+  markdown.rs          Markdown: the headings of a text, each with its level, text and section's lines, and how many fenced code blocks it has. The one reader of Markdown's grammar: a setext heading (`Title` over `===`) is not listed.
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
@@ -136,7 +137,7 @@ src/
     stream.rs          stream(): the one pass over a file's bytes in pieces, with its UTF-8 check; and LineCounter, the one rule for a line count.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
+      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, says what a cap left out. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline, its suites and tests among its entries, as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       data.rs          Rows: a JSON, YAML or TOML file's DataOutline as rows, cut level by level to a budget, with how many keys or items each leaves out.
@@ -166,7 +167,7 @@ src/
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   anchor.rs            Anchor: a line by its number and a short hash of its text (`42:a3f`), which an edit-mode read shows and a write takes back, and LineHash. anchored() writes lines under theirs.
   format.rs            Output formatting helpers, and the wording several tools print.
-  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
+  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, Room (a part's tokens and the call's budget), left_out (the one line on what an answer left out), prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/
     mod.rs             fingerprint(): the project overview an MCP session opens with, one function per line of it, and the deadline its parts share.
     sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.
@@ -216,7 +217,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of 143 answers, one file per answer: 65 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, 11 deps, 10 grok and 1 test-file read answers on small checkouts, 2 maps of a small tree of several languages, through the CLI's map, and for each of 17 languages what symbol search, the scope of a line and the outline say of each line of its source in `tests/definitions/`. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
+`tests/answers/` holds the exact text of 143 answers, one file per answer: 64 searches, reads, listings and other tools on the search tests' generated tree, 25 diffs on a git repository with fixed commit dates, 12 writes, 11 deps, 10 grok and 2 read answers on small checkouts, 2 maps of a small tree of several languages, through the CLI's map, and for each of 17 languages what symbol search, the scope of a line and the outline say of each line of its source in `tests/definitions/`. `src/mcp/pinned_tests.rs` and its modules, one per tool, compare them on every test run: an output change fails there with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. A run writes them only when `TILTH_PIN_ANSWERS` is set.
 
 The toolchain is pinned in `rust-toolchain.toml`, and CI and the release build install it from there. Clippy's lints change between releases, so bumping it is a deliberate PR that re-runs clippy. The file lists no components, so release builds skip clippy and rustfmt; the CI check job and a local checkout add them with `rustup component add clippy rustfmt`. `rust-version` in `[workspace.package]` of the root `Cargo.toml` is the oldest Rust both crates build on, and CI's `rust-version` job checks both on exactly that version: a change that needs a newer Rust raises the field in the same PR, or that job fails.
 

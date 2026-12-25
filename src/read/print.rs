@@ -3,15 +3,15 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::answer::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole};
-use super::fit::{Holds, Lines, Text, argument, rows};
+use super::fit::{Holds, Lines, Text, rows};
 use super::outline;
 use super::size::outline_saves_enough;
 use crate::anchor::anchored;
-use crate::fit::{bytes, counted, fair_share, left_out, longest};
-use crate::format;
+use crate::fit::{Room, bytes, counted, fair_share, left_out};
+use crate::format::{self, argument};
 use crate::types::{ViewMode, estimate_tokens};
 use tilth_core::program::shown;
 use tilth_core::{LineRange, OutlineEntry, Unit};
@@ -43,8 +43,8 @@ struct OutlineView<'a> {
 }
 
 impl OutlineView<'_> {
-    fn fit(&self, budget: u64) -> String {
-        outline::shown(&self.head, &self.outline, self.bytes, budget)
+    fn fit(&self, room: Room) -> String {
+        outline::shown(&self.head, &self.outline, self.bytes, room)
     }
 }
 
@@ -53,8 +53,8 @@ impl Printed<'_> {
     fn whole(&self) -> String {
         match self {
             Self::Text(text) | Self::WholeOr(text, _) => text.whole(),
-            Self::Outline(outline) => outline.fit(u64::MAX),
-            Self::Listing(head, entries) => listing(head, entries, u64::MAX, u64::MAX),
+            Self::Outline(outline) => outline.fit(Room::whole(u64::MAX)),
+            Self::Listing(head, entries) => listing(head, entries, Room::whole(u64::MAX)),
             Self::Fixed(text) => text.clone(),
         }
     }
@@ -81,55 +81,32 @@ impl Printed<'_> {
         }
     }
 
-    /// The whole print where it fits `budget`. Otherwise as much of it as
+    /// The whole print where it fits `room`. Otherwise as much of it as
     /// fits, by whole lines or entries, under the header and above a line
     /// that says what is left out, `of` the file it names when lines of that
-    /// file stand between the two.
-    fn fit(&self, budget: u64, of: &str) -> String {
+    /// file stand between the two. The header and that line print in any room.
+    fn fit(&self, room: Room, of: &str) -> String {
         match self {
-            Self::WholeOr(text, other) if !text.fits(budget) => other.fit(budget, of),
-            Self::Text(text) | Self::WholeOr(text, _) => {
-                let kept = text.kept(budget);
-                text.cut(kept, budget, if kept == 0 { "" } else { of })
-            }
-            Self::Outline(outline) => outline.fit(budget),
-            Self::Listing(head, entries) => listing(head, entries, budget, budget),
+            Self::WholeOr(text, other) if !text.fits(room.tokens) => other.fit(room, of),
+            Self::Text(text) | Self::WholeOr(text, _) => text.cut(room, of),
+            Self::Outline(outline) => outline.fit(room),
+            Self::Listing(head, entries) => listing(head, entries, room),
             Self::Fixed(text) => text.clone(),
-        }
-    }
-
-    /// The header and the line that says what is left out, which print under
-    /// any budget, and the least budget that holds them, which they name.
-    fn floor(&self) -> (String, u64) {
-        let mut budget = 0;
-        loop {
-            let floor = match self {
-                Self::Text(text) => text.cut(0, budget, ""),
-                Self::Outline(outline) => outline.fit(0),
-                Self::WholeOr(_, other) => return other.floor(),
-                Self::Listing(head, entries) => listing(head, entries, 0, budget),
-                Self::Fixed(text) => text.clone(),
-            };
-            let needs = estimate_tokens(floor.len() as u64);
-            if needs <= budget {
-                return (floor, budget);
-            }
-            budget = needs;
         }
     }
 }
 
-/// The first of `entries` that fit in `room` tokens under `head`, and the
-/// count of those `budget` left out.
-fn listing(head: &str, entries: &[String], room: u64, budget: u64) -> String {
-    rows(head, entries, room, |kept| {
+/// The first of `entries` that fit in `room` under `head`, and the count of
+/// those left out.
+fn listing(head: &str, entries: &[String], room: Room) -> String {
+    rows(head, entries, room.tokens, |kept| {
         if kept == entries.len() {
             return String::new();
         }
         let what = counted([(entries.len() - kept, ("item", "items"))]);
         let gap = if kept == 0 { "\n\n" } else { "\n" };
         let how = "Raise budget, or list fewer with a glob.";
-        format!("{gap}{}", left_out(&what, budget, how))
+        format!("{gap}{}", left_out(&what, Some(room.budget), how))
     })
 }
 
@@ -145,7 +122,7 @@ pub(super) fn takes_hint(answer: &FileAnswer, budget: u64) -> bool {
     let len = if view.cuts_to_lines() {
         view.len()
     } else {
-        view.fit(budget, "").len()
+        view.fit(Room::whole(budget), "").len()
     };
     len < bytes(budget)
 }
@@ -159,7 +136,7 @@ pub(super) fn one(
     budget: Option<u64>,
 ) -> String {
     let budget = budget.unwrap_or(u64::MAX);
-    let text = view(answer).fit(budget, "");
+    let text = view(answer).fit(Room::whole(budget), "");
     let hint = related_hint(units, related);
     if text.len() + hint.len() <= bytes(budget) {
         text + &hint
@@ -171,11 +148,12 @@ pub(super) fn one(
 /// What stands between two files of a batch.
 const SEPARATOR: &str = "\n\n";
 
-/// What a batch prints: its files, in the order asked, then the line that
-/// says where a deadline stopped it.
+/// What a batch prints: its files, in the order asked, then a line that names
+/// those it leaves out.
 struct Batched<'a> {
     files: Vec<(&'a Path, Printed<'a>)>,
-    stopped: Option<String>,
+    /// Those the deadline stopped the batch before.
+    unread: &'a [PathBuf],
 }
 
 impl<'a> Batched<'a> {
@@ -187,83 +165,106 @@ impl<'a> Batched<'a> {
                 (path.as_path(), Printed::Fixed(line))
             }
         });
-        let read = answer.files.len();
-        let stopped = (read < answer.asked).then(|| {
-            format!(
-                "# batch read stopped — deadline exceeded after {read}/{} {}. \
-                 Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>.",
-                answer.asked,
-                format::noun(answer.asked, "file", "files")
-            )
-        });
         Self {
             files: files.collect(),
-            stopped,
+            unread: &answer.unread,
         }
     }
 
     fn fits(&self, budget: u64) -> bool {
         let files = self.files.iter().map(|(_, file)| file.len());
-        let lens = files.chain(self.stopped.iter().map(String::len));
+        let left = self.left(self.files.len(), budget);
+        let lens = files.chain(left.iter().map(String::len));
         let len: usize = lens.map(|len| len + SEPARATOR.len()).sum();
         len.saturating_sub(SEPARATOR.len()) <= bytes(budget)
     }
 
-    /// `files` as they print, the line on the deadline, and the line `left`.
-    fn joined(&self, files: impl Iterator<Item = String>, left: Option<String>) -> String {
-        let lines = self.stopped.clone().into_iter().chain(left);
-        files.chain(lines).collect::<Vec<_>>().join(SEPARATOR)
+    /// The line that names the files after the first `kept`, which the
+    /// deadline or `budget` left out. `None` when there are none.
+    fn left(&self, kept: usize, budget: u64) -> Option<String> {
+        let cut = &self.files[kept..];
+        let paths = cut.iter().map(|&(path, _)| path);
+        let paths = paths.chain(self.unread.iter().map(PathBuf::as_path));
+        let paths: Vec<String> = paths.map(|path| shown::path(path).to_string()).collect();
+        if paths.is_empty() {
+            return None;
+        }
+        let what = counted([(paths.len(), ("file", "files"))]);
+        let paths = argument("path", "paths", &paths);
+        let how = if self.unread.is_empty() {
+            format!("Read on with {paths}.")
+        } else {
+            format!("The time for one batch (TILTH_BATCH_TIMEOUT) ran out; read on with {paths}.")
+        };
+        Some(left_out(&what, (!cut.is_empty()).then_some(budget), &how))
     }
+}
+
+/// `files` as they print, then the line on those `left` out.
+fn joined(files: impl Iterator<Item = String>, left: Option<String>) -> String {
+    files.chain(left).collect::<Vec<_>>().join(SEPARATOR)
 }
 
 /// One file of a batch over its budget, for a share of it to cut.
 struct Part<'a> {
     file: &'a Printed<'a>,
+    /// That of the call.
+    budget: u64,
+    /// Kept free, for the budget its last line names to grow into.
+    spare: u64,
     /// ` of <path>`, for the last line of a cut text: the header is far
     /// above it there, and a line of the file can look like one.
     of: String,
-    /// The tokens the separator and `of` take of the file's share.
-    beside: u64,
     /// The least the file prints.
     floor: String,
-    /// The tokens its floor and its whole print take, all included.
+    /// The tokens its floor, with those it keeps free, and its whole print
+    /// take, each with the separator.
     least: u64,
     most: u64,
 }
 
+/// The tokens `text` takes in a batch, with the separator.
+fn separated(text: usize) -> u64 {
+    estimate_tokens((text + SEPARATOR.len()) as u64)
+}
+
 impl<'a> Part<'a> {
-    fn of(path: &Path, file: &'a Printed<'a>) -> Self {
+    fn of(path: &Path, file: &'a Printed<'a>, budget: u64, spare: u64) -> Self {
         let of = if file.cuts_to_lines() {
             format!(" of {}", shown::path(path))
         } else {
             String::new()
         };
-        let beside = estimate_tokens((SEPARATOR.len() + of.len()) as u64);
-        let most = estimate_tokens((file.len() + SEPARATOR.len()) as u64);
-        let (mut floor, budget) = file.floor();
-        let mut least = budget + beside;
+        let most = separated(file.len());
+        let mut floor = file.fit(Room { tokens: 0, budget }, &of);
+        let mut least = separated(floor.len()) + spare;
         if most <= least {
             (floor, least) = (file.whole(), most);
         }
         Self {
             file,
+            budget,
+            spare,
             of,
-            beside,
             floor,
             least,
             most,
         }
     }
 
-    /// The file within `share`, or within the least it takes: what a read of
-    /// it alone shows in the budget that leaves it.
+    /// The file within `share` of the budget, or the least it prints.
     fn within(&self, share: u64) -> String {
-        if share.max(self.least) >= self.most {
-            self.file.whole()
-        } else {
-            let budget = share.max(self.least) - self.beside;
-            self.file.fit(budget, &self.of)
+        if share >= self.most {
+            return self.file.whole();
         }
+        if share <= self.least {
+            return self.floor.clone();
+        }
+        let room = Room {
+            tokens: share.saturating_sub(separated(0) + self.spare),
+            budget: self.budget,
+        };
+        self.file.fit(room, &self.of)
     }
 }
 
@@ -279,33 +280,40 @@ pub(super) fn batch_fits(answer: &Batch, budget: u64) -> bool {
 pub(super) fn batch(answer: &Batch, budget: Option<u64>) -> String {
     let batch = Batched::of(answer);
     let files = batch.files.iter();
-    let Some(budget) = budget.filter(|&budget| !batch.fits(budget)) else {
-        return batch.joined(files.map(|(_, file)| file.whole()), None);
-    };
-    let parts: Vec<Part> = files.map(|(path, file)| Part::of(path, file)).collect();
-    let stopped = batch.stopped.iter().map(|line| {
-        let tokens = estimate_tokens((line.len() + SEPARATOR.len()) as u64);
-        (tokens, tokens)
-    });
+    let budget = budget.unwrap_or(u64::MAX);
+    let unread = batch.left(files.len(), budget);
+    if batch.fits(budget) {
+        return joined(files.map(|(_, file)| file.whole()), unread);
+    }
+    let stopped = unread.as_ref().map(|line| separated(line.len()));
+    let whole = files.clone().map(|(_, file)| separated(file.len()));
+    let spare = more_digits(budget, whole.chain(stopped).sum());
+    let parts: Vec<Part> = files
+        .map(|(path, file)| Part::of(path, file, budget, spare))
+        .collect();
     let costs = parts.iter().map(|part| (part.least, part.most));
+    let stopped = stopped.map(|tokens| (tokens, tokens));
     let costs: Vec<(u64, u64)> = costs.chain(stopped).collect();
     if let Some(share) = fair_share(&costs, budget) {
-        return batch.joined(parts.iter().map(|part| part.within(share)), None);
+        return joined(parts.iter().map(|part| part.within(share)), unread);
     }
-    let floors = |kept: usize| parts.iter().take(kept).map(|part| part.floor.clone());
-    let left = |kept: usize| {
-        let paths = batch.files.iter().skip(kept).map(|(path, _)| path);
-        let paths: Vec<String> = paths.map(|p| shown::path(p).to_string()).collect();
-        let what = counted([(paths.len(), ("file", "files"))]);
-        let how = format!("Read on with {}.", argument("path", "paths", &paths));
-        (!paths.is_empty()).then(|| left_out(&what, budget, &how))
-    };
-    longest(
-        parts.len().saturating_sub(1),
-        budget,
-        |more| batch.joined(floors(1 + more), None),
-        |more| batch.joined(floors(1 + more), left(1 + more)),
-    )
+    let left = |kept: usize| batch.left(kept, budget);
+    let kept = (1..parts.len()).rev().find(|&kept| {
+        let floors: u64 = parts[..kept].iter().map(|part| part.least).sum();
+        floors + left(kept).map_or(0, |line| estimate_tokens(line.len() as u64)) <= budget
+    });
+    let kept = kept.unwrap_or(1);
+    let floors = parts.into_iter().take(kept).map(|part| part.floor);
+    joined(floors, left(kept))
+}
+
+/// How many more digits `whole` has than `budget`, the call's for a batch
+/// that takes `whole` tokens. Every file the budget cuts names it, so one more
+/// digit makes each of them longer while the batch gains a token. Each keeps a
+/// token free for every digit to come, so a larger budget never shows less.
+fn more_digits(budget: u64, whole: u64) -> u64 {
+    let digits = |n: u64| n.checked_ilog10().unwrap_or(0);
+    digits(whole).saturating_sub(digits(budget)).into()
 }
 
 /// The "Related:" hint naming `units`, each as `related` shows it: the

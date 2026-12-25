@@ -1,5 +1,5 @@
 # TREE/core/engine.rs (131 lines, ~1.1k tokens) [outline]
 
-> Outline shortened: signatures and docs left out; 0 of 4 entries shown. Read lines with section, or search a name.
+... truncated: 4 entries, all signatures and docs left out (budget: 200). Read lines with section, or search a name.
 
 ... truncated: 3 files left out (budget: 200). Read on with paths ["TREE/docs/guide.md", "TREE/core/context.rs", "TREE/core/router.rs"].

@@ -1,5 +1,3 @@
 # TREE/core/engine.rs (131 lines, ~1.1k tokens) [signature]
 
-1:173|use crate::core::context::Context;
-
-... truncated: 4 declarations from line 2 on left out (budget: 92). Raise budget, or read section "2-131".
+... truncated: 5 declarations from line 1 on left out (budget: 92). Line 1 needs a budget of 108; read on after it with section "2-131".

@@ -52,7 +52,7 @@ Line 35 of the section on the context.
 Line 36 of the section on the context.
 Line 37 of the section on the context.
 Line 38 of the section on the context.
-… (21 more lines — pass --expand to see the full section)
+... truncated: 21 lines left out. Read them with path "docs/guide.md" and section "44-64".
 
 ## Tests (7/40)
   tests/context_00.rs:3 — let ctx = Context::new();
@@ -245,6 +245,6 @@ pkg_08/use_171.rs (6)
 pkg_08/use_172.rs (6)
 pkg_08/use_173.rs (6)
 pkg_08/use_174.rs (6)
-... and 108 more files with 431 matches. Narrow with scope or glob.
+... truncated: 108 files with 431 matches left out. Narrow with scope or glob.
 
 (~1.6k tokens)

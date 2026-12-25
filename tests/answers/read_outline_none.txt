@@ -1,3 +1,3 @@
 # TREE/core/engine.rs (131 lines, ~1.1k tokens) [outline]
 
-> Outline shortened: signatures and docs left out; 0 of 4 entries shown. Read lines with section, or search a name.
+... truncated: 4 entries, all signatures and docs left out (budget: 80). Read lines with section, or search a name.

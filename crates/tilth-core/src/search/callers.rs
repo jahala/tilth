@@ -16,7 +16,7 @@ use super::callee_query::each_callee;
 use super::scope::{Caller, call_head, call_qualifier, walk_to_enclosing_definition};
 use crate::error::TilthError;
 use crate::lang::table::spec;
-use crate::lang::treesitter::FUNCTION_KINDS;
+use crate::lang::treesitter::{FUNCTION_KINDS, nodes};
 use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, outline_language,
 };
@@ -406,9 +406,7 @@ pub(super) fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(S
     }
     let (lang, lines) = (parsed.lang(), parsed.text().lines().collect::<Vec<_>>());
     let lines = lines.as_slice();
-    let mut cursor = parsed.root().walk();
-    loop {
-        let node = cursor.node();
+    for node in nodes(parsed.root()) {
         if let Some(definition) = super::scope::definition(node, lines, lang)
             && names.contains(definition.name())
             && !definition.is_bodiless()
@@ -417,20 +415,8 @@ pub(super) fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(S
         {
             owners.push((definition.name().to_owned(), owner));
         }
-        if cursor.goto_first_child() || cursor.goto_next_sibling() {
-            continue;
-        }
-        let mut done = true;
-        while cursor.goto_parent() {
-            if cursor.goto_next_sibling() {
-                done = false;
-                break;
-            }
-        }
-        if done {
-            return owners;
-        }
     }
+    owners
 }
 
 /// Is `path` a code file the walk would parse, over the size cap, whose text

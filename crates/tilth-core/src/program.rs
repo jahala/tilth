@@ -38,15 +38,16 @@ pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }
 pub mod lines {
-    pub use crate::lines::{line_of, lines_between, lines_of};
+    pub use crate::lines::{line_of, lines_between};
 }
 pub mod manifests {
     pub use crate::manifests::{cargo_members, go_module_path, npm_members, pnpm_members};
 }
+pub mod markdown {
+    pub use crate::markdown::{Heading, Markdown, heading_text};
+}
 pub mod outline {
-    pub use crate::outline::{
-        Declared, heading_level, heading_text, parse_markdown, walk_top_level,
-    };
+    pub use crate::outline::{Declared, walk_top_level};
 }
 pub mod parser {
     pub use crate::parser::{tree, tree_as_written};

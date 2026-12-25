@@ -10,7 +10,6 @@ use super::args::Args;
 use super::walk_for_call;
 use crate::scope::{self, ServerRoot, anchor_path};
 use crate::search::{self, Door, Kind, Query};
-use crate::types::estimate_tokens;
 
 /// What a `tilth_search` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
@@ -61,7 +60,6 @@ pub(in crate::mcp) fn tool_search(
     let root = request.root;
     let (scope, fallback) =
         scope::mcp(request.scope, root, server_root, config).map_err(|e| e.to_string())?;
-    let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
     let context = request
         .context
         .map(|context| anchor_path(context, root, "context"))
@@ -80,18 +78,16 @@ pub(in crate::mcp) fn tool_search(
         context: context.as_deref(),
         full: request.full,
         expand: request.expand,
-        // The fallback note prints above the answer, inside the same budget.
-        budget: request
-            .budget
-            .saturating_sub(estimate_tokens(result.len() as u64)),
+        budget: request.budget,
+        fallback,
     };
-    result.push_str(&search::answer(&query, cache, bloom).map_err(|e| e.to_string())?);
-    Ok(result)
+    search::answer(&query, cache, bloom).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::estimate_tokens;
     use tilth_core::BloomFilterCache;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::program::{canonical, shown};
@@ -619,13 +615,24 @@ mod tests {
         assert_floor(query, &out);
     }
 
-    /// The scope warning prints above the answer, inside its budget.
+    /// The scope warning prints above the answer, inside its budget, and the
+    /// line on what that left out names the budget of the call.
     #[test]
     fn a_scope_warning_is_inside_the_budget() {
         let tree = Tree::new();
-        for budget in [300, 600, 1500] {
+        let queries = [
+            ("Context", "symbol"),
+            ("Router,Context,Engine", "symbol"),
+            ("new", "callers"),
+        ];
+        for ((query, kind), budget) in queries
+            .into_iter()
+            .flat_map(|query| [300, 600, 1500].map(|budget| (query, budget)))
+        {
             let out = run_search(&serde_json::json!({
-                "query": "Context",
+                "query": query,
+                "kind": kind,
+                "full": true,
                 "scope": "no/such/dir",
                 "root": tree.scope,
                 "budget": budget,
@@ -635,6 +642,10 @@ mod tests {
                 crate::fit::fits(&out, budget),
                 "{} tokens at {budget}",
                 estimate_tokens(out.len() as u64)
+            );
+            assert!(
+                out.contains(&format!(" left out (budget: {budget}). ")),
+                "{out}"
             );
         }
     }
@@ -798,10 +809,15 @@ mod tests {
             "\n\n> Read as one text, comma included. `kind: \"regex\"` with query \
              `parse_cargo|parse_go` reads it as a list: 2 matches."
         );
+        assert_eq!(
+            notes("regex", "parse_go(a: u8, b: u8)", "*.rs"),
+            "\n\n> Read as a pattern. `kind: \"content\"` with query `parse_go(a: u8, b: u8)` \
+             reads it as literal text: 1 match."
+        );
     }
 
     /// No line where the other reading finds nothing in the files searched,
-    /// where there is none, and where the search was for a pattern.
+    /// and where there is none.
     #[test]
     fn an_empty_answer_offers_no_reading_that_finds_nothing() {
         for (kind, query, glob) in [
@@ -814,6 +830,7 @@ mod tests {
             ("content", "absent", "*.rs"),
             ("symbol", "absent", "*.rs"),
             ("regex", "^absent ", "*.rs"),
+            ("regex", "absent", "*.rs"),
         ] {
             assert_eq!(notes(kind, query, glob), "", "{kind} {query} in {glob}");
         }

@@ -23,9 +23,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     for p in PATHS {
-        // Exercise a few representative def_range shapes.
-        let _ = strip_noise(content, Path::new(p), LineRange::new(1, line_count));
-        let _ = strip_noise(content, Path::new(p), LineRange::new(1, line_count.min(5)));
-        let _ = strip_noise(content, Path::new(p), None);
+        // The whole text, its first lines, and lines past its end.
+        let first = LineRange::one(1);
+        for last in [line_count, line_count.min(5), line_count + 5] {
+            let _ = strip_noise(content, Path::new(p), first.joined(LineRange::one(last)));
+        }
     }
 });
