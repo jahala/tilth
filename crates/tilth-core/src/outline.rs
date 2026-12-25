@@ -647,7 +647,7 @@ main() {
             std::path::Path::new("main.sh"),
             &parse(BASH_FIXTURE, Lang::Bash),
             main.lines(),
-            &crate::index::bloom::BloomFilterCache::new(),
+            &crate::bloom::BloomFilterCache::new(),
         );
         let resolved = callees.resolved.into_iter().map(|callee| callee.name);
         let names: Vec<String> = resolved.chain(callees.unresolved).collect();

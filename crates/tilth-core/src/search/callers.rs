@@ -139,7 +139,7 @@ pub struct UnreadSide {
 pub fn find_callers_batch<T, F>(
     targets: &HashSet<String>,
     walk: Walk<'_>,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     limits: Option<&HashMap<String, usize>>,
     per_file: F,
 ) -> Result<CallerWalk<T>, TilthError>
@@ -279,7 +279,7 @@ pub(super) fn walk_naming<'w, T, F>(
     words_in: impl Fn(&Path) -> &'w HashSet<String> + Sync,
     walk: Walk<'_>,
     visit: impl Fn(&Path) + Sync,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     per_file: F,
 ) -> Result<(Vec<T>, Vec<PathBuf>), TilthError>
 where
@@ -301,7 +301,7 @@ pub(super) fn walk_until_spent<T, F>(
     tally: &Tally,
     walk: Walk<'_>,
     visit: impl Fn(&Path) + Sync,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     per_file: F,
 ) -> Result<Named<T>, TilthError>
 where
@@ -364,7 +364,7 @@ pub(super) fn split_scans<T>(files: Vec<(DirEntry, Scan<T>)>) -> (Vec<T>, Vec<Pa
 fn read_naming<T>(
     path: &Path,
     words: &HashSet<String>,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     per_file: impl Fn(&Path, &Parsed, &HashSet<String>) -> Option<T>,
 ) -> Option<Scan<T>> {
     let any_of: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -531,7 +531,7 @@ mod tests {
              def main():\n    helper()\n\nhelper()\n",
         )
         .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("helper".to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -596,7 +596,7 @@ mod tests {
         )
         .unwrap();
 
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("helper_after".to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -663,7 +663,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 std::fs::write(dir.path().join(format!("def.{ext}")), definition).unwrap();
                 std::fs::write(dir.path().join(format!("use.{ext}")), call).unwrap();
-                let bloom = crate::index::bloom::BloomFilterCache::new();
+                let bloom = crate::bloom::BloomFilterCache::new();
                 let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
                 let walk = find_callers_batch(
                     &targets,
@@ -791,7 +791,7 @@ mod tests {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
         let root = canonical::path(dir.path()).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fmtx".to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -876,7 +876,7 @@ mod tests {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
         let root = canonical::path(dir.path()).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -934,7 +934,7 @@ mod tests {
             std::fs::write(dir.path().join(file), source).unwrap();
         }
         let root = canonical::path(dir.path()).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("fzz".to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -1455,7 +1455,7 @@ mod tests {
     fn caller_labels(file: &str, source: &str, target: &str) -> Vec<(u32, String)> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(file), source).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once(target.to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -1489,7 +1489,7 @@ mod tests {
     ) -> Vec<(u32, Option<String>)> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(file), source).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once(target.to_string()).collect();
         let found = find_callers_batch(
             &targets,
@@ -1840,7 +1840,7 @@ mod tests {
             format!("{pad}fn b() {{ renew(); }}\n"),
         )
         .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = std::iter::once("new".to_string()).collect();
         let walk = find_callers_batch(
             &targets,
@@ -1874,7 +1874,7 @@ mod tests {
         find_callers_batch(
             &HashSet::from(["go".to_owned()]),
             Walk::new(dir.path(), config),
-            &crate::index::bloom::BloomFilterCache::new(),
+            &crate::bloom::BloomFilterCache::new(),
             limits.as_ref(),
             |sites| sites[0].1.path.strip_prefix(dir.path()).unwrap().to_owned(),
         )
@@ -1922,7 +1922,7 @@ mod tests {
             let walked = find_callers_batch(
                 &HashSet::from([target.to_owned()]),
                 Walk::new(dir.path(), WalkConfig::default()),
-                &crate::index::bloom::BloomFilterCache::new(),
+                &crate::bloom::BloomFilterCache::new(),
                 None,
                 |sites| sites.len(),
             )
@@ -1952,7 +1952,7 @@ mod tests {
             "fn q() {\n    quiet();\n    quiet();\n    free();\n}\n",
         )
         .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let targets: HashSet<String> = ["busy", "quiet", "free"]
             .into_iter()
             .map(String::from)

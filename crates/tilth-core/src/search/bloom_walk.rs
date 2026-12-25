@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::index::bloom::BloomFilterCache;
+use crate::bloom::BloomFilterCache;
 
 /// Read `path`, validate size, and pass through only when at least one
 /// target is bloom-positive. Returns the content for the next stage, or

@@ -37,8 +37,6 @@ crates/tilth-core/src/
       bound.rs         Names: what a file's imports bind, and whether its own code gives a name another meaning at a place. The one rule leads and deps ask.
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for, and Sought which calls can mean none of them by their language and form.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
-  index/
-    bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check. A filter answers only for the text it was built from.
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
     mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
@@ -52,7 +50,8 @@ crates/tilth-core/src/
   data/                DataOutline: the keys, list items and documents of a JSON, YAML or TOML text as entries, each with its lines and a short value. A DataFormat is no Lang, so symbol search never lists a key. A file per format says what its grammar's tree means; yaml.rs reads a document again without the lines that stop its grammar.
   source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search. SKIP_DIRS are the directories no walk enters.
   cache.rs             OutlineCache — for each file, what was made of one text of it: the parse (Parsed), the code outline (Outline) and the text outlines by line cap. Answers only for that text, which the caller hands in; it reads no file. Shared across tools.
-  fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and index/bloom.rs check an entry by. Never a file's modification time.
+  bloom.rs             BloomFilterCache — for each file, a Bloom filter of its names, for a fast "may this file hold the name?" before a parse. A filter answers only for the text it was built from.
+  fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and bloom.rs check an entry by. Never a file's modification time.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0.

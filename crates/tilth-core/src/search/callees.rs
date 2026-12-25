@@ -7,8 +7,8 @@ use super::callee_query::each_callee;
 use super::deps::read_code;
 use super::deps::taken::{Files, Held, Place, User, Uses, Word, passed_on};
 use super::scope::{is_own, is_word_char, owners_around, receiver};
+use crate::bloom::BloomFilterCache;
 use crate::imports::written_out;
-use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::Thing;
 use crate::lang::import_rules::Binding;
 use crate::lang::table::spec;
@@ -722,7 +722,7 @@ pub fn resolve_second_hops(
     parents: Vec<ResolvedCallee>,
     first_hop: &[ResolvedCallee],
     (source_path, source): (&Path, &Parsed),
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     budget: usize,
 ) -> Vec<ResolvedCalleeNode> {
     let mut visited: HashSet<(PathBuf, u32)> = first_hop
@@ -771,7 +771,7 @@ fn parse_file(path: &Path) -> Option<Parsed> {
 fn resolve_second_hop(
     parent: &ResolvedCallee,
     parsed: &Parsed,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     visited: &HashSet<(PathBuf, u32)>,
 ) -> Vec<ResolvedCallee> {
     let mut resolved = resolve_callees(&parent.file, parsed, parent.lines, bloom).resolved;

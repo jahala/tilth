@@ -19,10 +19,6 @@ use crate::lang::spec::NameRule;
 use crate::lang::table::spec;
 use crate::types::{FileType, Lang};
 
-// ---------------------------------------------------------------------------
-// BloomFilterCache
-// ---------------------------------------------------------------------------
-
 /// The most memory the cached filters may hold, by [`entry_bytes`]. On
 /// 2026-11-11 a callers walk over a cargo registry source of 1,420 crates
 /// (1.9 GB, 67,762 files cached) filled 77 MB, when the filters left out the
@@ -176,10 +172,6 @@ fn build_filter(content: &str, lang: Option<Lang>) -> BloomFilter {
     filter
 }
 
-// ---------------------------------------------------------------------------
-// Name extraction
-// ---------------------------------------------------------------------------
-
 /// Every name in `content`, wherever it stands: in code, a string, a
 /// comment, a heredoc or a regex alike.
 ///
@@ -237,10 +229,6 @@ impl<'a> Iterator for Names<'a> {
         Some(&src[start..self.pos])
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

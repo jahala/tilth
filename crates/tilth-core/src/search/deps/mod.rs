@@ -215,7 +215,7 @@ pub enum Link {
 pub fn analyze_deps(
     path: &Path,
     scope: &Path,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     config: WalkConfig,
 ) -> Result<DepsResult, TilthError> {
     // Canonicalize both, so the walk names files the way import resolution
@@ -648,7 +648,7 @@ fn callers_of(
     importers: &[Importer],
     walk: Walk<'_>,
     manifests: &Manifests,
-    bloom: &crate::index::bloom::BloomFilterCache,
+    bloom: &crate::bloom::BloomFilterCache,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<HashMap<PathBuf, Dependent>, TilthError> {
     let Wide { searched, every } = &target.names;
@@ -983,7 +983,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(file);
         fs::write(&path, content).unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         analyze_deps(&path, tmp.path(), &bloom, WalkConfig::default())
             .unwrap()
             .uses_external
@@ -1002,7 +1002,7 @@ mod tests {
             "\u{feff}#include \"b.h\"\n#include \"c.h\"\nint a() { return b() + c(); }\n",
         )
         .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let deps = analyze_deps(&a, tmp.path(), &bloom, WalkConfig::default()).unwrap();
         let mut local: Vec<String> = deps
             .uses_local
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     fn dependents_of(root: &Path, rel: &str) -> Vec<(String, Vec<String>, Option<String>)> {
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
         let root = &canonical::path(root).unwrap();
         result
@@ -1158,7 +1158,7 @@ mod tests {
             "a.ts",
             "import { height, depth } from './size';\nheight();\ndepth();\n",
         );
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let config = WalkConfig::default();
         let result = analyze_deps(&root.join("size.ts"), &root, &bloom, config).unwrap();
         assert_eq!(result.exported_count, 3);
@@ -1212,7 +1212,7 @@ mod tests {
             dependents_of(&root, "lib.py"),
             [("main.py".to_string(), vec!["größe".to_string()], None)]
         );
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("main.py"), &root, &bloom, WalkConfig::default()).unwrap();
         let local: Vec<(&Path, &[String])> = result
@@ -1276,7 +1276,7 @@ mod tests {
             "index.ts",
             "export { y } from \"./y\";\nimport { z } from \"./z\";\n",
         );
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("index.ts"), &root, &bloom, WalkConfig::default()).unwrap();
         let local: Vec<&Path> = result.uses_local.iter().map(|d| d.unit.path()).collect();
@@ -1689,7 +1689,7 @@ mod tests {
         let pad = "# padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
         write(&root, "big.py", &format!("import service\n{pad}"));
         write(&root, "other_big.py", &pad);
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(
             &root.join("service.py"),
             &root,
@@ -1712,7 +1712,7 @@ mod tests {
             &format!("def place_order():\n    place_order()\n{pad}"),
         );
         write(&root, "big.py", &format!("place_order()\n{pad}"));
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(
             &root.join("service.py"),
             &root,
@@ -1786,7 +1786,7 @@ mod tests {
                 &format!("named_{big}"),
                 &format!("{import}\n{}", pad(entry_word)),
             );
-            let bloom = crate::index::bloom::BloomFilterCache::new();
+            let bloom = crate::bloom::BloomFilterCache::new();
             let result =
                 analyze_deps(&root.join(entry), &root, &bloom, WalkConfig::default()).unwrap();
             assert_eq!(
@@ -1815,7 +1815,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = canonical::path(tmp.path()).unwrap();
             write(&root, file, source);
-            let bloom = crate::index::bloom::BloomFilterCache::new();
+            let bloom = crate::bloom::BloomFilterCache::new();
             let result =
                 analyze_deps(&root.join(file), &root, &bloom, WalkConfig::default()).unwrap();
             assert_eq!(result.exported_count, 1, "{file}");
@@ -2016,7 +2016,7 @@ mod tests {
         ] {
             write(&root, rel, content);
         }
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let till = root.join("src/till.rs");
         let result = analyze_deps(&till, &root, &bloom, WalkConfig::default()).unwrap();
         let found: Vec<(String, InTests, InTests)> = result
@@ -2182,7 +2182,7 @@ mod tests {
         target.push_str("}\n");
         write(&root, "lib.go", &target);
         write(&root, "app.go", "package p\n\nfunc main() {\n\tRun()\n}\n");
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("lib.go"), &root, &bloom, WalkConfig::default()).unwrap();
         assert_eq!(result.exported_count, MAX_EXPORTED_SYMBOLS + 6);
@@ -2222,7 +2222,7 @@ mod tests {
         for (rel, content) in files {
             write(&root, rel, content);
         }
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(
             &root.join("Till.java"),
             &root,
@@ -2255,7 +2255,7 @@ mod tests {
             "app.py",
             "from lib import run\n\ndef main():\n    run()\n",
         );
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join("lib.py"), &root, &bloom, WalkConfig::default()).unwrap();
         assert_eq!(result.exported_count, MAX_EXPORTED_SYMBOLS + 5);
@@ -2367,7 +2367,7 @@ mod tests {
             )
             .unwrap();
         }
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(
             &dir.path().join("target.ts"),
             dir.path(),
@@ -2395,7 +2395,7 @@ mod tests {
         );
         write(&root, "src/foo.rs", "pub fn run_engine() {}\n");
         write(&root, "src/bar.rs", "pub fn build() {}\n");
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let main = analyze_deps(
             &root.join("src/main.rs"),
             &root,
@@ -2452,7 +2452,7 @@ mod tests {
             "app.js",
             "const { tally, Ledger } = require(\"./ledger\");\nconst EventEmitter = require(\"node:events\").EventEmitter;\nconst parser = require(\"body-parser\");\nfunction main() {\n  const book = Ledger.forge();\n  return tally(1) + book.settle();\n}\nmodule.exports = { main };\n",
         );
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let app = analyze_deps(&root.join("app.js"), &root, &bloom, WalkConfig::default()).unwrap();
         let local: Vec<(&Path, &[String])> = app
             .uses_local
@@ -2633,7 +2633,7 @@ mod tests {
     /// Each dependent of `rel`, sorted, with whether an import of the target
     /// confirms it (`false`: found by name only) and the file it goes through.
     fn links_of(root: &Path, rel: &str) -> Vec<(String, bool, Option<String>)> {
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
         let root = &canonical::path(root).unwrap();
         let rel = |p: &Path| crate::test_paths::relative(p, root);
@@ -2815,7 +2815,7 @@ mod tests {
         for (rel, content) in files {
             write(&root, rel, content);
         }
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join(target), &root, &bloom, WalkConfig::default()).unwrap();
         let mut dependents: Vec<(String, bool)> = result
@@ -2976,7 +2976,7 @@ mod tests {
     /// The local units `rel` uses, relative to `root` (see `shown_unit`),
     /// and the external modules it uses.
     fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
         let root = &canonical::path(root).unwrap();
         let local = result
@@ -3171,7 +3171,7 @@ mod tests {
     #[test]
     fn a_directory_is_no_target() {
         let tmp = tempfile::tempdir().unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         assert!(analyze_deps(tmp.path(), tmp.path(), &bloom, WalkConfig::default()).is_err());
     }
 
@@ -3284,7 +3284,7 @@ mod tests {
     /// The local units `rel` uses (see `shown_unit`), each with the names
     /// it uses from the unit.
     pub(super) fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)> {
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
         let root = &canonical::path(root).unwrap();
         result
@@ -3446,7 +3446,7 @@ mod tests {
         for (rel, content) in files {
             write(&root, rel, content);
         }
-        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let bloom = crate::bloom::BloomFilterCache::new();
         let result =
             analyze_deps(&root.join(target), &root, &bloom, WalkConfig::default()).unwrap();
         let mut calls: Vec<(String, u32, String, Link)> = result

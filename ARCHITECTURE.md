@@ -81,6 +81,8 @@ crates/tilth-core/src/
 ├── markdown.rs      Markdown: the headings of a text, each with its
 │                    level, text and the lines of its section, and how
 │                    many fenced code blocks it has
+├── bloom.rs         BloomFilterCache: a Bloom filter of each file's names,
+│                    for a fast "may this file hold the name?"
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
@@ -145,40 +147,35 @@ crates/tilth-core/src/
 │                        the search-time `[in foo]` suffix; Caller,
 │                        the scope a call sits in
 │
-├── lang/            Language detection + tree-sitter wrapper, and all that
-│   │                is true of one language alone
-│   ├── mod.rs           What a path, a name or a text says of a language:
-│   │                    detect_file_type, outline_language (its grammar),
-│   │                    is_test_file, package_root
-│   ├── table.rs         spec, the one dispatch from a Lang to its LangSpec
-│   ├── <lang>.rs        One LangSpec per language, or `<lang>/` where its
-│   │                    import rules have a file of their own
-│   ├── spec.rs          LangSpec, what a language is to tilth, and the
-│   │                    types of its fields
-│   ├── entries.rs       header, header_end and doc_comment: what most
-│   │                    languages' outline entries say of a node, and where
-│   │                    its header stops and its code starts
-│   ├── test_calls.rs    called_tests: the describe/it/test calls most
-│   │                    languages' test files are made of
-│   ├── definitions.rs   Definitions, the table in which a language says what
-│   │                    its nodes define; Thing, what a definition is, with
-│   │                    its label, its weight, its kind of outline entry and
-│   │                    whether it holds members;
-│   │                    Reader, who asks
-│   ├── import_rules.rs  ImportRules, how a language's files name other
-│   │                    modules, share a package and pass names on, and which
-│   │                    imports leave the project; Import and the other data its reader
-│   │                    gives; the node helpers the readers share
-│   ├── detection.rs     Generated / minified detection
-│   └── treesitter.rs    extract_definition_name, bound_parts (the names in a
-│                        pattern), one_line (a node's text without its
-│                        comments), the kinds that wrap definitions,
-│                        compiled_query (the compiled-`Query` cache)
-│
-└── index/           Pre-computed indexes used by the relational-query paths
-    ├── mod.rs
-    └── bloom.rs         Per-file Bloom filter for fast "does X contain Y?"
-                         (BloomFilterCache wraps the per-file filters)
+└── lang/            Language detection + tree-sitter wrapper, and all that
+    │                is true of one language alone
+    ├── mod.rs           What a path, a name or a text says of a language:
+    │                    detect_file_type, outline_language (its grammar),
+    │                    is_test_file, package_root
+    ├── table.rs         spec, the one dispatch from a Lang to its LangSpec
+    ├── <lang>.rs        One LangSpec per language, or `<lang>/` where its
+    │                    import rules have a file of their own
+    ├── spec.rs          LangSpec, what a language is to tilth, and the
+    │                    types of its fields
+    ├── entries.rs       header, header_end and doc_comment: what most
+    │                    languages' outline entries say of a node, and where
+    │                    its header stops and its code starts
+    ├── test_calls.rs    called_tests: the describe/it/test calls most
+    │                    languages' test files are made of
+    ├── definitions.rs   Definitions, the table in which a language says what
+    │                    its nodes define; Thing, what a definition is, with
+    │                    its label, its weight, its kind of outline entry and
+    │                    whether it holds members;
+    │                    Reader, who asks
+    ├── import_rules.rs  ImportRules, how a language's files name other
+    │                    modules, share a package and pass names on, and which
+    │                    imports leave the project; Import and the other data its reader
+    │                    gives; the node helpers the readers share
+    ├── detection.rs     Generated / minified detection
+    └── treesitter.rs    extract_definition_name, bound_parts (the names in a
+                         pattern), one_line (a node's text without its
+                         comments), the kinds that wrap definitions,
+                         compiled_query (the compiled-`Query` cache)
 
 src/
 ├── lib.rs           Public API: run (classify a CLI query, then read,
@@ -2079,7 +2076,7 @@ level, no room on a thread's 2 MiB. `tests/deep_nesting.rs` runs every
 tool on files at the bound in the release profile, so a walk that comes
 to take more stack fails there. Checking costs about 2% of the parse.
 
-### `BloomFilterCache` (`tilth-core` `index/bloom.rs`)
+### `BloomFilterCache` (`tilth-core` `bloom.rs`)
 
 Per-file Bloom filters that answer "does file X contain symbol Y?" in
 constant time. Used by `callers.rs` and `callees.rs` to skip files
