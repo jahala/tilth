@@ -337,6 +337,47 @@ mod tests {
         );
     }
 
+    // `outline_saves_enough`: an outline of 80% of the full file's tokens or
+    // more saves too little, and the read returns the full content instead.
+    #[test]
+    fn flat_file_over_the_budget_gets_its_outline_cut_to_fit() {
+        use std::fmt::Write as _;
+        // The same flat file as the test below, read under a budget its
+        // full view cannot fit. Falling back to the full view and cutting it
+        // there showed the first few functions and hid the rest. The outline
+        // path keeps every name it can and says what it left out.
+        let mut src = String::new();
+        for i in 0..2000 {
+            writeln!(src, "pub fn flat_{i}() {{}}").unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, &src).unwrap();
+
+        let cache = OutlineCache::new();
+        let budget = 3_000;
+        let result =
+            read_whole(&path, View::Auto { anchors: false }, Some(budget), &cache).unwrap();
+
+        assert!(
+            !result.contains("[full]"),
+            "an over-budget flat file must not fall back to a cut full view: {}",
+            result.lines().next().unwrap_or("")
+        );
+        assert!(
+            result.contains("[outline]") && result.contains("of 2000 entries shown"),
+            "the outline must say how many of the functions it names: {result}"
+        );
+        assert!(
+            result.contains("fn flat_100"),
+            "the outline must name far more than the first few functions"
+        );
+        assert!(
+            estimate_tokens(result.len() as u64) <= budget,
+            "output must fit the budget"
+        );
+    }
+
     #[test]
     fn flat_file_returns_full_when_outline_barely_compresses() {
         use std::fmt::Write as _;
