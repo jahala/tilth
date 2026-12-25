@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rayon::prelude::*;
+
 use super::answer::{Answer, CommitSummary, Nothing};
+use super::change::FileOverlay;
 use super::error::DiffError;
 use super::moves::cross_file_matching;
 use super::overlay::patch_overlays;
@@ -37,66 +40,22 @@ pub(super) fn log(
         .args(&["--format=%H%x00%P%x00%at%x00%an%x00%s"])
         .range(range)
         .run()?;
-    let mut summaries: Vec<CommitSummary> = Vec::new();
-    let mut empty = None;
-    let mut is_named = false;
-
-    for line in stdout.lines() {
-        let mut fields = line.splitn(5, '\0');
-        let (Some(hash), Some(parents), Some(timestamp), Some(author), Some(message)) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        ) else {
-            continue;
-        };
-
-        // A commit is compared with its first parent; a root commit has
-        // none, so it is compared with the empty tree.
-        let parent = if let Some(p) = parents.split_whitespace().next() {
-            p.to_string()
-        } else {
-            if empty.is_none() {
-                empty = Some(git::empty_tree(repo)?);
-            }
-            empty.clone().unwrap_or_default()
-        };
-        let change = Source::Rev(format!("{parent}..{hash}"));
-        let sides = resolve_sides(&change, repo)?;
-        let raw = run_git_diff(&change, &sides, repo)?;
-        let mut overlays = cross_file_matching(patch_overlays(&raw, &sides, repo));
-        if let Some(spec) = scope {
-            overlays.retain(|o| spec.hit(o).is_some());
-            is_named |= !overlays.is_empty();
-            // `file:function` keeps the commits that changed the function,
-            // and names only it in them. A directory that is gone from disk
-            // shows only in the commits that touched it.
-            if let Some(f) = &spec.function {
-                if overlays.iter().any(|o| spec.hit(o) == Some(Hit::Under)) {
-                    spec.refuse_function()?;
-                }
-                for overlay in &mut overlays {
-                    overlay
-                        .symbol_changes
-                        .retain(|c| c.is_changed() && c.answers_to(f));
-                }
-                overlays.retain(|o| !o.symbol_changes.is_empty());
-            }
-            if overlays.is_empty() {
-                continue;
-            }
-        }
-
-        summaries.push(CommitSummary {
-            hash: hash.to_string(),
-            timestamp: timestamp.parse().ok(),
-            message: message.to_string(),
-            author: author.to_string(),
-            overlays,
-        });
-    }
+    let commits: Vec<Commit> = stdout.lines().filter_map(Commit::of).collect();
+    let empty = git::empty_tree(repo)?;
+    // Each commit is read on its own. All are read before the first error is
+    // looked for, so a range fails with the same one each time.
+    let changed: Vec<Result<Changed, DiffError>> = commits
+        .par_iter()
+        .map(|commit| commit.changed(&empty, repo, scope))
+        .collect();
+    let changed = changed.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let is_named = changed.iter().any(|changed| changed.is_in_scope);
+    let summaries: Vec<CommitSummary> = commits
+        .iter()
+        .zip(changed)
+        .filter(|(_, changed)| scope.is_none() || !changed.overlays.is_empty())
+        .map(|(commit, changed)| commit.summary(changed.overlays))
+        .collect();
 
     if summaries.is_empty() {
         if let Some(spec) = scope.filter(|_| !is_named) {
@@ -111,6 +70,89 @@ pub(super) fn log(
         commits: summaries,
         now,
     })
+}
+
+/// A line of `git log`: one commit.
+struct Commit<'a> {
+    hash: &'a str,
+    /// The first parent, and `None` for a root commit.
+    parent: Option<&'a str>,
+    timestamp: Option<i64>,
+    author: &'a str,
+    message: &'a str,
+}
+
+/// What a commit changed in the scope.
+struct Changed {
+    overlays: Vec<FileOverlay>,
+    /// Whether the commit changed a file of the scope, though maybe not the
+    /// function the scope names.
+    is_in_scope: bool,
+}
+
+impl<'a> Commit<'a> {
+    /// The commit of a `line` of five fields, each but the last ended by NUL.
+    fn of(line: &'a str) -> Option<Self> {
+        let mut fields = line.splitn(5, '\0');
+        Some(Self {
+            hash: fields.next()?,
+            parent: fields.next()?.split_whitespace().next(),
+            timestamp: fields.next()?.parse().ok(),
+            author: fields.next()?,
+            message: fields.next()?,
+        })
+    }
+
+    /// What this commit changed since its first parent, or since the `empty`
+    /// tree for a root commit.
+    fn changed(
+        &self,
+        empty: &str,
+        repo: &Path,
+        scope: Option<&ScopeSpec>,
+    ) -> Result<Changed, DiffError> {
+        let parent = self.parent.unwrap_or(empty);
+        let source = Source::Rev(format!("{parent}..{}", self.hash));
+        let sides = resolve_sides(&source, repo)?;
+        let raw = run_git_diff(&source, &sides, repo)?;
+        let mut overlays = cross_file_matching(patch_overlays(&raw, &sides, repo));
+        let Some(spec) = scope else {
+            return Ok(Changed {
+                overlays,
+                is_in_scope: false,
+            });
+        };
+        overlays.retain(|o| spec.hit(o).is_some());
+        let is_in_scope = !overlays.is_empty();
+        // `file:function` keeps the commits that changed the function, and
+        // names only it in them. A directory that is gone from disk shows
+        // only in the commits that touched it.
+        if let Some(function) = &spec.function {
+            if overlays.iter().any(|o| spec.hit(o) == Some(Hit::Under)) {
+                spec.refuse_function()?;
+            }
+            for overlay in &mut overlays {
+                overlay
+                    .symbol_changes
+                    .retain(|c| c.is_changed() && c.answers_to(function));
+            }
+            overlays.retain(|o| !o.symbol_changes.is_empty());
+        }
+        Ok(Changed {
+            overlays,
+            is_in_scope,
+        })
+    }
+
+    fn summary(&self, overlays: Vec<FileOverlay>) -> CommitSummary {
+        CommitSummary {
+            hash: self.hash.to_owned(),
+            timestamp: self.timestamp,
+            message: self.message.to_owned(),
+            author: self.author.to_owned(),
+            overlays,
+        }
+    }
 }
 
 #[cfg(test)]
