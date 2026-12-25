@@ -144,6 +144,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         members_bare: true,
         dot_follows_value: true,
         macros_open_namespaces: true,
+        bases: &["base_class_clause"],
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_DIRECTORY,

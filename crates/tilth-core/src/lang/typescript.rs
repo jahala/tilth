@@ -57,7 +57,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,
-    call_forms: CallForms::PLAIN,
+    call_forms: CallForms {
+        bases: &["class_heritage"],
+        ..CallForms::PLAIN
+    },
     tests: crate::lang::javascript::TESTS,
     words: crate::lang::javascript::WORDS,
 };

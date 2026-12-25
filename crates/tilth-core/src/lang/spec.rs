@@ -34,6 +34,10 @@ pub(crate) struct CallForms {
     /// Reads the type whose values a definition is called on though it stands
     /// outside of it: `Path` of Kotlin's `fun Path.open()`.
     pub(crate) extended_type: Option<for<'t> fn(Node, &'t str) -> Option<&'t str>>,
+    /// The nodes of a type that name what it builds on. Empty where the code
+    /// writes no types for its values, so that a type it does not name can
+    /// still be the one a member is called on.
+    pub(crate) bases: &'static [&'static str],
 }
 
 impl CallForms {
@@ -44,6 +48,7 @@ impl CallForms {
         dot_follows_value: false,
         macros_open_namespaces: false,
         extended_type: None,
+        bases: &[],
     };
 }
 

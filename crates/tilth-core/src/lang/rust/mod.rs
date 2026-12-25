@@ -157,6 +157,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     call_forms: CallForms {
         dot_follows_value: true,
+        bases: &["for"],
         ..CallForms::PLAIN
     },
     tests: TESTS,

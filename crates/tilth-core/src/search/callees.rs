@@ -179,6 +179,10 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     if is_own(receiver, callee, text) {
         return Through::Own;
     }
+    // Kotlin's `this@Till` and Java's `Till.this` name the type they are of.
+    let outer = receiver.strip_prefix("this@");
+    let outer = outer.or_else(|| receiver.strip_suffix(".this"));
+    let receiver = outer.unwrap_or(receiver);
     let before = text[..callee.start_byte()].trim_end();
     let on_value = before.ends_with("->")
         || (spec(parsed.lang()).call_forms.dot_follows_value && before.ends_with('.'));
@@ -422,14 +426,29 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         if members.is_empty() {
             return ByName::Nothing;
         }
-        if matches!(call.through, Through::Path { .. } | Through::Value) && !is_scoped {
+        let is_on_value =
+            matches!(call.through, Through::Path { .. } | Through::Value) && !is_scoped;
+        if is_on_value {
             self.leave_out_own_type(call, &mut members);
         }
-        // A call runs a body, and the file may name only one of the types.
+        // A call runs a body. What a type with a base does, the other types of
+        // the base do too, so the code around the call has to name one.
         let has_body = |place: &Place| place.thing != Thing::Signature;
+        let may_be_another = |(_, place, on): &(usize, &Place, Option<&str>)| {
+            (place.has_base || !has_body(place))
+                && place.extends.is_none()
+                && !on.is_some_and(|on| self.is_named_around(on))
+        };
+        if is_on_value
+            && members.iter().any(|(_, place, _)| has_body(place))
+            && members.iter().all(may_be_another)
+        {
+            return ByName::Unclear;
+        }
         if !are_of_one_type(&members) && members.iter().any(|(_, place, _)| has_body(place)) {
             members.retain(|(_, place, _)| has_body(place));
         }
+        // The file may name only one of the types.
         let text = self.source.text().as_bytes();
         let is_named = |on: Option<&str>| on.is_some_and(|on| mentions(text, on));
         if !are_of_one_type(&members) && members.iter().any(|(.., on)| is_named(*on)) {
@@ -462,13 +481,17 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         let calls_itself = same.any(|place| {
             place.held.by() == Some(&own) && (place.lines.0..=place.lines.1).contains(&line)
         });
-        let (start, end) = (self.lines.0 as usize - 1, self.lines.1 as usize);
-        let mut around = self.text[start..end.min(self.text.len())].iter();
-        let is_named =
-            around.any(|line| mentions(line.as_bytes(), &own) || mentions(line.as_bytes(), "Self"));
+        let is_named = self.is_named_around(&own) || self.is_named_around("Self");
         if calls_itself || !is_named {
             members.retain(|(.., on)| *on != Some(&own));
         }
+    }
+
+    /// Whether the definition whose calls these are mentions `name`.
+    fn is_named_around(&self, name: &str) -> bool {
+        let (start, end) = (self.lines.0 as usize - 1, self.lines.1 as usize);
+        let mut around = self.text[start..end.min(self.text.len())].iter();
+        around.any(|line| mentions(line.as_bytes(), name))
     }
 
     /// The types and modules around `call`, the nearest first, each by the
@@ -802,14 +825,22 @@ mod tests {
         names
     }
 
-    /// The callees of the function `run` in the first of `files`, a row each
-    /// as `name file:line`, with those found by name marked, then how many
-    /// names are left out, and the names nothing defines.
+    /// [`callees_of`] the function `run`.
     fn callees_of_run(files: &[(&str, &str)]) -> Vec<String> {
-        fn lines_of_run(entries: &[OutlineEntry]) -> Option<(u32, u32)> {
-            entries.iter().find_map(|entry| match entry.name.as_str() {
-                "run" => Some((entry.start_line, entry.end_line)),
-                _ => lines_of_run(&entry.children),
+        callees_of("run", files)
+    }
+
+    /// The callees of `function` in the first of `files`, a row each as
+    /// `name file:line`, with those found by name marked, then how many names
+    /// are left out, and the names nothing defines.
+    fn callees_of(function: &str, files: &[(&str, &str)]) -> Vec<String> {
+        fn lines_of(function: &str, entries: &[OutlineEntry]) -> Option<(u32, u32)> {
+            entries.iter().find_map(|entry| {
+                if entry.name == function {
+                    Some((entry.start_line, entry.end_line))
+                } else {
+                    lines_of(function, &entry.children)
+                }
             })
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -820,7 +851,7 @@ mod tests {
         }
         let path = tmp.path().join(files[0].0);
         let source = read_code(&path).unwrap();
-        let lines = lines_of_run(&outline_entries(&source)).unwrap();
+        let lines = lines_of(function, &outline_entries(&source)).unwrap();
         let callees = resolve_callees(&path, &source, lines, &BloomFilterCache::new());
         let rows = callees.resolved.iter().map(|row| {
             let file = row.file.strip_prefix(tmp.path()).unwrap();
@@ -1182,6 +1213,56 @@ fun weigh() {}
             callees_of_run(&csharp),
             ["Close Main.cs:8", "Open Main.cs:7 by name", "1 left out"]
         );
+    }
+
+    /// The object around an inner class is called by the name of its type.
+    #[test]
+    fn an_outer_object_is_of_the_type_it_names() {
+        let java = "class Till {\n  Bell run() {\n    return new Bell() {\n      public void ring() { Till.this.ring(); }\n    };\n  }\n  void ring() {}\n}\n";
+        let kotlin = "class Till {\n    fun run(): Bell = object : Bell {\n        override fun ring() = this@Till.ring()\n    }\n    fun ring() {}\n}\n";
+        assert_eq!(callees_of_run(&[("Till.java", java)]), ["ring Till.java:7"]);
+        assert_eq!(callees_of_run(&[("Till.kt", kotlin)]), ["ring Till.kt:5"]);
+    }
+
+    /// What a derived type does, the other types of its base do too, so its
+    /// name has to stand around the call. Python writes no types for its
+    /// values, so there a missing name says nothing.
+    #[test]
+    fn a_member_of_a_derived_type_is_a_row_where_the_code_names_the_type() {
+        let sources = [
+            (
+                "App.java",
+                "class App {\n  void run(Shape shape) {\n    shape.draw();\n  }\n  void test() {\n    Shape shape = new Disc();\n    shape.draw();\n  }\n}\nclass Disc extends Shape {\n  void draw() {}\n}\n",
+                ["1 left out", "draw App.java:11 by name"],
+            ),
+            (
+                "App.cs",
+                "class App {\n  void run(IShape shape) {\n    shape.Draw();\n  }\n  void test() {\n    IShape shape = new Disc();\n    shape.Draw();\n  }\n}\nclass Disc : IShape {\n  void Draw() {}\n}\n",
+                ["1 left out", "Draw App.cs:11 by name"],
+            ),
+            (
+                "main.rs",
+                "use shapes::Shape;\nfn run(shape: &dyn Shape) {\n    shape.draw();\n}\nfn test() {\n    let shape = Disc;\n    shape.draw();\n}\nstruct Disc;\nimpl Shape for Disc {\n    fn draw(&self) {}\n}\n",
+                ["1 left out", "draw main.rs:11 by name"],
+            ),
+            (
+                "main.ts",
+                "function run(shape: Shape) {\n  shape.draw();\n}\nfunction test() {\n  const shape = new Disc();\n  shape.draw();\n}\nclass Disc extends Shape {\n  draw() {}\n}\n",
+                ["1 left out", "draw main.ts:9 by name"],
+            ),
+            (
+                "main.py",
+                "def run(shape):\n    shape.draw()\n\ndef test():\n    shape = Disc()\n    shape.draw()\n\nclass Disc(Shape):\n    def draw(self):\n        pass\n",
+                [
+                    "draw main.py:9 by name",
+                    "Disc main.py:8, draw main.py:9 by name",
+                ],
+            ),
+        ];
+        for (file, source, expected) in sources {
+            let of = |name| callees_of(name, &[(file, source)]).join(", ");
+            assert_eq!([of("run"), of("test")], expected, "{file}");
+        }
     }
 
     /// Nothing shows that a macro opened a namespace around `format`.

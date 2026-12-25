@@ -95,6 +95,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),
+        bases: &["base_list"],
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_TARGET,

@@ -18,7 +18,7 @@ use crate::lang::detect_file_type_with_content;
 use crate::lang::import_rules::{is_under, Binding, Import, Members, Reference};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
-use crate::lang::treesitter::FUNCTION_KINDS;
+use crate::lang::treesitter::{has_child, FUNCTION_KINDS};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -138,6 +138,9 @@ pub(crate) struct Place {
     /// The type it is called on, where that is not the one it is a member
     /// of: `Path` of Kotlin's `fun Path.open()`.
     pub(crate) extends: Option<String>,
+    /// The type it is a member of builds on another, whose member it can be
+    /// too.
+    pub(crate) has_base: bool,
 }
 
 /// What a name is reached through where it is defined, by the last name of
@@ -536,13 +539,15 @@ impl Defined {
                 call_forms,
                 ..
             } = spec(lang);
-            // Each node to look in, the module around it, and whether it is
-            // in a type.
-            let mut nodes: Vec<(Node, Option<Rc<str>>, bool)> = vec![(parsed.root(), None, false)];
-            while let Some((node, module, in_type)) = nodes.pop() {
+            // Each node to look in, the module around it, whether it is in a
+            // type, and whether that type has a base.
+            let mut nodes: Vec<(Node, Option<Rc<str>>, bool, bool)> =
+                vec![(parsed.root(), None, false, false)];
+            while let Some((node, module, in_type, in_derived)) = nodes.pop() {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
                     let (mut module, mut in_type) = (module.clone(), in_type);
+                    let mut in_derived = in_derived;
                     match defines.read(child, &lines, Reader::Search) {
                         Some(definition) if definition.thing() == Thing::Module => {
                             defined.modules.extend(parts(&definition.name));
@@ -578,6 +583,7 @@ impl Defined {
                                     is_outlined,
                                     held,
                                     extends,
+                                    has_base: in_derived,
                                 };
                                 defined
                                     .names
@@ -586,11 +592,16 @@ impl Defined {
                                     .push(place);
                             }
                             // One without a name, as C's can be, has fields.
-                            in_type |= defines.is_type(child, &lines);
+                            let is_type = defines.is_type(child, &lines);
+                            in_type |= is_type;
+                            if is_type {
+                                let mut bases = call_forms.bases.iter();
+                                in_derived = bases.any(|kind| has_child(child, kind));
+                            }
                         }
                     }
                     if !FUNCTION_KINDS.contains(&child.kind()) {
-                        nodes.push((child, module, in_type));
+                        nodes.push((child, module, in_type, in_derived));
                     }
                 }
             }

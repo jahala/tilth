@@ -414,6 +414,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     call_forms: CallForms {
         members_bare: true,
+        bases: &["extends_clause"],
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_SOURCE_SET,

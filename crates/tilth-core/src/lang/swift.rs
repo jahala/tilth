@@ -98,6 +98,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: |_| false,
     call_forms: CallForms {
         members_bare: true,
+        bases: &["inheritance_specifier"],
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_TARGET,

@@ -60,7 +60,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: None,
     is_callee_keyword: |_| false,
-    call_forms: CallForms::PLAIN,
+    call_forms: CallForms {
+        bases: &["base_clause", "class_interface_clause"],
+        ..CallForms::PLAIN
+    },
     tests: TestRules {
         file_name: |_, extension| (extension == "phpt").then_some("*.phpt"),
         ..TestRules::BY_DIRECTORY
