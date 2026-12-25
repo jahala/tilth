@@ -367,6 +367,35 @@ struct Hop2File {
     owners: Vec<(String, String)>,
 }
 
+impl Hop2File {
+    /// The part of the file `sites` are in, without those at `hop1`.
+    fn new(
+        sites: Vec<(String, Lead, CallerMatch)>,
+        owners: Vec<(String, String)>,
+        hop1: &HashSet<(PathBuf, u32)>,
+    ) -> Self {
+        let first = sites.first();
+        let mut file = Self {
+            path: first.map(|(.., m)| m.path.clone()).unwrap_or_default(),
+            firsts: Vec::new(),
+            sites: HashMap::new(),
+            owners,
+        };
+        let mut seen: HashSet<(String, Lead, Caller)> = HashSet::new();
+        for (via, lead, m) in sites {
+            if hop1.contains(&(m.path.clone(), m.line)) {
+                continue;
+            }
+            let led = (via.clone(), lead.clone());
+            *file.sites.entry(led).or_default() += 1;
+            if seen.insert((via.clone(), lead.clone(), m.caller.clone())) {
+                file.firsts.push((via, lead, m.caller, m.line));
+            }
+        }
+        file
+    }
+}
+
 /// The second hop: the functions that call the target's callers, found by
 /// their bare names. `None` when the callers fan out past
 /// `IMPACT_FANOUT_THRESHOLD`, or when none is called.
@@ -410,27 +439,7 @@ fn impact(
         defined_in: None,
     };
     let (walked, leads) = find_callers(sought, walk, bloom, |sites, owners| {
-        let mut file = Hop2File {
-            path: sites
-                .first()
-                .map(|(.., m)| m.path.clone())
-                .unwrap_or_default(),
-            firsts: Vec::new(),
-            sites: HashMap::new(),
-            owners,
-        };
-        let mut seen: HashSet<(String, Lead, Caller)> = HashSet::new();
-        for (via, lead, m) in sites {
-            if hop1_locations.contains(&(m.path.clone(), m.line)) {
-                continue;
-            }
-            let led = (via.clone(), lead.clone());
-            *file.sites.entry(led).or_default() += 1;
-            if seen.insert((via.clone(), lead.clone(), m.caller.clone())) {
-                file.firsts.push((via, lead, m.caller, m.line));
-            }
-        }
-        file
+        Hop2File::new(sites, owners, &hop1_locations)
     })
     .ok()?;
 

@@ -11,7 +11,7 @@ pub mod callees {
 }
 pub mod callers {
     pub use crate::search::callers::oversized_code_holding;
-    pub use crate::search::leads::{find_callers, Lead, Leads, Sought};
+    pub use crate::search::leads::{find_callers, Lead, Sought};
 }
 pub mod canonical {
     pub use crate::canonical::path;

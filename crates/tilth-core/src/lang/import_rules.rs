@@ -166,6 +166,8 @@ pub(crate) struct Outside {
     /// The modules that the file at this path, one of any kind, shows the
     /// project to hold, as `Origin::Package` names them.
     pub(crate) held_at: fn(&Path, &Manifests) -> Vec<String>,
+    /// A module is a value, which a name that no import binds can hold.
+    pub(crate) is_value: bool,
 }
 
 /// Whose the module is that an import names.

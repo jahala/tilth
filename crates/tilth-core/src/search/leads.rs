@@ -99,7 +99,13 @@ impl Leads {
                 let is_closed = match item {
                     Item::OfModule => !openings.is_set,
                     Item::Of(holder) => {
-                        !openings.in_any_type
+                        // Another project can have the type by another name.
+                        let is_given = match package {
+                            Some(_) => !openings.of_types.is_empty(),
+                            None => openings.of_types.contains(holder),
+                        };
+                        !is_given
+                            && !openings.in_any_type
                             && !openings.of_traits.contains(holder)
                             && !self.has_unread
                     }
@@ -127,13 +133,14 @@ impl Leads {
 struct Openings {
     /// The project defines the name.
     is_defined: bool,
-    /// Code sets a member of this name, which can be on what is not the
-    /// project's: `flag.Usage = Usage`.
+    /// Code sets a member of this name, which can be a module's that is not
+    /// the project's: `flag.Usage = Usage`.
     is_set: bool,
-    /// A trait has it, or a type gives it by a trait that is, for all this
-    /// tells, not the project's own.
+    /// A trait has it, or one gives it to a type that may be any.
     in_any_type: bool,
-    /// The traits by which types of the project give it.
+    /// The types of the language's own library that a trait gives it to.
+    of_types: HashSet<String>,
+    /// The traits that give it to a type.
     of_traits: HashSet<String>,
 }
 
@@ -142,12 +149,14 @@ impl Openings {
         self.is_defined |= other.is_defined;
         self.is_set |= other.is_set;
         self.in_any_type |= other.in_any_type;
+        self.of_types.extend(other.of_types);
         self.of_traits.extend(other.of_traits);
     }
 
-    /// What `parsed` tells of `name`, by where it names it other than in a
-    /// call, whose names start at the bytes `called`.
-    fn read(parsed: &Parsed, lines: &[&str], name: &str, called: &HashSet<usize>) -> Self {
+    /// What `file` tells of `name`, by where it names it other than in a call,
+    /// whose names start at the bytes `called`.
+    fn read(file: &CallingFile, lines: &[&str], name: &str, called: &HashSet<usize>) -> Self {
+        let parsed = file.parsed;
         let (text, defines) = (parsed.text(), &spec(parsed.lang()).defines);
         let mut openings = Self::default();
         for mention in mentions_of(text, name).filter(|at| !called.contains(&at.start)) {
@@ -158,7 +167,8 @@ impl Openings {
                 continue;
             };
             let before = text[..mention.start].trim_end();
-            openings.is_set |= before.ends_with('.') && is_assigned(node);
+            openings.is_set |=
+                before.ends_with('.') && is_assigned(node) && file.may_be_of_a_module(node);
             // What a macro writes stands in its rules as words.
             let is_written = node.parent().is_some_and(|p| p.kind() == "token_tree");
             if is_written && before.ends_with("fn") {
@@ -171,15 +181,21 @@ impl Openings {
             });
             if let Some(definition) = definition {
                 openings.is_defined = true;
-                openings.open_by_trait(definition, text, lines);
+                openings.open_by_trait(definition, file, lines);
             }
         }
         openings
     }
 
-    /// Adds the trait that `definition` is in, or is given by. The type it is
-    /// given to can have a name outside the project, unless this file has it.
-    fn open_by_trait(&mut self, definition: Node, text: &str, lines: &[&str]) {
+    /// Adds the trait that `definition` is in, or the type and the trait it is
+    /// given by.
+    fn open_by_trait<'t>(
+        &mut self,
+        definition: Node<'t>,
+        file: &CallingFile<'_, 't>,
+        lines: &[&str],
+    ) {
+        let text = file.parsed.text();
         let holder = ancestors(definition).find(|n| matches!(n.kind(), "impl_item" | "trait_item"));
         let Some(holder) = holder else {
             return;
@@ -191,19 +207,24 @@ impl Openings {
         let Some(of_trait) = holder.child_by_field_name("trait") else {
             return;
         };
+        let declares = |name: &str| {
+            ["struct", "enum", "union"]
+                .iter()
+                .any(|kind| follows(text, name, kind))
+        };
         let owner = holder.child_by_field_name("type");
         let is_own = owner
             .filter(|owner| matches!(owner.kind(), "type_identifier" | "generic_type"))
             .and_then(|owner| base_type_name(owner, lines))
-            .is_some_and(|owner| {
-                follows(text, &owner, "struct")
-                    || follows(text, &owner, "enum")
-                    || follows(text, &owner, "union")
-            });
-        match base_type_name(of_trait, lines) {
-            Some(name) if is_own && !follows(text, &name, "as") => {
-                self.of_traits.insert(name);
+            .is_some_and(|owner| declares(&owner));
+        if !is_own {
+            match owner.and_then(|owner| file.type_of_the_language(owner)) {
+                Some(given) => drop(self.of_types.insert(given)),
+                None => self.in_any_type = true,
             }
+        }
+        match base_type_name(of_trait, lines) {
+            Some(name) if !follows(text, &name, "as") => drop(self.of_traits.insert(name)),
             _ => self.in_any_type = true,
         }
     }
@@ -259,17 +280,18 @@ where
         leads_on: DashMap::new(),
     };
     let openings = Mutex::new(HashMap::new());
-    let note = |parsed: &Parsed, names: &HashSet<String>, called: &HashSet<usize>| {
-        let lines = parsed.lines();
+    let note = |file: &CallingFile, names: &HashSet<String>, called: &HashSet<usize>| {
+        let lines = file.parsed.lines();
         for name in names {
-            let read = Openings::read(parsed, &lines, name, called);
+            let read = Openings::read(file, &lines, name, called);
             let mut openings = openings.lock().unwrap_or_else(PoisonError::into_inner);
             let known: &mut Openings = openings.entry(name.clone()).or_default();
             known.add(read);
         }
     };
-    if let Some((_, parsed)) = sought.defined_in {
-        note(parsed, sought.names, &HashSet::new());
+    if let Some((path, parsed)) = sought.defined_in {
+        let file = CallingFile::new(path, parsed, &project);
+        note(&file, sought.names, &HashSet::new());
     }
     let held = Mutex::new(HashSet::new());
     let visit = |path: &Path| {
@@ -287,12 +309,12 @@ where
     let (per_file, skipped_large) = walk_naming(live, walk, visit, bloom, |path, parsed, live| {
         let sites = call_sites_at(path, live, parsed);
         let owners = owners_in_file(parsed, sought.owners_of);
+        let mut file = CallingFile::new(path, parsed, &project);
         let resolver = spec(parsed.lang()).imports.resolver.as_ref();
         if resolver.is_some_and(|resolver| resolver.outside.is_some()) {
             let called = sites.iter().map(|(node, ..)| node.start_byte()).collect();
-            note(parsed, live, &called);
+            note(&file, live, &called);
         }
-        let mut file = CallingFile::new(path, parsed, &project);
         let sites = sites.into_iter().map(|(node, name, site)| {
             let lead = file.lead(node);
             if lead == Lead::Open {
@@ -334,7 +356,7 @@ struct Project<'a> {
     leads_on: DashMap<(Unit, Binding, Vec<String>), bool>,
 }
 
-/// A file with call sites, read for where its imports lead them.
+/// A file that names what is sought, read for where its imports lead.
 struct CallingFile<'a, 't> {
     path: &'t Path,
     parsed: &'t Parsed,
@@ -419,7 +441,8 @@ impl<'a, 't> CallingFile<'a, 't> {
             let scope = scope_of(at);
             is_glob
                 && is_in(node, scope)
-                && !(named_first && named.map_or(scope.is_none(), |named| is_in(named, scope)))
+                && !(named_first
+                    && named.map_or_else(|| scope.is_none(), |named| is_in(named, scope)))
                 && !reference.takes_all_around()
         })
     }
@@ -442,6 +465,10 @@ impl<'a, 't> CallingFile<'a, 't> {
                     && parent.kind() != "enum_variant"
         };
         let mut found = mentions_of(text, name).filter_map(|at| {
+            // What another name holds.
+            if text[..at.start].trim_end().ends_with("::") {
+                return None;
+            }
             let node = self
                 .parsed
                 .root()
@@ -550,34 +577,76 @@ impl<'a, 't> CallingFile<'a, 't> {
         let user = self.user.get_or_init(|| User::new(self.path, self.parsed));
         let reached = user.reached(word, binding, &files).unwrap_or_default();
         !reached.is_empty()
-            && reached
-                .iter()
-                .all(|place| is_all_there_is(place, name, &files.read()[place.file].1))
+            && reached.iter().all(|place| {
+                let (path, parsed) = &files.read()[place.file];
+                CallingFile::new(path, parsed, self.project).has_only(place, name)
+            })
     }
-}
 
-/// Whether `place`, a definition of `name` in `parsed`, is what other files
-/// mean by the name there.
-fn is_all_there_is(place: &Place, name: &str, parsed: &Parsed) -> bool {
-    let (text, lines) = (parsed.text(), parsed.lines());
-    // Another module's can take its place, or join it as another trait's.
-    let imports = statements(parsed);
-    let mut imports = imports
-        .iter()
-        .map(|(at, _)| &text.as_bytes()[at.byte_range()]);
-    let openings = Openings::read(parsed, &lines, name, &HashSet::new());
-    let is_alone = !imports.any(|import| mentions(import, name))
-        && !openings.is_set
-        && !openings.in_any_type
-        && openings.of_traits.is_empty();
-    // Where a file says which names it exports, one not marked as such can
-    // stand for another there.
-    let mut rows = spec(parsed.lang()).defines.rows.iter();
-    let is_exported = !rows.any(|row| row.thing == Thing::Export)
-        || lines[place.lines.0 as usize - 1]
-            .trim_start()
-            .starts_with("export");
-    place.thing == Thing::Function && is_alone && is_exported
+    /// Whether `place`, a definition of `name` in this file, is what other
+    /// files mean by the name there.
+    fn has_only(&self, place: &Place, name: &str) -> bool {
+        let (text, lines) = (self.parsed.text(), self.parsed.lines());
+        // Another module's can take its place, or join it as another trait's.
+        let mut imports = self
+            .references()
+            .map(|(at, _)| &text.as_bytes()[at.byte_range()]);
+        let openings = Openings::read(self, &lines, name, &HashSet::new());
+        let is_alone = !imports.any(|import| mentions(import, name))
+            && !openings.is_set
+            && !openings.in_any_type
+            && openings.of_traits.is_empty();
+        // Where a file says which names it exports, one not marked as such can
+        // stand for another there.
+        let mut rows = spec(self.parsed.lang()).defines.rows.iter();
+        let is_exported = !rows.any(|row| row.thing == Thing::Export)
+            || lines[place.lines.0 as usize - 1]
+                .trim_start()
+                .starts_with("export");
+        place.thing == Thing::Function && is_alone && is_exported
+    }
+
+    /// Whether what `member` is a member of can be a module.
+    fn may_be_of_a_module(&self, member: Node) -> bool {
+        let resolver = spec(self.parsed.lang()).imports.resolver.as_ref();
+        let outside = resolver.and_then(|resolver| resolver.outside.as_ref());
+        let holder = member.parent().and_then(|parent| parent.child(0));
+        outside.is_none_or(|outside| outside.is_value) || holder.is_some_and(is_name)
+    }
+
+    /// The name of the type written at `node` when it is one of the library
+    /// that comes with the language.
+    fn type_of_the_language(&self, node: Node<'t>) -> Option<String> {
+        if !matches!(node.kind(), "type_identifier" | "scoped_type_identifier") {
+            return None;
+        }
+        let written = &self.parsed.text()[node.byte_range()];
+        let mut path: Vec<&str> = written.split("::").collect();
+        let (first, last) = (path[0], path[path.len() - 1]);
+        if self
+            .references()
+            .any(|(_, reference)| reference.bound().any(|name| name == first))
+        {
+            // As a call of what it holds is led.
+            path.push(last);
+            let Lead::Outside {
+                item: Item::Of(name),
+                package: None,
+            } = self.read(&Word { node, path }, true)?
+            else {
+                return None;
+            };
+            return Some(name);
+        }
+        let outside = spec(self.parsed.lang())
+            .imports
+            .resolver
+            .as_ref()?
+            .outside
+            .as_ref()?;
+        let origin = (outside.origin)(written, self.path, &self.project.manifests);
+        (origin == Origin::Language && !self.is_bound_again(first, true)).then(|| last.to_owned())
+    }
 }
 
 fn binds(binding: &Binding, name: &str) -> bool {
@@ -795,6 +864,12 @@ mod tests {
             ),
         ];
         assert_eq!(lead_away(&go, "Usage", None), [""; 0]);
+        // A member of a value is no package's.
+        let value = go[1]
+            .1
+            .replace("flag.Usage = Usage", "s.flag.Usage = Usage");
+        let files = [GO_MOD, ("main.go", value.as_str())];
+        assert_eq!(lead_away(&files, "Usage", None), ["main.go:9"]);
         let javascript = [(
             "a.js",
             "const fs = require('node:fs');\nfs.sync = function () {};\nfs.sync();\n",
@@ -860,6 +935,7 @@ mod tests {
             ("use std::path::Path;\nmod tests {\n    use super::*;\n    fn f() { Path::new(); }\n}\n", 4),
             ("use std::path::Path;\nuse crate::*;\nfn f(Path: u8) { Path::new(); }\n", 3),
             ("fn f() {\n    use std::path::Path;\n    Path::new();\n}\n", 3),
+            ("use std::path;\nfn f() { E::path(); path::Path::new(); }\n", 2),
         ];
         for (code, line) in away {
             let found = lead_away(&[lib, ("src/a.rs", code)], "new", None);
@@ -959,6 +1035,39 @@ mod tests {
         ];
         for code in of_any {
             assert_eq!(lead_away(&types(code), "default", None), [""; 0], "{code}");
+        }
+    }
+
+    /// A trait that gives its function to a type of the standard library makes
+    /// a call through that type, or the trait, one of the project's.
+    #[test]
+    fn a_rust_call_through_the_type_a_trait_is_given_to_is_kept() {
+        let user = (
+            "src/user.rs",
+            "use std::convert::From;\nuse std::io::Error as IoError;\nuse std::path::PathBuf;\nuse regex::Error;\nfn f() {\n    From::from(1);\n    IoError::from(1);\n    PathBuf::from(1);\n    Error::from(1);\n}\n",
+        );
+        let away = |owner: &str| {
+            let code = format!("{owner} {{\n    fn from(_: E) -> Self {{ todo!() }}\n}}\n");
+            lead_away(&[CARGO, ("src/lib.rs", &code), user], "from", None)
+        };
+        let to_error = [
+            "impl From<E> for std::io::Error",
+            "use std::io;\nimpl From<E> for io::Error",
+            "use std::io::Error as Failure;\nimpl From<E> for Failure",
+        ];
+        for code in to_error {
+            assert_eq!(away(code), ["src/user.rs:8"], "{code}");
+        }
+        let to_any = [
+            "impl From<E> for Error",
+            "use crate::Error;\nimpl From<E> for Error",
+            "use regex::Error;\nimpl From<E> for Error",
+            "type Failure = std::io::Error;\nimpl From<E> for Failure",
+            "mod std { pub use crate::io; }\nimpl From<E> for std::io::Error",
+            "impl From<E> for u8",
+        ];
+        for code in to_any {
+            assert_eq!(away(code), [""; 0], "{code}");
         }
     }
 

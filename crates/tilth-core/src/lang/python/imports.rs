@@ -32,7 +32,11 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
-        outside: Some(Outside { origin, held_at }),
+        outside: Some(Outside {
+            origin,
+            held_at,
+            is_value: true,
+        }),
     }),
     module_name: |file, manifests| {
         if is_init(file) {
@@ -240,7 +244,7 @@ fn origin(source: &str, file: &Path, manifests: &Manifests) -> Origin {
 /// Every name an import can start with to reach the Python file `file`, from
 /// any directory of the project.
 fn held_at(file: &Path, _: &Manifests) -> Vec<String> {
-    if !file.extension().is_some_and(|ending| ending == "py") {
+    if file.extension().is_none_or(|ending| ending != "py") {
         return Vec::new();
     }
     let names = file.with_extension("");

@@ -40,6 +40,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
                 }
             },
             held_at: |_, _| Vec::new(),
+            is_value: true,
         }),
     }),
     module_name,

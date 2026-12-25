@@ -28,7 +28,11 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
-        outside: Some(Outside { origin, held_at }),
+        outside: Some(Outside {
+            origin,
+            held_at,
+            is_value: false,
+        }),
     }),
     module_name,
     package: None,
