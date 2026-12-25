@@ -85,7 +85,7 @@ tilth ServeHTTP --scope . --expand       # top 2
 tilth ServeHTTP --scope . --expand=5     # top 5
 ```
 
-In MCP mode, `expand` defaults to 2.
+The value needs the equals sign. In MCP mode, `expand` defaults to 2.
 
 ### Multi-symbol search
 
@@ -340,7 +340,7 @@ Inspired by [The Harness Problem](https://blog.can.ac/2026/02/12/the-harness-pro
 ## Usage
 
 ```bash
-tilth <path>                      # read file (outline if large)
+tilth <path>                      # read file (outline if large, whole when piped)
 tilth <path> --section 45-89      # exact line range
 tilth <path> --section "## Foo"   # markdown heading
 tilth <path> --full               # force full content

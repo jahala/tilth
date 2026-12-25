@@ -1023,3 +1023,16 @@ fn an_unknown_regex_flag_is_refused_with_the_ones_that_exist() {
         }
     }
 }
+
+#[test]
+fn help_says_how_a_regex_is_written_what_a_pipe_changes_and_how_expand_takes_its_value() {
+    let help = answer(&["--help"], Path::new("."));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for says in [
+        "A regex is written /pattern/, or /pattern/flags with flags among i, m, s, x and U",
+        "Piped output prints a large file whole, where a terminal prints its outline",
+        "The value needs the equals sign: --expand=5",
+    ] {
+        assert!(help.contains(says), "--help lacks {says:?}:\n{help}");
+    }
+}

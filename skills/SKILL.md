@@ -15,7 +15,7 @@ DO NOT re-read files whose content is already shown in expanded search results.
 ## Read
 
 ```bash
-tilth <path>                      # smart view: full if small, outline if large
+tilth <path>                      # whole when piped, as in an agent's shell; on a terminal, an outline if large
 tilth <path> --section 45-89      # exact line range
 tilth <path> --section "## Foo"   # markdown heading (suggests fuzzy matches on miss)
 tilth <path> --full               # force full content (file paths)
@@ -43,7 +43,7 @@ Symbol search matches the identifier exactly, including case.
 tilth <symbol> --scope <dir>                # definitions + usages
 tilth "Foo,Bar,Baz" --scope <dir>           # multi-symbol (max 5)
 tilth <symbol> --expand                     # inline source for top 2 matches
-tilth <symbol> --expand=5                   # inline source for top 5
+tilth <symbol> --expand=5                   # inline source for top 5 (the value needs the =)
 tilth <symbol> --full                       # up to 100 matches, source for the top 50
 tilth <symbol> --full --expand=0            # up to 100 matches, no inline source
 tilth <symbol> --callers --scope <dir>      # call sites (structural, not text)

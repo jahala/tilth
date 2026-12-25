@@ -34,7 +34,13 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// File path, symbol name, glob pattern, or text to search.
+    /// File path, symbol name, glob pattern, /regex/ or text to search.
+    ///
+    /// Its shape decides which; --kind overrides that. A regex is written
+    /// /pattern/, or /pattern/flags with flags among i, m, s, x and U.
+    ///
+    /// Piped output prints a large file whole, where a terminal prints its
+    /// outline.
     query: Option<String>,
 
     /// Directory to search within or resolve relative paths against.
@@ -96,6 +102,7 @@ struct Cli {
     no_overview: bool,
 
     /// Inline source for top N search matches (default 2 when flag bare).
+    /// The value needs the equals sign: --expand=5.
     ///
     /// Applies to symbol / text / regex queries. Without the flag the
     /// result is just the outline summary, except that `--callers` and a
