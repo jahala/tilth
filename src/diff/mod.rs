@@ -469,6 +469,16 @@ impl<'a> Ask<'a> {
             expand,
         })
     }
+
+    /// What is compared, or the range of the log, in the words that open the
+    /// answer.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Changes { from, .. } => source_label(from),
+            Self::Log { range, .. } => range.clone(),
+        }
+    }
 }
 
 /// Spell git's parent shorthands as the range they mean, so the patch and

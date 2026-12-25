@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use tilth_core::{detect_file_type, FileType};
 
-use crate::error::Error;
+use crate::error::{Error, QueryFault};
 use crate::search::shape::{is_symbol_name, lists_names};
-use crate::search::{Find, Guess, Names};
+use crate::search::{Find, Guess, Kind, Names};
 
 /// What a CLI query asks for. Only `Read` holds a resolved path.
 #[derive(Debug)]
@@ -21,33 +21,21 @@ pub(crate) enum Classified<'a> {
 /// No regex engine — `matches!` compiles to a jump table. A list of more
 /// names than a search takes is refused.
 pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a>, Error> {
-    // 0. Slash-wrapped regex — /pattern/ or /pattern/flags → regex content search.
-    //    Must come before glob check: regex metacharacters ([, {, *) overlap with glob syntax.
-    //    Bare /pattern/ counts only if the pattern contains regex metacharacters or a space —
-    //    otherwise /src/ would be misclassified as regex instead of a path. Trailing flags (`/week/i`)
-    //    are a regex by intent, so they need no metacharacter; the flags become an inline
-    //    `(?flags)` group. An existing path whose last component happens to spell flags
-    //    (`/tmp/s`) stays a path.
-    if query.len() >= 3 && query.starts_with('/') {
-        if let Some(cut) = query[1..].rfind('/') {
-            let cut = cut + 1;
-            let pattern = &query[1..cut];
-            let flags = &query[cut + 1..];
-            if !pattern.is_empty() {
-                if flags.is_empty() {
-                    if has_regex_metachar(pattern) || pattern.contains(' ') {
-                        return Ok(Classified::Search(Find::Regex(pattern.into())));
-                    }
-                } else if flags
-                    .bytes()
-                    .all(|b| matches!(b, b'i' | b'm' | b's' | b'x' | b'U'))
-                    && !scope.join(query).try_exists().unwrap_or(false)
-                {
-                    let pattern = format!("(?{flags}){pattern}");
-                    return Ok(Classified::Search(Find::Regex(Cow::Owned(pattern))));
-                }
-            }
+    // 0. A regex between slashes. Must come before the glob check: regex metacharacters
+    //    ([, {, *) overlap with glob syntax. What a path may be stays one: `/src/`, which
+    //    holds no metacharacter and no space, and a path that exists whose last component
+    //    happens to spell flags (`/tmp/s`).
+    let path = || {
+        if query.ends_with('/') {
+            !has_regex_metachar(query) && !query.contains(' ')
+        } else {
+            scope.join(query).try_exists().unwrap_or(false)
         }
+    };
+    match slashed_regex(query) {
+        Ok(Some(pattern)) if !path() => return Ok(Classified::Search(Find::Regex(pattern))),
+        Err(unknown_flag) if !path() => return Err(unknown_flag),
+        _ => {}
     }
 
     // 1. Glob — check first because globs can contain path separators.
@@ -97,6 +85,10 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
         if resolved.try_exists().unwrap_or(false) {
             return Ok(Classified::Read(resolved));
         }
+        // `Auth.validate` looks like one too, and is a member.
+        if is_file_name(query) {
+            return Ok(Classified::Search(Find::Guess(Guess::File(query))));
+        }
     }
 
     // 6. Identifier — no whitespace, starts with letter/underscore/$/@ — or a
@@ -135,6 +127,56 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
 
     // 9. Everything else
     Ok(Classified::Search(Find::Text(query)))
+}
+
+/// What a query of a declared `kind` looks for: itself, whatever its shape,
+/// except that a regex may stand between slashes, as it does without a kind.
+/// A name cannot, so a search for one refuses it.
+pub(crate) fn declared(query: &str, kind: Kind) -> Result<Find<'_>, Error> {
+    match (kind, slashed_regex(query)) {
+        (_, Ok(None)) | (Kind::Content, _) => kind.find(query),
+        (Kind::Regex, Ok(Some(pattern))) => Ok(Find::Regex(pattern)),
+        (Kind::Regex, Err(unknown_flag)) => Err(unknown_flag),
+        (Kind::Symbol | Kind::Callers, _) => Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::PatternForName,
+        }),
+    }
+}
+
+/// The regex `query` writes as `/pattern/` or `/pattern/flags`, its flags as
+/// an inline group. A flag that does not exist is refused where the query is
+/// no path by its shape: it ends in one letter, or in several that other
+/// tools take as flags after a pattern with a metacharacter (`/a|b/gi`), and
+/// no bare slash stands inside the pattern.
+fn slashed_regex(query: &str) -> Result<Option<Cow<'_, str>>, Error> {
+    const FLAGS: &str = "imsxU";
+    const FLAGS_ELSEWHERE: &str = "dguvy";
+    let written = query.strip_prefix('/').and_then(|q| q.rsplit_once('/'));
+    let Some((pattern, flags)) = written.filter(|(pattern, _)| !pattern.is_empty()) else {
+        return Ok(None);
+    };
+    if flags.is_empty() {
+        return Ok(Some(pattern.into()));
+    }
+    let Some(unknown) = flags.chars().find(|&flag| !FLAGS.contains(flag)) else {
+        return Ok(Some(format!("(?{flags}){pattern}").into()));
+    };
+    let one_letter = flags.len() == 1 && unknown.is_ascii_alphabetic();
+    let from_elsewhere = has_regex_metachar(pattern)
+        && flags
+            .chars()
+            .all(|flag| FLAGS.contains(flag) || FLAGS_ELSEWHERE.contains(flag));
+    if (one_letter || from_elsewhere) && !pattern.replace(r"\/", "").contains('/') {
+        return Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::UnknownFlag {
+                unknown,
+                known: FLAGS,
+            },
+        });
+    }
+    Ok(None)
 }
 
 /// Does this single-token query look like an exact symbol name?
@@ -197,9 +239,14 @@ fn looks_like_filename(query: &str) -> bool {
             return true;
         }
     }
-    // A name without an extension: one a language gives its files, or one many
-    // projects have.
-    matches!(detect_file_type(Path::new(query)), FileType::Code(_))
+    is_file_name(query)
+}
+
+/// Is this a file's name: one of a type tilth knows, or one many projects
+/// have? Other characters make it text (`f(a.go)`) or a list (`a.go,b.go`).
+fn is_file_name(query: &str) -> bool {
+    let in_a_name = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b) || !b.is_ascii();
+    let known = !matches!(detect_file_type(Path::new(query)), FileType::Other)
         || matches!(
             query,
             "README"
@@ -211,7 +258,8 @@ fn looks_like_filename(query: &str) -> bool {
                 | "CONTRIBUTING"
                 | "AUTHORS"
                 | "CODEOWNERS"
-        )
+        );
+    known && query.bytes().all(in_a_name)
 }
 
 /// Does the pattern contain regex metacharacters?
@@ -348,6 +396,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_that_names_no_file_is_a_guess_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for query in ["nosuch.go", "404.md", ".env", "Makefile", "README"] {
+            assert!(
+                matches!(
+                    classify(query, dir.path()),
+                    Ok(Classified::Search(Find::Guess(Guess::File(_))))
+                ),
+                "{query}"
+            );
+        }
+        for query in ["Auth.validate", "a.go,b.go", "f(a.go)", "1.5", "nosuch"] {
+            assert!(
+                !matches!(
+                    classify(query, dir.path()),
+                    Ok(Classified::Search(Find::Guess(Guess::File(_))))
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn a_file_named_without_an_ending_is_read_where_there_is_one() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["README", "Makefile", "rakefile", "Podfile", ".bashrc"] {
@@ -376,23 +447,51 @@ mod tests {
             classify("/a.b/im", &scope),
             Ok(Classified::Search(Find::Regex(p))) if p == "(?im)a.b"
         ));
-        // Letters that are not regex flags are not flags.
-        assert!(!matches!(
-            classify("/week/z", &scope),
-            Ok(Classified::Search(Find::Regex(_)))
-        ));
-        assert!(!matches!(
-            classify("/usr/bin", &scope),
-            Ok(Classified::Search(Find::Regex(_)))
-        ));
-        // An existing path whose last component looks like a flag stays a path.
+        for query in ["/week/z", "/a.*b/g", "/(a|b)/gi", "/user id/g", r"/a\/b/g"] {
+            assert!(
+                matches!(
+                    classify(query, &scope),
+                    Err(Error::InvalidQuery {
+                        reason: QueryFault::UnknownFlag { .. },
+                        ..
+                    })
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_or_a_text_that_ends_like_a_regex_with_flags_is_none() {
+        let scope = PathBuf::from(".");
+        for query in [
+            "/nowhere/bin",
+            "/nowhere/ui",
+            "/nowhere/app/q",
+            "/nowhere/(auth)/page",
+            "/nowhere/1",
+            "// n/a",
+            "/* a */ b/c",
+        ] {
+            assert!(
+                matches!(
+                    classify(query, &scope),
+                    Ok(Classified::Glob(_)
+                        | Classified::Search(Find::Text(_) | Find::Guess(Guess::Path(_))))
+                ),
+                "{query}"
+            );
+        }
+        // An existing path whose last component looks like a flag, known or not.
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("i")).unwrap();
-        let existing = format!("{}/i", tmp.path().to_str().unwrap());
-        assert!(
-            matches!(classify(&existing, &scope), Ok(Classified::Read(_))),
-            "an existing path must not become a regex"
-        );
+        for name in ["i", "q"] {
+            std::fs::create_dir(tmp.path().join(name)).unwrap();
+            let existing = format!("{}/{name}", tmp.path().to_str().unwrap());
+            assert!(
+                matches!(classify(&existing, &scope), Ok(Classified::Read(_))),
+                "{name}"
+            );
+        }
     }
 
     /// A slash-wrapped phrase cannot be a path, since a path holds no space,

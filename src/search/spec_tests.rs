@@ -14,6 +14,7 @@ use tilth_core::{Walk, WalkConfig};
 use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
 use crate::fit::fits;
+use crate::search::Kind;
 use crate::types::estimate_tokens;
 
 /// The checkout every test here searches: about 285 small files under two
@@ -152,15 +153,6 @@ pub(crate) fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
     (0..n).map(line).collect()
 }
 
-/// What a query looks for.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Kind {
-    Symbol,
-    Text,
-    Regex,
-    Callers,
-}
-
 /// One query of the specification, as either door asks for it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Query {
@@ -184,7 +176,7 @@ impl Query {
     fn names(self) -> Vec<&'static str> {
         match self.kind {
             Kind::Symbol | Kind::Callers => self.text.split(',').collect(),
-            Kind::Text | Kind::Regex => vec![self.text],
+            Kind::Content | Kind::Regex => vec![self.text],
         }
     }
 
@@ -192,7 +184,7 @@ impl Query {
     pub(crate) fn mcp_kind(self) -> &'static str {
         match self.kind {
             Kind::Symbol => "symbol",
-            Kind::Text => "content",
+            Kind::Content => "content",
             Kind::Regex => "regex",
             Kind::Callers => "callers",
         }
@@ -212,7 +204,7 @@ pub(crate) const QUERIES: [Query; 10] = [
     Query::new("run,Engine::run", Kind::Symbol),
     // The CLI reads `Context::new` as a symbol; the call's parentheses make
     // it text to both doors.
-    Query::new("Context::new()", Kind::Text),
+    Query::new("Context::new()", Kind::Content),
     Query::new(r"fn use_\d+_0", Kind::Regex),
     // 40 matches: its list holds every location, where the ones above count.
     Query::new(r"fn context_\d+", Kind::Regex),
@@ -229,10 +221,10 @@ pub(crate) fn cli(query: Query, scope: &Path, expand: usize, budget: Option<u64>
     let full_cap = Config::default().full_size_cap;
     let text = match query.kind {
         Kind::Regex => format!("/{}/", query.text),
-        Kind::Symbol | Kind::Text | Kind::Callers => query.text.to_owned(),
+        Kind::Symbol | Kind::Content | Kind::Callers => query.text.to_owned(),
     };
     let flags = crate::Flags {
-        callers: matches!(query.kind, Kind::Callers),
+        kind: (query.kind == Kind::Callers).then_some(Kind::Callers),
         section: None,
         full_cap: Some(full_cap),
         expand: Some(expand),
@@ -854,11 +846,11 @@ fn p9_labels(answer: &str, scope: &Path) -> Vec<String> {
 /// stand several to a function and to a file, in long files.
 fn placed_queries() -> impl Iterator<Item = Query> {
     QUERIES.into_iter().chain([
-        Query::new("let step_1", Kind::Text),
+        Query::new("let step_1", Kind::Content),
         Query::new("submit", Kind::Symbol),
-        Query::new("submit(", Kind::Text),
+        Query::new("submit(", Kind::Content),
         Query::new(r"part_\d+ = submit", Kind::Regex),
-        Query::new("ctx.id", Kind::Text),
+        Query::new("ctx.id", Kind::Content),
         Query::new("submit,enqueue", Kind::Callers),
         Query {
             full: true,
@@ -866,7 +858,7 @@ fn placed_queries() -> impl Iterator<Item = Query> {
         },
         Query::new("print", Kind::Regex),
         Query::new("nested", Kind::Symbol),
-        Query::new("nested(", Kind::Text),
+        Query::new("nested(", Kind::Content),
         Query::new(r"^nested\(", Kind::Regex),
         Query::new("nested,submit", Kind::Callers),
     ])

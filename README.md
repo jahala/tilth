@@ -85,7 +85,7 @@ tilth ServeHTTP --scope . --expand       # top 2
 tilth ServeHTTP --scope . --expand=5     # top 5
 ```
 
-In MCP mode, `expand` defaults to 2.
+The value needs the equals sign. In MCP mode, `expand` defaults to 2.
 
 ### Multi-symbol search
 
@@ -340,7 +340,7 @@ Inspired by [The Harness Problem](https://blog.can.ac/2026/02/12/the-harness-pro
 ## Usage
 
 ```bash
-tilth <path>                      # read file (outline if large)
+tilth <path>                      # read file (outline if large, whole when piped)
 tilth <path> --section 45-89      # exact line range
 tilth <path> --section "## Foo"   # markdown heading
 tilth <path> --full               # force full content
@@ -352,10 +352,11 @@ tilth grok <symbol>               # everything about one symbol
 tilth <path> --deps               # what a file uses, and what uses it
 tilth "TODO: fix" --scope <dir>   # content search
 tilth "/<regex>/" --scope <dir>   # regex search
+tilth <query> --kind content      # say the kind: symbol, content, regex or callers
 tilth "*.test.ts" --scope <dir>   # glob files (the first 20, by path)
 tilth <symbol> --glob "*.rs"      # search only files matching a pattern
 tilth <query> --budget 2000       # cap the response at about N tokens
-tilth <query> --json              # {"query", "output"}: the text view wrapped in JSON
+tilth <query> --json              # {"query", "output"}: the text view wrapped in JSON; also on grok and diff
 tilth overview                    # the project summary MCP sends at start-up
 tilth diff HEAD~1                 # structural diff (function-level)
 tilth --map --scope <dir>         # codebase skeleton (CLI only)

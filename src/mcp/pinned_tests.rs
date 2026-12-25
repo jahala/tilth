@@ -18,7 +18,8 @@ use tilth_core::program::shown;
 use super::{dispatch_tool, Services};
 use crate::config::{env_var, Config};
 use crate::scope::ServerRoot;
-use crate::search::spec_tests::{cli, Kind, Query, Tree};
+use crate::search::spec_tests::{cli, Query, Tree};
+use crate::search::Kind;
 
 mod definitions;
 mod deps;
@@ -79,8 +80,8 @@ const fn full(text: &'static str) -> Query {
 /// hold; the other tools are each called a few ways.
 fn pins() -> Vec<Pin> {
     let several = symbol("Router,Context,Engine");
-    let text = Query::new("Context::new()", Kind::Text);
-    let grouped = Query::new("let step_1", Kind::Text);
+    let text = Query::new("Context::new()", Kind::Content);
+    let grouped = Query::new("let step_1", Kind::Content);
     let regex = Query::new(r"fn use_\d+_0", Kind::Regex);
     let callers = Query::new("new", Kind::Callers);
     let callers_several = Query::new("new,route", Kind::Callers);

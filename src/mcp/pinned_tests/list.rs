@@ -5,7 +5,8 @@ use serde_json::json;
 use tilth_core::program::shown;
 
 use super::{assert_pinned, tool, Pin};
-use crate::search::spec_tests::{cli, Kind, Query, Tree};
+use crate::search::spec_tests::{cli, Query, Tree};
+use crate::search::Kind;
 
 /// The tree of every Rust file at budgets that show its floor, some of its
 /// top folders, and all of them with files of the first.
