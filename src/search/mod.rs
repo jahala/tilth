@@ -7,6 +7,7 @@ mod fit;
 mod locations;
 pub(crate) mod print;
 pub mod rank;
+pub(crate) mod shape;
 #[cfg(test)]
 pub(crate) mod spec_tests;
 pub mod symbol;
@@ -18,7 +19,6 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::classify;
 use crate::error::{suggest_similar, Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, skipped_notes, FILES_SHOWN};
 use crate::scope::is_denied;
@@ -316,9 +316,9 @@ fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading
         return None;
     }
     let text = found.query.as_str();
-    let (reading, pattern) = if classify::has_pattern_sign(text) {
+    let (reading, pattern) = if shape::has_pattern_sign(text) {
         (Reading::Pattern, text.to_owned())
-    } else if classify::lists_names(text) {
+    } else if shape::lists_names(text) {
         let names: Vec<_> = Names::split(text).map(regex_syntax::escape).collect();
         (Reading::List, names.join("|"))
     } else {

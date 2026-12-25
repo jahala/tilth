@@ -231,6 +231,8 @@ src/
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
 │   ├── rank.rs          Hit scoring: definition weight, boosts, penalties
+│   ├── shape.rs         What a query's text looks like: a name, a list
+│   │                    of names, or a pattern
 │   ├── facets.rs        Group matches into definitions /
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
@@ -609,7 +611,7 @@ given. One name is searched alone, two to five get a section each, and
 six or more are an `InvalidQuery` error. MCP's `kind` says a query is a
 list. The CLI must tell a list from text, so `classify` takes a query
 as a list only when it has two or more pieces and each is a symbol name
-(per `classify::is_symbol_name`: an identifier or a `::` path of them).
+(per `search::shape::is_symbol_name`: an identifier or a `::` path of them).
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
 (`*.{rs,ts}`). `--callers` always reads its query as a list. A text
 search never splits its query. Each name's own header shows that a query
@@ -617,7 +619,7 @@ was read as a list; `/TODO, FIXME/` searches for the text.
 
 A text or one-name search that finds nothing tries the query's other
 reading (`other_reading`): as a pattern when it holds a sign of one
-(`classify::has_pattern_sign`: `^use `, `a|b`, `\w`), or as a list when it
+(`search::shape::has_pattern_sign`: `^use `, `a|b`, `\w`), or as a list when it
 is names with commas between them, which only MCP's `content` still
 holds. That is one more text search over the same walk, so it keeps the
 call's scope, glob and `Cancel`. When it finds something, the answer says

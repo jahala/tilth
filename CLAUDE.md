@@ -119,6 +119,7 @@ src/
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.
     rank.rs            Result ranking (definition weight, basename boost, context proximity).
+    shape.rs           What a query's text looks like: a symbol name, a list of names, or a text with the sign of a pattern.
     facets.rs          Faceted result grouping (definitions, usages, implementations).
     truncate.rs        Smart truncation to fit budget constraints.
     window.rs          How a search shows a file's line: whole up to LINE_WIDTH characters, else a window around its first hit with the line's length.
