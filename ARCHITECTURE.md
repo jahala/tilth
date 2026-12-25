@@ -286,17 +286,28 @@ src/
 │                        caller's source, the 2nd hop
 │
 ├── read/            Read engine
-│   ├── mod.rs           Request (One, Batch; Show, View, Related);
-│   │                    answer() reads each file once into a FileAnswer;
-│   │                    read() is answer() then print(); the decision
-│   │                    tree, line ranges, heading resolver, suggestion
-│   │                    fallback
+│   ├── mod.rs           Request (One, Batch; Show, View); answer()
+│   │                    reads each file once into a FileAnswer; read()
+│   │                    is answer() then print()
+│   ├── answer.rs        The answer as data: FileAnswer (Head, Body),
+│   │                    Batch, Related
 │   ├── print.rs         Writes an Answer to its budget; reads nothing
 │   │                    (a test in it holds that)
 │   ├── fit.rs           Cuts what a read prints of one file to its
 │   │                    budget: a text by its lines, naming those left
 │   │                    out, an outline or a listing by its rows
+│   ├── file.rs          One file whole or as its outline: by its header,
+│   │                    by its first and last lines, or by its text
 │   ├── views.rs         The signature and stripped views, as answers
+│   ├── sections.rs      Lines of a file, by ranges or headings
+│   ├── headings.rs      The lines a heading names, and the headings
+│   │                    closest to one that names none
+│   ├── open.rs          What stands at a path: a file with lines, a
+│   │                    directory's entries, or nothing to show
+│   ├── related.rs       The local files a file imports, for the hint
+│   ├── size.rs          Whether a file shows whole or as its outline
+│   ├── stream.rs        A file's bytes in pieces: line count and UTF-8
+│   │                    check
 │   ├── ends.rs          A text's first and last lines and line count,
 │   │                    from memory or a stream
 │   └── outline/
@@ -365,12 +376,17 @@ mind and nothing else. What two tools share goes below both: wording to
 `format`, a cut to `fit`. What needs two tools goes above both, as
 `blast` does with `diff` and `search`.
 
-One of its folders has an order of its own, `diff` (`DIFF`). The two sides,
-the patch and `change`, which says what became of a file and its symbols,
+Two of its folders have an order of their own. In `diff` (`DIFF`) the two
+sides, the patch and `change`, which says what became of a file and its symbols,
 come first. What tells of the changes (`warnings`, `answer`, `scope`,
 `format`) stands on `change` and below what finds them (`symbols`,
 `matching`, `overlay`, `moves`), so no wording can depend on how a change
 was found. `log`, a diff for each commit, is above them all.
+
+In `read` (`READ`) the rules about bytes, sizes and budgets come first, then
+what an outline is made of. `answer`, what a read holds of its files, and
+`print` stand on those and below all that opens a file (`open`, `related`,
+`file`, `sections`, `views`), so the printing cannot depend on the reading.
 
 The library's is `LIBRARY`, from the bottom up:
 
@@ -1483,8 +1499,7 @@ nothing to show); a lone read's answer
 adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it or `read/fit.rs` names a read, another that fails if either takes from
-the read module anything but the answer's types, the fit and outline
-modules and `outline_saves_enough`,
+the read module anything but `answer.rs`, `fit.rs`, `size.rs` and `outline/`,
 and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
 answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
@@ -1527,11 +1542,11 @@ line on (`[start of file]`), cut and closed as any lines are
 
 A small file gets its outline (`FileAnswer::add_outline`) only when the
 read, or the batch, does not fit its budget whole, so a small file that fits
-is never parsed. `answer_file` reads a file in three steps, each a function
-whose type says what it settles and what it leaves: `by_header` (step 5
-below), `by_ends` (step 6) and `read_whole_file` (steps 7 to 9). The whole
-order (`full_cap` is `Some(cap)` for a full read and bounds it at `cap`
-bytes):
+is never parsed. `answer_file` (`read/file.rs`) reads a file in up to three
+steps, each a function whose type says what it settles and what it leaves:
+`by_header` (step 5 below), `by_ends` (step 6) and `by_text` (steps 7 to 9).
+The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
+`cap` bytes):
 
 1. `metadata` and open errors → typed `Error::NotFound` /
    `PermissionDenied` / `Io` (`Error::from_io`, one mapping
@@ -1655,7 +1670,7 @@ The `outline/` submodule dispatches on `FileType` through
 
 A whole-file read of a file large enough to outline (`would_outline`)
 gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
-`Related` asks for it. `resolve_related_units` in `read/mod.rs`
+`Related` asks for it. `resolve_related_units` in `read/related.rs`
 does the resolution: it returns every local import as a `Unit`: a file,
 or the package a Go import names, which the hint shows as its directory
 (`binding/`, which a read lists). The hint names the first

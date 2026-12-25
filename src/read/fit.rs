@@ -243,10 +243,11 @@ mod tests {
     use std::iter::once;
     use std::path::PathBuf;
 
-    use super::super::tests::print_within;
+    use super::super::tests::{print_within, read_ranges, read_ranges_with_budget, read_whole};
     use super::super::{Answer, Related, Request, Show, View, answer, print, read};
     use super::{Holds, Lines, Text, bytes};
     use crate::fit::fits;
+    use crate::types::estimate_tokens;
     use tilth_core::LineRange;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::program::shown;
@@ -618,10 +619,10 @@ mod tests {
             let show = Show::View { view, related };
             let request = Request::One { path, show, budget };
             let answer = answer(&request, &OutlineCache::new()).unwrap();
-            let Answer::One { related, .. } = &answer else {
+            let Answer::One { units, .. } = &answer else {
                 unreachable!("one file was asked for");
             };
-            (print(&answer), related.len())
+            (print(&answer), units.len())
         };
         let anchors = false;
         let cap = u64::MAX;
@@ -846,5 +847,149 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_range_list_that_fits_prints_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n").unwrap();
+        let plain = read_ranges(&path, &["1-2", "5-6"], false).unwrap();
+        let budgeted = read_ranges_with_budget(&path, &["1-2", "5-6"], false, 100_000).unwrap();
+        assert_eq!(plain, budgeted);
+    }
+
+    #[test]
+    fn a_cut_range_list_names_each_range_it_does_not_show() {
+        use std::fmt::Write as _;
+        let big_line = "x".repeat(200);
+        let body = (0..30).fold(String::new(), |mut s, _| {
+            let _ = writeln!(s, "{big_line}");
+            s
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
+        let budget = 240u64;
+        let out =
+            read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
+
+        assert!(out.contains("─── lines 1-3 ───"), "first marker: {out}");
+        assert!(out.contains(&format!("3  {big_line}\n")), "{out}");
+        assert!(
+            out.ends_with("Read on with sections [\"10-12\", \"20-22\"]."),
+            "{out}"
+        );
+        assert!(
+            estimate_tokens(out.len() as u64) <= budget,
+            "output {} tokens > budget {budget}: {out}",
+            estimate_tokens(out.len() as u64)
+        );
+    }
+
+    #[test]
+    fn a_cut_range_names_the_rest_of_it() {
+        use std::fmt::Write as _;
+        let body = (0..200).fold(String::new(), |mut s, i| {
+            let _ = writeln!(s, "line-{i}-padding-padding-padding");
+            s
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
+        let budget = 100u64;
+        let out = read_ranges_with_budget(&path, &["1-150"], false, budget).unwrap();
+        assert!(out.contains("\n  1  line-0-"), "{out}");
+        let next = 1 + out.lines().filter(|l| l.contains("  line-")).count();
+        assert!(
+            out.ends_with(&format!("Read on with section \"{next}-150\".")),
+            "{out}"
+        );
+        assert!(
+            estimate_tokens(out.len() as u64) <= budget,
+            "output {} tokens > budget {budget}: {out}",
+            estimate_tokens(out.len() as u64)
+        );
+    }
+
+    #[test]
+    fn a_cut_range_list_keeps_the_order_asked() {
+        use std::fmt::Write as _;
+        let big_line = "y".repeat(200);
+        let body = (0..30).fold(String::new(), |mut s, _| {
+            let _ = writeln!(s, "{big_line}");
+            s
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
+        let budget = 240u64;
+        let out =
+            read_ranges_with_budget(&path, &["20-22", "1-3", "10-12"], false, budget).unwrap();
+        assert!(out.contains(&format!("22  {big_line}\n")), "{out}");
+        assert!(
+            out.ends_with("Read on with sections [\"1-3\", \"10-12\"]."),
+            "{out}"
+        );
+        assert!(
+            estimate_tokens(out.len() as u64) <= budget,
+            "output {} tokens > budget {budget}: {out}",
+            estimate_tokens(out.len() as u64)
+        );
+    }
+
+    #[test]
+    fn a_cut_range_list_fits_its_budget() {
+        use std::fmt::Write as _;
+        let big_line = "z".repeat(50);
+        let body = (0..30).fold(String::new(), |mut s, _| {
+            let _ = writeln!(s, "{big_line}");
+            s
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, &body).unwrap();
+        let budget = 80u64;
+        let out =
+            read_ranges_with_budget(&path, &["1-3", "10-12", "20-22"], false, budget).unwrap();
+        assert!(
+            estimate_tokens(out.len() as u64) <= budget,
+            "output {} tokens > budget {budget}: {out}",
+            estimate_tokens(out.len() as u64)
+        );
+    }
+
+    /// A folder of more entries than the budget holds lists the first of
+    /// them and counts the rest.
+    #[test]
+    fn a_long_listing_is_cut_by_whole_entries_and_counts_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..300 {
+            std::fs::write(dir.path().join(format!("entry_{i}.txt")), "").unwrap();
+        }
+        let list = |budget| {
+            let auto = View::Auto { anchors: false };
+            read_whole(dir.path(), auto, budget, &OutlineCache::new()).unwrap()
+        };
+        let whole = list(None);
+        let mut before = 0;
+        for budget in (1..).step_by(7) {
+            let out = list(Some(budget));
+            if out == whole {
+                break;
+            }
+            let last = out.lines().last().unwrap();
+            let left = last.strip_prefix("... truncated: ").expect(last);
+            let left: usize = left.split(' ').next().unwrap().parse().unwrap();
+            let shown = out
+                .lines()
+                .filter(|line| line.starts_with("  entry_"))
+                .count();
+            assert_eq!(shown + left, 300, "{out}");
+            assert!(shown >= before, "{out}");
+            assert!(shown == 0 || crate::fit::fits(&out, budget), "{out}");
+            before = shown;
+        }
+        assert!(before > 250, "{before}");
     }
 }
