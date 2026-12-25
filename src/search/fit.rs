@@ -217,7 +217,7 @@ fn below(entry: &Entry<'_>) -> Vec<Below> {
             hit, range, body, ..
         } => {
             let at = |line| (hit.path.clone(), line);
-            match body.as_ref().map(|body| &body.source) {
+            match body.as_ref().map(|body| &body.code) {
                 Some(Source::Here(_)) => Below::Source(at(range.first())),
                 Some(Source::Above { of }) => Below::Above(at(*of)),
                 None => Below::Nothing,
@@ -487,13 +487,13 @@ mod tests {
                 .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
                 .collect(),
         };
-        let one = |source: Option<Source>| Entry::Definition {
+        let one = |code: Option<Source>| Entry::Definition {
             hit,
             range: LineRange::new(1, 41).unwrap(),
             owner: None,
             section: None,
-            body: source.map(|source| Body {
-                source,
+            body: code.map(|code| Body {
+                code,
                 uses: Uses::default(),
             }),
         };
@@ -814,7 +814,7 @@ mod tests {
                 else {
                     continue;
                 };
-                match body.source {
+                match body.code {
                     Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
@@ -956,7 +956,7 @@ mod tests {
                 else {
                     continue;
                 };
-                match body.source {
+                match body.code {
                     Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
@@ -1009,7 +1009,7 @@ mod tests {
                             hit,
                             body:
                                 Some(Body {
-                                    source: Source::Above { .. },
+                                    code: Source::Above { .. },
                                     ..
                                 }),
                             ..
