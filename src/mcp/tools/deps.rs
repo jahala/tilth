@@ -26,7 +26,7 @@ impl<'a> Request<'a> {
                 .map(Path::new)
                 .ok_or("missing required parameter: path")?,
             scope: args.string("scope")?,
-            root: args.string("root")?.map(Path::new),
+            root: args.root()?,
             budget: args.whole_number("budget", 1)?,
             full: args.boolean("full")?.unwrap_or(false),
         })

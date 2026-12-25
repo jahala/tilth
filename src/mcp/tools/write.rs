@@ -23,7 +23,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 pub(super) struct Request<'a> {
     files: &'a [Value],
     diff: bool,
-    root: Option<&'a str>,
+    root: Option<&'a Path>,
     scope: Option<&'a Path>,
 }
 
@@ -34,7 +34,7 @@ impl<'a> Request<'a> {
                 .objects("files")?
                 .ok_or("missing required parameter: files (array of {path, mode, ...})")?,
             diff: args.boolean("diff")?.unwrap_or(false),
-            root: args.string("root")?,
+            root: args.root()?,
             scope: args.string("scope")?.map(Path::new),
         })
     }
@@ -45,23 +45,18 @@ impl<'a> Request<'a> {
         if count > 20 {
             return Err(format!("batch write limited to 20 files (got {count})"));
         }
-        let root = self.root.map(Path::new);
-        if let Some(given) = self.root.filter(|root| !Path::new(root).is_absolute()) {
-            return Err(format!(
-                "'root' must be an absolute path (got: {})",
-                shown::path(given)
-            ));
-        }
         let server_dir = server_root.map(ServerRoot::dir);
-        let base = root.map_or_else(|| default_dir(server_root), Ok);
+        let base = self.root.map_or_else(|| default_dir(server_root), Ok);
         Ok(write::Request {
             entries: (0..)
                 .zip(self.files)
                 .map(|(i, file)| read_entry(i, file, &base))
                 .collect(),
             call: Call {
-                boundary: Boundary::of(self.scope, root.or(server_dir)),
-                server_root: server_dir.filter(|_| root.is_none()).map(Path::to_path_buf),
+                boundary: Boundary::of(self.scope, self.root.or(server_dir)),
+                server_root: server_dir
+                    .filter(|_| self.root.is_none())
+                    .map(Path::to_path_buf),
                 diff: self.diff,
             },
         })
@@ -1391,29 +1386,6 @@ mod tests {
         assert_src_scope_is_anchored_in(server_root.path(), None, server_root.path());
     }
 
-    /// A relative `root` is refused for the whole call before the scope is
-    /// read, so a relative scope never gets anchored under it.
-    #[test]
-    fn relative_scope_with_relative_root_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("x.rs");
-        let args = serde_json::json!({
-            "root": "relative/root",
-            "scope": "src",
-            "files": [{"path": p.to_str().unwrap(), "mode": "overwrite", "content": "x\n"}],
-        });
-        let err = tool_write(
-            &args,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            Some(&ServerRoot::named(dir.path())),
-            &no_limit(),
-        )
-        .unwrap_err();
-        assert!(err.contains("must be an absolute path"), "{err}");
-        assert!(!p.exists());
-    }
-
     #[test]
     fn append_echoes_appended_region_with_correct_line_numbers() {
         let dir = tempfile::tempdir().unwrap();
@@ -1656,31 +1628,6 @@ mod tests {
         assert!(
             out.contains(&shown::path(&abs_path).to_string()),
             "output must echo resolved absolute path; got: {out}"
-        );
-    }
-
-    #[test]
-    fn root_relative_rejects_non_absolute_root() {
-        // A relative `root` value must be rejected.
-        let args = serde_json::json!({
-            "root": "relative/root",
-            "files": [{
-                "path": "file.txt",
-                "mode": "overwrite",
-                "content": "x",
-            }],
-        });
-        let err = tool_write(
-            &args,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            None,
-            &no_limit(),
-        )
-        .expect_err("relative root must be rejected");
-        assert!(
-            err.contains("must be an absolute path"),
-            "error must mention absolute path requirement; got: {err}"
         );
     }
 

@@ -45,7 +45,7 @@ impl<'a> Request<'a> {
             full: args.boolean("full")?.unwrap_or(false),
             mode: args.one_of("mode", &MODES)?.unwrap_or(Mode::Auto),
             budget: args.whole_number("budget", 1)?,
-            root: args.string("root")?.map(Path::new),
+            root: args.root()?,
         })
     }
 
