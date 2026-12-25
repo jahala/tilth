@@ -15,12 +15,12 @@ const PLOT: &str = "use crate::geometry::area;\n\npub fn plot() -> u32 {\n    ar
 const NOTES: &str = "one\ntwo\n";
 
 /// The anchor of `GEOMETRY`'s line `n`, as `tilth_read` prints it.
-fn anchor(n: usize) -> String {
-    Anchor::of(n, GEOMETRY.lines().nth(n - 1).unwrap()).to_string()
+fn anchor(n: u32) -> String {
+    Anchor::of(n, GEOMETRY.lines().nth(n as usize - 1).unwrap()).to_string()
 }
 
 /// A hash edit of `GEOMETRY`'s line `n` to `content`.
-fn edit(n: usize, content: &str) -> Value {
+fn edit(n: u32, content: &str) -> Value {
     json!({"path": "src/geometry.rs", "edits": [{"start": anchor(n), "content": content}]})
 }
 

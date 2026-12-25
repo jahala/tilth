@@ -111,9 +111,9 @@ fn a_hash_edit_past_the_time_limit_lands_without_its_blast_radius() {
 
     let text = edit_target(&out_of_time);
     assert!(
-        text.contains(
+        text.ends_with(
             "── blast radius ──\ncallers of `target` not checked: \
-             the search ran past the 0s time limit (TILTH_TIMEOUT)\n"
+             the search ran past the 0s time limit (TILTH_TIMEOUT)"
         ),
         "{text}"
     );

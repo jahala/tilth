@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use tilth_core::program::shown;
 
@@ -50,8 +51,7 @@ pub(crate) fn print(report: &Report, budget: u64) -> String {
             let mut out = text(&echoes[..kept], Piece::without_echo);
             let left = echoes.len() - kept;
             if left > 0 {
-                // One blank line before the note.
-                out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
+                out.push_str("\n\n");
                 out.push_str(&left_out(
                     &format!("the echo of {left} {}", noun(left, "file", "files")),
                     budget,
@@ -98,7 +98,7 @@ fn pieces(report: &Report) -> Vec<Piece> {
         push(&mut pieces, whole, brief);
     }
     // The edits' warnings print together, after the last of them.
-    let warnings: String = report
+    let warnings: Vec<String> = report
         .edits
         .iter()
         .filter_map(Outcome::crossed)
@@ -106,19 +106,16 @@ fn pieces(report: &Report) -> Vec<Piece> {
         .collect();
     if !warnings.is_empty() {
         pieces.push(Piece {
-            before: "",
-            whole: warnings,
+            before: "\n\n",
+            whole: warnings.join("\n"),
             brief: None,
         });
     }
     for outcome in &report.direct {
         let (whole, brief) = section(outcome);
         let warning = outcome.crossed().map(warning).unwrap_or_default();
-        push(
-            &mut pieces,
-            whole + &warning,
-            brief.map(|brief| brief + &warning),
-        );
+        let warned = |section: String| joined(&[&section, &warning], "\n\n");
+        push(&mut pieces, warned(whole), brief.map(warned));
     }
     pieces
 }
@@ -135,6 +132,7 @@ fn push(pieces: &mut Vec<Piece>, whole: String, brief: Option<String>) {
 
 /// The section of one file, and the same without its echo.
 fn section(outcome: &Outcome) -> (String, Option<String>) {
+    let heading = |path: &Path| format!("## {}", shown::path(path));
     match outcome {
         Outcome::Written {
             path,
@@ -144,43 +142,41 @@ fn section(outcome: &Outcome) -> (String, Option<String>) {
             blast,
             ..
         } => {
-            let parse = parse.as_ref().map(format_report);
+            let diff = echo.diff.as_ref().map(diff).unwrap_or_default();
+            let parse = parse.as_ref().map(format_report).unwrap_or_default();
             let blast = blast.as_ref().map(ToString::to_string).unwrap_or_default();
-            let with = |blocks: [Option<String>; 2]| {
-                let blocks: Vec<&str> = blocks
-                    .iter()
-                    .chain([&parse])
-                    .flatten()
-                    .map(String::as_str)
-                    .filter(|block| !block.is_empty())
-                    .collect();
-                let body = blocks.join("\n\n") + &blast;
-                let line = if body.is_empty() { "" } else { "\n" };
-                format!("## {}{line}{body}", shown::path(path))
-            };
-            let diff = echo.diff.as_ref().map(diff);
+            let with = |blocks: &[&str]| joined(&[&heading(path), &joined(blocks, "\n\n")], "\n");
             (
-                with([diff, Some(hashlines(&echo.lines))]),
-                Some(with([Some(wrote(said, false)), None])),
+                with(&[&diff, &hashlines(&echo.lines), &parse, &blast]),
+                Some(with(&[&wrote(said, false), &parse, &blast])),
             )
         }
         Outcome::Written {
             path, said, echo, ..
         } => {
-            let path = shown::path(path);
-            let mut whole = format!("## {path}\n{}\n", wrote(said, true));
-            whole.push_str(&hashlines(&echo.lines));
-            whole.push_str(&echo.diff.as_ref().map(diff).unwrap_or_default());
-            (whole, Some(format!("## {path}\n{}", wrote(said, false))))
+            let diff = echo.diff.as_ref().map(diff).unwrap_or_default();
+            let with = |blocks: &[&str]| joined(&[&heading(path), &joined(blocks, "\n")], "\n");
+            (
+                with(&[&wrote(said, true), &hashlines(&echo.lines), &diff]),
+                Some(with(&[&wrote(said, false)])),
+            )
         }
         Outcome::Unchanged {
             path, asked, lines, ..
         } => {
-            let brief = format!("## {}\n{}", shown::path(path), unchanged(asked));
-            (format!("{brief}\n{}", hashlines(lines)), Some(brief))
+            let brief = joined(&[&heading(path), &unchanged(asked)], "\n");
+            (joined(&[&brief, &hashlines(lines)], "\n"), Some(brief))
         }
         Outcome::Failed { label, error } => (format!("## {label}\n{}", failure(error)), None),
     }
+}
+
+/// The blocks that hold something, with `gap` between each two. It takes the
+/// place of the line breaks a block ends in.
+fn joined(blocks: &[impl AsRef<str>], gap: &str) -> String {
+    let blocks = blocks.iter().map(|b| b.as_ref().trim_end_matches('\n'));
+    let held: Vec<&str> = blocks.filter(|b| !b.is_empty()).collect();
+    held.join(gap)
 }
 
 /// What a write did, above its `echo` or in place of it.
@@ -300,7 +296,7 @@ fn failure(error: &WriteError) -> String {
             let each: Vec<String> = mismatches.iter().map(mismatch).collect();
             format!(
                 "hash mismatch — file changed since last read:\n\n{}",
-                each.join("\n\n")
+                joined(&each, "\n\n")
             )
         }
     }
@@ -332,7 +328,7 @@ fn hashlines(runs: &[Lines]) -> String {
         .iter()
         .map(|run| anchored(run.text.iter().map(String::as_str), run.first))
         .collect();
-    runs.join("\n---\n")
+    joined(&runs, "\n---\n")
 }
 
 fn diff(diff: &Diff) -> String {
@@ -345,19 +341,15 @@ fn diff(diff: &Diff) -> String {
     }
 }
 
-/// One edit's lines, each with its anchor, under the range they span.
+/// The lines one edit removed, then the ones it added, each with its anchor.
 fn hunk(Hunk { old, new }: &Hunk) -> String {
-    let mut out = format!(":{}", old.first);
-    if old.text.len() > 1 || new.text.len() > 1 {
-        let last = |lines: &Lines| lines.first + lines.text.len().saturating_sub(1);
-        let _ = write!(out, "-{}", last(old).max(last(new)));
-    }
-    for (sign, lines) in [('-', old), ('+', new)] {
-        for (line, text) in (lines.first..).zip(&lines.text) {
-            let _ = write!(out, "\n{sign} {}|{text}", Anchor::of(line, text));
-        }
-    }
-    out
+    let signed = |sign: char, lines: &Lines| -> Vec<String> {
+        (lines.first..)
+            .zip(&lines.text)
+            .map(|(line, text)| format!("{sign} {}|{text}", Anchor::of(line, text)))
+            .collect()
+    };
+    [signed('-', old), signed('+', new)].concat().join("\n")
 }
 
 /// Every line removed, then every line added. `None` is a binary side: its
@@ -385,7 +377,7 @@ fn warning(crossed: &Crossed) -> String {
         server_root,
     } = crossed;
     format!(
-        "\n⚠️  cross-worktree write: resolved path is {} (git root: {}), \
+        "⚠️  cross-worktree write: resolved path is {} (git root: {}), \
          server root's git root: {}. Pass `root` or use an absolute path to \
          make the target explicit.",
         shown::path(path),
@@ -400,7 +392,7 @@ fn warning(crossed: &Crossed) -> String {
     reason = "by design: tests set up the files they write and read the source they check"
 )]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -460,7 +452,7 @@ mod tests {
 
     /// Edits of the first `count` lines of a file, one by one, that leave it
     /// holding `text`.
-    fn edits(path: &str, count: usize, text: &str) -> Outcome {
+    fn edits(path: &str, count: u32, text: &str) -> Outcome {
         let span = |line| Span {
             start: line,
             end: line,
@@ -513,10 +505,9 @@ mod tests {
                 .collect();
             if n > 0 {
                 let files = noun(n, "file", "files");
-                let gap = if out.ends_with('\n') { "\n" } else { "\n\n" };
                 let _ = write!(
                     out,
-                    "{gap}... truncated: the echo of {n} {files} left out (budget: {budget}). \
+                    "\n\n... truncated: the echo of {n} {files} left out (budget: {budget}). \
                      Read a file with tilth_read for its anchors."
                 );
             }
@@ -578,13 +569,19 @@ mod tests {
         assert_eq!(
             diff(run(2, "bbb"), run(2, "BBB")),
             format!(
-                "── diff ──\n:2\n- {}|bbb\n+ {}|BBB",
+                "── diff ──\n- {}|bbb\n+ {}|BBB",
                 Anchor::of(2, "bbb"),
                 Anchor::of(2, "BBB")
             )
         );
-        assert!(diff(run(2, "b"), run(4, "x\ny\nz")).starts_with("── diff ──\n:2-6\n"));
-        assert!(diff(run(2, "b\nc"), run(2, "")).starts_with("── diff ──\n:2-3\n"));
+        let numbers = |diff: String| -> Vec<String> {
+            let lines = diff.lines().skip(1);
+            lines.map(|l| l.split(':').next().unwrap().into()).collect()
+        };
+        let grown = diff(run(2, "b"), run(4, "x\ny\nz"));
+        assert_eq!(numbers(grown), ["- 2", "+ 4", "+ 5", "+ 6"]);
+        let deleted = diff(run(2, "b\nc"), run(2, ""));
+        assert_eq!(numbers(deleted), ["- 2", "- 3"]);
     }
 
     /// A report prints the same once the files it is about are gone: an
@@ -607,7 +604,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let line = |line: usize, was: &str, content: &str| Edit {
+        let line = |line: u32, was: &str, content: &str| Edit {
             start: Anchor::of(line, was),
             end: Anchor::of(line, was),
             content: content.to_owned(),
@@ -657,6 +654,10 @@ mod tests {
         let report = write::write(request, &bloom, WalkConfig::default(), &limit);
 
         let whole = print(&report, u64::MAX);
+        assert!(
+            !whole.contains("\n\n\n") && !whole.ends_with('\n'),
+            "one blank line at most, and none at the end: {whole}"
+        );
         for held in [
             "user.rs:2",
             "── parse ──",

@@ -8,7 +8,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 
 use super::args::Args;
 use super::walk_for_call;
-use crate::scope::{self, ServerRoot};
+use crate::scope::{self, ServerRoot, anchor_path};
 use crate::search::{self, Door, Kind, Query};
 use crate::types::estimate_tokens;
 
@@ -62,18 +62,11 @@ pub(in crate::mcp) fn tool_search(
     let (scope, fallback) =
         scope::mcp(request.scope, root, server_root, config).map_err(|e| e.to_string())?;
     let mut result = fallback.map(|f| f.to_string()).unwrap_or_default();
-    // A relative context names a file in the caller's checkout, as every
-    // other relative path does. With no root to place it, it boosts nothing.
-    let base = root
-        .filter(|r| r.is_absolute())
-        .or_else(|| server_root.map(ServerRoot::dir));
-    let context_path = request.context.and_then(|c| {
-        if c.is_absolute() {
-            Some(c.to_path_buf())
-        } else {
-            base.map(|b| b.join(c))
-        }
-    });
+    let context = request
+        .context
+        .map(|context| anchor_path(context, root, "context"))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let walk = scope
         .walk(request.glob, config)
         .map_err(|e| e.to_string())?;
@@ -84,7 +77,7 @@ pub(in crate::mcp) fn tool_search(
             .map_err(|e| e.to_string())?,
         door: Door::Mcp,
         walk,
-        context: context_path.as_deref(),
+        context: context.as_deref(),
         full: request.full,
         expand: request.expand,
         // The fallback note prints above the answer, inside the same budget.
@@ -377,7 +370,7 @@ mod tests {
         assert!(out.contains("lib.rs:1"), "{out}");
     }
 
-    /// A relative `context` names a file under the root, as every other
+    /// A relative `context` names a file under `root`, as every other
     /// relative path does, so it boosts the matches beside it.
     #[test]
     fn a_relative_context_resolves_against_the_root() {
@@ -405,8 +398,26 @@ mod tests {
             "query": "needle_zq",
             "expand": 0,
             "context": format!("{other}/m.rs"),
+            "root": tmp.path(),
         }));
         assert_eq!(with, other, "the context's directory must rank first");
+    }
+
+    #[test]
+    fn a_relative_context_without_root_is_refused() {
+        let args = serde_json::json!({ "query": "anything", "context": "a/m.rs" });
+        let err = tool_search(
+            &args,
+            &OutlineCache::new(),
+            &Arc::new(BloomFilterCache::new()),
+            WalkConfig::default(),
+            Some(&ServerRoot::named("/r")),
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("relative context \"a/m.rs\" cannot be resolved"),
+            "{err}"
+        );
     }
 
     /// An EXPLICITLY passed relative scope with no absolute root to anchor it

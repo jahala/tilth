@@ -2,7 +2,7 @@
 //! alone.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// `path` made absolute with every symlink resolved, as
 /// [`std::fs::canonicalize`] gives it, but on Windows in its plain spelling
@@ -66,28 +66,23 @@ fn is_deleted(verbatim: &str) -> bool {
         .is_some_and(|(_volume, inside)| inside.starts_with(r"$Extend\$Deleted\"))
 }
 
-/// Lexically collapse `.` and `..` components without touching the filesystem.
-/// `dir.join("../foo")` returns a `PathBuf` containing literal `..`; without this,
-/// distinct spellings of the same target file produce distinct `PathBuf`s and
-/// downstream callers (dedup loops, `HashMap` keys) treat them as different files.
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
-    use std::path::Component;
+/// `path` by its names alone, with nothing read from disk: `.` is dropped,
+/// and `..` takes back the name before it. At a root there is none to take
+/// back, so `..` is dropped there; at the start of a relative path it stays,
+/// as `../foo.rs` is not `foo.rs`.
+///
+/// A link on the way is not followed, so where `..` comes after one, this is
+/// not where the system goes but on Windows.
+#[must_use]
+pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let pop_ok = matches!(
-                    out.components().next_back(),
-                    Some(Component::Normal(_) | Component::Prefix(_))
-                );
-                if pop_ok {
-                    out.pop();
-                } else {
-                    out.push(comp);
-                }
+    for part in path.components() {
+        match (part, out.components().next_back()) {
+            (Component::CurDir, _) | (Component::ParentDir, Some(Component::RootDir)) => {}
+            (Component::ParentDir, Some(Component::Normal(_))) => {
+                out.pop();
             }
-            _ => out.push(comp),
+            _ => out.push(part),
         }
     }
     out
@@ -142,25 +137,30 @@ fn is_device(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_deleted, normalize_path, path, plain};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
-    fn normalize_collapses_dot_and_parent_components() {
-        let p = Path::new("temporal/workflows/../utils/activityProxies.ts");
-        assert_eq!(
-            normalize_path(p),
-            PathBuf::from("temporal/utils/activityProxies.ts")
-        );
-        let p = Path::new("app/db/./db.ts");
-        assert_eq!(normalize_path(p), PathBuf::from("app/db/db.ts"));
-    }
-
-    #[test]
-    fn normalize_preserves_leading_parent_when_unresolvable() {
-        // No prior Normal component to pop, so ".." is kept.
-        let p = Path::new("../outside.ts");
-        assert_eq!(normalize_path(p), PathBuf::from("../outside.ts"));
+    fn normalize_path_collapses_what_its_names_decide() {
+        for (path, want) in [
+            ("./foo.rs", "foo.rs"),
+            ("a/./b/./c.rs", "a/b/c.rs"),
+            ("app/db/./db.ts", "app/db/db.ts"),
+            ("a/../b.rs", "b.rs"),
+            ("a/b/../../c.rs", "c.rs"),
+            ("a/workflows/../utils/b.ts", "a/utils/b.ts"),
+            ("/abs/./foo.rs", "/abs/foo.rs"),
+            ("/foo/../bar.rs", "/bar.rs"),
+            // Above a root is the root itself.
+            ("/..", "/"),
+            ("/../../foo.rs", "/foo.rs"),
+            // Above the start of a relative path is another folder.
+            ("../foo.rs", "../foo.rs"),
+            ("../../foo.rs", "../../foo.rs"),
+            ("foo/bar/../../../baz.rs", "../baz.rs"),
+        ] {
+            assert_eq!(normalize_path(Path::new(path)), Path::new(want), "{path}");
+        }
     }
 
     #[test]

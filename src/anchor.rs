@@ -8,14 +8,14 @@ use std::fmt::{self, Display, Write};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
     /// Its number, from 1.
-    pub line: usize,
+    pub line: u32,
     pub hash: LineHash,
 }
 
 impl Anchor {
     /// The anchor of the line `text`, number `line`, given without its line
     /// break.
-    pub fn of(line: usize, text: &str) -> Self {
+    pub fn of(line: u32, text: &str) -> Self {
         Self {
             line,
             hash: LineHash::of(text),
@@ -63,7 +63,7 @@ impl Display for LineHash {
 /// `lines`, the first of them number `start`, each under its anchor and
 /// ended by a line break. They come split, as `str::lines` would drop an
 /// empty last one.
-pub fn anchored<'a>(lines: impl IntoIterator<Item = &'a str>, start: usize) -> String {
+pub fn anchored<'a>(lines: impl IntoIterator<Item = &'a str>, start: u32) -> String {
     let mut out = String::new();
     for (line, text) in (start..).zip(lines) {
         let _ = writeln!(out, "{}|{text}", Anchor::of(line, text));

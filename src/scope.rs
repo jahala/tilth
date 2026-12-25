@@ -30,10 +30,11 @@ pub enum ScopeError {
     /// Nothing is at an MCP call's `scope`, and the call has no absolute
     /// `root` to search instead.
     #[error(
-        "scope \"{scope}\" is not a valid directory and no absolute root was provided to fall back to. \
-         Pass an absolute scope or set \"root\" to an absolute checkout directory. {hint}"
+        "scope \"{}\" is not a valid directory and no absolute root was provided to fall back to. \
+         Pass an absolute scope or set \"root\" to an absolute checkout directory. {hint}",
+        shown::path(scope)
     )]
-    MissingWithoutRoot { scope: String, hint: Hint },
+    MissingWithoutRoot { scope: PathBuf, hint: Hint },
     /// `--scope` lies in a directory that may not be searched.
     #[error("{} [permission denied]", shown::path(scope))]
     Denied { scope: PathBuf },
@@ -363,11 +364,11 @@ pub(crate) fn mcp(
     walk: WalkConfig,
 ) -> Result<(Scope, Option<Fallback>), ScopeError> {
     let absolute_root = root.filter(|r| r.is_absolute());
-    let Some(raw_str) = scope else {
+    let Some(raw) = scope else {
         let scope = absolute_root.map_or_else(|| default_dir(server_root), Ok)?;
         return Ok((Scope::Dir(scope.to_path_buf()), None));
     };
-    let raw = Path::new(raw_str);
+    let raw = Path::new(raw);
 
     let anchored = anchor_path(raw, root, "scope")?;
     let resolved = canonical::path(&anchored).unwrap_or(anchored);
@@ -390,14 +391,14 @@ pub(crate) fn mcp(
     let hint = missing_scope_hint(raw, &resolved, project, walk);
     let Some(root) = absolute_root else {
         return Err(ScopeError::MissingWithoutRoot {
-            scope: raw_str.to_string(),
+            scope: raw.to_path_buf(),
             hint,
         });
     };
     Ok((
         Scope::Dir(root.to_path_buf()),
         Some(Fallback {
-            scope: raw_str.to_string(),
+            scope: raw.to_path_buf(),
             hint,
         }),
     ))
@@ -408,7 +409,7 @@ pub(crate) fn mcp(
 #[derive(Debug, PartialEq, Eq)]
 pub struct Fallback {
     /// The scope as the caller wrote it.
-    scope: String,
+    scope: PathBuf,
     hint: Hint,
 }
 
@@ -417,7 +418,8 @@ impl fmt::Display for Fallback {
         write!(
             f,
             "scope \"{}\" is not a valid directory, searching the root/checkout directory instead. {}\n\n",
-            self.scope, self.hint
+            shown::path(&self.scope),
+            self.hint
         )
     }
 }
@@ -699,7 +701,7 @@ mod tests {
         let walk = WalkConfig::default();
         let shown = |below: &str| shown::path(&dir.path().join(below)).to_string();
         let typo = dir.path().join("src/serach");
-        let far = dir.path().join("docs/zzqqxx");
+        let far = dir.path().join("docs/zz\nqq");
         let file = Scope::File(PathBuf::from("/p/src/x.py"));
         let no_anchor = |root| anchor_path(Path::new("x.rs"), root, "path").unwrap_err();
         let rows = [
@@ -717,7 +719,7 @@ mod tests {
                     "scope \"{}\" is not a valid directory and no absolute root was provided to \
                      fall back to. Pass an absolute scope or set \"root\" to an absolute checkout \
                      directory. The nearest existing directory is \"{}\".",
-                    far.to_str().unwrap(),
+                    shown("docs/zz\nqq"),
                     shown("docs")
                 ),
             ),
@@ -1135,6 +1137,12 @@ mod tests {
             "scope \"src/serach\" is not a valid directory, searching the root/checkout \
              directory instead. Did you mean \"src/search\"?\n\n"
         );
+        let broken = Fallback {
+            scope: "no\nne".into(),
+            hint: Hint::Unknown,
+        };
+        let quoted = format!("scope \"{}\" is", shown::path(Path::new("no\nne")));
+        assert!(broken.to_string().starts_with(&quoted), "{broken}");
     }
 
     #[test]
@@ -1149,7 +1157,7 @@ mod tests {
         assert_eq!(
             err,
             ScopeError::MissingWithoutRoot {
-                scope: scope.to_owned(),
+                scope: typo.clone(),
                 hint: Hint::Similar(vec![tmp.path().join("src/search")]),
             }
         );
@@ -1161,11 +1169,10 @@ mod tests {
         // is the worktree wrong-checkout hazard this PR closes. Must be a hard error.
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("zzz");
-        let missing = missing.to_str().unwrap();
-        let scope = Some(missing);
+        let scope = missing.to_str();
         let err = mcp(scope, None, None, WalkConfig::default()).unwrap_err();
         assert!(
-            matches!(&err, ScopeError::MissingWithoutRoot { scope, .. } if scope == missing),
+            matches!(&err, ScopeError::MissingWithoutRoot { scope, .. } if *scope == missing),
             "error must name the missing scope: {err}"
         );
     }

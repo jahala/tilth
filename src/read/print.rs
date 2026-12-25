@@ -461,7 +461,7 @@ fn section_header(head: &Head, blocks: &[Block]) -> String {
 fn lines(block: &Block, anchors: bool) -> String {
     let start = block.lines.first();
     if anchors {
-        anchored(block.text.lines(), start as usize)
+        anchored(block.text.lines(), start)
     } else {
         format::number_lines(&block.text, start)
     }
@@ -514,7 +514,7 @@ fn signature(head: &Head, text: &str, outline: &tilth_core::Outline) -> Text<'st
         if head.lossy {
             let _ = writeln!(body, "{number}  {line}");
         } else {
-            body.push_str(&anchored([line], number as usize));
+            body.push_str(&anchored([line], number));
         }
     }
     body.truncate(body.trim_end().len());
