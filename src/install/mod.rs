@@ -138,6 +138,7 @@ mod tests {
     use std::error::Error as _;
 
     use super::*;
+    use tilth_core::program::source::read_source;
 
     const JSON: config::Format = config::Format::Json("mcpServers");
 
@@ -157,7 +158,7 @@ mod tests {
         let error = add_tilth(&path, &JSON, &server_command(false)).unwrap_err();
         let start = format!("{}: invalid JSON: ", shown::path(&path));
         assert!(error.to_string().starts_with(&start), "{error}");
-        assert_eq!(fs::read(&path).unwrap(), b"{");
+        assert_eq!(read_source(&path).unwrap().as_deref(), Some("{"));
     }
 
     #[test]
@@ -184,6 +185,7 @@ mod tests {
         std::os::unix::fs::symlink(&kept, &link).unwrap();
         add_tilth(&link, &JSON, &server_command(true)).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert!(fs::read_to_string(&kept).unwrap().contains("--edit"));
+        let text = read_source(&kept).unwrap().unwrap();
+        assert!(text.contains("--edit"), "{text}");
     }
 }
