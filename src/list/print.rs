@@ -1,5 +1,5 @@
-//! Writes the two answers, the tree with token-cost rollups and the flat
-//! list, as far as a fit keeps them, and reads nothing; a test in it fails
+//! Writes the two answers, the tree with token-cost rollups, a map's names
+//! among them, and the flat list, as far as a fit keeps them, and reads nothing; a test in it fails
 //! if it names a read.
 
 use std::ffi::OsStr;
@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::fit::{Count, LeftOut};
-use super::{Files, Folder, Level, MAX_FILES, Tree};
+use super::{File, Files, Folder, Level, MAX_FILES, Tree};
 use crate::fit::{counted, left_out};
 use crate::format::{self, fmt_tokens, noun, rel};
 use crate::types::estimate_tokens;
@@ -15,6 +15,10 @@ use tilth_core::program::shown;
 
 /// Extensions a line saying nothing matched names; it counts the rest.
 const EXTENSIONS_SHOWN: usize = 10;
+
+/// Characters of a file's names a map shows, but for one name longer than
+/// that; it counts the rest.
+const NAMES_WIDTH: usize = 80;
 
 /// A size as the tree shows it: `~1.2k tokens`, `~1 token`.
 fn tokens_label(bytes: u64) -> String {
@@ -38,6 +42,32 @@ fn folder_line(out: &mut String, folder: &Folder) {
     );
 }
 
+/// A file's line: its name, its size, and in a map the names it defines.
+fn file_line(out: &mut String, file: &File) {
+    let _ = write!(
+        out,
+        "{}      {}",
+        shown::path(&file.name),
+        tokens_label(file.bytes)
+    );
+    if !file.defines.is_empty() {
+        let _ = write!(out, "   {}", names(&file.defines));
+    }
+    out.push('\n');
+}
+
+/// The first of `names` that take [`NAMES_WIDTH`] characters, one at least,
+/// and the count of the rest.
+fn names(names: &[String]) -> String {
+    let mut width = 0;
+    let within = names.iter().take_while(|name| {
+        width += name.chars().count() + ", ".len();
+        width <= NAMES_WIDTH + ", ".len()
+    });
+    let shown = within.count().max(1);
+    format::capped_list(names.iter(), shown)
+}
+
 /// The tree with the first entries of each level, as many as `kept` counts,
 /// each under its folder and in tree order; a folder that shows only some
 /// of its own says how many more it holds. Then the line that nothing
@@ -58,6 +88,21 @@ pub(super) fn tree(tree: &Tree, kept: &[Count], left: Option<&LeftOut>) -> Strin
     out
 }
 
+/// One line of a folder.
+enum Entry<'a> {
+    Folder(&'a Folder),
+    File(&'a File),
+}
+
+impl<'a> Entry<'a> {
+    fn name(&self) -> &'a OsStr {
+        match self {
+            Self::Folder(folder) => &folder.name,
+            Self::File(file) => &file.name,
+        }
+    }
+}
+
 /// What `folder` holds of `levels`, the levels below it, as far as `kept`
 /// counts, each line after `indent`.
 fn inside(out: &mut String, folder: &Folder, levels: &[Level], kept: &[Count], indent: &str) {
@@ -69,16 +114,15 @@ fn inside(out: &mut String, folder: &Folder, levels: &[Level], kept: &[Count], i
     let within = |own: &Range<usize>, kept: usize| own.start.min(kept)..own.end.min(kept);
     let folders = &level.folders[within(&folder.own_folders, kept_here.folders)];
     let files = &level.files[within(&folder.own_files, kept_here.files)];
-    // A folder's line carries the folder; a file's has none.
-    let mut lines: Vec<(&OsStr, u64, Option<&Folder>)> = folders
+    let mut lines: Vec<Entry<'_>> = folders
         .iter()
-        .map(|f| (f.name.as_os_str(), f.bytes, Some(f)))
-        .chain(files.iter().map(|f| (f.name.as_os_str(), f.bytes, None)))
+        .map(Entry::Folder)
+        .chain(files.iter().map(Entry::File))
         .collect();
     if lines.is_empty() {
         return;
     }
-    lines.sort_unstable_by_key(|&(name, ..)| name);
+    lines.sort_unstable_by_key(Entry::name);
 
     let more = counted([
         (
@@ -91,18 +135,19 @@ fn inside(out: &mut String, folder: &Folder, levels: &[Level], kept: &[Count], i
         ),
     ]);
     let last = lines.len() - usize::from(more.is_empty());
-    for (i, (name, bytes, folder)) in lines.into_iter().enumerate() {
+    for (i, entry) in lines.into_iter().enumerate() {
         let (branch, below) = if i == last {
             ("└── ", "    ")
         } else {
             ("├── ", "│   ")
         };
         let _ = write!(out, "{indent}{branch}");
-        if let Some(folder) = folder {
-            folder_line(out, folder);
-            inside(out, folder, levels, kept, &format!("{indent}{below}"));
-        } else {
-            let _ = writeln!(out, "{}      {}", shown::path(name), tokens_label(bytes));
+        match entry {
+            Entry::Folder(folder) => {
+                folder_line(out, folder);
+                inside(out, folder, levels, kept, &format!("{indent}{below}"));
+            }
+            Entry::File(file) => file_line(out, file),
         }
     }
     if !more.is_empty() {
@@ -190,6 +235,16 @@ mod tests {
             out.contains(&format!("src/      ~{expected} tokens")),
             "dir rollup should equal sum of child tokens: {out}"
         );
+    }
+
+    /// A line shows the names that fit its width and counts the others, and
+    /// a name too long for the width whole.
+    #[test]
+    fn a_file_shows_the_names_that_fit_and_counts_the_rest() {
+        let of = |count: usize, len: usize| names(&vec!["n".repeat(len); count]);
+        assert_eq!(of(2, 39), format!("{0}, {0}", "n".repeat(39)));
+        assert_eq!(of(2, 40), format!("{}, and 1 more", "n".repeat(40)));
+        assert_eq!(of(3, 100), format!("{}, and 2 more", "n".repeat(100)));
     }
 
     /// The printers take only the answers: their code names no read.

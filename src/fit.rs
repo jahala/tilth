@@ -5,6 +5,15 @@
 use crate::format::noun;
 use crate::types::estimate_tokens;
 
+/// Default cap on every MCP tool response when the call gives no `budget`.
+/// The tools ask the host to show longer answers than this whole
+/// (`mcp::tools::definitions`), so tilth decides what is left out, and says
+/// it. Each tool keeps the longest prefix of its own steps that fits, but
+/// `tilth_write` leaves out the echo of what it wrote, never the write or the
+/// statement of it. The CLI has the same default, except for a file read and `--map`,
+/// which have none.
+pub const DEFAULT_BUDGET: u64 = 24_000;
+
 /// Whether `text` fits in `budget` tokens, by tilth's own estimate.
 pub(crate) fn fits(text: &str, budget: u64) -> bool {
     estimate_tokens(text.len() as u64) <= budget

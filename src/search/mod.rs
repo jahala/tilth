@@ -577,7 +577,7 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
 mod tests {
     use super::spec_tests::lines;
     use super::*;
-    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::DEFAULT_BUDGET;
     use tilth_core::WalkConfig;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 

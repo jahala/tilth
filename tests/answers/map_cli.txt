@@ -1,13 +1,13 @@
-# Map: TREE (depth 3)
-README.md (~9 tokens)
-api/ (~21 tokens)
-  server.js: app, listen
-app/ (~27 tokens)
-  App.kt: main, Registry, add, Engine, run
-  nested/ (~3 tokens)
-    deep/ (~3 tokens)
-      Far.kt: Far
-src/ (~25 tokens)
-  lib.rs: Engine, impl Engine, run, LIMIT
-web/ (~32 tokens)
-  handler.ts: handler, count
+tree/      ~111 tokens   6 files
+├── README.md      ~9 tokens
+├── api/      ~21 tokens   1 file
+│   └── server.js      ~21 tokens   app, listen
+├── app/      ~26 tokens   2 files
+│   ├── App.kt      ~24 tokens   main, Registry, add, Engine, run
+│   └── nested/      ~3 tokens   1 file
+│       └── deep/      ~3 tokens   1 file
+│           └── Far.kt      ~3 tokens   Far
+├── src/      ~25 tokens   1 file
+│   └── lib.rs      ~25 tokens   Engine, impl Engine, run, LIMIT
+└── web/      ~32 tokens   1 file
+    └── handler.ts      ~32 tokens   handler, count

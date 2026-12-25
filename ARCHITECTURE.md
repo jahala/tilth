@@ -208,10 +208,8 @@ src/
 │                    comments, debug logs, repeated blank lines
 ├── blast.rs         The callers an edit may have broken
 ├── git.rs           The one git runner: Git, GitError
-├── fit.rs           What every fit shares: fits, the left-out line, prefix,
-│                    longest, fair_share
-├── budget.rs        DEFAULT_BUDGET, and the map's cut by position: apply
-├── map.rs           tilth --map: structural tree of the codebase
+├── fit.rs           What every fit shares: DEFAULT_BUDGET, fits, the
+│                    left-out line, prefix, longest, fair_share
 ├── install.rs       Writes MCP server entries into 23 host configs
 │
 ├── overview/        The project fingerprint that opens an MCP session
@@ -429,7 +427,7 @@ subcommands sit alongside the free-form path:
   does with its scope note, and calls `grok::grok` (answer, then print).
 
 The default (no-subcommand) mode dispatches into `lib::run` with the
-active flags as `lib::Flags` (or `map::generate` for `--map`). `--deps`
+active flags as `lib::Flags` (or `lib::map` for `--map`). `--deps`
 builds a `deps::Request`, as `tilth_deps` does, and calls `deps::deps`
 (answer, then print). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
@@ -803,7 +801,7 @@ defaults from a `Walk`: the scope, an optional file in it to visit
 alone, an optional glob, and the run's `WalkConfig`. A file, like the
 scope, is a root the caller named: no ignore file hides it and the glob
 does not apply to it. `base_walk_builder(scope, config)` builds the same walker,
-without the glob, for the sequential map, overview and scope-hint walks;
+without the glob, for the sequential overview and scope-hint walks;
 `narrow` leaves entries out of one. `walk_builder(walk)`
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep, and the list
@@ -1346,7 +1344,12 @@ walk the door resolved and an `Ask`. `Ask::Tree` is `tilth_list`: up
 to 20 patterns, a `depth` and a budget (the door makes none
 `DEFAULT_BUDGET`; it takes the tokens of its scope fallback note off the
 budget). `Ask::Files` is the CLI's glob query: one pattern, and
-`--budget`, with the same default. One parallel walk serves both: it bounds
+`--budget`, with the same default. `Ask::Map` is the CLI's `--map`,
+which no MCP tool offers: the tree of every file up to four levels down,
+where a code file's line also gives the names its outline lists, members
+after their holder, with imports and the bindings of a `require` left
+out. A line shows 80 characters of names and counts the rest. A map has
+no default budget. One parallel walk serves all three: it bounds
 itself by `depth`, matches each file's name and its path from the scope
 against the patterns, and returns the matches in path order with every
 extension it saw. The tree's answer holds every match with its size, and
@@ -1784,8 +1787,7 @@ first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with the tree
 of every file whose matches it shows (for the enclosing scope of each) and
-the outline of a file its query names, and the CLI's map with what each code file declares
-(its `Outline`). Callers, grok, deps and
+the outline of a file its query names. Callers, grok, deps and
 diff do not use it. A parsed tree takes about 30 times its source in memory, so a
 235 KB Rust file holds 7 MB. The entries stay within a memory budget,
 `CACHE_BUDGET_BYTES` (128 MiB), counted from each text outline's length,
@@ -2322,9 +2324,7 @@ A handful of small files cut across every subsystem.
   sentence for the files a walk did not search and why, `unread_sides_note`
   the one for the sides of merge conflicts a parse left out, and
   `names_phrase` the names looked for in them.
-- **`budget.rs`** — `apply(output, budget)` truncates a finished
-  output string to a token budget.
-  Only the map uses it.
+- **`fit.rs`** — what every tool's fit to a budget shares.
   With no `budget`, both doors fit an answer to `DEFAULT_BUDGET` (24,000
   tokens, #422), as the longest prefix of the tool's own steps (see each
   tool's fit). One still differs: `tilth_write` leaves out the echo of the
@@ -2411,11 +2411,6 @@ user-facing.
   gives an empty overview that names no part. Output is the project
   summary that the MCP server prepends to `SERVER_INSTRUCTIONS`, and
   that `tilth overview` prints for its working directory.
-- **`map.rs`** — `tilth --map` generates a structural codebase tree:
-  per-directory token estimates, per code file the names of its
-  outline's entries (members after their holder; imports and the
-  bindings of a `require` left out), depth control. CLI-only — the MCP boundary doesn't expose it (no schema
-  in `tools/list`, no dispatch arm).
 - **`install.rs`** — `tilth install <host>` writes tilth's MCP server
   entry into a host's config file. Supports 23 hosts: claude-code,
   cursor, windsurf, vscode, claude-desktop, opencode, gemini, codex,

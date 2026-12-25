@@ -2537,7 +2537,7 @@ fn h() {}
                     context: None,
                     full: false,
                     expand: 1,
-                    budget: crate::budget::DEFAULT_BUDGET,
+                    budget: crate::fit::DEFAULT_BUDGET,
                 };
                 crate::search::answer(&query, &cache, &bloom).unwrap()
             };

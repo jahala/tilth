@@ -23,7 +23,7 @@ use crate::scope::{ScopeError, is_denied};
 
 pub use self::error::{DiffError, Unread};
 use self::overlay::Unlinked;
-pub use crate::budget::DEFAULT_BUDGET;
+pub use crate::fit::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
 #[derive(Debug)]
