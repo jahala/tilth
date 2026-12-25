@@ -41,6 +41,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: Some(crate_private_names),
+    prototypes: None,
 };
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it

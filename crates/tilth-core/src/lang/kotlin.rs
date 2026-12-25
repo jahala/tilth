@@ -128,6 +128,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Whether `definition` is an `expect` one, or the `actual` one it stands for.

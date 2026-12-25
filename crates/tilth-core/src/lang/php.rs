@@ -121,6 +121,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The namespace `node` is in: the one whose body holds it, or the last one

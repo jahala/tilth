@@ -54,6 +54,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         takes,
     }),
     private_names: None,
+    prototypes: None,
 };
 
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {

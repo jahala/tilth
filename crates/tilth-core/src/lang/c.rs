@@ -14,7 +14,9 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{declarators, extract_definition_name};
+use crate::lang::treesitter::{
+    PASS_THROUGH_KINDS, declarators, declares_function, extract_definition_name,
+};
 use crate::lines::line_of;
 use crate::manifests::Manifests;
 use crate::types::{Lang, OutlineKind};
@@ -114,7 +116,29 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: Some(prototypes),
 };
+
+/// The name of each prototype at the top level, or in a namespace or an
+/// `extern "C"` there.
+fn prototypes(root: Node) -> Vec<Node> {
+    let mut names = Vec::new();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let kind = child.kind();
+            if kind == "declaration" && declares_function(child) {
+                names.extend(declarators(child));
+            } else if PASS_THROUGH_KINDS.contains(&kind)
+                || matches!(kind, "namespace_definition" | "declaration_list")
+            {
+                nodes.push(child);
+            }
+        }
+    }
+    names
+}
 
 /// Read the include `directive` opens. The path is the first node after it
 /// that is no comment, and makes every name the header declares visible.

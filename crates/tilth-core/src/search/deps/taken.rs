@@ -124,6 +124,9 @@ impl<'a> Files<'a> {
 pub(crate) struct Defined {
     names: HashMap<String, Vec<Place>>,
     modules: HashSet<String>,
+    /// The functions they declare for another file to define, each with the
+    /// modules that hold one of the name. `None` is no module.
+    declared: HashMap<String, Vec<Option<String>>>,
 }
 
 /// Where a file defines a name.
@@ -329,10 +332,15 @@ impl<'t> User<'t> {
         let modules = path.iter().take_while(is_module).count();
         let first = path.get(modules)?;
         let is_taken = path[..modules].last().map_or_else(
-            || defined.has_alone(first) && !self.own().names(first),
+            || {
+                let is_theirs = defined.has_alone(first) || defined.declared.contains_key(*first);
+                is_theirs && !self.own().names(first)
+            },
             |module| {
                 let mut places = defined.places(first).iter();
+                let mut declared = defined.declared.get(*first).into_iter().flatten();
                 places.any(|place| matches!(&place.held, Held::Alone(Some(of)) if of == module))
+                    || declared.any(|of| of.as_deref() == Some(module))
             },
         );
         is_taken.then_some(modules)
@@ -543,6 +551,7 @@ impl Defined {
             let LangSpec {
                 defines,
                 call_forms,
+                imports,
                 ..
             } = spec(lang);
             // Each node to look in, the module around it, whether it is in a
@@ -607,6 +616,13 @@ impl Defined {
                     }
                 }
             }
+            let prototypes = imports.prototypes.map(|read| read(parsed.root()));
+            for name in prototypes.into_iter().flatten() {
+                let module = definition_owner(name, &lines, lang);
+                let module = module.and_then(|module| parts(&module).pop());
+                let name = parsed.text()[name.byte_range()].to_owned();
+                defined.declared.entry(name).or_default().push(module);
+            }
         }
         defined
     }
@@ -647,7 +663,7 @@ impl Defined {
     }
 
     fn has(&self, name: &str) -> bool {
-        self.names.contains_key(name)
+        self.names.contains_key(name) || self.declared.contains_key(name)
     }
 }
 
@@ -1020,6 +1036,32 @@ mod tests {
             takes("main.cpp", &files),
             ["shop.hpp: Till open size", "tax.hpp:"]
         );
+    }
+
+    /// A header can hold a function's prototype alone. A file that defines the
+    /// function itself takes none.
+    #[test]
+    fn c_names_are_also_those_the_included_file_declares() {
+        let files = [
+            (
+                "main.c",
+                "#include \"shop.h\"\n\nint own(void) { return ring(1); }\n\nint main(void) {\n    return own() + *find(\"a\") + later();\n}\n",
+            ),
+            (
+                "main.cpp",
+                "#include \"shop.hpp\"\n\nint main() { return shop::ring(1) + tax::rate() + shop::rate(); }\n",
+            ),
+            (
+                "shop.h",
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint ring(int n), *find(const char *name);\nint own(void);\nextern int later;\n#ifdef __cplusplus\n}\n#endif\n",
+            ),
+            (
+                "shop.hpp",
+                "namespace shop { int ring(int n); }\nnamespace tax { int rate(); }\n",
+            ),
+        ];
+        assert_eq!(takes("main.c", &files), ["shop.h: find ring"]);
+        assert_eq!(takes("main.cpp", &files), ["shop.hpp: rate ring"]);
     }
 
     #[test]

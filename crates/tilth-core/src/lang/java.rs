@@ -94,6 +94,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand. Before a member,

@@ -52,6 +52,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         takes,
     }),
     private_names: None,
+    prototypes: None,
 };
 
 fn is_external(source: &str) -> bool {

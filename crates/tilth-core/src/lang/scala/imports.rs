@@ -29,6 +29,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// `import a.b, c.d` gives two paths; `import a.{b, c => d}` gives `a.b` and

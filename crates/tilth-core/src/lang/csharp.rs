@@ -158,6 +158,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: Some("global"),
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The namespaces around `node`, each of which gives it its names:

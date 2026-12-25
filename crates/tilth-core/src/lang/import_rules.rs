@@ -46,6 +46,10 @@ pub(crate) struct ImportRules {
     /// other build package can name: one with a manifest of its own. `None`
     /// for a language whose files do not say.
     pub(crate) private_names: Option<fn(Node, &str) -> HashSet<String>>,
+    /// The names, below a file's root, of the functions it declares for
+    /// another file to define. An outline lists none of them. `None` for a
+    /// language that has no such declaration.
+    pub(crate) prototypes: Option<fn(Node) -> Vec<Node>>,
 }
 
 impl ImportRules {
@@ -61,6 +65,7 @@ impl ImportRules {
         program_wide: None,
         reexports: None,
         private_names: None,
+        prototypes: None,
     };
 }
 

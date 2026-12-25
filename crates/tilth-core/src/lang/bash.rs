@@ -137,6 +137,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Read a `source` or `.` command, whose first argument is the script. The

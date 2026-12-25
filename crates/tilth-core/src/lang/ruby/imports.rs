@@ -41,6 +41,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The modules and classes around `node`, whose constants it can name as they

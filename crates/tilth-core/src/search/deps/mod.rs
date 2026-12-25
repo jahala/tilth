@@ -206,9 +206,13 @@ pub fn analyze_deps(
     };
     let parsed = read_target(path, lang)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
-    let names = parsed
-        .as_ref()
-        .map_or_else(Vec::new, |parsed| exported_names(&entries, parsed.lang()));
+    let importable = lang.is_none_or(|lang| reached_by_import(path, lang, manifests));
+    // A source file's prototypes are of what it calls itself.
+    let header = parsed.as_ref().filter(|_| importable);
+    let prototypes = header.map_or_else(Vec::new, prototypes);
+    let names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        exported_names(&entries, &prototypes, parsed.lang())
+    });
     let exported_count = names.len();
 
     // The files that import this one. What their import statements name
@@ -227,7 +231,8 @@ pub fn analyze_deps(
     )?;
     let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
     let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
-    let (searched, unsearched) = choose_names(names, &direct, &types, &declared_only(&entries));
+    let declared = [declared_only(&entries), prototypes.into_iter().collect()];
+    let (searched, unsearched) = choose_names(names, &direct, &types, &declared);
 
     let (uses_local, uses_external) = parsed
         .as_ref()
@@ -279,7 +284,7 @@ pub fn analyze_deps(
         skipped_large,
         exported_count,
         unsearched,
-        importable: lang.is_none_or(|lang| reached_by_import(path, lang, manifests)),
+        importable,
     })
 }
 
@@ -584,10 +589,24 @@ fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent>
     used_by
 }
 
+/// The names of the functions `parsed` declares for another file to define.
+fn prototypes(parsed: &Parsed) -> Vec<&str> {
+    let read = spec(parsed.lang()).imports.prototypes;
+    let names = read.map(|read| read(parsed.root())).into_iter().flatten();
+    names
+        .map(|name| &parsed.text()[name.byte_range()])
+        .collect()
+}
+
 /// The names other files can use the target by, from its outline `entries`
-/// in `lang`, as a use spells them: sorted, each once.
-fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
-    let mut names: Vec<&str> = Vec::new();
+/// in `lang` and those it only `declared`, as a use spells them: sorted, each
+/// once.
+fn exported_names<'a>(
+    entries: &'a [OutlineEntry],
+    declared: &[&'a str],
+    lang: Lang,
+) -> Vec<String> {
+    let mut names = declared.to_vec();
     for entry in entries {
         match entry.kind {
             OutlineKind::Import => {}
@@ -744,7 +763,8 @@ enum PassesOn {
 /// them up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
 /// without an import that names this one, then the names the most
 /// `importers` name in their import statements, then the names defined
-/// with a body before those only `declared` without one, then the longest.
+/// with a body before those only `declared` without one, in its order, then
+/// the longest.
 /// Ranked by how many files mention a name, in the whole tree or in the
 /// importers' text, the generic names won: `new`, `default` and `build`
 /// took ripgrep's searcher from 14 dependents to 68, nearly all of them
@@ -755,23 +775,22 @@ fn choose_names(
     names: Vec<String>,
     importers: &[Importer],
     types: &HashSet<&str>,
-    declared: &HashSet<&str>,
+    declared: &[HashSet<&str>],
 ) -> (Vec<String>, Vec<String>) {
     if names.len() <= MAX_EXPORTED_SYMBOLS {
         return (names, Vec::new());
     }
-    let mut ranked: Vec<(bool, usize, bool, String)> = names
+    let mut ranked: Vec<(bool, usize, Option<usize>, String)> = names
         .into_iter()
         .map(|name| {
             let imported_by = importers
                 .iter()
                 .filter(|i| mentions(i.statements.as_bytes(), &name))
                 .count();
-            let (is_type, is_declared) = (
-                types.contains(name.as_str()),
-                declared.contains(name.as_str()),
-            );
-            (is_type, imported_by, is_declared, name)
+            let is_type = types.contains(name.as_str());
+            // `None`, a name with a body, comes first.
+            let declared = declared.iter().position(|names| names.contains(&*name));
+            (is_type, imported_by, declared, name)
         })
         .collect();
     ranked.sort_by(|a, b| {
@@ -1873,7 +1892,8 @@ mod tests {
         ];
         for (lang, source, names) in cases {
             let parsed = crate::parsed::parse(source, lang);
-            assert_eq!(exported_names(&outline_entries(&parsed), lang), names);
+            let entries = outline_entries(&parsed);
+            assert_eq!(exported_names(&entries, &[], lang), names);
         }
     }
 
@@ -1913,6 +1933,36 @@ mod tests {
                 ("app.py", 3, "go", Link::Imports),
                 ("other.py", 2, "a_longer_name_01", Link::ByName),
             ])
+        );
+    }
+
+    /// What includes a header calls the functions it declares, which a source
+    /// file defines. A prototype in a source file is of what that file calls.
+    #[test]
+    fn a_header_has_the_names_it_only_declares() {
+        let files = [
+            ("till.h", "int ring(int n);\nstruct till *find(void);\n"),
+            (
+                "till.c",
+                "#include \"till.h\"\nint log_it(void);\nint ring(int n) { return log_it(); }\n",
+            ),
+            ("log.c", "int log_it(void) { return 0; }\n"),
+            (
+                "app.c",
+                "#include \"till.h\"\nint run(void) { find(); return ring(1); }\n",
+            ),
+            ("other.c", "int run(void) { return log_it(); }\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "till.h"),
+            owned(&[
+                ("app.c", 2, "find", Link::Imports),
+                ("app.c", 2, "ring", Link::Imports),
+            ])
+        );
+        assert_eq!(
+            calls_of(&files, "till.c"),
+            owned(&[("app.c", 2, "ring", Link::ByName)])
         );
     }
 

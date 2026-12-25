@@ -380,6 +380,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Whether `node` is the name of a module, where no `defmodule` or
