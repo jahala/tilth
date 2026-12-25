@@ -7,7 +7,6 @@ use tilth_core::{
     FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
 };
 
-use super::Warning;
 use super::change::{
     ChangeType, Conflict, Edit, FileOverlay, LineCounts, MatchConfidence, OtherEnd, SymbolChange,
     Versions,
@@ -258,29 +257,6 @@ fn mark_moved(
         change.old_sig.clone_from(&old_sig);
         change.new_sig.clone_from(&new_sig);
     }
-}
-
-/// Warn when the same symbol has its signature changed in several files.
-/// Sorted, so the warnings come out in the same order every run.
-pub(crate) fn signature_warnings<'a>(
-    overlays: impl IntoIterator<Item = &'a FileOverlay>,
-) -> Vec<Warning> {
-    let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
-    for overlay in overlays {
-        for change in &overlay.symbol_changes {
-            // The file a symbol moved from shows the change a second time.
-            let signature = change.change.edit() == Some(Edit::Signature);
-            if signature && !change.change.moved_away() {
-                *counts.entry(change.qualified_name()).or_default() += 1;
-            }
-        }
-    }
-
-    counts
-        .into_iter()
-        .filter(|(_, count)| *count > 1)
-        .map(|(name, count)| Warning::SignatureInMany { name, count })
-        .collect()
 }
 
 /// The merge conflicts in the working-tree file at `path`, each with the

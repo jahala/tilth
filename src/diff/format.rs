@@ -8,13 +8,14 @@ use crate::types::{Skip, estimate_tokens};
 use tilth_core::LineRange;
 use tilth_core::program::shown;
 
+use super::answer::{Answer, CommitSummary, Function, Nothing};
 use super::change::{
     ChangeType, Edit, FileOverlay, MatchConfidence, OtherEnd, SymbolChange, qualified,
 };
 use super::fit::{Doc, Item, Part, Section};
 use super::gaps::{Gap, ViewLine};
 use super::parse::{DiffLineKind, FileStatus};
-use super::{Answer, CommitSummary, Function, Nothing, Warning};
+use super::warnings::Warning;
 
 // ---------------------------------------------------------------------------
 // Public API
