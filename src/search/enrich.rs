@@ -26,8 +26,10 @@ use crate::read;
 use crate::strip;
 use crate::types::{Capped, FacetKind, Hit, HitKind, SearchResult, estimate_tokens};
 
-use super::answer::{Body, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section};
-use super::{Query, facets, truncate};
+use super::answer::{
+    Body, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section, Source, Uses,
+};
+use super::{Query, ShownBody, facets, truncate};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
@@ -90,6 +92,8 @@ pub(super) struct Reader<'r> {
     /// The source of each file the answer shows above the next entry, which
     /// repeats none of it.
     shown: HashMap<PathBuf, Vec<Shown>>,
+    /// The definitions the answer says the uses of.
+    used: HashSet<ShownBody>,
 }
 
 /// Source an answer shows.
@@ -117,6 +121,7 @@ impl<'r> Reader<'r> {
             left: expand,
             files: HashSet::new(),
             shown: HashMap::new(),
+            used: HashSet::new(),
         }
     }
 
@@ -176,7 +181,9 @@ impl<'r> Reader<'r> {
     }
 
     /// The definition `hit`, on the lines of `range`: a heading's section, or
-    /// while slots are left the source.
+    /// while slots are left the source, or where it is above, and what the
+    /// definition uses, unless the answer says that above too. Source above
+    /// spends a slot only for what it uses.
     fn definition<'a>(&mut self, hit: &'a Hit, range: LineRange, several_files: bool) -> Entry<'a> {
         // A section shows at a fixed cost that spends no slot.
         let section = section(hit);
@@ -188,7 +195,19 @@ impl<'r> Reader<'r> {
         let body = if section.is_some() {
             None
         } else if let Some(of) = above.filter(|_| self.left > 0) {
-            Some(Body::Above { of })
+            let is_told = self.used.contains(&(hit.path.clone(), range.first()));
+            let uses = if is_told || self.slots(&hit.path, several_files) == 0 {
+                Uses::default()
+            } else {
+                self.uses(hit, range, parsed(&hit.path, self.cache).as_deref())
+            };
+            if !uses.is_empty() {
+                self.left -= 1;
+            }
+            Some(Body {
+                source: Source::Above { of },
+                uses,
+            })
         } else if self.slots(&hit.path, several_files) > 0 {
             self.source(hit, range)
         } else {
@@ -265,14 +284,7 @@ impl<'r> Reader<'r> {
             &[shown_range(hit, &content)?],
             &hidden(hit, range, &content),
         )?;
-        let ((calls, calls_by_name_only), siblings) = parsed
-            .as_ref()
-            .map(|parsed| {
-                let calls = self.calls(hit, parsed, range);
-                let siblings = siblings(hit, parsed, range, &calls.0.rows);
-                (calls, siblings)
-            })
-            .unwrap_or_default();
+        let uses = self.uses(hit, range, parsed.as_deref());
         // What the fence of a small file leaves out is its imports.
         let lines = if is_small(&content) {
             fence.range.joined(LineRange::one(1))
@@ -286,12 +298,25 @@ impl<'r> Reader<'r> {
         });
         self.left -= 1;
         self.files.insert(hit.path.clone());
-        Some(Body::Source {
-            fence,
+        Some(Body {
+            source: Source::Here(fence),
+            uses,
+        })
+    }
+
+    /// What the definition `hit`, on the lines of `range` of a file `parsed`,
+    /// uses: nothing in a file without a tree.
+    fn uses(&mut self, hit: &Hit, range: LineRange, parsed: Option<&Parsed>) -> Uses {
+        self.used.insert((hit.path.clone(), range.first()));
+        let Some(parsed) = parsed else {
+            return Uses::default();
+        };
+        let (calls, calls_by_name_only) = self.calls(hit, parsed, range);
+        Uses {
+            siblings: siblings(hit, parsed, range, &calls.rows),
             calls,
             calls_by_name_only,
-            siblings,
-        })
+        }
     }
 
     /// The functions the definition `hit`, on the lines of `range`, calls,
@@ -766,7 +791,11 @@ mod tests {
         let (entry, left) = read_one(&hit, 1);
         let Entry::Definition {
             section: None,
-            body: Some(Body::Source { fence, .. }),
+            body:
+                Some(Body {
+                    source: Source::Here(fence),
+                    ..
+                }),
             ..
         } = entry
         else {
@@ -805,9 +834,9 @@ mod tests {
         let entries = reader.entries(&hits.iter().collect::<Vec<_>>());
         let fenced = |fence: &Fence| format!("{}-{}", fence.range.first(), fence.range.last());
         let shown = entries.iter().map(|entry| match entry {
-            Entry::Definition { body, .. } => match body {
-                Some(Body::Source { fence, .. }) => fenced(fence),
-                Some(Body::Above { of }) => format!("above, of {of}"),
+            Entry::Definition { body, .. } => match body.as_ref().map(|body| &body.source) {
+                Some(Source::Here(fence)) => fenced(fence),
+                Some(Source::Above { of }) => format!("above, of {of}"),
                 None => String::new(),
             },
             Entry::Usages { around, .. } => around.as_ref().map(fenced).unwrap_or_default(),
@@ -823,7 +852,7 @@ mod tests {
         let small = "use a::f;\n\nstruct S;\n\nimpl S {\n    fn f(&self) {}\n}\n";
         assert_eq!(
             shown_by(small, &[(3, Some(3)), (5, Some(7)), (1, None), (6, None)]),
-            (["3-7", "above, of 3", "", ""].map(str::to_owned).into(), 2)
+            (["3-7", "above, of 3", ""].map(str::to_owned).into(), 2)
         );
 
         let pad = |n: u32| format!("    let a_long_name_{n} = another_long_name({n});\n");

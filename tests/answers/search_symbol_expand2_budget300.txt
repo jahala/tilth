@@ -30,6 +30,6 @@
 ### core/context.rs:5 [usage]
 -> [5]   impl Context {
 
-... truncated: 1 match, 176 location rows, 1 expansion and 1 section left out (budget: 300). Raise budget.
+... truncated: 1 match, 176 location rows and 1 section left out (budget: 300). Raise budget.
 
-(~272 tokens)
+(~269 tokens)
