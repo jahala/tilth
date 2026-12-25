@@ -389,9 +389,8 @@ plus flags. `--kind`, `--callers`, `--deps`, `--map` and `--mcp` pick a
 mode (clap's group `mode`) and exclude each other; `--edit` needs
 `--mcp`, since only the server writes files, `--kind` refuses
 `--section`, and `--map` refuses `--expand`, `--section` and `--full`.
-The other flags combine
-(`--full --expand=0` is one combination). Four subcommands sit
-alongside the free-form path:
+The other flags combine (`--full --expand=0` is one combination). Four
+subcommands sit alongside the free-form path:
 
 - `tilth install <host>` — delegates to `install::run`.
 - `tilth diff [<source>]` — bypasses `lib.rs` entirely: it builds a
@@ -414,8 +413,9 @@ it compared, as the first line of its answer names it (`Ask::label`).
 `main` parses the arguments and hands them to `run`, which calls one
 function per command or mode. What comes back is a `Failure`, or an
 `Output`, which says where the text goes: through the pager, to stdout as
-it is, or nowhere. `Output::answer` is the one place that wraps in JSON. Then `print` writes it, and `main` alone
-reports a failure and returns the exit code. `Failure` holds the error
+it is, or nowhere. `Output::answer` is the one place that wraps in JSON.
+Then `print` writes it, and `main` alone reports a failure and returns the
+exit code. `Failure` holds the error
 of the part that failed, as a type (see [Errors](#errors)), and gives
 the words for stderr (its `Display`) and the code (`Failure::exit`).
 
@@ -626,8 +626,8 @@ list. The CLI must tell a list from text, so `classify` takes a query
 as a list only when it has two or more pieces and each is a symbol name
 (per `search::shape::is_symbol_name`: an identifier or a `::` path of them).
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
-(`*.{rs,ts}`). `--callers` and `--kind symbol` always read their query as a list. A text
-search never splits its query. Each name's own header shows that a query
+(`*.{rs,ts}`). `--callers` and `--kind symbol` always read their query as
+a list. A text search never splits its query. Each name's own header shows that a query
 was read as a list; `/TODO, FIXME/` searches for the text.
 
 A text or one-name search that finds nothing tries the query's other
@@ -638,9 +638,9 @@ holds. That is one more text search over the same walk, so it keeps the
 call's scope, glob and `Cancel`. When it finds something, the answer says
 in one line how the query was read, how to ask for the other reading in
 the words of the caller's `Door`, and how many matches that has; when it
-finds nothing, the answer is a bare `0 matches`, or, for a guess of a file,
-the line that no file has that path (`OtherReading::File`). The signs are few because
-a query pays for the second search whenever it holds one.
+finds nothing, the answer is a bare `0 matches`, or, for a guess of a
+file, the line that no file has that path (`OtherReading::File`). The
+signs are few because a query pays for the second search whenever it holds one.
 
 A search's answer is data before it is text: `enrich` reads what the
 hits show (scopes, bodies, callees, siblings, Markdown sections, the
