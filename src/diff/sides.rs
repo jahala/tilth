@@ -242,7 +242,7 @@ pub(super) fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String,
             path: path.to_path_buf(),
             root: root.clone(),
         })?),
-        Side::Unavailable => Ok(String::new()),
+        Side::Unavailable => Err(Unread::InPatchAlone),
     }
 }
 

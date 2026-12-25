@@ -9,7 +9,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{NodeTextMode, has_child, node_text_simple};
+use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -123,7 +123,7 @@ fn exported(export: Node) -> Vec<Node> {
 /// the scope.
 pub(crate) const MEMBER_FUNCTION: Row = Row::new("assignment_expression", Thing::Function)
     .when(sets_function)
-    .named(member_set)
+    .named_at(member_set)
     .differs(&[Difference::NotInScope]);
 
 /// Whether an assignment sets a function, through a chain of them too:
@@ -143,11 +143,11 @@ fn sets_function(assignment: Node) -> bool {
 
 /// The member an assignment sets. `module.exports` is the module itself, and
 /// no name in it.
-fn member_set(assignment: Node, lines: &[&str]) -> Option<String> {
+fn member_set<'t>(assignment: Node<'t>, lines: &[&str]) -> Option<Node<'t>> {
     let member = assignment
         .child_by_field_name("left")?
         .child_by_field_name("property")?;
-    Some(node_text_simple(member, lines, NodeTextMode::Full)).filter(|name| name != "exports")
+    (first_line(member, lines) != "exports").then_some(member)
 }
 
 /// A function written as a value. The declaration, class field or assignment

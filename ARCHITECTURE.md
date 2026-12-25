@@ -152,9 +152,9 @@ crates/tilth-core/src/
 │   │                    import rules have a file of their own
 │   ├── spec.rs          LangSpec, what a language is to tilth, and the
 │   │                    types of its fields
-│   ├── entries.rs       signature_of and doc_comment: what most languages'
-│   │                    outline entries say of a node; header_end, where a
-│   │                    definition's header stops and its code starts
+│   ├── entries.rs       header, header_end and doc_comment: what most
+│   │                    languages' outline entries say of a node, and where
+│   │                    its header stops and its code starts
 │   ├── test_calls.rs    called_tests: the describe/it/test calls most
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
@@ -2114,10 +2114,10 @@ again after deleting the repository it came from, and another fails if
 `format.rs` names a read. The pipeline:
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
-   become an `Ask`) — a patch wins over a log, a log over a file pair, a
-   file pair over `source`. A log keeps no search, blast or expand: both
-   doors ignore them (#585). `Source` names the changes: `Uncommitted`
-   (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
+   become an `Ask`) — a patch, a log or a file pair, of which a call
+   names one at most, or else `source`. A log keeps no search, blast or
+   expand: both doors ignore them (#585). `Source` names the changes:
+   `Uncommitted` (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
    repository top (`git rev-parse --show-toplevel`), because git prints
@@ -2146,10 +2146,14 @@ again after deleting the repository it came from, and another fails if
 5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
    outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
-   qualified by their type (`A::run`), so same-named methods stay apart.
-   A function's signature is its whole header from the syntax tree, which
-   ends where the outline's does (`outline::header_end`). It is compared by
-   tokens, so a re-wrapped header is not a signature change and a change on
+   qualified by their type (`A::run`), so same-named methods stay apart,
+   and one whose type was renamed counts as renamed. A rename by a similar text
+   says whether the signature changed beside the name, or the body alone.
+   The outline's walk gives each symbol with its node, its name's place
+   and the end of its header (`outline::Declared`), so nothing is looked up
+   again by line or by text. The signature of a function, however its
+   grammar declares it, or of a property is its whole header, compared by
+   tokens: a re-wrapped header is not a signature change and a change on
    its third line is one. Each changed line goes to the
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
@@ -2164,7 +2168,8 @@ again after deleting the repository it came from, and another fails if
    Each side reads the file by the path the patch names on that side; in
    a file pair that path starts at the side's own root. When a side
    cannot be read, the file keeps its lines and has no symbols, and the
-   formatters say why (`read_error`).
+   formatters say why (`read_error`). A patch has no side to read,
+   which is said only of a file that could have symbols.
 6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
    the working tree, uncommitted or from a revision, adds each file git
    neither tracks nor ignores
@@ -2197,13 +2202,14 @@ again after deleting the repository it came from, and another fails if
    files (`Warning::SignatureInMany`), where a symbol that moved counts in
    the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
-10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
-    matching a substring, if `--search` was passed.
+10. **Search filter** (`keep_search_matches`) — narrows to the symbols
+    whose name or lines hold a substring, and to the files whose path does,
+    each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
-    changed, moved or not, count its callers, gated on `--blast`
+    changed, moved, renamed or neither, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
     search).
-12. **Conflict detection** — only on `Source::Uncommitted`,
+12. **Conflict detection** — where the new side is the working tree,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
@@ -2245,7 +2251,9 @@ position; the same diff prints the same bytes every run.
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
-the epoch, from the request's clock) each commit's age counts to.
+the epoch, from the request's clock) each commit's age counts to. A scope
+that no commit of the range touched is judged as one that a diff does not
+show (`ScopeSpec::without_a_hit`).
 
 ### Write (`src/write/`)
 
@@ -2497,13 +2505,17 @@ A handful of small files cut across every subsystem.
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's
   revision or path goes after `--end-of-options` or `--` (#277). Every
-  command pins `core.quotePath` and `diff.suppressBlankEmpty` and reads
-  no stdin. `deadline` stops a command still running at a given
+  command pins the settings that would change what it prints (`PINNED`:
+  the context, algorithm, renames, order and submodules of a diff, the
+  encoding of a log), so the reader's config never changes an answer, and
+  reads no stdin. `deadline` stops a command still running at a given
   instant, and reads its output while it runs, so output larger than a
   pipe cannot hold git up (#356). A failure
-  is a `GitError` (`Io`, `NotARepository`, `Failed`, `TimedOut`) whose
-  text is git's own words after the command that failed; nothing parses
-  git's stderr, because git translates it. `clippy.toml` forbids
+  is a `GitError` whose text is git's own words after the command that
+  failed, or, for a revision the caller wrote, that git does not know it
+  (`UnknownRevision`) or that it names one file (`OneFile`), both asked of
+  git once the command has failed. Nothing parses git's stderr, because git
+  translates it. `clippy.toml` forbids
   `Command::new` anywhere else; the pager in `main.rs` is the one other
   program tilth starts.
 - **`types.rs`** — already covered above; the type alphabet that every

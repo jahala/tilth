@@ -5,7 +5,6 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::header;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
     module_by_stem, text,
@@ -13,7 +12,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
+use crate::lang::treesitter::{first_line, has_child};
 use crate::types::OutlineKind;
 
 const CALLEE_QUERY: &str = concat!(
@@ -85,13 +84,13 @@ const DEFINES: Definitions = Definitions::keyed(
         // A module is Elixir's unit of code, as a class is elsewhere, so it
         // ranks as one.
         Row::new("defmodule", Thing::Module)
-            .named(module_name)
+            .named_at(module_name)
             .differs(&[Difference::Weight(100), Difference::Closed]),
         Row::new("defprotocol", Thing::Protocol)
-            .named(module_name)
+            .named_at(module_name)
             .differs(MODULE),
         Row::new("defimpl", Thing::Impl)
-            .named(module_name)
+            .named_at(module_name)
             .differs(MODULE),
         head("def"),
         function("def"),
@@ -106,11 +105,11 @@ const DEFINES: Definitions = Definitions::keyed(
         function("defdelegate"),
         structure("defstruct"),
         structure("defexception"),
-        Row::new("@type", Thing::Type).named(type_name),
-        Row::new("@typep", Thing::Type).named(type_name),
-        Row::new("@opaque", Thing::Type).named(type_name),
-        Row::new("@callback", Thing::Signature).named(callback_name),
-        Row::new("@macrocallback", Thing::Signature).named(callback_name),
+        Row::new("@type", Thing::Type).named_at(type_name),
+        Row::new("@typep", Thing::Type).named_at(type_name),
+        Row::new("@opaque", Thing::Type).named_at(type_name),
+        Row::new("@callback", Thing::Signature).named_at(callback_name),
+        Row::new("@macrocallback", Thing::Signature).named_at(callback_name),
     ],
 );
 
@@ -118,7 +117,7 @@ const DEFINES: Definitions = Definitions::keyed(
 /// macro's.
 const fn function(word: &'static str) -> Row {
     Row::new(word, Thing::Function)
-        .named(head_name)
+        .named_at(head_name)
         .differs(&[Difference::Owns, Difference::FreeAtTop])
 }
 
@@ -127,7 +126,7 @@ const fn function(word: &'static str) -> Row {
 const fn head(word: &'static str) -> Row {
     Row::new(word, Thing::Signature)
         .when(is_head_alone)
-        .named(head_name)
+        .named_at(head_name)
         .differs(&[Difference::FreeAtTop])
 }
 
@@ -182,23 +181,18 @@ fn arguments(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     node.children(&mut cursor).find(|c| c.kind() == "arguments")
 }
 
-/// Extract function name from the first argument of a `def`/`defp`/`defmacro` call.
+/// The function name in the first argument of a `def`/`defp`/`defmacro` call.
 ///
 /// The first argument can be:
 /// - `call` node: `def greet(name)` → target is `greet`
-/// - `identifier` node: `def bar, do: :ok` → text is `bar`
+/// - `identifier` node: `def bar, do: :ok` → it is `bar`
 /// - `binary_operator` with `when`: `def foo(x) when x > 0` → unwrap left, then recurse
-fn name_of_head(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+fn name_of_head(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     match node.kind() {
-        "call" => node
-            .child_by_field_name("target")
-            .map(|t| node_text_simple(t, lines, NodeTextMode::Full)),
-        "identifier" => Some(node_text_simple(node, lines, NodeTextMode::Full)),
-        "binary_operator" => {
-            // Guard clause: `foo(x) when x > 0` → left is the function head
-            let left = node.child_by_field_name("left")?;
-            name_of_head(left, lines)
-        }
+        "call" => node.child_by_field_name("target"),
+        "identifier" => Some(node),
+        // Guard clause: `foo(x) when x > 0` → left is the function head
+        "binary_operator" => name_of_head(node.child_by_field_name("left")?),
         _ => None,
     }
 }
@@ -210,13 +204,13 @@ fn first_argument(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
 
 /// The name of a module. For `defimpl Printable, for: User` that is the
 /// protocol's, so a search for it finds the protocol and each `defimpl`.
-fn module_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    first_argument(node).map(|name| first_line(name, lines).to_owned())
+fn module_name<'t>(node: tree_sitter::Node<'t>, _: &[&str]) -> Option<tree_sitter::Node<'t>> {
+    first_argument(node)
 }
 
 /// The name a function's head gives it.
-fn head_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    first_argument(node).and_then(|head| name_of_head(head, lines))
+fn head_name<'t>(node: tree_sitter::Node<'t>, _: &[&str]) -> Option<tree_sitter::Node<'t>> {
+    first_argument(node).and_then(name_of_head)
 }
 
 /// Whether function `node` has no body, neither `do ... end` nor `, do: ...`.
@@ -231,10 +225,10 @@ fn keyword(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 /// The name `@type` gives a type: `t` of `t :: atom`, `pair` of
 /// `pair(a) :: {a, a}`.
-fn type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+fn type_name<'t>(node: tree_sitter::Node<'t>, _: &[&str]) -> Option<tree_sitter::Node<'t>> {
     let arguments = arguments(attribute_call(node)?)?;
     let mut cursor = arguments.walk();
-    let name = arguments
+    arguments
         .named_children(&mut cursor)
         .find_map(|argument| match argument.kind() {
             "binary_operator" => {
@@ -244,29 +238,28 @@ fn type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
             }
             "identifier" => Some(argument),
             _ => None,
-        });
-    name.map(|name| first_line(name, lines).to_owned())
+        })
 }
 
 /// The name of the function a `@callback` declares.
-fn callback_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+fn callback_name<'t>(node: tree_sitter::Node<'t>, lines: &[&str]) -> Option<tree_sitter::Node<'t>> {
     head_name(attribute_call(node)?, lines)
 }
 
 const ENTRIES: EntryRules = EntryRules {
     doc,
-    signature,
+    header_end,
     ..EntryRules::COMMON
 };
 
 /// An attribute reads whole. A function reads to its body: a `do` block
 /// stands after its arguments, and `, do: ...` is the last of them.
-fn signature(
+fn header_end(
     node: tree_sitter::Node,
     kind: OutlineKind,
     _: &[&str],
     lines: &[&str],
-) -> Option<String> {
+) -> Option<tree_sitter::Point> {
     let last = match (node.kind(), kind) {
         ("unary_operator", _) => node,
         (_, OutlineKind::Function) => {
@@ -283,7 +276,7 @@ fn signature(
         }
         _ => return None,
     };
-    Some(header(node, last.end_position(), lines))
+    Some(last.end_position())
 }
 
 /// The text of the `@doc` or `@typedoc` above a definition, past the

@@ -7,7 +7,8 @@ use super::warnings::Warning;
 #[derive(Debug)]
 pub(crate) struct CommitSummary {
     pub hash: String,
-    pub timestamp: i64,
+    /// Seconds since the Unix epoch. `None` where git can read no date.
+    pub timestamp: Option<i64>,
     pub message: String,
     pub author: String,
     pub overlays: Vec<FileOverlay>,
@@ -32,6 +33,8 @@ pub(crate) enum Answer {
     Function {
         file: FileOverlay,
         function: Function,
+        /// Whether the new file is on disk, so its lines can be read there.
+        on_disk: bool,
     },
     Log {
         range: String,

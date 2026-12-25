@@ -141,6 +141,33 @@ mod tests {
     };
     use crate::git::tests::git;
 
+    /// The callers of a method are counted when its type was renamed along
+    /// with its signature.
+    #[test]
+    fn a_changed_signature_in_a_renamed_type_has_a_blast() {
+        let before = format!("struct A;\nimpl A {{\n{TOTAL}}}\n");
+        let calls = "fn caller() {\n    A::total(&[]);\n}\n";
+        let dir = repo_with(&[("a.rs", &before), ("calls.rs", calls)]);
+        let after = before.replace("impl A", "impl B");
+        let edited = after.replacen("fn total(", "fn total(scale: u32, ", 1);
+        write_files(dir.path(), &[("a.rs", &edited)]);
+        let out = diff_from(
+            Source::Uncommitted,
+            dir.path(),
+            None,
+            None,
+            Some(WalkConfig::default()),
+            0,
+            None,
+        )
+        .unwrap();
+        assert!(out.contains("(from A::total)"), "{out}");
+        assert!(
+            out.contains("blast: `total` signature changed — 1 caller may need updating"),
+            "{out}"
+        );
+    }
+
     /// The blast line of a diff that changes `hello`'s signature, in a repo
     /// where `files` more files call `hello` three times each (and `main`
     /// calls it once).

@@ -3,10 +3,10 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Point};
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::entries::{header, signature_of};
+use crate::lang::entries::{header, header_end};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
     header_name, module_by_stem, source_by_shape, text,
@@ -43,20 +43,38 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 pub(crate) const ENTRIES: EntryRules = EntryRules {
     // `struct bill { ... } bills[1];` defines a type as well as a variable.
     groups: &["declaration"],
+    header_end: macro_or_header_end,
     signature,
     ..EntryRules::COMMON
 };
 
+/// The parameters of a macro that takes any.
+fn macro_parameters(node: Node) -> Option<Node> {
+    let is_macro = node.kind() == "preproc_function_def";
+    is_macro.then(|| node.child_by_field_name("parameters"))?
+}
+
 /// A macro reads by its parameters: the text it stands for starts on their
 /// line.
-fn signature(node: Node, kind: OutlineKind, bodies: &[&str], lines: &[&str]) -> Option<String> {
-    if node.kind() != "preproc_function_def" {
-        return signature_of(node, kind, bodies, lines);
-    }
-    let name = extract_definition_name(node, lines)?;
-    let parameters = node.child_by_field_name("parameters")?;
-    let parameters = header(parameters, parameters.end_position(), lines);
-    Some(format!("#define {name}{parameters}"))
+fn macro_or_header_end(
+    node: Node,
+    kind: OutlineKind,
+    bodies: &[&str],
+    lines: &[&str],
+) -> Option<Point> {
+    macro_parameters(node).map_or_else(
+        || header_end(node, kind, bodies, lines),
+        |parameters| Some(parameters.end_position()),
+    )
+}
+
+/// `#define` stands before the name of a macro however the source spaces it.
+fn signature(node: Node, end: Point, lines: &[&str]) -> String {
+    let named = macro_parameters(node).zip(extract_definition_name(node, lines));
+    named.map_or_else(
+        || header(node, end, lines),
+        |(parameters, name)| format!("#define {name}{}", header(parameters, end, lines)),
+    )
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {
