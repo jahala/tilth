@@ -211,6 +211,11 @@ struct DiffArgs {
     /// Max tokens in response; 0 for no limit.
     #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
     budget: u64,
+
+    /// Wrap the result in JSON: {"query": ..., "output": ...}, where query
+    /// is what was compared.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -229,6 +234,10 @@ struct GrokArgs {
     /// Max tokens in response. Reduces detail to fit: 24000 when not given.
     #[arg(long)]
     budget: Option<u64>,
+
+    /// Wrap the result in JSON: {"query": ..., "output": ...}.
+    #[arg(long)]
+    json: bool,
 }
 
 /// The parser of `--kind`, which takes the names the MCP tool takes.
@@ -364,6 +373,20 @@ enum Output {
     Nothing,
 }
 
+impl Output {
+    /// The answer to `query`, wrapped in an object with it under `--json`.
+    fn answer(query: &str, text: String, json: bool) -> Self {
+        if json {
+            // `{:#}` is serde_json's pretty printer, the same one
+            // `to_string_pretty` uses, without its impossible error.
+            let json = serde_json::json!({ "query": query, "output": text });
+            Self::Plain(format!("{json:#}"))
+        } else {
+            Self::Paged(text)
+        }
+    }
+}
+
 /// Run what the command line asks for.
 fn run(cli: Cli) -> Result<Output, Failure> {
     // A flag overrides its variable.
@@ -382,8 +405,8 @@ fn run(cli: Cli) -> Result<Output, Failure> {
                 .map(|()| Output::Nothing)
                 .map_err(Failure::Install),
             Command::Overview => overview(config.walk, launch_dir).map(Output::Plain),
-            Command::Grok(args) => grok(args, &config).map(Output::Paged),
-            Command::Diff(args) => diff(&args, config.walk, launch_dir).map(Output::Paged),
+            Command::Grok(args) => grok(args, &config),
+            Command::Diff(args) => diff(&args, config.walk, launch_dir),
         };
     }
     if cli.mcp {
@@ -401,14 +424,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
     } else {
         answer(query, &cli, &config)?
     };
-    Ok(if cli.json {
-        // `{:#}` is serde_json's pretty printer, the same one
-        // `to_string_pretty` uses, without its impossible error.
-        let json = serde_json::json!({ "query": query, "output": output });
-        Output::Plain(format!("{json:#}"))
-    } else {
-        Output::Paged(output)
-    })
+    Ok(Output::answer(query, output, cli.json))
 }
 
 /// The completion script for `shell`.
@@ -439,7 +455,7 @@ fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String,
     Ok(overview.text)
 }
 
-fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
+fn grok(args: GrokArgs, config: &Config) -> Result<Output, Failure> {
     let request = tilth::grok::Request {
         target: args.target,
         scope: scope::cli(&args.scope, config.walk).map_err(Failure::Scope)?,
@@ -447,15 +463,16 @@ fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
         full: args.full,
         budget: args.budget,
     };
-    tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, config)
-        .map_err(Failure::Grok)
+    let text = tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, config)
+        .map_err(Failure::Grok)?;
+    Ok(Output::answer(&request.target, text, args.json))
 }
 
 fn diff(
     args: &DiffArgs,
     walk: WalkConfig,
     launch_dir: io::Result<PathBuf>,
-) -> Result<String, Failure> {
+) -> Result<Output, Failure> {
     let ask = tilth::diff::Ask::new(
         Some(&args.source),
         args.a.as_deref(),
@@ -469,6 +486,7 @@ fn diff(
         SystemTime::now(),
     )
     .map_err(Failure::Diff)?;
+    let query = ask.label();
     let request = tilth::diff::Request {
         base: launch_dir.map_err(|source| Failure::LaunchDir {
             command: "diff",
@@ -477,7 +495,8 @@ fn diff(
         budget: (args.budget != 0).then_some(args.budget),
         ask,
     };
-    tilth::diff::diff(&request).map_err(Failure::Diff)
+    let text = tilth::diff::diff(&request).map_err(Failure::Diff)?;
+    Ok(Output::answer(&query, text, args.json))
 }
 
 /// Serve MCP, JSON-RPC on stdio, until the client leaves.

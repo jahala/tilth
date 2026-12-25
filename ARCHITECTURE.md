@@ -407,12 +407,13 @@ builds a `deps::Request`, as `tilth_deps` does, and calls `deps::deps`
 (answer, then print). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
-`--map` ignores it.
+`--map` ignores it. `grok` and `diff` take it too: a diff's `query` is what
+it compared, as the first line of its answer names it (`Ask::label`).
 
 `main` parses the arguments and hands them to `run`, which calls one
-function per command or mode. Each returns its text or a `Failure`, and
-`run` names where the text goes, as an `Output`: through the pager, to
-stdout as it is, or nowhere. Then `print` writes it, and `main` alone
+function per command or mode. What comes back is a `Failure`, or an
+`Output`, which says where the text goes: through the pager, to stdout as
+it is, or nowhere. `Output::answer` is the one place that wraps in JSON. Then `print` writes it, and `main` alone
 reports a failure and returns the exit code. `Failure` holds the error
 of the part that failed, as a type (see [Errors](#errors)), and gives
 the words for stderr (its `Display`) and the code (`Failure::exit`).

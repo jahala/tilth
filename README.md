@@ -356,7 +356,7 @@ tilth <query> --kind content      # say the kind: symbol, content, regex or call
 tilth "*.test.ts" --scope <dir>   # glob files (the first 20, by path)
 tilth <symbol> --glob "*.rs"      # search only files matching a pattern
 tilth <query> --budget 2000       # cap the response at about N tokens
-tilth <query> --json              # {"query", "output"}: the text view wrapped in JSON
+tilth <query> --json              # {"query", "output"}: the text view wrapped in JSON; also on grok and diff
 tilth overview                    # the project summary MCP sends at start-up
 tilth diff HEAD~1                 # structural diff (function-level)
 tilth --map --scope <dir>         # codebase skeleton (CLI only)

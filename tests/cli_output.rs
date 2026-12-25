@@ -1036,3 +1036,28 @@ fn help_says_how_a_regex_is_written_what_a_pipe_changes_and_how_expand_takes_its
         assert!(help.contains(says), "--help lacks {says:?}:\n{help}");
     }
 }
+
+#[test]
+fn a_command_wraps_its_answer_in_json_as_a_query_does() {
+    let dir = committed_project();
+    for (args, query) in [
+        (&["shared_helper"][..], "shared_helper"),
+        (&["grok", "shared_helper"], "shared_helper"),
+        (&["diff"], "uncommitted"),
+        (&["diff", "HEAD~1"], "HEAD~1"),
+        (&["diff", "--log", "HEAD~1..HEAD"], "HEAD~1..HEAD"),
+        (
+            &["diff", "--a", "src/lib.rs", "--b", "src/main.rs"],
+            "src/lib.rs vs src/main.rs",
+        ),
+        (&["diff", "--patch", "change.patch"], "patch: change.patch"),
+    ] {
+        let text = answer(args, dir.path());
+        let json = answer(&[args, &["--json"]].concat(), dir.path());
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let expected = serde_json::json!({ "query": query, "output": text.trim_end() });
+        let output = json["output"].as_str().unwrap().trim_end();
+        let got = serde_json::json!({ "query": json["query"], "output": output });
+        assert_eq!(got, expected, "{args:?}");
+    }
+}
