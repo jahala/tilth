@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use tilth_core::{detect_file_type, FileType};
 
-use crate::error::Error;
+use crate::error::{Error, QueryFault};
 use crate::search::shape::{is_symbol_name, lists_names};
-use crate::search::{Find, Guess, Names};
+use crate::search::{Find, Guess, Kind, Names};
 
 /// What a CLI query asks for. Only `Read` holds a resolved path.
 #[derive(Debug)]
@@ -21,32 +21,18 @@ pub(crate) enum Classified<'a> {
 /// No regex engine — `matches!` compiles to a jump table. A list of more
 /// names than a search takes is refused.
 pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a>, Error> {
-    // 0. Slash-wrapped regex — /pattern/ or /pattern/flags → regex content search.
-    //    Must come before glob check: regex metacharacters ([, {, *) overlap with glob syntax.
-    //    Bare /pattern/ counts only if the pattern contains regex metacharacters or a space —
-    //    otherwise /src/ would be misclassified as regex instead of a path. Trailing flags (`/week/i`)
-    //    are a regex by intent, so they need no metacharacter; the flags become an inline
-    //    `(?flags)` group. An existing path whose last component happens to spell flags
-    //    (`/tmp/s`) stays a path.
-    if query.len() >= 3 && query.starts_with('/') {
-        if let Some(cut) = query[1..].rfind('/') {
-            let cut = cut + 1;
-            let pattern = &query[1..cut];
-            let flags = &query[cut + 1..];
-            if !pattern.is_empty() {
-                if flags.is_empty() {
-                    if has_regex_metachar(pattern) || pattern.contains(' ') {
-                        return Ok(Classified::Search(Find::Regex(pattern.into())));
-                    }
-                } else if flags
-                    .bytes()
-                    .all(|b| matches!(b, b'i' | b'm' | b's' | b'x' | b'U'))
-                    && !scope.join(query).try_exists().unwrap_or(false)
-                {
-                    let pattern = format!("(?{flags}){pattern}");
-                    return Ok(Classified::Search(Find::Regex(Cow::Owned(pattern))));
-                }
-            }
+    // 0. A regex between slashes. Must come before the glob check: regex metacharacters
+    //    ([, {, *) overlap with glob syntax. What a path may be stays one: `/src/`, which
+    //    holds no metacharacter and no space, and a path that exists whose last component
+    //    happens to spell flags (`/tmp/s`).
+    if let Some(pattern) = slashed_regex(query) {
+        let path = if query.ends_with('/') {
+            !has_regex_metachar(query) && !query.contains(' ')
+        } else {
+            scope.join(query).try_exists().unwrap_or(false)
+        };
+        if !path {
+            return Ok(Classified::Search(Find::Regex(pattern)));
         }
     }
 
@@ -135,6 +121,36 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
 
     // 9. Everything else
     Ok(Classified::Search(Find::Text(query)))
+}
+
+/// What a query of a declared `kind` looks for: itself, whatever its shape,
+/// except that a regex may stand between slashes, as it does without a kind.
+/// A name cannot, so a search for one refuses it.
+pub(crate) fn declared(query: &str, kind: Kind) -> Result<Find<'_>, Error> {
+    match (kind, slashed_regex(query)) {
+        (Kind::Regex, Some(pattern)) => Ok(Find::Regex(pattern)),
+        (Kind::Symbol | Kind::Callers, Some(_)) => Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::PatternForName,
+        }),
+        (_, None) | (Kind::Content, _) => kind.find(query),
+    }
+}
+
+/// The regex `query` writes as `/pattern/` or `/pattern/flags`, its flags as
+/// an inline group.
+fn slashed_regex(query: &str) -> Option<Cow<'_, str>> {
+    let (pattern, flags) = query.strip_prefix('/')?.rsplit_once('/')?;
+    if pattern.is_empty() {
+        return None;
+    }
+    if flags.is_empty() {
+        return Some(pattern.into());
+    }
+    flags
+        .bytes()
+        .all(|b| matches!(b, b'i' | b'm' | b's' | b'x' | b'U'))
+        .then(|| format!("(?{flags}){pattern}").into())
 }
 
 /// Does this single-token query look like an exact symbol name?

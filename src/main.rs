@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::time::{Instant, SystemTime};
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -17,7 +18,7 @@ use tilth::error::Error;
 use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
-use tilth::{diag, scope};
+use tilth::{diag, scope, Kind};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
@@ -79,7 +80,7 @@ struct Cli {
     json: bool,
 
     /// Run as MCP server (JSON-RPC on stdio).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     mcp: bool,
 
     /// Enable edit mode: hashline output + tilth_write tool.
@@ -110,16 +111,24 @@ struct Cli {
     #[arg(long)]
     glob: Option<String>,
 
+    /// Search for this kind of thing, whatever the query looks like.
+    ///
+    /// symbol: the definitions of a name, or of each in a comma list of up
+    /// to five, and its usages. content: literal text. regex: a pattern,
+    /// with or without the slashes. callers: the same as --callers.
+    #[arg(long, group = "mode", conflicts_with = "section", value_parser = kinds())]
+    kind: Option<Kind>,
+
     /// Find all callers of a symbol, or of each in a comma list of up to five.
-    #[arg(long, conflicts_with_all = ["deps", "map", "edit"])]
+    #[arg(long, group = "mode", conflicts_with = "edit")]
     callers: bool,
 
     /// Analyze blast-radius dependencies of a file.
-    #[arg(long, conflicts_with_all = ["callers", "map", "edit"])]
+    #[arg(long, group = "mode", conflicts_with = "edit")]
     deps: bool,
 
     /// Generate a structural codebase map.
-    #[arg(long, conflicts_with_all = ["callers", "deps", "expand", "section", "full"])]
+    #[arg(long, group = "mode", conflicts_with_all = ["expand", "section", "full"])]
     map: bool,
 
     /// Print shell completions for the given shell.
@@ -213,6 +222,14 @@ struct GrokArgs {
     /// Max tokens in response. Reduces detail to fit: 24000 when not given.
     #[arg(long)]
     budget: Option<u64>,
+}
+
+/// The parser of `--kind`, which takes the names the MCP tool takes.
+fn kinds() -> impl TypedValueParser<Value = Kind> {
+    PossibleValuesParser::new(Kind::NAMED.map(|(name, _)| name)).try_map(|given| {
+        let named = Kind::NAMED.into_iter().find(|(name, _)| *name == given);
+        named.map(|(_, kind)| kind).ok_or("not a kind")
+    })
 }
 
 /// The table of exit codes that ends `--help`.
@@ -540,7 +557,7 @@ fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
     let expand = compute_expand(cli.expand, cli.full);
 
     let flags = tilth::Flags {
-        callers: cli.callers,
+        kind: cli.kind.or(cli.callers.then_some(Kind::Callers)),
         section: cli.section.as_deref(),
         full_cap: full.then_some(config.full_size_cap),
         expand,

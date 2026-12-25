@@ -10,7 +10,8 @@ use tilth_core::program::{canonical, shown};
 use tilth_core::{Walk, WalkConfig};
 
 use super::{assert_pinned, tool, tool_answer, write_files, Pin};
-use crate::search::spec_tests::{cli, Kind, Query, Tree};
+use crate::search::spec_tests::{cli, Query, Tree};
+use crate::search::Kind;
 
 /// Every pinned `tilth_read` call.
 fn pins() -> Vec<Pin> {

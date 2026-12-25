@@ -35,6 +35,8 @@ The shape of the query picks the mode:
 | `/pattern/` or `/pattern/flags` | Regex search | `tilth "/week/i"` |
 | An existing file path | Read the file | `tilth src/main.rs` |
 
+When the shape misleads, `--kind symbol|content|regex|callers` says what to search for: `tilth config --kind content` finds the text `config` inside longer words too, and `tilth src/main.rs --kind content` finds the places that name the file.
+
 Symbol search matches the identifier exactly, including case.
 
 ```bash

@@ -91,16 +91,18 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
 /// The line on another way to read the query: how it was read, how to ask for
 /// the other in the words of the caller's door, and what that finds.
 fn other_reading(out: &mut String, other: &OtherReading) {
-    let pattern = &other.pattern;
     let (read, meant) = match other.reading {
         Reading::Pattern => ("literal text", "a pattern"),
         Reading::List => ("one text, comma included", "a list"),
     };
-    let ask = match (other.door, other.reading) {
-        (Door::Cli, _) => format!("`/{pattern}/`"),
-        (Door::Mcp, Reading::Pattern) => "`kind: \"regex\"`".to_owned(),
-        (Door::Mcp, Reading::List) => format!("`kind: \"regex\"` with query `{pattern}`"),
-    };
+    let mut ask = match other.door {
+        Door::Cli => "`--kind regex`",
+        Door::Mcp => "`kind: \"regex\"`",
+    }
+    .to_owned();
+    if let Reading::List = other.reading {
+        let _ = write!(ask, " with query `{}`", other.pattern);
+    }
     let (one, many) = MATCHES;
     let _ = write!(
         out,

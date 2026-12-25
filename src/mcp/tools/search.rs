@@ -9,7 +9,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 use super::args::Args;
 use super::walk_for_call;
 use crate::scope::{self, ServerRoot};
-use crate::search::{self, Door, Find, Names, Query};
+use crate::search::{self, Door, Kind, Query};
 use crate::types::estimate_tokens;
 
 /// What a `tilth_search` call asks for, read from its arguments.
@@ -26,28 +26,13 @@ pub(super) struct Request<'a> {
     gitignore: Option<bool>,
 }
 
-/// What a search looks for.
-#[derive(Clone, Copy)]
-enum Kind {
-    Symbol,
-    Content,
-    Regex,
-    Callers,
-}
-
 impl<'a> Request<'a> {
     pub(super) fn parse(args: &Args<'a>) -> Result<Self, String> {
-        const KINDS: [(&str, Kind); 4] = [
-            ("symbol", Kind::Symbol),
-            ("content", Kind::Content),
-            ("regex", Kind::Regex),
-            ("callers", Kind::Callers),
-        ];
         Ok(Self {
             query: args
                 .string("query")?
                 .ok_or("missing required parameter: query")?,
-            kind: args.one_of("kind", &KINDS)?.unwrap_or(Kind::Symbol),
+            kind: args.one_of("kind", &Kind::NAMED)?.unwrap_or(Kind::Symbol),
             scope: args.string("scope")?,
             root: args.string("root")?.map(Path::new),
             glob: args.string("glob")?,
@@ -92,15 +77,11 @@ pub(in crate::mcp) fn tool_search(
     let walk = scope
         .walk(request.glob, config)
         .map_err(|e| e.to_string())?;
-    let find = match request.kind {
-        Kind::Symbol => Names::parse(request.query).map(Find::Symbol),
-        Kind::Content => Ok(Find::Text(request.query)),
-        Kind::Regex => Ok(Find::Regex(request.query.into())),
-        Kind::Callers => Names::parse(request.query).map(Find::Callers),
-    }
-    .map_err(|e| e.to_string())?;
     let query = Query {
-        find,
+        find: request
+            .kind
+            .find(request.query)
+            .map_err(|e| e.to_string())?,
         door: Door::Mcp,
         walk,
         context: context_path.as_deref(),
@@ -122,7 +103,7 @@ mod tests {
     use tilth_core::program::{canonical, shown};
     use tilth_core::BloomFilterCache;
 
-    use crate::search::spec_tests::{assert_floor, cli, Kind, Query, Tree, QUERIES};
+    use crate::search::spec_tests::{assert_floor, cli, Query, Tree, QUERIES};
 
     /// Regression: `kind=callers` with a comma query must search each target
     /// separately, not for a literal symbol named "alpha,beta". Before the
@@ -1049,6 +1030,19 @@ mod tests {
         );
     }
 
+    /// The schema lists the kinds the reader takes.
+    #[test]
+    fn tilth_search_schema_lists_every_kind() {
+        let search = crate::mcp::tools::tool_definitions(false)
+            .into_iter()
+            .find(|tool| tool["name"] == "tilth_search")
+            .unwrap();
+        assert_eq!(
+            search["inputSchema"]["properties"]["kind"]["enum"],
+            serde_json::json!(Kind::NAMED.map(|(name, _)| name))
+        );
+    }
+
     /// The schema must advertise `full`, or no agent can reach the widened cap.
     #[test]
     fn tilth_search_schema_advertises_full() {
@@ -1125,7 +1119,7 @@ mod tests {
 
     #[test]
     fn both_doors_give_one_answer_to_a_text_search() {
-        assert_doors_agree(|q| matches!(q.kind, Kind::Text), &[0, 2]);
+        assert_doors_agree(|q| matches!(q.kind, Kind::Content), &[0, 2]);
     }
 
     #[test]

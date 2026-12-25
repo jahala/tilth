@@ -352,6 +352,7 @@ tilth grok <symbol>               # everything about one symbol
 tilth <path> --deps               # what a file uses, and what uses it
 tilth "TODO: fix" --scope <dir>   # content search
 tilth "/<regex>/" --scope <dir>   # regex search
+tilth <query> --kind content      # say the kind: symbol, content, regex or callers
 tilth "*.test.ts" --scope <dir>   # glob files (the first 20, by path)
 tilth <symbol> --glob "*.rs"      # search only files matching a pattern
 tilth <query> --budget 2000       # cap the response at about N tokens

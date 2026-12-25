@@ -154,6 +154,36 @@ pub(crate) enum Door {
     Mcp,
 }
 
+/// What a search is asked to look for, in the words of both doors: the MCP
+/// tool's `kind` and the command line's `--kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Symbol,
+    Content,
+    Regex,
+    Callers,
+}
+
+impl Kind {
+    /// Every kind, by its name.
+    pub const NAMED: [(&'static str, Self); 4] = [
+        ("symbol", Self::Symbol),
+        ("content", Self::Content),
+        ("regex", Self::Regex),
+        ("callers", Self::Callers),
+    ];
+
+    /// `query` as this kind reads it.
+    pub(crate) fn find(self, query: &str) -> Result<Find<'_>, Error> {
+        Ok(match self {
+            Self::Symbol => Find::Symbol(Names::parse(query)?),
+            Self::Content => Find::Text(query),
+            Self::Regex => Find::Regex(query.into()),
+            Self::Callers => Find::Callers(Names::parse(query)?),
+        })
+    }
+}
+
 /// What a search looks for.
 #[derive(Debug)]
 pub(crate) enum Find<'a> {
@@ -861,7 +891,7 @@ mod tests {
         std::fs::write(tmp.path().join("calls.rs"), code).unwrap();
         let run = |budget| {
             let flags = crate::Flags {
-                callers: true,
+                kind: Some(Kind::Callers),
                 expand: Some(100),
                 full: true,
                 budget,
@@ -1767,8 +1797,17 @@ mod tests {
 
     /// What the CLI answers `query` in `dir`, with no flags.
     fn cli(query: &str, dir: &Path) -> Result<String, Error> {
+        asked(None, query, dir)
+    }
+
+    /// What the CLI answers `query` in `dir`, with no flag but `--kind`.
+    fn asked(kind: Option<Kind>, query: &str, dir: &Path) -> Result<String, Error> {
         let walk = Walk::new(dir, WalkConfig::default());
-        crate::run(query, walk, crate::Flags::default(), &OutlineCache::new())
+        let flags = crate::Flags {
+            kind,
+            ..crate::Flags::default()
+        };
+        crate::run(query, walk, flags, &OutlineCache::new())
     }
 
     /// The caller search of `names` in `dir`.
@@ -2097,7 +2136,8 @@ mod tests {
     }
 
     /// Every way the CLI reads a query as text or a name says how to ask for
-    /// the pattern, when the pattern finds something.
+    /// the pattern, when the pattern finds something, and so does a declared
+    /// kind.
     #[test]
     fn an_empty_cli_answer_names_the_pattern_that_finds_something() {
         let dir = folder(&[("m.rs", "use a/b;\nfn probe() {}\nfn other() {}\n")]);
@@ -2109,12 +2149,14 @@ mod tests {
             ("absent|a/b", "1 match"),
         ] {
             let note = format!(
-                "0 matches\n\n> Read as literal text. `/{query}/` reads it as a pattern: {matches}."
+                "0 matches\n\n> Read as literal text. `--kind regex` reads it as a pattern: {matches}."
             );
-            let out = cli(query, dir.path()).unwrap();
-            assert!(out.contains(&note), "{out}");
-            let asked = cli(&format!("/{query}/"), dir.path()).unwrap();
-            assert!(asked.contains(&format!("— {matches}\n")), "{asked}");
+            for kind in [None, Some(Kind::Content), Some(Kind::Symbol)] {
+                let out = asked(kind, query, dir.path()).unwrap();
+                assert!(out.contains(&note), "{kind:?}: {out}");
+            }
+            let found = asked(Some(Kind::Regex), query, dir.path()).unwrap();
+            assert!(found.contains(&format!("— {matches}\n")), "{found}");
         }
         let nothing = cli("^absent ", dir.path()).unwrap();
         assert!(nothing.contains("0 matches\n\n("), "{nothing}");
@@ -2139,12 +2181,7 @@ mod tests {
             let names: Vec<_> = headers.map(|h| h.split('"').nth(1).unwrap()).collect();
             assert_eq!(names, read, "{out}");
         }
-        let walk = Walk::new(dir.path(), WalkConfig::default());
-        let flags = crate::Flags {
-            callers: true,
-            ..crate::Flags::default()
-        };
-        let out = crate::run("call, res", walk, flags, &OutlineCache::new()).unwrap();
+        let out = asked(Some(Kind::Callers), "call, res", dir.path()).unwrap();
         assert_eq!(out.matches("# Callers of ").count(), 2, "{out}");
     }
 

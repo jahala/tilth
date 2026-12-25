@@ -605,6 +605,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "main --budget many",
         "main --expand 2",
         "main --callers --deps",
+        "main --kind text",
         "--map --full",
         "--completions nosuch",
         "grok",
@@ -902,4 +903,96 @@ fn an_mcp_server_that_cannot_answer_exits_1() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.starts_with("mcp error: "), "{stderr}");
+}
+
+/// The answer to `args`, which must end with exit 0.
+fn answer(args: &[&str], cwd: &Path) -> String {
+    let (code, stdout, stderr) = run(args, cwd);
+    assert_eq!(code, Some(0), "{args:?}: {stderr}");
+    stdout
+}
+
+#[test]
+fn a_declared_kind_is_searched_whatever_the_query_looks_like() {
+    let dir = project();
+    let text = "use demo::shared_helper;\n// see src/main.rs, /api/users/ and shared_helpers\n";
+    std::fs::write(dir.path().join("src/notes.rs"), text).unwrap();
+    for (query, kind, matches) in [
+        // A word that has a definition, as part of a longer one.
+        ("shared_helper", "content", "10 of 406 matches"),
+        // A file, read without the flag.
+        ("src/main.rs", "content", "4 matches"),
+        ("/api/users/", "content", "1 match"),
+        ("/api/users/", "regex", "1 match"),
+        ("shared_helper,main", "content", "0 matches"),
+        // A glob without the flag.
+        ("handler_[0-9]", "regex", "10 of 400 matches"),
+        ("main", "symbol", "7 matches (1 definition, 6 usages)"),
+    ] {
+        let out = answer(&[query, "--kind", kind], dir.path());
+        let header = out.lines().next().unwrap_or_default();
+        let count = header.rsplit_once(" — ").unwrap().1;
+        assert!(count.starts_with(matches), "{query} as {kind}: {header}");
+    }
+}
+
+#[test]
+fn one_search_has_one_answer_however_it_is_asked_for() {
+    let dir = project();
+    for (one, other) in [
+        (
+            &["shared_helper", "--callers"][..],
+            &["shared_helper", "--kind", "callers"][..],
+        ),
+        (
+            &["/shared_hel+per/"],
+            &["shared_hel+per", "--kind", "regex"],
+        ),
+        (
+            &["/shared_hel+per/"],
+            &["/shared_hel+per/", "--kind", "regex"],
+        ),
+        (&["/main/"], &["/main/", "--kind", "regex"]),
+        (&["/SHARED/i"], &["/SHARED/i", "--kind", "regex"]),
+        (&["shared_helper"], &["shared_helper", "--kind", "symbol"]),
+    ] {
+        let (one, other) = (answer(one, dir.path()), answer(other, dir.path()));
+        assert_eq!(one, other);
+    }
+}
+
+#[test]
+fn flags_that_contradict_each_other_are_refused_by_name() {
+    let dir = project();
+    for (args, named) in [
+        (
+            &["main", "--kind", "symbol", "--callers"][..],
+            ["--kind", "--callers"],
+        ),
+        (
+            &["src/lib.rs", "--kind", "content", "--deps"],
+            ["--kind", "--deps"],
+        ),
+        (&["--kind", "regex", "--map"], ["--kind", "--map"]),
+        (&["--kind", "regex", "--mcp"], ["--kind", "--mcp"]),
+        (
+            &["src/lib.rs", "--kind", "content", "--section", "1"],
+            ["--kind", "--section"],
+        ),
+        (
+            &["/main/", "--kind", "symbol"],
+            ["/pattern/", "--kind symbol"],
+        ),
+        (
+            &["/main/i", "--kind", "callers"],
+            ["/pattern/", "--kind callers"],
+        ),
+        (&["/ma.*n/", "--callers"], ["/pattern/", "--callers"]),
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!((code, stdout.as_str()), (Some(3), ""), "{args:?}: {stderr}");
+        for name in named {
+            assert!(stderr.contains(name), "{args:?}: {stderr}");
+        }
+    }
 }

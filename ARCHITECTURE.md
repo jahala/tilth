@@ -385,8 +385,9 @@ wide to look through unasked with another, `ScopeError::WideServerRoot`.
 ### CLI (`src/main.rs`)
 
 A clap `derive`-style parser (`Cli` struct) accepts a free-form `query`
-plus flags. `--callers`, `--deps` and `--map` pick a mode and exclude
-each other; `--callers` and `--deps` also refuse `--edit`, and `--map`
+plus flags. `--kind`, `--callers`, `--deps`, `--map` and `--mcp` pick a
+mode (clap's group `mode`) and exclude each other; `--callers` and
+`--deps` also refuse `--edit`, `--kind` refuses `--section`, and `--map`
 refuses `--expand`, `--section` and `--full`. The other flags combine
 (`--full --expand=0` is one combination). Four subcommands sit
 alongside the free-form path:
@@ -561,8 +562,8 @@ the codebase.
 ```
    CLI: lib::run(query, walk, Flags)        MCP: tool_search(args)
                     │                                │
-   --callers? Find::Callers               kind → Find::Symbol / Text /
-   else classify(query) → Classified             Regex / Callers
+   --kind, --callers? declared(query)     Kind::find(query) → Find::Symbol
+   else classify(query) → Classified             / Text / Regex / Callers
         │             │           │                  │
       Read          Glob       Search(Find)          │
         │             │           │                  │
@@ -582,6 +583,12 @@ callers and several names, which show two; MCP shows two. With no
 budget given, both pass `DEFAULT_BUDGET` for the whole answer. The MCP door
 takes the tokens of its scope fallback note off the budget, since the
 note prints above the answer.
+
+`Kind` holds the four kinds and the names both doors take for them, and
+`Kind::find` makes the `Find` of one. On the command line a declared kind
+overrides every guess from the query's shape, with one rule of its own
+(`classify::declared`): a regex may stand between slashes, as it does
+without a kind, and a search for a name refuses a query written so.
 
 `Find::Guess` is a CLI query of no declared kind, which MCP never
 builds. With `expand` 0, `answer` searches it by a cascade:
@@ -613,14 +620,14 @@ list. The CLI must tell a list from text, so `classify` takes a query
 as a list only when it has two or more pieces and each is a symbol name
 (per `search::shape::is_symbol_name`: an identifier or a `::` path of them).
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
-(`*.{rs,ts}`). `--callers` always reads its query as a list. A text
+(`*.{rs,ts}`). `--callers` and `--kind symbol` always read their query as a list. A text
 search never splits its query. Each name's own header shows that a query
 was read as a list; `/TODO, FIXME/` searches for the text.
 
 A text or one-name search that finds nothing tries the query's other
 reading (`other_reading`): as a pattern when it holds a sign of one
 (`search::shape::has_pattern_sign`: `^use `, `a|b`, `\w`), or as a list when it
-is names with commas between them, which only MCP's `content` still
+is names with commas between them, which only a declared `content` still
 holds. That is one more text search over the same walk, so it keeps the
 call's scope, glob and `Cancel`. When it finds something, the answer says
 in one line how the query was read, how to ask for the other reading in
