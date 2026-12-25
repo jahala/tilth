@@ -2,13 +2,14 @@ mod answer;
 pub(crate) mod ends;
 mod fit;
 mod headings;
+mod open;
 pub mod outline;
 mod print;
+mod related;
 mod size;
 mod stream;
 mod views;
 
-use std::fs;
 use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -22,16 +23,15 @@ pub(crate) use answer::{Answer, Related};
 use answer::{Batch, Block, Body, FileAnswer, Head, Outlined, Whole, answered, empty};
 use ends::EndsCollector;
 use headings::{resolve_heading, suggest_headings};
+use open::{open_file, without_lines};
 use outline::FileOutline;
+use related::related_units;
 use size::{TOKEN_THRESHOLD, outline_saves_enough};
 use stream::{LineCounter, count_lines, invalid_utf8, stream};
 use tilth_core::program::cache::OutlineCache;
-use tilth_core::program::lang::refine_lang;
-use tilth_core::program::source::{OpenFile, is_binary, strip_bom, strip_bom_bytes};
-use tilth_core::program::{detection, shown};
-use tilth_core::{
-    FileType, LineRange, Unit, detect_file_type, detect_file_type_with_content, resolve_units,
-};
+use tilth_core::program::detection;
+use tilth_core::program::source::{is_binary, strip_bom, strip_bom_bytes};
+use tilth_core::{FileType, LineRange, detect_file_type, detect_file_type_with_content};
 
 /// One read, as both doors ask it.
 pub(crate) enum Request {
@@ -220,23 +220,6 @@ impl FileAnswer {
         })
         .map(|outline| Outlined::of(file_type, outline));
     }
-}
-
-/// The answer of a directory, an empty file, or a pipe, socket or device,
-/// none of which has lines to show; `None` for a file that has.
-fn without_lines(path: &Path) -> Result<Option<FileAnswer>, Error> {
-    let meta = fs::metadata(path).map_err(|e| path_error(path, e))?;
-    if meta.is_dir() {
-        let entries = list_directory(path)?;
-        return Ok(Some(answered(path, 0, 0, Body::Listing(entries))));
-    }
-    // An empty file prints its header only, before its section or its
-    // permissions are looked at. So does a pipe, socket or device, which
-    // has no fixed contents.
-    if !meta.is_file() || meta.len() == 0 {
-        return Ok(Some(empty(path)));
-    }
-    Ok(None)
 }
 
 /// One line range or heading of `path`: a directory lists, and an empty
@@ -520,45 +503,6 @@ fn declared(
     }
 }
 
-/// The local imports of `path` that the "Related:" hint names, when it is
-/// large enough to be outlined.
-fn related_units(path: &Path, cache: &OutlineCache) -> Vec<Unit> {
-    if !would_outline(path) {
-        return Vec::new();
-    }
-    resolve_related_units(path, cache)
-}
-
-/// The local units a code file's imports name (see [`resolve_units`]). A
-/// Rust file's `mod` declarations count as imports of their files. Returns
-/// empty for non-code files, files with no imports, or when all imports are
-/// external.
-fn resolve_related_units(file_path: &Path, cache: &OutlineCache) -> Vec<Unit> {
-    // The path alone says whether a file is code, so a log or data file of
-    // any size is never read just to find it names no imports.
-    let FileType::Code(lang) = detect_file_type(file_path) else {
-        return Vec::new();
-    };
-    let Ok(Some(content)) = tilth_core::program::source::read_source(file_path) else {
-        return Vec::new();
-    };
-    let lang = refine_lang(lang, file_path, &content);
-    let parsed = cache.parsed(file_path, &content, lang);
-    parsed.map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
-}
-
-/// Would this file produce an outline (rather than full content) in default read mode?
-fn would_outline(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && estimate_tokens(m.len()) > TOKEN_THRESHOLD)
-}
-
-/// Open `path` through [`OpenFile`], the one open path of every read, with
-/// its errors mapped through [`path_error`]. `None` for a pipe, socket or
-/// device, which has no fixed contents and shows as empty.
-fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
-    OpenFile::open(path).map_err(|e| path_error(path, e))
-}
-
 /// Resolve a single range string (line range like "45-89", line number like
 /// "45", or heading like "## Architecture") to its lines.
 fn resolve_range(content: &str, range: &str) -> Result<LineRange, Error> {
@@ -778,40 +722,16 @@ fn parse_range(s: &str) -> Option<LineRange> {
     LineRange::new(line(first)?, line(last)?)
 }
 
-/// A directory's entries, sorted by name, each as its line shows it.
-fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
-    let mut entries: Vec<String> = Vec::new();
-    let read_dir = fs::read_dir(path).map_err(|e| path_error(path, e))?;
-
-    let mut items: Vec<_> = read_dir.filter_map(std::result::Result::ok).collect();
-    items.sort_by_key(std::fs::DirEntry::file_name);
-
-    for entry in &items {
-        let ft = entry.file_type().ok();
-        let name = entry.file_name();
-        let meta = entry.metadata().ok();
-
-        let suffix = match ft {
-            Some(t) if t.is_dir() => "/".to_string(),
-            Some(t) if t.is_symlink() => " →".to_string(),
-            _ => meta.map_or_else(String::new, |m| {
-                let tokens = estimate_tokens(m.len());
-                format!("  ({tokens} {})", format::noun(tokens, "token", "tokens"))
-            }),
-        };
-        entries.push(format!("  {}{suffix}", shown::path(&name)));
-    }
-    Ok(entries)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::anchor::{Anchor, anchored};
     use print::empty_view;
     use std::fmt::Write as _;
+    use std::fs;
     use tilth_core::Lang;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
+    use tilth_core::program::shown;
     use tilth_core::program::source::{STREAM_CHUNK, read_chunks};
     use tilth_core::program::table::spec;
 
@@ -840,7 +760,7 @@ pub(crate) mod tests {
 
     /// The line range or heading `range` of `path`, through the request both
     /// doors build.
-    fn read_section(
+    pub(super) fn read_section(
         path: &Path,
         range: &str,
         anchors: bool,
@@ -862,12 +782,16 @@ pub(crate) mod tests {
     }
 
     /// The line ranges `ranges` of `path`, as a `sections` read shows them.
-    fn read_ranges(path: &Path, ranges: &[&str], anchors: bool) -> Result<String, Error> {
+    pub(super) fn read_ranges(
+        path: &Path,
+        ranges: &[&str],
+        anchors: bool,
+    ) -> Result<String, Error> {
         read_ranges_with_budget(path, ranges, anchors, u64::MAX)
     }
 
     /// [`read_ranges`] within `budget`.
-    fn read_ranges_with_budget(
+    pub(super) fn read_ranges_with_budget(
         path: &Path,
         ranges: &[&str],
         anchors: bool,
@@ -1701,60 +1625,6 @@ pub(crate) mod tests {
                 .expect("a read blocked on the pipe");
                 assert_eq!(errors, [expected, expected], "{path:?} {ranges:?}");
             }
-        }
-    }
-
-    /// A pipe, socket or device has no fixed contents. It shows as empty, as
-    /// its zero length always made it, and it is never read: a pipe with no
-    /// writer used to block the read forever.
-    #[cfg(unix)]
-    #[test]
-    fn a_pipe_or_device_shows_as_empty() {
-        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
-        let dir = tempfile::tempdir().unwrap();
-        let pipe = dir.path().join("pipe");
-        make_pipe(&pipe);
-        let null = Path::new("/dev/null");
-
-        for path in [pipe.as_path(), null] {
-            let reads = unless_blocked_on(&pipe, || {
-                let cache = OutlineCache::new();
-                [
-                    read_whole(path, View::Auto { anchors: false }, None, &cache),
-                    read_section(path, "1-2", false, &cache),
-                    read_ranges(path, &["1-2", "4-5"], false),
-                    read_ranges_with_budget(path, &["1-2", "4-5"], false, 100),
-                ]
-                .map(Result::unwrap)
-            })
-            .expect("a read blocked on the pipe");
-            for out in reads {
-                assert_eq!(out, empty_view(path));
-            }
-        }
-        // The open itself does not block, so nothing can swap a pipe in
-        // between a look at the path and the open.
-        let opened = unless_blocked_on(&pipe, || open_file(&pipe).unwrap().is_none());
-        assert_eq!(opened, Some(true));
-    }
-
-    /// A pipe names no imports, and looking for them never blocks on one
-    /// that has no writer, whether its name says code or not.
-    #[cfg(unix)]
-    #[test]
-    fn a_pipe_never_blocks_the_imports_lookup() {
-        use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["main.rs", "server.log"] {
-            let pipe = dir.path().join(name);
-            make_pipe(&pipe);
-            let cache = OutlineCache::new();
-            let related = unless_blocked_on(&pipe, || resolve_related_units(&pipe, &cache));
-            assert_eq!(
-                related.expect("the imports lookup blocked on a pipe"),
-                Vec::<Unit>::new(),
-                "{name}"
-            );
         }
     }
 
