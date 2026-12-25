@@ -15,7 +15,7 @@ DO NOT re-read files whose content is already shown in expanded search results.
 ## Read
 
 ```bash
-tilth <path>                      # smart view: full if small, outline if large
+tilth <path>                      # whole when piped, as in an agent's shell; on a terminal, an outline if large
 tilth <path> --section 45-89      # exact line range
 tilth <path> --section "## Foo"   # markdown heading (suggests fuzzy matches on miss)
 tilth <path> --full               # force full content (file paths)
@@ -32,8 +32,12 @@ The shape of the query picks the mode:
 | One identifier | Symbol search: definitions, then usages | `tilth WeekService` |
 | Several words | Literal text search | `tilth "study start date"` |
 | Contains `*`, `?`, `{` or `[`, no spaces | File listing, the first 20 by path | `tilth "*.swift"` |
-| `/pattern/` or `/pattern/flags` | Regex search | `tilth "/week/i"` |
+| `/pattern/` or `/pattern/flags` | Regex search; the flags are `i`, `m`, `s`, `x` and `U` | `tilth "/week/i"` |
 | An existing file path | Read the file | `tilth src/main.rs` |
+
+When the shape misleads, `--kind symbol|content|regex|callers` says what to search for: `tilth config --kind content` finds the text `config` inside longer words too, and `tilth src/main.rs --kind content` finds the places that name the file.
+
+A path that names no file is searched as text, and so is a bare file name (`nosuch.go`, of a type tilth knows). When that finds nothing, `src/nosuch.go` is `not found` (exit 2), and for a bare name the answer lists the files of that name in other folders.
 
 Symbol search matches the identifier exactly, including case.
 
@@ -41,7 +45,7 @@ Symbol search matches the identifier exactly, including case.
 tilth <symbol> --scope <dir>                # definitions + usages
 tilth "Foo,Bar,Baz" --scope <dir>           # multi-symbol (max 5)
 tilth <symbol> --expand                     # inline source for top 2 matches
-tilth <symbol> --expand=5                   # inline source for top 5
+tilth <symbol> --expand=5                   # inline source for top 5 (the value needs the =)
 tilth <symbol> --full                       # up to 100 matches, source for the top 50
 tilth <symbol> --full --expand=0            # up to 100 matches, no inline source
 tilth <symbol> --callers --scope <dir>      # call sites (structural, not text)

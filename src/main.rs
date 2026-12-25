@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::time::{Instant, SystemTime};
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -17,7 +18,7 @@ use tilth::error::Error;
 use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
-use tilth::{diag, scope};
+use tilth::{diag, scope, Kind};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
@@ -33,7 +34,13 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// File path, symbol name, glob pattern, or text to search.
+    /// File path, symbol name, glob pattern, /regex/ or text to search.
+    ///
+    /// Its shape decides which; --kind overrides that. A regex is written
+    /// /pattern/, or /pattern/flags with flags among i, m, s, x and U.
+    ///
+    /// Piped output prints a large file whole, where a terminal prints its
+    /// outline.
     query: Option<String>,
 
     /// Directory to search within or resolve relative paths against.
@@ -79,10 +86,10 @@ struct Cli {
     json: bool,
 
     /// Run as MCP server (JSON-RPC on stdio).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     mcp: bool,
 
-    /// Enable edit mode: hashline output + tilth_write tool.
+    /// Enable edit mode, with --mcp only: hashline output + tilth_write tool.
     #[arg(long)]
     #[expect(
         clippy::doc_markdown,
@@ -95,6 +102,7 @@ struct Cli {
     no_overview: bool,
 
     /// Inline source for top N search matches (default 2 when flag bare).
+    /// The value needs the equals sign: --expand=5.
     ///
     /// Applies to symbol / text / regex queries. Without the flag the
     /// result is just the outline summary, except that `--callers` and a
@@ -110,16 +118,24 @@ struct Cli {
     #[arg(long)]
     glob: Option<String>,
 
+    /// Search for this kind of thing, whatever the query looks like.
+    ///
+    /// symbol: the definitions of a name, or of each in a comma list of up
+    /// to five, and its usages. content: literal text. regex: a pattern,
+    /// with or without the slashes. callers: the same as --callers.
+    #[arg(long, group = "mode", conflicts_with = "section", value_parser = kinds())]
+    kind: Option<Kind>,
+
     /// Find all callers of a symbol, or of each in a comma list of up to five.
-    #[arg(long, conflicts_with_all = ["deps", "map", "edit"])]
+    #[arg(long, group = "mode")]
     callers: bool,
 
     /// Analyze blast-radius dependencies of a file.
-    #[arg(long, conflicts_with_all = ["callers", "map", "edit"])]
+    #[arg(long, group = "mode")]
     deps: bool,
 
     /// Generate a structural codebase map.
-    #[arg(long, conflicts_with_all = ["callers", "deps", "expand", "section", "full"])]
+    #[arg(long, group = "mode", conflicts_with_all = ["expand", "section", "full"])]
     map: bool,
 
     /// Print shell completions for the given shell.
@@ -195,6 +211,11 @@ struct DiffArgs {
     /// Max tokens in response; 0 for no limit.
     #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
     budget: u64,
+
+    /// Wrap the result in JSON: {"query": ..., "output": ...}, where query
+    /// is what was compared.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -213,6 +234,18 @@ struct GrokArgs {
     /// Max tokens in response. Reduces detail to fit: 24000 when not given.
     #[arg(long)]
     budget: Option<u64>,
+
+    /// Wrap the result in JSON: {"query": ..., "output": ...}.
+    #[arg(long)]
+    json: bool,
+}
+
+/// The parser of `--kind`, which takes the names the MCP tool takes.
+fn kinds() -> impl TypedValueParser<Value = Kind> {
+    PossibleValuesParser::new(Kind::NAMED.map(|(name, _)| name)).try_map(|given| {
+        let named = Kind::NAMED.into_iter().find(|(name, _)| *name == given);
+        named.map(|(_, kind)| kind).ok_or("not a kind")
+    })
 }
 
 /// The table of exit codes that ends `--help`.
@@ -228,7 +261,7 @@ fn exit_codes() -> String {
 
 /// The command line. A command reads only the arguments after it, so one
 /// before it is an error, except `--respect-gitignore`, which sets how every
-/// walk goes.
+/// walk goes. `--edit` is an error where nothing can write.
 fn parse() -> Result<Cli, clap::Error> {
     let matches = Cli::command().try_get_matches()?;
     if let Some(command) = matches.subcommand_name() {
@@ -246,7 +279,14 @@ fn parse() -> Result<Cli, clap::Error> {
             return Err(cli.error(ErrorKind::ArgumentConflict, message));
         }
     }
-    Cli::from_arg_matches(&matches)
+    let cli = Cli::from_arg_matches(&matches)?;
+    if cli.edit && !cli.mcp {
+        let message = "'--edit' goes with '--mcp': it adds the tool that writes files and \
+                       the line anchors that tool takes, and a query on the command line \
+                       cannot write";
+        return Err(Cli::command().error(ErrorKind::MissingRequiredArgument, message));
+    }
+    Ok(cli)
 }
 
 fn main() -> ExitCode {
@@ -340,6 +380,20 @@ enum Output {
     Nothing,
 }
 
+impl Output {
+    /// The answer to `query`, wrapped in an object with it under `--json`.
+    fn answer(query: &str, text: String, json: bool) -> Self {
+        if json {
+            // `{:#}` is serde_json's pretty printer, the same one
+            // `to_string_pretty` uses, without its impossible error.
+            let json = serde_json::json!({ "query": query, "output": text });
+            Self::Plain(format!("{json:#}"))
+        } else {
+            Self::Paged(text)
+        }
+    }
+}
+
 /// Run what the command line asks for.
 fn run(cli: Cli) -> Result<Output, Failure> {
     // A flag overrides its variable.
@@ -358,8 +412,8 @@ fn run(cli: Cli) -> Result<Output, Failure> {
                 .map(|()| Output::Nothing)
                 .map_err(Failure::Install),
             Command::Overview => overview(config.walk, launch_dir).map(Output::Plain),
-            Command::Grok(args) => grok(args, &config).map(Output::Paged),
-            Command::Diff(args) => diff(&args, config.walk, launch_dir).map(Output::Paged),
+            Command::Grok(args) => grok(args, &config),
+            Command::Diff(args) => diff(&args, config.walk, launch_dir),
         };
     }
     if cli.mcp {
@@ -377,14 +431,7 @@ fn run(cli: Cli) -> Result<Output, Failure> {
     } else {
         answer(query, &cli, &config)?
     };
-    Ok(if cli.json {
-        // `{:#}` is serde_json's pretty printer, the same one
-        // `to_string_pretty` uses, without its impossible error.
-        let json = serde_json::json!({ "query": query, "output": output });
-        Output::Plain(format!("{json:#}"))
-    } else {
-        Output::Paged(output)
-    })
+    Ok(Output::answer(query, output, cli.json))
 }
 
 /// The completion script for `shell`.
@@ -415,7 +462,7 @@ fn overview(walk: WalkConfig, launch_dir: io::Result<PathBuf>) -> Result<String,
     Ok(overview.text)
 }
 
-fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
+fn grok(args: GrokArgs, config: &Config) -> Result<Output, Failure> {
     let request = tilth::grok::Request {
         target: args.target,
         scope: scope::cli(&args.scope, config.walk).map_err(Failure::Scope)?,
@@ -423,15 +470,16 @@ fn grok(args: GrokArgs, config: &Config) -> Result<String, Failure> {
         full: args.full,
         budget: args.budget,
     };
-    tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, config)
-        .map_err(Failure::Grok)
+    let text = tilth::grok::grok(&request, &BloomFilterCache::new(), config.walk, config)
+        .map_err(Failure::Grok)?;
+    Ok(Output::answer(&request.target, text, args.json))
 }
 
 fn diff(
     args: &DiffArgs,
     walk: WalkConfig,
     launch_dir: io::Result<PathBuf>,
-) -> Result<String, Failure> {
+) -> Result<Output, Failure> {
     let ask = tilth::diff::Ask::new(
         Some(&args.source),
         args.a.as_deref(),
@@ -445,6 +493,7 @@ fn diff(
         SystemTime::now(),
     )
     .map_err(Failure::Diff)?;
+    let query = ask.label();
     let request = tilth::diff::Request {
         base: launch_dir.map_err(|source| Failure::LaunchDir {
             command: "diff",
@@ -453,7 +502,8 @@ fn diff(
         budget: (args.budget != 0).then_some(args.budget),
         ask,
     };
-    tilth::diff::diff(&request).map_err(Failure::Diff)
+    let text = tilth::diff::diff(&request).map_err(Failure::Diff)?;
+    Ok(Output::answer(&query, text, args.json))
 }
 
 /// Serve MCP, JSON-RPC on stdio, until the client leaves.
@@ -540,7 +590,11 @@ fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
     let expand = compute_expand(cli.expand, cli.full);
 
     let flags = tilth::Flags {
-        callers: cli.callers,
+        kind: if cli.callers {
+            Some(Kind::Callers)
+        } else {
+            cli.kind
+        },
         section: cli.section.as_deref(),
         full_cap: full.then_some(config.full_size_cap),
         expand,

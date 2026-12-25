@@ -27,15 +27,25 @@ pub(super) struct Part<'a> {
     pub left_out: Option<LeftOut>,
 }
 
-/// Another way to read a query that found nothing, which does find something
-/// in the same files.
-pub(super) struct OtherReading {
-    pub reading: Reading,
-    /// The pattern that asks for it.
-    pub pattern: String,
-    /// How many matches the pattern has.
-    pub matches: usize,
-    pub door: Door,
+/// Another way to read a query that found nothing.
+pub(super) enum OtherReading {
+    /// A pattern, which does find something in the same files.
+    Regex {
+        reading: Reading,
+        /// The pattern that asks for it.
+        pattern: String,
+        /// How many matches the pattern has.
+        matches: usize,
+        door: Door,
+    },
+    /// The path of a file, which no file has.
+    File {
+        path: String,
+        /// The files searched that have its name, in path order.
+        named: Vec<PathBuf>,
+        /// Where none has it, a file beside it with a close name.
+        similar: Option<String>,
+    },
 }
 
 /// What a query read as literal text may have meant.
