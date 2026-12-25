@@ -273,6 +273,9 @@ pub(crate) enum Difference {
     /// It is the owner of the definitions in it, though its thing holds no
     /// members.
     Owns,
+    /// One file holds all of the module, where another language's can go on in
+    /// a second file.
+    Closed,
 }
 
 impl Difference {
@@ -501,6 +504,11 @@ impl<'t> Definition<'t> {
     #[must_use]
     pub fn thing(&self) -> Thing {
         self.row.thing
+    }
+
+    /// Whether it is a module that other files can hold more of.
+    pub(crate) fn is_open_module(&self) -> bool {
+        self.row.thing == Thing::Module && !self.row.has(Difference::Closed)
     }
 
     /// Its ranking weight.

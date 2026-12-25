@@ -122,10 +122,13 @@ crates/tilth-core/src/
 │   │                    can mean
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
-│   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
+│   ├── deps/            mod.rs: analyze_deps → DepsResult; importers.rs:
+│   │                    the files that import the target, itself or
+│   │                    through what others pass on; names.rs: what
 │   │                    the names in a file mean of the target; taken.rs:
 │   │                    what a file takes from what it imports, asked by
-│   │                    callees too
+│   │                    callees too; bound.rs: whether a file gives a name
+│   │                    a meaning of its own, asked by leads too
 │   ├── leads.rs         find_callers: call sites of N symbols, each with
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
@@ -1203,7 +1206,8 @@ machinery:
   JavaScript's `node:` modules can say so; in any other language each call
   stays.
   - A name the file binds again, as a variable, a parameter or a receiver
-    does, or that an import of every name can give, leaves the call open.
+    does (`Names` in `deps/bound.rs`), or that an import of every name can
+    give, leaves the call open.
     So does a member of an imported value, which can be of any type.
   - Code of the project can give another project's type or module the name:
     a trait's function (`PathBuf::from_engine()`), or a member that is set
@@ -1245,21 +1249,35 @@ machinery:
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
-  of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
+  of the file's names, uses one of its types, or imports the file. The
+  names of a C or C++ header include those of the functions it only
+  declares (`ImportRules::prototypes`), and an include of it ties their
+  calls. A file that imports the target is searched for all its names, and
+  any other for at most `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
-  interface only declares, then by length; the rest are named in the
-  result; where uses of types are read, the types come before all),
-  uses one of its types, or imports the file: a walk resolves the imports of
+  interface or a header only declares, then by length; the rest are named
+  in the result. Where uses of types are read, the types come before all.
+  To find the importers (`deps/importers.rs`), a walk resolves the imports of
   every file whose text names the file's module, or the file up to its
-  first dot (`./types.js` is `types.d.ts`), then follows the
-  files that re-export it (`index.ts`, `__init__.py`, `export … from`,
-  `export * from`, and in CommonJS `exports.x = require(…)`,
+  first dot (`./types.js` is `types.d.ts`), then follows what those files
+  pass on of it to their importers, at any depth. `PassesOn` holds those
+  names, each under the name the file gives it. A statement passes on what
+  its `Passes` says: Rust's `pub use`, `export … from`, `export * from`,
+  and in CommonJS `exports.x = require(…)`,
   `module.exports = { x: require(…).x }`,
   `module.exports = { ...require(…) }` and
-  `Object.assign(module.exports, require(…))`, at any depth) to their
-  importers that name one of its names. A file whose exports are the
+  `Object.assign(module.exports, require(…))`. A file also passes on what
+  it imports by one statement and exports by a later one
+  (`ReExports::exported`: `export { a as b }`, `export default a`,
+  `module.exports = { a }`). A Python module passes on every name it
+  imports, and a Rust file with modules below it does to those
+  (`ReExports::passes_imports`). A file whose exports are the
   module (`module.exports = require(…)`, or TypeScript's
-  `export = require(…)`) passes on every importer, as the module does.
+  `export = require(…)`) passes on every importer, as the module does. A
+  file that imports a whole module is a dependent only where it writes a
+  passed name after the module's (`shop.till`) or takes the module apart
+  by it. `FileImports` holds what one file imports, read once for an
+  analysis.
   An importer that reaches a name through properties of what it took
   (`n.inner.alpha()`) stays a dependent by name. Python absolute
   imports resolve where Python 3 looks: the importer's directories that
@@ -1290,7 +1308,10 @@ machinery:
   the name of a library of the Cargo workspace (each member's `[lib]`
   name, else its package name with `-` as `_`; a package no workspace
   claims is its own) resolves into that library's module tree, and to
-  its root file for a name that is no module. A Go import resolves when
+  its root file for a name that is no module. A path that starts at
+  `crate`, `self` or `super` and goes on with an item names the file of the
+  module it starts at, and one that starts at a module the file declares
+  goes into that module. A Go import resolves when
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
@@ -1320,7 +1341,9 @@ machinery:
   its own definition or type parameter, then the import that binds its
   first part, then the name written out from the root, then the packages
   around it (`Package::around`, the nearest first), then a wildcard
-  import. The result is a tie to the target, another thing, which drops
+  import. A wildcard import counts only if no nearer package of the file
+  has a type of the name, which is known when the walk ends (`Nearer`,
+  `Found::settled`). The result is a tie to the target, another thing, which drops
   the call or the use, or nothing said, which leaves a call by name. A use
   is a `Call` of the type's name, once for each scope, and only where no
   call of it is found. The same meanings tie the calls written through a
@@ -1346,8 +1369,10 @@ machinery:
   first name the call is written with (`CallerMatch::head`: `json` in
   `json.API.Marshal()`, the called name in a bare call), or binds every
   name of the target and the call is bare or written through one of the
-  target's top-level names; `SamePackage` in the target's package; else
-  `ByName`. A path from `crate`, `self` or `super` to the target ties
+  target's top-level names, and the file gives that first name no other
+  meaning there (`Names::is_own` in `deps/bound.rs`); `SamePackage` in the
+  target's package; else `ByName`. A Go call written through another
+  package (`os.Open()`) is of no name of the target, and no row. A path from `crate`, `self` or `super` to the target ties
   the call without an import. A Rust module binds its name for a path
   through it (`foo::run()`), never for a bare call, which reaches a
   function, nor for `foo.run()`, where `foo` is a value. A
@@ -1736,7 +1761,10 @@ So a new language is its own file and the lines that point at it:
   says where the files that share one are; `names_type` says whether an
   identifier stands where a type's name can, for a language that names
   another file's types without a path to it; `program_wide` is the word
-  before an import that holds for every file; `reexports` says how a
+  before an import that holds for every file; `around` says how an import
+  names the module the file is in (`super::`, `from . import`);
+  `prototypes` reads the functions a header declares for another file to
+  define; `reexports` says how a
   file passes on names it takes; `private_names` are those no other
   build package can name. A part the language lacks is `None`, and
   `ImportRules::NONE` is a language whose imports tilth does not read.

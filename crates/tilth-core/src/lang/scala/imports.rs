@@ -19,16 +19,20 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: chained_packages,
         members: Members::Jvm,
         root: None,
         continues: |_, _| false,
+        // Only a definition in the same file is.
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// `import a.b, c.d` gives two paths; `import a.{b, c => d}` gives `a.b` and

@@ -13,8 +13,8 @@ flask
 numpy
 requests
 
-> Callers searched for 25 of 30 names: first the ones other files import by name, then the longest. Not searched: checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27.
+> Callers by name searched for 25 of 30 names: first the ones other files import by name, then the longest. Not searched: checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27.
 
 ... truncated: 10 dependent rows and 3 test rows left out (budget: 200). Pass a narrower scope or a larger budget.
 
-[~185 tokens]
+[~187 tokens]

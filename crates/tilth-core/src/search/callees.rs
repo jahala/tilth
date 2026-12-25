@@ -685,10 +685,7 @@ pub fn resolve_callees(
 
 /// The names `binding` binds, or may: Go's `go-json` can be `json`.
 fn bound_names(binding: &Binding) -> impl Iterator<Item = &str> {
-    let names = match binding {
-        Binding::Source { name } | Binding::Member { name, .. } => name.as_str(),
-        Binding::Glob => "",
-    };
+    let names = binding.name().unwrap_or_default();
     names
         .split(|c| !is_word_char(c))
         .filter(|name| !name.is_empty())

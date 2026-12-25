@@ -85,16 +85,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_declaration", src),
         members: Members::Jvm,
         root: None,
         continues: |_, _| false,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand. Before a member,
