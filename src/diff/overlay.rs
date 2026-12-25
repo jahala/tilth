@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tilth_core::program::lines::lines_between;
 use tilth_core::program::{conflict, source};
@@ -7,16 +7,17 @@ use tilth_core::{
     FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
 };
 
+use super::Warning;
 use super::change::{
     ChangeType, Conflict, Edit, FileOverlay, LineCounts, MatchConfidence, OtherEnd, SymbolChange,
     Versions,
 };
+use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
 use super::matching::{Keyed, edit_between, match_with_texts, same_text, similar_text};
 use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk};
+use super::sides::{Side, Sides, file_under, read_side};
 use super::symbols::{DiffSymbol, build_diff_symbols};
-use super::{Side, Sides, Unread, Warning};
-use crate::git::{Git, GitError};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -427,10 +428,6 @@ fn innermost_owner(changes: &[SymbolChange], kind: DiffLineKind, line: u32) -> O
         .map(|(_, i)| i)
 }
 
-// ---------------------------------------------------------------------------
-// Content fetching helpers
-// ---------------------------------------------------------------------------
-
 /// The old and new content of a file. An added file has no old side and a
 /// deleted file no new side; both read as empty without asking git.
 fn file_contents(
@@ -450,59 +447,6 @@ fn file_contents(
         read_side(&sides.new, &file_diff.path, repo)?
     };
     Ok((old, new))
-}
-
-/// Read the file the patch names `path` from one side of a diff. Git runs
-/// in `repo` and names a file from there: from the repository top, or for
-/// a file pair from the side's own root.
-fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
-    )]
-    let path_str = path.to_string_lossy();
-    // With its byte-order mark, as git gives the other side: a mark that only
-    // one side keeps would be a change.
-    let read = |file: &Path| {
-        let bytes = source::read(&repo.join(file)).map_err(|source| Unread::Io {
-            path: file.to_path_buf(),
-            source,
-        })?;
-        source::into_text(bytes).ok_or_else(|| Unread::Binary {
-            path: file.to_path_buf(),
-        })
-    };
-    match side {
-        Side::Rev(rev) => Ok(git_show(&format!("{rev}:{path_str}"), repo)?),
-        Side::Index => Ok(git_show(&format!(":{path_str}"), repo)?),
-        Side::WorkingTree => read(path),
-        Side::File(root) => read(&file_under(root, path).ok_or_else(|| Unread::Outside {
-            path: path.to_path_buf(),
-            root: root.clone(),
-        })?),
-        Side::Unavailable => Ok(String::new()),
-    }
-}
-
-/// The file the patch names `path` in one side of a file pair, whose root
-/// is a file or a directory. Git names it as the root followed by its path
-/// inside, and drops an absolute root's leading `/`. A root that is a file
-/// is the file itself.
-fn file_under(root: &Path, path: &Path) -> Option<PathBuf> {
-    fn unrooted(p: &Path) -> &Path {
-        p.strip_prefix("/").unwrap_or(p)
-    }
-    let inside = unrooted(path).strip_prefix(unrooted(root)).ok()?;
-    Some(if inside.as_os_str().is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(inside)
-    })
-}
-
-/// The content `spec` (`<rev>:<path>`, or `:<path>` for the index) names.
-pub(super) fn git_show(spec: &str, repo: &Path) -> Result<String, GitError> {
-    Git::new(repo, "show").revision(spec).run()
 }
 
 // ---------------------------------------------------------------------------
@@ -529,8 +473,6 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 mod tests {
     use super::*;
     use crate::diff::parse::DiffLine;
-    use crate::diff::{Source, resolve_sides};
-    use crate::git::tests::{git_stderr, repo};
 
     /// Each conflict of a file `name` that holds `content`: its line, its
     /// function, and its two sides.
@@ -579,78 +521,6 @@ mod tests {
         assert!(content.contains("caf�"));
         let changes = symbol_changes(path, path, "", &content);
         assert!(changes.iter().any(|(change, _)| change.name == "coffee"));
-    }
-
-    #[test]
-    fn working_tree_side_reads_the_file_on_disk() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sample.rs");
-        std::fs::write(&file, "fn worktree_only() {}\n").unwrap();
-
-        // A single ref (no `..`) diffs against the working tree, so the new
-        // content must come from the file on disk — not `git show HEAD:<path>`,
-        // which would return empty here and silently mis-attribute the diff.
-        let content = read_side(&Side::WorkingTree, &file, dir.path()).expect("working-tree read");
-        assert!(content.contains("worktree_only"), "{content:?}");
-    }
-
-    /// `untracked` names the file it does not read for its size.
-    #[test]
-    fn a_side_that_cannot_be_read_says_why() {
-        use std::error::Error as _;
-        let repo = repo();
-        let file = Path::new("none.rs");
-        let system = std::fs::metadata(repo.path().join(file)).unwrap_err();
-        let git = git_stderr(repo.path(), &["show", "--end-of-options", ":none.rs"]);
-        let outside = Side::File("/p/a".into());
-        for (side, words, has_source) in [
-            (Side::Index, format!("git show failed: {git}"), false),
-            (
-                Side::WorkingTree,
-                format!("cannot read none.rs: {system}"),
-                true,
-            ),
-            (
-                outside,
-                "cannot read none.rs: the patch names it outside /p/a".to_owned(),
-                false,
-            ),
-        ] {
-            let error = read_side(&side, file, repo.path()).unwrap_err();
-            assert_eq!(error.to_string(), words);
-            assert_eq!(error.source().is_some(), has_source, "{error:?}");
-        }
-    }
-
-    #[test]
-    fn revision_ranges_pick_both_sides() {
-        // None of these ranges runs git, so the repository is never entered.
-        let repo = Path::new("/nonexistent");
-        let sides = |r: &str| resolve_sides(&Source::Rev(r.to_string()), repo).unwrap();
-        // A bare ref compares that ref with the working tree.
-        assert_eq!(
-            sides("HEAD~1"),
-            Sides {
-                old: Side::Rev("HEAD~1".into()),
-                new: Side::WorkingTree
-            }
-        );
-        // A range reads the committed blob at its right end, not the working
-        // tree; an empty end means HEAD.
-        assert_eq!(
-            sides("HEAD..feature"),
-            Sides {
-                old: Side::Rev("HEAD".into()),
-                new: Side::Rev("feature".into())
-            }
-        );
-        assert_eq!(
-            sides("main.."),
-            Sides {
-                old: Side::Rev("main".into()),
-                new: Side::Rev("HEAD".into())
-            }
-        );
     }
 
     #[test]
