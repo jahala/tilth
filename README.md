@@ -309,6 +309,8 @@ claude --disallowedTools "Bash,Grep,Glob"
 
 The rule counts tokens, not lines, so a 120-line module prints whole and a file of a few very long lines gets an outline.
 
+The outline of a JSON, YAML or TOML file lists its keys and list items with their lines, from the top level down to the depth that fits. A cut one says how much each key leaves out (`steps: 2 of 9 items`), and lines that could not be read are named.
+
 A search prints a line of up to 400 characters whole. A longer line, such as one in a bundle or a data file, prints as a 400-character window around the match and ends with the line's length: `…xxx needle xxx… [6011 chars]`.
 
 When the output is piped to another program, the command-line tool prints the full file, the way `cat` would. MCP reads and terminal reads follow the table.
@@ -400,7 +402,7 @@ Search walks the whole tree, so time grows with the size of the repository.
 
 tilth is about 29,000 lines of Rust, plus as many again in tests, with no runtime dependencies.
 
-- **tree-sitter** parses 17 languages: Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir and Bash. tilth uses it for definitions, callees, callers and outlines. Dockerfile and Make files are recognised but not parsed.
+- **tree-sitter** parses 17 languages: Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir and Bash. tilth uses it for definitions, callees, callers and outlines. It also reads the keys and list items of JSON, YAML and TOML files, for their outlines alone. Dockerfile and Make files are recognised but not parsed.
 - **ripgrep's crates** (`grep-regex`, `grep-searcher`) run content search.
 - The **ignore** crate walks directories in parallel. By default tilth searches every file, including gitignored ones, and skips common build and dependency folders such as `node_modules`, `target` and `.venv`.
 - To honor `.gitignore`, `.ignore` and Git exclude rules as well, set `TILTH_RESPECT_GITIGNORE=1` before starting tilth, or pass `--respect-gitignore` on the CLI. Over MCP, `tilth_search` and `tilth_list` take `gitignore: true` or `false` to choose for a single call.

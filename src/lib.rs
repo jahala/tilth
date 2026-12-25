@@ -43,8 +43,9 @@ pub mod __fuzz {
     use crate::write::{self, Call, Entry, Op};
     use tilth_core::{BloomFilterCache, FileType, WalkConfig};
 
+    use crate::read::outline::Outline;
     pub use crate::read::outline::code::outline;
-    pub use tilth_core::{Lang, LineRange};
+    pub use tilth_core::{DataFormat, Lang, LineRange};
 
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
@@ -59,6 +60,18 @@ pub mod __fuzz {
     pub fn test_outline(content: &str, lang: Lang, max_lines: usize) -> String {
         let path = Path::new("fuzzed.test.js");
         crate::read::outline::generate(path, FileType::Code(lang), content, max_lines)
+    }
+
+    /// The outline of `content` as a data file in `format`.
+    #[must_use]
+    pub fn data_outline(content: &str, format: DataFormat) -> Option<String> {
+        let rows = crate::read::outline::data::Rows::of(content, format)?;
+        Some(crate::read::outline::shown(
+            "",
+            &Outline::Data(&rows),
+            0,
+            u64::MAX,
+        ))
     }
 
     /// Wrapper: same pattern for `parse_unified_diff`.
