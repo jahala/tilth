@@ -31,6 +31,9 @@ pub mod detection {
         read_head, read_prefix, MINIFIED_CHECK_THRESHOLD,
     };
 }
+pub mod imports {
+    pub use crate::imports::extract_import_source;
+}
 pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }

@@ -10,7 +10,7 @@ pub use resolve::{resolve_related_files, resolve_units, Unit};
 
 use streaming_iterator::StreamingIterator;
 
-use crate::lang::import_rules::{source_by_shape, Import, ModDecl, Reference, Statements};
+use crate::lang::import_rules::{Import, ModDecl, Reference, Statements};
 use crate::lang::outline_language;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
@@ -110,25 +110,12 @@ pub(crate) fn written_out(node: tree_sitter::Node, content: &str, lang: Lang) ->
     out
 }
 
-/// The module an import statement names, read from its text: `std::fs` for
-/// `use std::fs;`, `react` for `import X from "react"`, `collections` for
-/// `from collections import X`. Without a `lang`, the statement's own form
-/// decides, and Elixir's `use` reads as Rust's.
+/// The module an import statement of `lang` names, read from its text:
+/// `std::fs` for `use std::fs;`, `react` for `import X from "react"`,
+/// `collections` for `from collections import X`.
 #[must_use]
-pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
-    let source_in = lang.map_or(source_by_shape as fn(&str) -> String, |lang| {
-        spec(lang).imports.source_in
-    });
-    source_in(text.trim().trim_end_matches(';'))
-}
-
-/// Whether `line` opens an import statement of `lang`. It is judged by its
-/// text alone, so a line inside a string or a comment may pass, and a
-/// JavaScript `require` call or a Bash `source` after another command on the
-/// line does not; [`extract_imports`] reads the syntax tree.
-#[must_use]
-pub fn is_import_line(line: &str, lang: Lang) -> bool {
-    (spec(lang).imports.is_line)(line.trim_start())
+pub fn extract_import_source(text: &str, lang: Lang) -> String {
+    (spec(lang).imports.source_in)(text.trim().trim_end_matches(';'))
 }
 
 /// Whether `source`, an import of `lang` read alone, names code outside the
@@ -209,10 +196,14 @@ mod tests {
         );
     }
 
-    /// `extract_imports` finds a statement in the tree and `is_import_line`
-    /// by its text: two rules for one fact.
+    /// A file of `lang` that holds `statement` alone.
+    fn file_of(statement: &str, lang: Lang) -> String {
+        let open = if lang == Lang::Php { "<?php\n" } else { "" };
+        format!("{open}{statement}\n")
+    }
+
     #[test]
-    fn a_statement_the_tree_holds_is_an_import_line() {
+    fn every_form_of_an_import_statement_is_read() {
         for (lang, statements) in [
             (
                 Lang::Rust,
@@ -290,14 +281,8 @@ mod tests {
             (Lang::Bash, &["source ./a", ". ./a", "source\t./a"]),
         ] {
             for statement in statements {
-                let shown = format!("{lang:?} {statement}");
-                let content = match lang {
-                    Lang::Php => format!("<?php\n{statement}\n"),
-                    _ => format!("{statement}\n"),
-                };
-                assert!(!sources(&content, lang).is_empty(), "no import: {shown}");
-                assert!(is_import_line(&format!("  {statement}"), lang), "{shown}");
-                assert!(!is_import_line(&format!("x {statement}"), lang), "{shown}");
+                let read = sources(&file_of(statement, lang), lang);
+                assert!(!read.is_empty(), "{lang:?} {statement}");
             }
         }
     }
@@ -321,7 +306,7 @@ mod tests {
     ];
 
     #[test]
-    fn a_statement_that_opens_like_an_import_is_no_import_line() {
+    fn a_statement_that_opens_like_an_import_is_none() {
         for (lang, line) in [
             (Lang::JavaScript, "import(\"a\").then(f);"),
             (Lang::JavaScript, "import.meta.url;"),
@@ -343,8 +328,8 @@ mod tests {
             (Lang::Rust, "pub fn used() {}"),
             (Lang::Swift, "public func imported() {}"),
         ] {
-            assert!(!is_import_line(line, lang), "{lang:?} {line}");
-            assert!(sources(line, lang).is_empty(), "{lang:?} {line}");
+            let read = sources(&file_of(line, lang), lang);
+            assert!(read.is_empty(), "{lang:?} {line}: {read:?}");
         }
     }
 
@@ -426,43 +411,34 @@ mod tests {
     #[test]
     fn a_statements_text_names_its_module() {
         for (lang, statement, module) in [
-            (Some(Lang::Rust), "use std::fs;", "std::fs"),
-            (Some(Lang::Rust), "use std::{fs, io};", "std"),
-            (Some(Lang::Rust), "pub use a::{b, c};", "a"),
-            (Some(Lang::Rust), "pub(crate) use a::b;", "a::b"),
+            (Lang::Rust, "use std::fs;", "std::fs"),
+            (Lang::Rust, "use std::{fs, io};", "std"),
+            (Lang::Rust, "pub use a::{b, c};", "a"),
+            (Lang::Rust, "pub(crate) use a::b;", "a::b"),
+            (Lang::Php, "use App\\Models\\User;", "App\\Models\\User"),
+            (Lang::Tsx, "import X from \"react\";", "react"),
+            (Lang::JavaScript, "import './side';", "./side"),
+            (Lang::JavaScript, "export { a } from './a';", "./a"),
+            (Lang::Java, "import java.util.List;", "java.util.List"),
+            (Lang::Python, "from a.b import c, d", "a.b"),
+            (Lang::C, "#include <stdio.h>", "<stdio.h>"),
+            (Lang::C, "#include<stdio.h>", "<stdio.h>"),
+            (Lang::Cpp, "#include \"a.hpp\"", "\"a.hpp\""),
+            (Lang::CSharp, "using System.Text;", "System.Text"),
+            (Lang::Elixir, "use Plug.Builder, init: 1", "Plug.Builder"),
+            (Lang::Php, "require __DIR__ . '/a.php';", "./a.php"),
             (
-                Some(Lang::Php),
-                "use App\\Models\\User;",
-                "App\\Models\\User",
-            ),
-            (Some(Lang::Tsx), "import X from \"react\";", "react"),
-            (Some(Lang::JavaScript), "import './side';", "./side"),
-            (Some(Lang::JavaScript), "export { a } from './a';", "./a"),
-            (Some(Lang::Java), "import java.util.List;", "java.util.List"),
-            (Some(Lang::Python), "from a.b import c, d", "a.b"),
-            (Some(Lang::C), "#include <stdio.h>", "<stdio.h>"),
-            (Some(Lang::C), "#include<stdio.h>", "<stdio.h>"),
-            (Some(Lang::Cpp), "#include \"a.hpp\"", "\"a.hpp\""),
-            (Some(Lang::CSharp), "using System.Text;", "System.Text"),
-            (
-                Some(Lang::Elixir),
-                "use Plug.Builder, init: 1",
-                "Plug.Builder",
-            ),
-            (Some(Lang::Php), "require __DIR__ . '/a.php';", "./a.php"),
-            (
-                Some(Lang::Php),
+                Lang::Php,
                 "include_once(dirname(__DIR__) . '/a.php');",
                 "../a.php",
             ),
-            (Some(Lang::Php), "require \"$a/b.php\";", ""),
-            (Some(Lang::Ruby), "require 'a/b' # why", "a/b"),
-            (Some(Lang::Ruby), "require_relative(\"a\")", "./a"),
-            (Some(Lang::Ruby), "autoload :A, 'a' if b", "a"),
-            (Some(Lang::Ruby), "require \"#{a}/b\"", ""),
-            (Some(Lang::Elixir), "import A.B", "A.B"),
-            (Some(Lang::Elixir), "require Logger", "Logger"),
-            (None, "use a::b;", "a::b"),
+            (Lang::Php, "require \"$a/b.php\";", ""),
+            (Lang::Ruby, "require 'a/b' # why", "a/b"),
+            (Lang::Ruby, "require_relative(\"a\")", "./a"),
+            (Lang::Ruby, "autoload :A, 'a' if b", "a"),
+            (Lang::Ruby, "require \"#{a}/b\"", ""),
+            (Lang::Elixir, "import A.B", "A.B"),
+            (Lang::Elixir, "require Logger", "Logger"),
         ] {
             assert_eq!(
                 extract_import_source(statement, lang),

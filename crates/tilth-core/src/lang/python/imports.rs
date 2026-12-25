@@ -21,7 +21,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read,
     },
-    is_line: |line| line.starts_with("import ") || line.starts_with("from "),
     is_external: |source| !source.starts_with('.'),
     source_in: source_by_shape,
     resolver: Some(Resolver {

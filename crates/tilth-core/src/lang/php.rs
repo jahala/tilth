@@ -78,13 +78,6 @@ const IMPORTS: ImportRules = ImportRules {
             _ => read_include(node, src, out),
         },
     },
-    // A closure's `use ($x)` takes variables.
-    is_line: |line| {
-        opens_include(line)
-            || line
-                .strip_prefix("use ")
-                .is_some_and(|rest| !rest.starts_with('('))
-    },
     is_external: |source| !source.starts_with('.'),
     source_in: |statement| {
         if opens_include(statement) {

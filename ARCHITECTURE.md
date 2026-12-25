@@ -231,6 +231,8 @@ src/
 │   │                    markdown-heading defs; usage matching
 │   ├── content.rs       Literal content search (ripgrep internals)
 │   ├── rank.rs          Hit scoring: definition weight, boosts, penalties
+│   ├── shape.rs         What a query's text looks like: a name, a list
+│   │                    of names, or a pattern
 │   ├── facets.rs        Group matches into definitions /
 │   │                    implementations / tests / usages_local /
 │   │                    usages_cross
@@ -550,8 +552,9 @@ describing `tilth_write` and unlocks the `tilth_write` dispatch arm.
 ## Query pipeline
 
 Every search, from either door, is one call to `search::answer` with a
-`search::Query`: what to find (`Find`), the walk, the context file, the
-`full` match cap, how many hits `expand` shows, and the token budget.
+`search::Query`: what to find (`Find`), the door it came through, the
+walk, the context file, the `full` match cap, how many hits `expand`
+shows, and the token budget.
 It is the single most useful place to set a breakpoint when learning
 the codebase.
 
@@ -590,7 +593,8 @@ builds. With `expand` 0, `answer` searches it by a cascade:
 - **Path** (`Guess::Path`, path-shaped but no such file): any symbol
   hit, else a text search (`/x/` is a regex there), else `NotFound`,
   because that query really named a missing path. A text search that
-  names a file with a hit past the line bound counts as an answer.
+  names a file with a hit past the line bound, or that finds something
+  when the query is read as a pattern (below), counts as an answer.
 - **Phrase** (`Guess::Phrase`, two to four simple words): an exact
   text search; on no hits, each word escaped into a relaxed regex
   (`a.*b|b.*a` for two words; full OR for 3+). Ranking's
@@ -607,9 +611,22 @@ given. One name is searched alone, two to five get a section each, and
 six or more are an `InvalidQuery` error. MCP's `kind` says a query is a
 list. The CLI must tell a list from text, so `classify` takes a query
 as a list only when it has two or more pieces and each is a symbol name
-(per `classify::is_symbol_name`: an identifier or a `::` path of them).
+(per `search::shape::is_symbol_name`: an identifier or a `::` path of them).
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
-(`*.{rs,ts}`). `--callers` always reads its query as a list.
+(`*.{rs,ts}`). `--callers` always reads its query as a list. A text
+search never splits its query. Each name's own header shows that a query
+was read as a list; `/TODO, FIXME/` searches for the text.
+
+A text or one-name search that finds nothing tries the query's other
+reading (`other_reading`): as a pattern when it holds a sign of one
+(`search::shape::has_pattern_sign`: `^use `, `a|b`, `\w`), or as a list when it
+is names with commas between them, which only MCP's `content` still
+holds. That is one more text search over the same walk, so it keeps the
+call's scope, glob and `Cancel`. When it finds something, the answer says
+in one line how the query was read, how to ask for the other reading in
+the words of the caller's `Door`, and how many matches that has; when it
+finds nothing, the answer is a bare `0 matches`. The signs are few because
+a query pays for the second search whenever it holds one.
 
 A search's answer is data before it is text: `enrich` reads what the
 hits show (scopes, bodies, callees, siblings, Markdown sections, the
@@ -1499,25 +1516,22 @@ So a new language is its own file and the lines that point at it:
   read these rows. Add a source to `tests/definitions/` with a heading for
   each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
   pinned answer shows what the three say of each line.
-- State the import rules in the same file, or in `lang/<lang>/imports.rs`
-  where they would bury the table entry. `statements` is the query that
-  finds an import statement, the function that reads one into
-  `Reference`s, and the node kinds an outline lists as imports; `is_line`
-  and `is_external` judge a line and a source by their text, and
-  `source_in` finds the module in a statement's text. `is_line` is a second
-  rule for what `statements` finds, so each form of a statement stands in
-  the table in `imports/mod.rs` that asks both; `resolver` finds the
-  files or the package an import names, and says which files an import can
-  name; `module_name` is the name an import gives a file; `package` reads
-  the packages whose names the code at a node can use as they stand, and
+- State the import rules in the same file, or in
+  `lang/<lang>/imports.rs` where they would bury the table entry.
+  `statements` is the query that finds an import statement, the function
+  that reads one into `Reference`s, and the node kinds an outline lists
+  as imports; `is_external` judges a source by its text, and `source_in`
+  finds the module in a statement's text; `resolver` finds the files or
+  the package an import names, and says which files an import can name;
+  `module_name` is the name an import gives a file; `package` reads the
+  packages whose names the code at a node can use as they stand, and
   says where the files that share one are; `names_type` says whether an
   identifier stands where a type's name can, for a language that names
   another file's types without a path to it; `program_wide` is the word
-  before an import that holds for every file;
-  `reexports` says how a file passes on names it takes; `private_names`
-  are those no other build package can name. A part the language lacks is
-  `None`, and `ImportRules::NONE` is a language whose imports tilth does
-  not read.
+  before an import that holds for every file; `reexports` says how a
+  file passes on names it takes; `private_names` are those no other
+  build package can name. A part the language lacks is `None`, and
+  `ImportRules::NONE` is a language whose imports tilth does not read.
 - Add the arm to `lang::table::spec`, and the module to `LANG` in
   `tests/structure/layers.rs`. Every field of a spec must be given, so the
   build fails until each is decided.
