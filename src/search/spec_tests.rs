@@ -11,10 +11,10 @@ use tilth_core::program::scope::enclosing_definition_at;
 use tilth_core::program::{canonical, shown};
 use tilth_core::{LineRange, Walk, WalkConfig};
 
-use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
+use crate::fit::DEFAULT_BUDGET;
 use crate::fit::fits;
-use crate::search::Kind;
+use crate::search::{Kind, enrich};
 use crate::types::estimate_tokens;
 
 /// The checkout every test here searches: about 285 small files under two
@@ -825,9 +825,10 @@ fn p9_labels(answer: &str, scope: &Path) -> Vec<String> {
             continue;
         };
         let runs = entry.lines.iter().filter_map(|run| span_of(run));
+        let parsed = enrich::parsed(&scope.join(entry.path), &cache);
         let scopes: Vec<_> = runs
             .flat_map(LineRange::numbers)
-            .map(|n| enclosing_definition_at(&scope.join(entry.path), n, &cache))
+            .map(|n| enclosing_definition_at(parsed.as_ref()?, n))
             .collect();
         for around in &scopes {
             let holds = around

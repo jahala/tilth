@@ -1,16 +1,15 @@
 //! Shared file-prefilter helper for relational queries (callers, callees,
 //! deps). Reads a file, gates on size, and runs the per-file bloom prefilter
-//! against any of the supplied target symbols. Returns content + mtime when
+//! against any of the supplied target symbols. Returns the content when
 //! the file is worth deeper inspection (tree-sitter parse, outline scan).
 
 use std::path::Path;
-use std::time::SystemTime;
 
 use crate::index::bloom::BloomFilterCache;
 
 /// Read `path`, validate size, and pass through only when at least one
-/// target is bloom-positive. Returns `(content, mtime)` for the next stage,
-/// or `None` to skip the file.
+/// target is bloom-positive. Returns the content for the next stage, or
+/// `None` to skip the file.
 ///
 /// Bloom is probabilistic: a positive may be a false positive. Callers that
 /// need a tighter pre-AST filter (e.g. memchr) should run it on the returned
@@ -20,7 +19,7 @@ pub(super) fn read_with_bloom_check<I, S>(
     targets: I,
     bloom: &BloomFilterCache,
     max_size: u64,
-) -> Option<(String, SystemTime)>
+) -> Option<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -29,17 +28,10 @@ where
     if meta.len() > max_size {
         return None;
     }
-    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let content = crate::source::read_source(path).ok().flatten()?;
-
-    if !targets
-        .into_iter()
-        .any(|t| bloom.contains(path, mtime, &content, t.as_ref()))
-    {
-        return None;
-    }
-
-    Some((content, mtime))
+    bloom
+        .contains_any(path, &content, targets)
+        .then_some(content)
 }
 
 #[cfg(test)]
@@ -80,7 +72,7 @@ mod tests {
         fs::write(&p, "fn alpha() {}\n").unwrap();
         let bloom = BloomFilterCache::new();
         let targets: HashSet<String> = ["alpha".to_string()].into_iter().collect();
-        let (content, _) =
+        let content =
             read_with_bloom_check(&p, &targets, &bloom, crate::source::MAX_FILE_SIZE).unwrap();
         assert!(content.contains("alpha"));
     }

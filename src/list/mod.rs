@@ -1,7 +1,9 @@
-//! Which files are here: the tree `tilth_list` draws and the CLI's flat
-//! list of a glob query, both answered by one walk.
+//! Which files are here: the tree `tilth_list` draws, the map that is the
+//! same tree with the names each code file defines, and the CLI's flat list
+//! of a glob query, all answered by one walk.
 
 mod fit;
+mod names;
 mod print;
 
 use std::collections::{BTreeSet, HashSet};
@@ -11,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use globset::GlobMatcher;
 use ignore::DirEntry;
+use rayon::prelude::*;
 
 use crate::error::Error;
 use tilth_core::Walk;
@@ -18,6 +21,9 @@ use tilth_core::program::walk::{ParallelWalk, walk_builder};
 
 /// Files the flat list shows at most; it counts the rest.
 const MAX_FILES: usize = 20;
+
+/// How many levels down a map goes: the root's own files are the first.
+const MAP_DEPTH: usize = 4;
 
 /// One call to list files, from either door.
 pub(crate) struct Request<'a> {
@@ -36,6 +42,9 @@ pub(crate) enum Ask {
         depth: Option<usize>,
         budget: u64,
     },
+    /// The CLI's `--map`: every file at most [`MAP_DEPTH`] levels down, as
+    /// the same tree, a code file with the names it defines.
+    Map { budget: u64 },
     /// The CLI's glob query: the first [`MAX_FILES`] files that match
     /// `pattern`, flat, with previews, fitted to `budget` tokens.
     Files { pattern: GlobMatcher, budget: u64 },
@@ -71,6 +80,8 @@ struct Folder {
 struct File {
     name: OsString,
     bytes: u64,
+    /// The names it defines, in a map; none in any other listing.
+    defines: Vec<String>,
 }
 
 /// The flat list's answer: the first [`MAX_FILES`] matched files in path
@@ -101,29 +112,52 @@ pub(crate) fn list(request: Request<'_>) -> Result<String, Error> {
             patterns,
             depth,
             budget,
-        } => Ok(fit::tree(&tree(request.walk, depth, &patterns)?, budget)),
+        } => Ok(fit::tree(
+            &tree(request.walk, depth, Some(&patterns), |_| Vec::new())?,
+            budget,
+        )),
+        Ask::Map { budget } => Ok(fit::tree(
+            &tree(request.walk, Some(MAP_DEPTH), None, names::read)?,
+            budget,
+        )),
         Ask::Files { pattern, budget } => Ok(fit::files(&files(request.walk, &pattern)?, budget)),
     }
 }
 
-fn tree(walk: Walk<'_>, depth: Option<usize>, patterns: &[GlobMatcher]) -> Result<Tree, Error> {
+/// The tree of what [`found`] finds, each file with what `defines` says of it.
+fn tree(
+    walk: Walk<'_>,
+    depth: Option<usize>,
+    patterns: Option<&[GlobMatcher]>,
+    defines: impl Fn(&Path) -> Vec<String> + Sync,
+) -> Result<Tree, Error> {
     let (matched, extensions) = found(walk, depth, patterns)?;
     let files: Vec<_> = matched
-        .iter()
+        .par_iter()
         .map(|entry| {
             let path = entry.path();
-            let bytes = entry.metadata().map_or(0, |m| m.len());
-            (path.strip_prefix(walk.scope).unwrap_or(path), bytes)
+            Listed {
+                path: path.strip_prefix(walk.scope).unwrap_or(path),
+                bytes: entry.metadata().map_or(0, |m| m.len()),
+                defines: defines(path),
+            }
         })
         .collect();
     let name = walk.scope.file_name().unwrap_or_else(|| OsStr::new("."));
     Ok(Tree::new(name, &files, extensions))
 }
 
+/// A matched file, before it has its place in the tree.
+struct Listed<'a> {
+    /// Below the root.
+    path: &'a Path,
+    bytes: u64,
+    defines: Vec<String>,
+}
+
 impl Tree {
-    /// The tree of `files`, each a path below the root and its size, in
-    /// path order.
-    fn new(name: &OsStr, files: &[(&Path, u64)], extensions: Vec<String>) -> Self {
+    /// The tree of `files`, in path order.
+    fn new(name: &OsStr, files: &[Listed<'_>], extensions: Vec<String>) -> Self {
         let mut below = Below::default();
         let root = below.split(name, files, 0);
         let mut levels = Vec::new();
@@ -148,32 +182,33 @@ impl Tree {
 /// and each of its folders as a name and the files anywhere below.
 #[derive(Default)]
 struct Below<'a> {
-    folders: Vec<(&'a OsStr, &'a [(&'a Path, u64)])>,
+    folders: Vec<(&'a OsStr, &'a [Listed<'a>])>,
     files: Vec<File>,
 }
 
 impl<'a> Below<'a> {
     /// The folder `name` at `depth`, which holds `inside`; its own folders
     /// and files join this level.
-    fn split(&mut self, name: &OsStr, inside: &'a [(&'a Path, u64)], depth: usize) -> Folder {
+    fn split(&mut self, name: &OsStr, inside: &'a [Listed<'a>], depth: usize) -> Folder {
         let part = |path: &'a Path, depth| path.iter().nth(depth);
         let (first_folder, first_file) = (self.folders.len(), self.files.len());
-        for group in inside.chunk_by(|(a, _), (b, _)| part(a, depth) == part(b, depth)) {
-            let Some((path, bytes)) = group.first() else {
+        for group in inside.chunk_by(|a, b| part(a.path, depth) == part(b.path, depth)) {
+            let Some(first) = group.first() else {
                 continue;
             };
-            match (part(path, depth), part(path, depth + 1)) {
+            match (part(first.path, depth), part(first.path, depth + 1)) {
                 (Some(name), Some(_)) => self.folders.push((name, group)),
                 (Some(name), None) => self.files.push(File {
                     name: name.to_owned(),
-                    bytes: *bytes,
+                    bytes: first.bytes,
+                    defines: first.defines.clone(),
                 }),
                 (None, _) => {}
             }
         }
         Folder {
             name: name.to_owned(),
-            bytes: inside.iter().map(|(_, bytes)| bytes).sum(),
+            bytes: inside.iter().map(|file| file.bytes).sum(),
             files: inside.len(),
             own_folders: first_folder..self.folders.len(),
             own_files: first_file..self.files.len(),
@@ -183,7 +218,7 @@ impl<'a> Below<'a> {
 
 /// Previews are read for the files listed only.
 fn files<'a>(walk: Walk<'a>, pattern: &'a GlobMatcher) -> Result<Files<'a>, Error> {
-    let (matched, extensions) = found(walk, None, std::slice::from_ref(pattern))?;
+    let (matched, extensions) = found(walk, None, Some(std::slice::from_ref(pattern)))?;
     let found = matched.len();
     let listed = matched
         .into_iter()
@@ -205,12 +240,13 @@ fn files<'a>(walk: Walk<'a>, pattern: &'a GlobMatcher) -> Result<Files<'a>, Erro
 }
 
 /// The one walk: the files under `walk`, at most `depth` levels down, whose
-/// name or path below the scope matches one of `patterns`, in path order;
-/// and every file extension it saw, sorted.
+/// name or path below the scope matches one of `patterns`, or every one when
+/// there are none to match, in path order; and every file extension it saw,
+/// sorted.
 fn found(
     walk: Walk<'_>,
     depth: Option<usize>,
-    patterns: &[GlobMatcher],
+    patterns: Option<&[GlobMatcher]>,
 ) -> Result<(Vec<DirEntry>, Vec<String>), Error> {
     let mut builder = walk_builder(walk)?;
     builder.max_depth(depth);
@@ -221,7 +257,9 @@ fn found(
             let name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
             let rel = path.strip_prefix(walk.scope).unwrap_or(path);
             let seen = Seen {
-                is_match: patterns.iter().any(|p| p.is_match(name) || p.is_match(rel)),
+                is_match: patterns.is_none_or(|patterns| {
+                    patterns.iter().any(|p| p.is_match(name) || p.is_match(rel))
+                }),
                 // Each thread names an extension once.
                 new_extension: extension
                     .filter(|&ext| !extensions.contains(ext))
@@ -275,7 +313,7 @@ fn is_binary_file(path: &Path) -> bool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::DEFAULT_BUDGET;
     use globset::Glob;
     use tilth_core::WalkConfig;
 
@@ -296,7 +334,14 @@ pub(super) mod tests {
 
     /// The tree of `files`, in path order.
     pub(super) fn tree_of(files: &[(PathBuf, u64)]) -> Tree {
-        let files: Vec<_> = files.iter().map(|(p, b)| (p.as_path(), *b)).collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| Listed {
+                path,
+                bytes: *bytes,
+                defines: Vec::new(),
+            })
+            .collect();
         Tree::new(OsStr::new("proj"), &files, Vec::new())
     }
 
@@ -449,7 +494,7 @@ pub(super) mod tests {
         let walk = Walk::new(&root, WalkConfig::default());
         let all = matcher("*");
 
-        let tree = tree(walk, None, std::slice::from_ref(&all)).unwrap();
+        let tree = tree(walk, None, None, names::read).unwrap();
         let files = files(walk, &all).unwrap();
         let printed = || {
             (

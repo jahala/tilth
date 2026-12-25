@@ -10,10 +10,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
-use std::time::SystemTime;
 
 use fastbloom::BloomFilter;
 
+use crate::fingerprint::{Fingerprint, Fingerprints};
 use crate::lang::detect_file_type;
 use crate::lang::spec::NameRule;
 use crate::lang::table::spec;
@@ -33,8 +33,9 @@ use crate::types::{FileType, Lang};
 /// within this budget, so a repeated walk over it finds every filter cached.
 const CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
-/// Thread-safe cache of per-file Bloom filters, keyed by path and validated
-/// by mtime. Stale entries are automatically rebuilt on access.
+/// Thread-safe cache of per-file Bloom filters, keyed by path. A filter
+/// answers only for the text it was built from, and is built again when the
+/// file holds another.
 ///
 /// The filters stay within a memory budget. When a new filter would take
 /// them over it, the cache drops them all and starts again: a dropped file
@@ -44,6 +45,7 @@ const CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 pub struct BloomFilterCache {
     filters: RwLock<Filters>,
     budget: usize,
+    fingerprints: Fingerprints,
 }
 
 /// The cached filters and the bytes they hold, kept together under one lock
@@ -56,7 +58,7 @@ struct Filters {
 
 struct Entry {
     filter: BloomFilter,
-    mtime: SystemTime,
+    from: Fingerprint,
 }
 
 impl Default for BloomFilterCache {
@@ -76,37 +78,38 @@ impl BloomFilterCache {
         Self {
             filters: RwLock::default(),
             budget,
+            fingerprints: Fingerprints::default(),
         }
     }
 
-    /// Check if `symbol` might appear in the file at `path`.
-    ///
-    /// - If a cached filter exists with matching `mtime`, queries it directly.
-    /// - Otherwise, builds a new filter from `content`, caches it, then queries.
-    ///
-    /// Returns `true` if the symbol MIGHT be in the file (possible false positive),
-    /// `false` if it is DEFINITELY absent.
-    #[must_use]
-    pub fn contains(&self, path: &Path, mtime: SystemTime, content: &str, symbol: &str) -> bool {
-        // Fast path: check existing cached entry
+    /// Whether one of `symbols` might be in `content`, the text of the file
+    /// at `path`: by the filter cached for that text, or else by a new one,
+    /// cached. `true` may be a false positive; on `false` none is there.
+    pub(crate) fn contains_any<S: AsRef<str>>(
+        &self,
+        path: &Path,
+        content: &str,
+        symbols: impl IntoIterator<Item = S>,
+    ) -> bool {
+        let from = self.fingerprints.of(content);
+        let mut symbols = symbols.into_iter();
         if let Some(entry) = self
             .filters
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .get(path)
-            .filter(|entry| entry.mtime == mtime)
+            .filter(|entry| entry.from == from)
         {
-            return entry.filter.contains(symbol);
+            return symbols.any(|symbol| entry.filter.contains(symbol.as_ref()));
         }
 
-        // Cache miss or stale: build and cache a new filter
         let filter = build_filter(content, code_lang(path));
-        let result = filter.contains(symbol);
+        let result = symbols.any(|symbol| filter.contains(symbol.as_ref()));
         self.filters
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(path.to_path_buf(), Entry { filter, mtime }, self.budget);
+            .insert(path.to_path_buf(), Entry { filter, from }, self.budget);
         result
     }
 }
@@ -300,7 +303,7 @@ mod tests {
         let cache = cache_with_room_for(10);
         for i in 0..100 {
             let (path, content, symbol) = nth_file(i);
-            assert!(cache.contains(&path, SystemTime::UNIX_EPOCH, &content, &symbol));
+            assert!(cache.contains_any(&path, &content, [&symbol]));
             let (_, bytes) = cache.held();
             assert!(
                 bytes <= cache.budget,
@@ -316,15 +319,14 @@ mod tests {
     #[test]
     fn evicted_file_is_checked_again_from_its_content() {
         let cache = cache_with_room_for(10);
-        let mtime = SystemTime::UNIX_EPOCH;
         for i in 0..100 {
             let (path, content, symbol) = nth_file(i);
-            assert!(cache.contains(&path, mtime, &content, &symbol));
+            assert!(cache.contains_any(&path, &content, [&symbol]));
         }
         let (first, content, symbol) = nth_file(0);
         assert!(!cache.holds(&first), "the first file was not evicted");
-        assert!(cache.contains(&first, mtime, &content, &symbol));
-        assert!(!cache.contains(&first, mtime, &content, "present_1"));
+        assert!(cache.contains_any(&first, &content, [&symbol]));
+        assert!(!cache.contains_any(&first, &content, ["present_1"]));
     }
 
     #[test]
@@ -485,27 +487,16 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_mtime_invalidation() {
+    fn a_filter_is_built_again_when_its_text_changes() {
         let cache = BloomFilterCache::new();
         let path = Path::new("/tmp/test_bloom.rs");
+        // Of one length, so only their hashes tell them apart.
+        let (old, new) = ("fn old_function() {}", "fn new_function() {}");
 
-        let old_content = "fn old_function() {}";
-        let new_content = "fn new_function() {}";
-
-        let mtime_old = SystemTime::UNIX_EPOCH;
-        let mtime_new = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
-
-        // Cache with old content
-        assert!(cache.contains(path, mtime_old, old_content, "old_function"));
-        assert!(!cache.contains(path, mtime_old, old_content, "new_function"));
-
-        // Same mtime: should use cached filter (old content), even though
-        // we pass new content -- the cache trusts the mtime.
-        assert!(cache.contains(path, mtime_old, new_content, "old_function"));
-
-        // Different mtime: should rebuild from new content
-        assert!(cache.contains(path, mtime_new, new_content, "new_function"));
-        assert!(!cache.contains(path, mtime_new, new_content, "old_function"));
+        assert!(cache.contains_any(path, old, ["old_function"]));
+        assert!(!cache.contains_any(path, old, ["new_function"]));
+        assert!(cache.contains_any(path, new, ["new_function"]));
+        assert!(!cache.contains_any(path, new, ["old_function"]));
         let (filters, _) = cache.held();
         assert_eq!(filters, 1, "the stale filter was kept");
     }

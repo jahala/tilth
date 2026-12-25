@@ -52,7 +52,7 @@ impl<'a> Request<'a> {
     /// The read this call asks for, or why its arguments name none: the
     /// combinations [`crate::read::Request`] cannot hold are refused here.
     fn read(self, config: &Config, edit_mode: bool) -> Result<crate::read::Request, String> {
-        let budget = Some(self.budget.unwrap_or(crate::budget::DEFAULT_BUDGET));
+        let budget = Some(self.budget.unwrap_or(crate::fit::DEFAULT_BUDGET));
         // Signature and stripped win over `full`, so `full: true` beside
         // `mode: signature` yields signatures, not the whole file.
         let view = match self.mode {
@@ -584,7 +584,7 @@ mod tests {
         let implicit = read_args(&serde_json::json!({ "path": path }));
         let explicit = read_args(&serde_json::json!({
             "path": path,
-            "budget": crate::budget::DEFAULT_BUDGET,
+            "budget": crate::fit::DEFAULT_BUDGET,
         }));
         assert_eq!(implicit, explicit);
         assert!(implicit.contains("[outline]"), "{}", &implicit[..200]);
@@ -736,7 +736,7 @@ mod tests {
         assert!(out.contains(&alone), "{}", tail(&out));
         assert_eq!(out.matches(" entries shown.").count(), 1, "{}", tail(&out));
         let tokens = crate::types::estimate_tokens(out.len() as u64);
-        assert!(tokens <= crate::budget::DEFAULT_BUDGET, "{tokens} tokens");
+        assert!(tokens <= crate::fit::DEFAULT_BUDGET, "{tokens} tokens");
         assert!(!out.contains("... truncated"), "{}", tail(&out));
     }
 
@@ -751,7 +751,7 @@ mod tests {
             "sections": ["1-3000", "3001-6000"],
         }));
         let tokens = crate::types::estimate_tokens(out.len() as u64);
-        assert!(tokens <= crate::budget::DEFAULT_BUDGET, "{tokens} tokens");
+        assert!(tokens <= crate::fit::DEFAULT_BUDGET, "{tokens} tokens");
     }
 
     /// A `path` beside `paths` was dropped without a word: the call read

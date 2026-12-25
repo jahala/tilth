@@ -5,9 +5,15 @@
 //! shares; `full_size_cap` is 1,000 bytes, so a `full` read of each file
 //! gets its outline. Grok is left out: it refuses a file over that cap, and
 //! it holds no outline.
+//!
+//! Nor does an answer depend on what a file held when it was last asked
+//! about: every tool that reads answers from the text a file holds now.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
 use tilth_core::program::canonical;
+use tilth_core::program::test_readers::set_modified;
 
 use serde_json::{Value, json};
 
@@ -291,4 +297,119 @@ fn structured_data_answers_do_not_depend_on_earlier_calls() {
         searches: Some(["config", "timeout"]),
         deps: false,
     });
+}
+
+/// A project whose names all hold `word`. With words of one length, two
+/// versions differ in no file's length.
+fn project(word: &str) -> [(String, String); 5] {
+    let steps = repeat(1_200, |i| format!("    let step_{i} = {i};\n"));
+    let engine = format!(
+        "use crate::{word}_parts::part;\n\npub struct Engine;\n\nimpl Engine {{\n    \
+         pub fn {word}_start(&self) -> u32 {{\n{steps}        part()\n    }}\n}}\n\n\
+         pub fn {word}_ignite() -> u32 {{\n    Engine.{word}_start()\n}}\n"
+    );
+    let run = format!(
+        "use crate::engine;\n\npub fn {word}_run() -> u32 {{\n    engine::{word}_ignite()\n}}\n"
+    );
+    let guide = repeat(300, |i| {
+        format!("## The {word} part {i}\n\n{}\n\n", "prose ".repeat(20))
+    });
+    let part = "pub fn part() -> u32 {\n    1\n}\n";
+    [
+        ("src/engine.rs".into(), engine),
+        ("src/run.rs".into(), run),
+        ("src/old_parts.rs".into(), part.into()),
+        ("src/new_parts.rs".into(), part.into()),
+        ("guide.md".into(), guide),
+    ]
+}
+
+/// A call of each tool that reads, and of each search, for what the version
+/// of [`project`] with `word` holds.
+fn calls_about(word: &str, root: &Path) -> Vec<Call> {
+    let root = root.to_str().unwrap();
+    let call = |what: &str, tool, mut args: Value| {
+        args["root"] = root.into();
+        let what = what.into();
+        Call { what, tool, args }
+    };
+    let ignite = format!("{word}_ignite");
+    vec![
+        call(
+            "an expanded search",
+            "tilth_search",
+            json!({ "query": ignite, "expand": 3 }),
+        ),
+        call(
+            "a text search",
+            "tilth_search",
+            json!({ "query": "step_7 ", "kind": "content" }),
+        ),
+        call(
+            "a search that shows an overview",
+            "tilth_search",
+            json!({ "query": "guide" }),
+        ),
+        call(
+            "a callers search",
+            "tilth_search",
+            json!({ "query": ignite, "kind": "callers" }),
+        ),
+        call("a grok", "tilth_grok", json!({ "target": ignite })),
+        call("a deps", "tilth_deps", json!({ "path": "src/engine.rs" })),
+        call(
+            "a read of code",
+            "tilth_read",
+            json!({ "path": "src/engine.rs" }),
+        ),
+        call(
+            "a signature read",
+            "tilth_read",
+            json!({ "path": "src/engine.rs", "mode": "signature" }),
+        ),
+        call(
+            "a read of Markdown",
+            "tilth_read",
+            json!({ "path": "guide.md" }),
+        ),
+        call(
+            "a diff",
+            "tilth_diff",
+            json!({ "a": "src/run.rs", "b": "src/engine.rs" }),
+        ),
+    ]
+}
+
+/// A copy that keeps times, and an unpacked archive, change what a file
+/// holds and leave its length and its modification time as they were.
+#[test]
+fn a_file_rewritten_with_its_time_set_back_is_answered_from_its_new_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical::path(dir.path()).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let write = |word| {
+        for (name, text) in project(word) {
+            let path = root.join(name);
+            std::fs::write(&path, text).unwrap();
+            set_modified(&path, SystemTime::UNIX_EPOCH);
+        }
+    };
+    let session = || Services::new(Config::default(), false, Some(ServerRoot::named(&root)));
+
+    write("old");
+    let long = session();
+    for call in calls_about("old", &root) {
+        let answer = call.run(&long).unwrap();
+        assert!(answer.contains("old"), "{}: {answer}", call.what);
+    }
+    write("new");
+    let stale: Vec<String> = calls_about("new", &root)
+        .iter()
+        .filter_map(|call| {
+            let (now, fresh) = (call.run(&long).unwrap(), call.run(&session()).unwrap());
+            assert!(fresh.contains("new"), "{}: {fresh}", call.what);
+            (now != fresh).then(|| format!("{}:\n{now}", call.what))
+        })
+        .collect();
+    assert!(stale.is_empty(), "stale:\n{}", stale.join("\n"));
 }

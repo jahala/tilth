@@ -35,7 +35,7 @@ crates/tilth-core/src/
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
-    bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
+    bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check. A filter answers only for the text it was built from.
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
     mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
@@ -46,7 +46,8 @@ crates/tilth-core/src/
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
   source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search.
-  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
+  cache.rs             OutlineCache — for each file, what was made of one text of it: the parse (Parsed), the code outline (Outline) and the text outlines by line cap. Answers only for that text, which the caller hands in; it reads no file. Shared across tools.
+  fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and index/bloom.rs check an entry by. Never a file's modification time.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0.
@@ -89,9 +90,10 @@ src/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
     print.rs           print(): writes an Answer to its budget, as the longest prefix of its steps (Step, Page::steps) that fits with the lines that count the rest, and reads nothing; a test in it fails if it names a read.
   list/
-    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    mod.rs             Request (a walk and an Ask: Tree, Map or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    names.rs           The names a map (the CLI's --map, which no MCP tool offers) shows beside a code file, from its outline.
     fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
-    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
+    print.rs           Writes the tree with rollups (tilth_list, and the map with its names) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
     mod.rs             The request both doors build (Request, Ask), answer(): every read, into an Answer. diff() is answer() then format::print().
     answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
@@ -150,9 +152,7 @@ src/
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
-  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
-  budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
-  map.rs               Codebase map generation (CLI only, disabled as MCP tool).
+  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/
     mod.rs             fingerprint(): the project overview an MCP session opens with, one function per line of it, and the deadline its parts share.
     sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.

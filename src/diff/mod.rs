@@ -36,7 +36,7 @@ use self::scope::{ScopeSpec, View, checkout, function};
 pub use self::sides::Source;
 use self::sides::{Side, expand_parent_shorthand, resolve_sides, run_git_diff, source_label};
 use self::warnings::{Warning, compute_blast, signature_warnings};
-pub use crate::budget::DEFAULT_BUDGET;
+pub use crate::fit::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
 #[derive(Debug)]
