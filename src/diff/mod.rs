@@ -21,6 +21,7 @@ pub(crate) mod warnings;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tilth_core::WalkConfig;
+use tilth_core::program::shown;
 
 pub(crate) use self::answer::Answer;
 use self::answer::Nothing;
@@ -300,10 +301,15 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
 }
 
 /// Keep the changed symbols whose name or diff lines contain the search term
-/// (case-insensitive). Returns whether the file still has one, or has the
-/// term in its lines outside symbols.
+/// (case-insensitive), or the whole file when its path, or its path before,
+/// does. Returns whether the file still has a symbol, or has the term in its
+/// lines outside symbols.
 fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
     let term = term.to_lowercase();
+    let names_it = |path: &Path| shown::path(path).to_string().to_lowercase().contains(&term);
+    if names_it(&overlay.path) || names_it(overlay.path_before()) {
+        return true;
+    }
     let has_term = |lines: &[ViewLine]| {
         lines.iter().any(|line| match line {
             ViewLine::Line(line) => line.content.to_lowercase().contains(&term),

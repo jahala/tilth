@@ -420,6 +420,30 @@ fn test_search_filter() {
     );
 }
 
+/// A file found by its path keeps every change in it.
+#[test]
+fn a_search_finds_a_file_by_its_path() {
+    let till = format!("{TOTAL}fn shut() {{}}\n");
+    let dir = repo_with(&[("src/till.rs", &till), ("src/shop.rs", "fn sell() {}\n")]);
+    git(dir.path(), &["mv", "src/till.rs", "src/desk.rs"]);
+    let desk = till.replace("sum = 0", "sum = 1").replace("{}", "{ 1 }");
+    write_files(
+        dir.path(),
+        &[("src/desk.rs", &desk), ("src/shop.rs", "fn sell() { 1 }\n")],
+    );
+    git(dir.path(), &["add", "src/desk.rs", "src/shop.rs"]);
+    git(dir.path(), &["commit", "-qm", "edit"]);
+    for term in ["SRC/desk", "till.rs"] {
+        let source = last_commit();
+        let out = run_diff_in(dir.path(), source, None, Some(term), false, None).unwrap();
+        assert!(out.contains("## src/desk.rs"), "{term}: {out}");
+        assert!(!out.contains("shop.rs"), "{term}: {out}");
+        for symbol in ["total", "shut"] {
+            assert!(out.contains(symbol), "{term}: {out}");
+        }
+    }
+}
+
 #[test]
 fn test_search_no_matches() {
     let dir = setup_test_repo();

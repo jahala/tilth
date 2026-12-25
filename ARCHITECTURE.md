@@ -2139,8 +2139,9 @@ again after deleting the repository it came from, and another fails if
    files (`Warning::SignatureInMany`), where a symbol that moved counts in
    the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
-10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
-    matching a substring, if `--search` was passed.
+10. **Search filter** (`keep_search_matches`) — narrows to the symbols
+    whose name or lines hold a substring, and to the files whose path does,
+    each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved or not, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
