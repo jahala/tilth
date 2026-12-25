@@ -1625,23 +1625,23 @@ mod tests {
     }
 
     /// An expanded `target` whose body calls `free` free functions and
-    /// `methods` methods of its own type through `self`.
-    fn expand_target(free: usize, methods: usize) -> String {
+    /// reads `fields` fields of its own type.
+    fn expand_target(free: usize, fields: usize) -> String {
         let tmp = tempfile::tempdir().unwrap();
         let mut src = String::new();
         for i in 0..free {
             let _ = writeln!(src, "fn f{i}() {{}}");
         }
-        src.push_str("struct S;\nimpl S {\n");
-        for i in 0..methods {
-            let _ = writeln!(src, "    fn m{i}(&self) {{}}");
+        src.push_str("struct S {\n");
+        for i in 0..fields {
+            let _ = writeln!(src, "    m{i}: u8,");
         }
-        src.push_str("    fn target(&self) {\n");
+        src.push_str("}\nimpl S {\n    fn target(&self) {\n");
         for i in 0..free {
             let _ = writeln!(src, "        f{i}();");
         }
-        for i in 0..methods {
-            let _ = writeln!(src, "        self.m{i}();");
+        for i in 0..fields {
+            let _ = writeln!(src, "        self.m{i};");
         }
         src.push_str("    }\n}\n");
         std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
@@ -1815,6 +1815,22 @@ mod tests {
             "{siblings}"
         );
         assert!(!siblings.contains("more"), "{siblings}");
+    }
+
+    /// A method called through `self` stood in both footers, on the same line
+    /// of the same file.
+    #[test]
+    fn a_sibling_that_is_called_is_listed_among_the_calls_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = "struct S { kept: u8 }\nimpl S {\n    fn step(&self, n: u8) {}\n    \
+                   fn target(&self) {\n        self.step(self.kept);\n    }\n}\n";
+        std::fs::write(tmp.path().join("lib.rs"), src).unwrap();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let out = answer_to(symbols("target"), walk, 1, DEFAULT_BUDGET);
+        let calls = footer_block(&out, "-- calls --");
+        assert!(calls.contains("step  lib.rs:3-3"), "{calls}");
+        let siblings = footer_block(&out, "-- siblings --");
+        assert_eq!(siblings, "-- siblings --\n  kept  lib.rs:1-1  kept: u8");
     }
 
     /// The "File overview" a search adds for a file named after the query

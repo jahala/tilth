@@ -83,11 +83,9 @@ pub struct Hit {
 #[derive(Debug, Clone)]
 pub enum HitKind {
     Usage,
-    /// `range` is `None` for a definition found by the keyword heuristic in
-    /// a file with no grammar.
     Definition {
         name: String,
-        range: Option<LineRange>,
+        range: LineRange,
         weight: u16,
     },
     /// `impl Trait for T` or `class C implements I`, found by the trait:
@@ -142,12 +140,14 @@ impl Hit {
         }
     }
 
-    /// The lines a definition spans: its node, or a heading's section.
+    /// The lines a definition spans: its node, or a heading's section. `None`
+    /// for a usage alone.
     pub fn range(&self) -> Option<LineRange> {
         match self.kind {
             HitKind::Usage => None,
-            HitKind::Definition { range, .. } => range,
-            HitKind::Impl { range, .. } | HitKind::Heading { section: range, .. } => Some(range),
+            HitKind::Definition { range, .. }
+            | HitKind::Impl { range, .. }
+            | HitKind::Heading { section: range, .. } => Some(range),
         }
     }
 

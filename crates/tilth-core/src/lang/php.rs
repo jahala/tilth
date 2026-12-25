@@ -10,7 +10,8 @@ use crate::lang::import_rules::{
     ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    TestRules,
 };
 use crate::lang::treesitter::{declared_name, is_bodiless};
 use crate::manifests::Manifests;
@@ -23,6 +24,11 @@ const CALLEE_QUERY: &str = concat!(
     "(member_call_expression name: (name) @callee)\n",
     "(nullsafe_member_call_expression name: (name) @callee)\n",
     "(scoped_call_expression name: (name) @callee)\n",
+);
+
+const SIBLING_QUERY: &str = concat!(
+    "(member_access_expression object: (variable_name (name) @obj) name: (name) @ref)\n",
+    "(member_call_expression object: (variable_name (name) @obj) name: (name) @ref)\n",
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[
@@ -59,7 +65,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     compile_target: false,
     grammar: Some(tree_sitter_php::LANGUAGE_PHP),
     callee_query: Some(CALLEE_QUERY),
-    siblings: None,
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::Named("this"),
+    }),
     stdlib: StdlibRule::None,
     manifests: &["composer.json"],
     defines: DEFINES,

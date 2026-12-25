@@ -510,7 +510,7 @@ mod tests {
     fn make_match(path: &str, text: &str, name: Option<&str>) -> Hit {
         let kind = name.map_or(HitKind::Usage, |name| HitKind::Definition {
             name: name.to_string(),
-            range: None,
+            range: LineRange::one(1),
             weight: 80,
         });
         Hit::new(Path::new(path), 1, text, true, 40, SystemTime::now(), kind)
@@ -830,7 +830,7 @@ mod tests {
         };
         let definition = |weight| HitKind::Definition {
             name: String::new(),
-            range: None,
+            range: LineRange::one(1),
             weight,
         };
         let heading = || HitKind::Heading {

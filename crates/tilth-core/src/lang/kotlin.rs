@@ -9,7 +9,8 @@ use crate::lang::import_rules::{
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::{bound_parts, extract_definition_name, has_child, is_bodiless};
 use crate::types::Lang;
@@ -18,6 +19,8 @@ const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
     "(call_expression (navigation_expression (identifier) @callee .))\n",
 );
+
+const SIBLING_QUERY: &str = "(navigation_expression (this_expression) (identifier) @ref)\n";
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Signature).when(is_bodiless),
@@ -73,7 +76,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     compile_target: false,
     grammar: Some(tree_sitter_kotlin_ng::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    siblings: None,
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::InQuery,
+    }),
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,

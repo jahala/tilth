@@ -53,8 +53,8 @@ pub mod __fuzz {
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
     #[must_use]
-    pub fn strip_noise(content: &str, path: &Path, def_range: Option<LineRange>) -> HashSet<u32> {
-        crate::strip::strip_noise(content, path, def_range)
+    pub fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashSet<u32> {
+        crate::strip::strip_noise(content, path, range)
     }
 
     /// The outline of `content` as a test file in `lang`: the path's name
