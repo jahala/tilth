@@ -17,7 +17,7 @@ pub use config::ConfigError;
 /// Why tilth was not added to a host.
 #[derive(Debug, Error)]
 pub enum InstallError {
-    #[error("unknown host: {host}. Supported: {}", hosts::names().join(", "))]
+    #[error("unknown host: {host}. Supported: {}", hosts())]
     UnknownHost { host: String },
     #[error("home directory not found ($HOME / $USERPROFILE)")]
     NoHome,
@@ -61,6 +61,12 @@ impl InstallError {
             source,
         }
     }
+}
+
+/// The name of every host [`run`] takes, as a list to read.
+#[must_use]
+pub fn hosts() -> String {
+    hosts::names().join(", ")
 }
 
 /// Adds tilth to the config of `host`, and says on stderr where that is. All
@@ -146,7 +152,7 @@ mod tests {
     fn an_unknown_host_is_refused_with_every_host_there_is() {
         let words = run("nohost", false).unwrap_err().to_string();
         let hosts = words.strip_prefix("unknown host: nohost. Supported: ");
-        assert_eq!(hosts, Some(hosts::names().join(", ").as_str()));
+        assert_eq!(hosts, Some(super::hosts().as_str()));
         assert!(words.contains("claude-code, cursor, "), "{words}");
     }
 
