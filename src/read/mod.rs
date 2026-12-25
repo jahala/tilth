@@ -1,5 +1,12 @@
+//! One file, lines of it, or several files, each read once and printed to a
+//! budget.
+//!
+//! [`answer`] does every read, by what the request asks for: `file` a file
+//! whole or as its outline, `views` its signatures or its stripped text, and
+//! `sections` lines of it. [`print`] writes what they found.
+
 mod answer;
-pub(crate) mod ends;
+mod ends;
 mod file;
 mod fit;
 mod headings;
