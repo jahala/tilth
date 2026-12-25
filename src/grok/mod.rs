@@ -26,7 +26,7 @@ use tilth_core::{
 use crate::config::Config;
 use crate::error::{Error, QueryFault, path_error};
 use crate::scope::{Fallback, Scope};
-use crate::types::UnreadSide;
+use crate::types::{Capped, UnreadSide};
 
 /// One question to [`grok`], as both doors ask it.
 #[derive(Debug)]
@@ -94,6 +94,16 @@ pub(crate) struct ResolvedTarget {
     pub unread_sides: Vec<UnreadSide>,
 }
 
+/// A target and the file it stands in, read and parsed once for the whole
+/// grok.
+#[derive(Debug)]
+struct Resolved {
+    target: ResolvedTarget,
+    content: String,
+    /// `None` when the file gives no tree.
+    parsed: Option<Parsed>,
+}
+
 /// Parsed form of the target spec passed to grok.
 #[derive(Debug, PartialEq, Eq)]
 enum TargetSpec {
@@ -126,14 +136,8 @@ fn parse_target_spec(s: &str) -> TargetSpec {
     TargetSpec::Symbol(s.to_string())
 }
 
-/// Resolve a target spec and return the target's source with its parse,
-/// `None` for a language with no grammar: one read and one parse of the
-/// file for the whole grok.
-fn resolve_with_source(
-    spec: &str,
-    walk: Walk<'_>,
-    config: &Config,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
+/// Resolve a target spec.
+fn resolve(spec: &str, walk: Walk<'_>, config: &Config) -> Result<Resolved, Error> {
     match parse_target_spec(spec) {
         TargetSpec::Symbol(name) => resolve_by_name(&name, walk, config),
         TargetSpec::PathLine { path, line } => {
@@ -152,11 +156,7 @@ fn resolve_with_source(
 /// holds. When the owner holds none, the error lists the definitions of the
 /// name there are, so the next call can name one, and the files that hold
 /// the name and were not searched.
-fn resolve_by_name(
-    name: &str,
-    walk: Walk<'_>,
-    config: &Config,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
+fn resolve_by_name(name: &str, walk: Walk<'_>, config: &Config) -> Result<Resolved, Error> {
     // Only the top-ranked definition is used, so the short match list is
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
@@ -183,7 +183,7 @@ fn resolve_by_name(
         path: top.path.clone(),
     })?;
     let def_name = top.name().unwrap_or(name).to_string();
-    let (mut target, content, parsed) = enrich_from_outline(
+    let mut resolved = enrich_from_outline(
         top.path.clone(),
         range,
         def_name,
@@ -191,15 +191,11 @@ fn resolve_by_name(
         other_def_count,
         config.full_size_cap,
     )?;
-    target.unread_sides = result.skipped.unread_sides;
-    Ok((target, content, parsed))
+    resolved.target.unread_sides = result.skipped.unread_sides;
+    Ok(resolved)
 }
 
-fn resolve_by_path_line(
-    path: &Path,
-    line: u32,
-    size_cap: u64,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
+fn resolve_by_path_line(path: &Path, line: u32, size_cap: u64) -> Result<Resolved, Error> {
     let (content, lang) = read_code_file(path, size_cap)?;
     if outline_language(lang).is_none() {
         return Err(Error::NoGrammar {
@@ -226,7 +222,11 @@ fn resolve_by_path_line(
     };
     let mut target = target_from_entry(entry, &entry.name, path.to_path_buf(), 0);
     target.unread_sides.extend(unread);
-    Ok((target, content, parsed))
+    Ok(Resolved {
+        target,
+        content,
+        parsed,
+    })
 }
 
 /// The side of a merge conflict that `parsed`, the text of `path`, left out
@@ -284,7 +284,7 @@ fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
 
 /// Read the file at `path`, find the outline entry named `name` that starts
 /// where the definition's `range` does (or else any entry starting there),
-/// and convert to `ResolvedTarget`. A definition the outline lists no entry
+/// and make it the target. A definition the outline lists no entry
 /// for (a field, a constant bound by assignment) keeps its own range.
 /// `query` is what the user asked for, which a refusal names.
 fn enrich_from_outline(
@@ -294,7 +294,7 @@ fn enrich_from_outline(
     query: &str,
     other_def_count: usize,
     size_cap: u64,
-) -> Result<(ResolvedTarget, String, Option<Parsed>), Error> {
+) -> Result<Resolved, Error> {
     // On the symbol route the user asked for `query`, not the path the search
     // resolved it to — a refusal must name their query, not our detour.
     let (content, lang) = read_code_file(&path, size_cap).map_err(|e| match e {
@@ -329,7 +329,11 @@ fn enrich_from_outline(
             unread_sides: Vec::new(),
         },
     };
-    Ok((target, content, parsed))
+    Ok(Resolved {
+        target,
+        content,
+        parsed,
+    })
 }
 
 /// The target that `entry` is, by `name` where that is one of several names
@@ -427,34 +431,26 @@ fn read_delegate_content(
     }
 }
 
-// ---------------------------------------------------------------------------
-// A2: bundle assembly
-// ---------------------------------------------------------------------------
-
-/// Per-section truncation caps. Defaults are strict — the point is to save context.
+/// The most rows an answer holds of each section, and lines of each body.
+/// The defaults are strict: the point is to save context.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "by design: each field is a cap, and max_ names that"
-)]
 struct GrokCaps {
-    pub max_callees: usize,
-    pub max_callers: usize,
-    pub max_siblings: usize,
-    pub max_tests: usize,
-    /// Maximum lines of the target's own body to inline. Longer bodies are
-    /// elided in the middle. Set to 0 to suppress the body entirely.
-    pub max_body_lines: usize,
+    callees: usize,
+    callers: usize,
+    siblings: usize,
+    tests: usize,
+    /// A longer body is elided in the middle; 0 leaves it out.
+    body_lines: usize,
 }
 
 impl Default for GrokCaps {
     fn default() -> Self {
         Self {
-            max_callees: 5,
-            max_callers: 5,
-            max_siblings: 8,
-            max_tests: 8,
-            max_body_lines: 60,
+            callees: 5,
+            callers: 5,
+            siblings: 8,
+            tests: 8,
+            body_lines: 60,
         }
     }
 }
@@ -464,11 +460,11 @@ impl GrokCaps {
     #[must_use]
     fn full() -> Self {
         Self {
-            max_callees: 30,
-            max_callers: 50,
-            max_siblings: 30,
-            max_tests: 30,
-            max_body_lines: 200,
+            callees: 30,
+            callers: 50,
+            siblings: 30,
+            tests: 30,
+            body_lines: 200,
         }
     }
 }
@@ -531,15 +527,14 @@ impl Body {
     }
 }
 
-/// The assembled grok bundle. `total_*` fields are pre-truncation counts so the
-/// formatter can render "shown N of M" headings.
+/// The assembled grok bundle.
 #[derive(Debug)]
 pub(crate) struct Answer {
     pub target: ResolvedTarget,
     /// The target's own source.
     pub body: Body,
-    pub callees_internal: Vec<ResolvedCallee>,
-    pub callees_external: Vec<String>,
+    pub callees_internal: Capped<ResolvedCallee>,
+    pub callees_external: Capped<String>,
     /// How many of the called names only have definitions that the calls
     /// seldom mean.
     pub callees_by_name_only: usize,
@@ -547,20 +542,15 @@ pub(crate) struct Answer {
     /// callee's name. Callee resolution does not parse them, so an extern
     /// callee may be defined there.
     pub callees_maybe_in: Vec<PathBuf>,
-    pub callers: Vec<CallerMatch>,
-    pub siblings: Vec<SiblingEntry>,
-    pub tests: Vec<TestMatch>,
-    pub total_callees_internal: usize,
-    pub total_callees_external: usize,
-    pub total_callers: usize,
+    pub callers: Capped<CallerMatch>,
     /// The callers were matched by the target's name, and the syntax of
     /// some of them does not name the target's holder (`o.run()` for
     /// `Engine::run`, `errors.New()` for a top-level `New` of package `m`),
     /// so they may call another definition of the name (see
     /// `scope::Holder::matched_by_name`).
     pub callers_matched_by_name: bool,
-    pub total_siblings: usize,
-    pub total_tests: usize,
+    pub siblings: Capped<SiblingEntry>,
+    pub tests: Capped<TestMatch>,
     /// The tests were matched by the target's name in the same way as its
     /// callers (see `callers_matched_by_name`).
     pub tests_matched_by_name: bool,
@@ -578,8 +568,8 @@ pub(crate) struct Answer {
 
 /// Resolve the spec, then gather the structural neighborhood within `caps`.
 ///
-/// Performs a single read and parse of the target file (via
-/// `resolve_with_source`), reused for both outline + callee extraction. The
+/// Performs a single read and parse of the target file (via [`resolve`]),
+/// reused for both outline + callee extraction. The
 /// callers walk and the callees walk happen against the live filesystem —
 /// they each carry their own TOCTOU window, but stitching them into one
 /// bundle is bounded by the call duration and acceptable for an interactive
@@ -595,13 +585,17 @@ fn gather(
     caps: GrokCaps,
     config: &Config,
 ) -> Result<Answer, Error> {
-    let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
+    let Resolved {
+        target,
+        content,
+        parsed,
+    } = resolve(target_spec, walk, config)?;
     // The target's path may differ from canonical form (symlinks, `../`
     // segments), and the walks give canonical paths, by which a recursive call
     // is told and left out. Without one, it shows like any other.
     let canonical_target = canonical::path(&target.path).unwrap_or_else(|_| target.path.clone());
 
-    let mut callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
+    let callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
         callees_of(&target, &canonical_target, parsed, bloom)
     });
     let (calls, skipped_large) = find_calls(
@@ -617,7 +611,7 @@ fn gather(
         tests,
         elsewhere,
     } = calls;
-    let mut siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+    let siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
         collect_siblings(
             &outline_entries(parsed),
             &target,
@@ -625,42 +619,26 @@ fn gather(
         )
     });
 
-    let delegate_body = delegate_body(&target, &content, &callees, caps.max_body_lines);
-    let body = Body::slice(&content, target.lines, caps.max_body_lines);
-
-    let total_callees_internal = callees.internal.len();
-    let total_callees_external = callees.external.len();
-    let total_siblings = siblings.len();
-    callees.internal.truncate(caps.max_callees);
-    callees.external.truncate(caps.max_callees);
-    siblings.truncate(caps.max_siblings);
+    let delegate_body = delegate_body(&target, &content, &callees, caps.body_lines);
+    let body = Body::slice(&content, target.lines, caps.body_lines);
 
     Ok(Answer {
         target,
         body,
-        callees_internal: callees.internal,
-        callees_external: callees.external,
+        callees_internal: Capped::first(callees.internal, caps.callees),
+        callees_external: Capped::first(callees.external, caps.callees),
         callees_by_name_only: callees.by_name_only,
         callees_maybe_in: callees.maybe_in,
-        total_callees_internal,
-        total_callees_external,
-        total_callers: callers.total,
         callers_matched_by_name: callers.matched_by_name,
-        callers: callers.kept.into_iter().map(|(_, site)| site).collect(),
-        siblings,
-        total_siblings,
-        total_tests: tests.total,
+        callers: callers.listed(|site| site),
+        siblings: Capped::first(siblings, caps.siblings),
         tests_matched_by_name: tests.matched_by_name,
+        tests: tests.listed(|site| TestMatch {
+            path: site.path,
+            line: site.line,
+            test_name: site.caller,
+        }),
         calls_elsewhere: elsewhere,
-        tests: tests
-            .kept
-            .into_iter()
-            .map(|(_, site)| TestMatch {
-                path: site.path,
-                line: site.line,
-                test_name: site.caller,
-            })
-            .collect(),
         delegate_body,
         skipped_large,
     })
@@ -703,7 +681,7 @@ fn delegate_body(
     target: &ResolvedTarget,
     content: &str,
     callees: &Callees,
-    max_body_lines: usize,
+    body_lines: usize,
 ) -> Option<(ResolvedCallee, Body)> {
     let [callee] = callees.internal.as_slice() else {
         return None;
@@ -718,7 +696,7 @@ fn delegate_body(
         content,
         tilth_core::program::source::MAX_FILE_SIZE,
     )?;
-    let body = Body::slice(&content, callee.lines, max_body_lines);
+    let body = Body::slice(&content, callee.lines, body_lines);
     Some((callee.clone(), body))
 }
 
@@ -734,8 +712,8 @@ struct Calls {
 impl Calls {
     /// Take in what else calls it.
     fn merge(&mut self, other: Self, caps: GrokCaps) {
-        self.callers.merge(other.callers, caps.max_callers);
-        self.tests.merge(other.tests, caps.max_tests);
+        self.callers.merge(other.callers, caps.callers);
+        self.tests.merge(other.tests, caps.tests);
         self.elsewhere += other.elsewhere;
     }
 }
@@ -774,9 +752,9 @@ fn find_calls(
                 .as_ref()
                 .is_some_and(|h| h.matched_by_name(site.named_owner()));
             if site.in_test || is_test_file(&site.path, walk.scope) {
-                file.tests.add(site, by_name, caps.max_tests);
+                file.tests.add(site, by_name, caps.tests);
             } else {
-                file.callers.add(site, by_name, caps.max_callers);
+                file.callers.add(site, by_name, caps.callers);
             }
         }
         let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
@@ -828,6 +806,14 @@ impl CallSites {
             (rank_a, &a.path, a.line).cmp(&(rank_b, &b.path, b.line))
         });
         self.kept.truncate(cap);
+    }
+
+    /// The sites kept, each as `row` lists it, and how many there are.
+    fn listed<T>(self, row: impl Fn(CallerMatch) -> T) -> Capped<T> {
+        Capped {
+            rows: self.kept.into_iter().map(|(_, site)| row(site)).collect(),
+            found: self.total,
+        }
     }
 }
 
@@ -1250,7 +1236,7 @@ mod tests {
                 &Config::default(),
             )
             .unwrap_or_else(|e| panic!("{spec}: {e}"));
-            let lines: Vec<u32> = result.callers.iter().map(|m| m.line).collect();
+            let lines: Vec<u32> = result.callers.rows.iter().map(|m| m.line).collect();
             assert_eq!(lines, [line], "{spec}");
         }
     }
@@ -1411,7 +1397,7 @@ mod tests {
             (&rs, 2, "case"),
             (&rs, 3, "case"),
         ] {
-            let (target, _, _) =
+            let Resolved { target, .. } =
                 resolve_by_path_line(path, line, Config::default().full_size_cap).unwrap();
             assert_eq!(target.name, name, "{path:?}:{line}");
         }
@@ -1439,11 +1425,12 @@ mod tests {
         .unwrap();
         let callers: Vec<String> = result
             .callers
+            .rows
             .iter()
             .map(|c| c.caller.to_string())
             .collect();
         assert_eq!(callers, ["start"]);
-        assert_eq!(result.total_callers, 1);
+        assert_eq!(result.callers.found, 1);
     }
 
     /// The review's `fxC` fixture: `Engine` and `Other` both define `run`,
@@ -1504,7 +1491,7 @@ mod tests {
         ] {
             let result = grok_fx_c(tmp.path(), spec);
             assert_eq!(
-                (result.total_callers, result.callers_matched_by_name),
+                (result.callers.found, result.callers_matched_by_name),
                 (total, by_name),
                 "{spec}"
             );
@@ -1555,7 +1542,7 @@ mod tests {
         for (spec, total, by_name) in [("Engine::run", 1, true), ("step", 1, false)] {
             let result = grok_fx_c(tmp.path(), spec);
             assert_eq!(
-                (result.total_tests, result.tests_matched_by_name),
+                (result.tests.found, result.tests_matched_by_name),
                 (total, by_name),
                 "{spec}"
             );
@@ -1603,7 +1590,7 @@ mod tests {
         for (spec, total, by_name) in [("New", 1, true), ("Make", 3, false)] {
             let result = grok_fx_c(tmp.path(), spec);
             assert_eq!(
-                (result.total_callers, result.callers_matched_by_name),
+                (result.callers.found, result.callers_matched_by_name),
                 (total, by_name),
                 "{spec}"
             );
@@ -1636,11 +1623,11 @@ mod tests {
         );
         let result = grok_fx_c(tmp.path(), "New");
         assert_eq!(
-            (result.total_callers, result.callers_matched_by_name),
+            (result.callers.found, result.callers_matched_by_name),
             (1, false)
         );
         assert_eq!(
-            (result.total_tests, result.tests_matched_by_name),
+            (result.tests.found, result.tests_matched_by_name),
             (1, false)
         );
         let out = whole(&result, tmp.path());
@@ -1683,8 +1670,8 @@ mod tests {
             &Config::default(),
         )
         .unwrap();
-        assert_eq!((result.callers.len(), result.total_callers), (5, 75));
-        assert_eq!((result.tests.len(), result.total_tests), (8, 65));
+        assert_eq!((result.callers.rows.len(), result.callers.found), (5, 75));
+        assert_eq!((result.tests.rows.len(), result.tests.found), (8, 65));
         let text = whole(&result, tmp.path());
         assert!(text.contains("## callers (5 of 75)"), "{text}");
         assert!(text.contains("## tests (8 of 65)"), "{text}");
@@ -1799,8 +1786,11 @@ mod tests {
         let body = "fn alpha() {\n    let x = 1;\n}\n\nfn beta() {\n    let y = 2;\n}\n";
         let path = write_fixture(tmp.path(), "src/a.rs", body);
 
-        let (target, content, parsed) =
-            resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
+        let Resolved {
+            target,
+            content,
+            parsed,
+        } = resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
         assert_eq!(target.kind, OutlineKind::Function);
         assert_eq!(target.lines.first(), 1);
@@ -1881,7 +1871,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("latin1.rs");
         fs::write(&path, b"fn alpha() {} // caf\xff\n").unwrap();
-        let (target, _, parsed) =
+        let Resolved { target, parsed, .. } =
             resolve_by_path_line(&path, 1, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
         assert_eq!(parsed.unwrap().lang(), Lang::Rust);
@@ -1929,7 +1919,7 @@ mod tests {
         write_fixture(tmp.path(), "src/a.rs", body);
 
         // Relative path is joined with scope.
-        let (target, _, _) = resolve_with_source(
+        let Resolved { target, .. } = resolve(
             "src/a.rs:3",
             Walk::new(tmp.path(), WalkConfig::default()),
             &Config::default(),
@@ -2087,6 +2077,7 @@ fn test_calls_target() {
 
         let callee_names: Vec<&str> = result
             .callees_internal
+            .rows
             .iter()
             .map(|c| c.name.as_str())
             .collect();
@@ -2097,6 +2088,7 @@ fn test_calls_target() {
 
         let caller_names: Vec<String> = result
             .callers
+            .rows
             .iter()
             .map(|c| c.caller.to_string())
             .collect();
@@ -2105,7 +2097,12 @@ fn test_calls_target() {
             "expected caller_fn in callers, got {caller_names:?}"
         );
 
-        let sibling_names: Vec<&str> = result.siblings.iter().map(|s| s.name.as_str()).collect();
+        let sibling_names: Vec<&str> = result
+            .siblings
+            .rows
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert!(
             sibling_names.contains(&"sibling_fn"),
             "expected sibling_fn in siblings, got {sibling_names:?}"
@@ -2117,6 +2114,7 @@ fn test_calls_target() {
 
         let test_names: Vec<String> = result
             .tests
+            .rows
             .iter()
             .map(|t| t.test_name.to_string())
             .collect();
@@ -2126,9 +2124,13 @@ fn test_calls_target() {
         );
 
         // Tests and callers must not overlap.
-        let caller_paths: HashSet<&Path> =
-            result.callers.iter().map(|c| c.path.as_path()).collect();
-        for t in &result.tests {
+        let caller_paths: HashSet<&Path> = result
+            .callers
+            .rows
+            .iter()
+            .map(|c| c.path.as_path())
+            .collect();
+        for t in &result.tests.rows {
             assert!(
                 !caller_paths.contains(t.path.as_path()),
                 "test file leaked into callers section"
@@ -2168,6 +2170,7 @@ pub fn caller_fn() {
 
         let caller_names: Vec<String> = result
             .callers
+            .rows
             .iter()
             .map(|c| c.caller.to_string())
             .collect();
@@ -2201,14 +2204,18 @@ pub fn caller_fn() {
             .unwrap()
         };
         let first = run();
-        assert_eq!(first.total_callers, 120);
+        assert_eq!(first.callers.found, 120);
         let shown = |r: &Answer| -> Vec<String> {
-            r.callers.iter().map(|c| c.caller.to_string()).collect()
+            r.callers
+                .rows
+                .iter()
+                .map(|c| c.caller.to_string())
+                .collect()
         };
         assert_eq!(shown(&first), ["a0", "a1", "a2", "a3", "a4"]);
         for _ in 0..3 {
             let again = run();
-            assert_eq!(again.total_callers, 120);
+            assert_eq!(again.callers.found, 120);
             assert_eq!(shown(&again), shown(&first));
         }
     }
@@ -2255,12 +2262,13 @@ fn integration_calls_target() {
 
         let mut test_names: Vec<String> = result
             .tests
+            .rows
             .iter()
             .map(|t| t.test_name.to_string())
             .collect();
         test_names.sort_unstable();
         assert_eq!(
-            (test_names, result.callers.len()),
+            (test_names, result.callers.rows.len()),
             (
                 vec![
                     "integration_calls_target".to_string(),
@@ -2436,11 +2444,11 @@ fn h() {}
 
         let bloom = BloomFilterCache::default();
         let caps = GrokCaps {
-            max_callees: 3,
-            max_callers: 5,
-            max_siblings: 2,
-            max_tests: 8,
-            max_body_lines: 60,
+            callees: 3,
+            callers: 5,
+            siblings: 2,
+            tests: 8,
+            body_lines: 60,
         };
         let result = gather(
             "target",
@@ -2450,13 +2458,13 @@ fn h() {}
             &Config::default(),
         )
         .unwrap();
-        assert_eq!(result.callees_internal.len(), 3, "callees capped");
-        assert_eq!(result.siblings.len(), 2, "siblings capped");
+        assert_eq!(result.callees_internal.rows.len(), 3, "callees capped");
+        assert_eq!(result.siblings.rows.len(), 2, "siblings capped");
         assert!(
-            result.total_callees_internal >= 8,
+            result.callees_internal.found >= 8,
             "pre-cap total preserved"
         );
-        assert!(result.total_siblings >= 8);
+        assert!(result.siblings.found >= 8);
     }
 
     // ── GROK-DEDUP tests ───────────────────────────────────────────
@@ -2911,7 +2919,7 @@ pub fn multi(x: u32) -> u32 {
             &Config::default(),
         )
         .unwrap();
-        assert_eq!(result.callees_external, ["elsewhere"]);
+        assert_eq!(result.callees_external.rows, ["elsewhere"]);
         assert!(result.delegate_body.is_none());
     }
 
@@ -3027,7 +3035,7 @@ impl OutlineCache {
         write_fixture(tmp.path(), "src/cache.rs", body);
 
         for spec in ["OutlineCache::get_or_parse", "OutlineCache.get_or_parse"] {
-            let (target, _, _) = resolve_with_source(
+            let Resolved { target, .. } = resolve(
                 spec,
                 Walk::new(tmp.path(), WalkConfig::default()),
                 &Config::default(),
@@ -3101,8 +3109,12 @@ impl OutlineCache {
             assert_eq!(result.target.name, name);
             assert_eq!(result.target.kind, kind, "{name} kind");
             assert_eq!(result.target.lines, LineRange::one(line), "{name} range");
-            let sibling_names: Vec<&str> =
-                result.siblings.iter().map(|s| s.name.as_str()).collect();
+            let sibling_names: Vec<&str> = result
+                .siblings
+                .rows
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect();
             assert!(
                 sibling_names.contains(&"NewServer"),
                 "{name}: expected NewServer among siblings, got {sibling_names:?}"
@@ -3124,10 +3136,10 @@ impl OutlineCache {
             &Config::default(),
         )
         .unwrap();
-        assert_eq!(result.total_callers, 1);
-        assert_eq!(result.total_tests, 1);
-        assert!(result.callers[0].path.ends_with(fixtures[1].0));
-        assert!(result.tests[0].path.ends_with(fixtures[2].0));
+        assert_eq!(result.callers.found, 1);
+        assert_eq!(result.tests.found, 1);
+        assert!(result.callers.rows[0].path.ends_with(fixtures[1].0));
+        assert!(result.tests.rows[0].path.ends_with(fixtures[2].0));
     }
 
     #[test]

@@ -22,11 +22,9 @@ use tilth_core::{
 
 use crate::read;
 use crate::strip;
-use crate::types::{FacetKind, Hit, HitKind, SearchResult, estimate_tokens};
+use crate::types::{Capped, FacetKind, Hit, HitKind, SearchResult, estimate_tokens};
 
-use super::answer::{
-    Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section,
-};
+use super::answer::{Body, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section};
 use super::{Query, ShownBody, facets, truncate};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
@@ -288,13 +286,9 @@ impl<'r> Reader<'r> {
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
 fn siblings(hit: &Hit, parsed: &Parsed, range: LineRange) -> Capped<ResolvedSibling> {
-    let mut rows: Vec<_> = resolve_siblings(parsed, hit.line, range)
-        .into_iter()
-        .filter(|s| hit.name() != Some(s.name.as_str()))
-        .collect();
-    let found = rows.len();
-    rows.truncate(SIBLINGS_SHOWN);
-    Capped { rows, found }
+    let used = resolve_siblings(parsed, hit.line, range).into_iter();
+    let others = used.filter(|s| hit.name() != Some(s.name.as_str()));
+    Capped::first(others.collect(), SIBLINGS_SHOWN)
 }
 
 /// The first lines of the section a Markdown heading `hit` opens. `None`

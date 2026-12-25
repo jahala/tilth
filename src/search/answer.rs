@@ -12,7 +12,7 @@ use tilth_core::program::siblings::ResolvedSibling;
 use tilth_core::{Caller, LineRange};
 
 use super::Door;
-use crate::types::{FacetKind, FileMatches, Hit, SearchResult};
+use crate::types::{Capped, FacetKind, FileMatches, Hit, SearchResult};
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {
@@ -258,22 +258,6 @@ pub(super) enum FenceLine {
     /// A run of more than three lines left out: noise, or the lines between
     /// two usages.
     Gap(u32),
-}
-
-/// The first rows of a list, up to a cap, and how many the list held.
-#[derive(Clone)]
-pub(super) struct Capped<T> {
-    pub rows: Vec<T>,
-    pub found: usize,
-}
-
-impl<T> Default for Capped<T> {
-    fn default() -> Self {
-        Self {
-            rows: Vec::new(),
-            found: 0,
-        }
-    }
 }
 
 /// The answer to a caller search: one part per target, in query order.

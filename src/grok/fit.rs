@@ -51,10 +51,10 @@ impl Answer {
         match step {
             Step::BodyLine => self.body.lines.len(),
             Step::DelegateLine => delegate.map_or(0, |(_, body)| body.lines.len()),
-            Step::Callee => self.callees_internal.len() + self.callees_external.len(),
-            Step::Caller => self.callers.len(),
-            Step::Sibling => self.siblings.len(),
-            Step::Test => self.tests.len(),
+            Step::Callee => self.callees_internal.rows.len() + self.callees_external.rows.len(),
+            Step::Caller => self.callers.rows.len(),
+            Step::Sibling => self.siblings.rows.len(),
+            Step::Test => self.tests.rows.len(),
         }
     }
 
@@ -64,12 +64,10 @@ impl Answer {
         match step {
             Step::BodyLine => self.body.left_out,
             Step::DelegateLine => delegate.map_or(0, |(_, body)| body.left_out),
-            Step::Callee => {
-                self.total_callees_internal + self.total_callees_external - self.held(step)
-            }
-            Step::Caller => self.total_callers - self.held(step),
-            Step::Sibling => self.total_siblings - self.held(step),
-            Step::Test => self.total_tests - self.held(step),
+            Step::Callee => self.callees_internal.left_out() + self.callees_external.left_out(),
+            Step::Caller => self.callers.left_out(),
+            Step::Sibling => self.siblings.left_out(),
+            Step::Test => self.tests.left_out(),
         }
     }
 }
@@ -127,12 +125,22 @@ pub(super) mod tests {
     use crate::grok::print::print;
     use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;
-    use crate::types::estimate_tokens;
+    use crate::types::{Capped, estimate_tokens};
     use tilth_core::program::callees::ResolvedCallee;
     use tilth_core::{
         BloomFilterCache, Caller, CallerMatch, LineRange, OutlineKind, SymbolPath, Walk,
         WalkConfig, find_callers_batch,
     };
+
+    /// `rows`, and `left_out` more the caps left out.
+    pub(in crate::grok) fn with_more<T>(
+        rows: impl IntoIterator<Item = T>,
+        left_out: usize,
+    ) -> Capped<T> {
+        let rows: Vec<T> = rows.into_iter().collect();
+        let found = rows.len() + left_out;
+        Capped { rows, found }
+    }
 
     /// The answer for `f`, a function nothing is known of but its lines.
     pub(in crate::grok) fn bare() -> Answer {
@@ -148,19 +156,14 @@ pub(super) mod tests {
                 unread_sides: Vec::new(),
             },
             body: Body::slice("", LineRange::one(1), 0),
-            callees_internal: Vec::new(),
-            callees_external: Vec::new(),
+            callees_internal: Capped::default(),
+            callees_external: Capped::default(),
             callees_by_name_only: 0,
             callees_maybe_in: Vec::new(),
-            callers: Vec::new(),
-            siblings: Vec::new(),
-            tests: Vec::new(),
-            total_callees_internal: 0,
-            total_callees_external: 0,
-            total_callers: 0,
+            callers: Capped::default(),
             callers_matched_by_name: false,
-            total_siblings: 0,
-            total_tests: 0,
+            siblings: Capped::default(),
+            tests: Capped::default(),
             tests_matched_by_name: false,
             calls_elsewhere: 0,
             delegate_body: None,
@@ -229,35 +232,28 @@ pub(super) mod tests {
         answer.target.other_def_count = 2;
         answer.body = body(40);
         answer.delegate_body = Some((callee(0), body(11)));
-        answer.callees_internal = (0..4).map(callee).collect();
-        answer.total_callees_internal = 4 + capped;
-        answer.callees_external = (4..7).map(|i| format!("callee{i}")).collect();
-        answer.total_callees_external = 3;
+        answer.callees_internal = with_more((0..4).map(callee), capped);
+        answer.callees_external = with_more((4..7).map(|i| format!("callee{i}")), 0);
         answer.callees_maybe_in = vec![PathBuf::from("/r/big.rs")];
-        answer.callers = calls_of_f(12);
-        for (i, call) in answer.callers.iter_mut().enumerate() {
+        answer.callers = with_more(calls_of_f(12), capped);
+        for (i, call) in answer.callers.rows.iter_mut().enumerate() {
             call.path = file(i, 5);
             call.line = line(i);
         }
-        answer.total_callers = 12 + capped;
         answer.callers_matched_by_name = true;
         answer.calls_elsewhere = 7;
-        answer.siblings = (0..10)
-            .map(|i| SiblingEntry {
-                name: format!("sibling{i}"),
-                lines: lines(i),
-                label: "fn".into(),
-            })
-            .collect();
-        answer.total_siblings = 10 + capped;
-        answer.tests = (0..3)
-            .map(|i| TestMatch {
-                path: file(i, 1),
-                line: line(i),
-                test_name: named(format!("test{i}")),
-            })
-            .collect();
-        answer.total_tests = 3 + capped;
+        let sibling = |i| SiblingEntry {
+            name: format!("sibling{i}"),
+            lines: lines(i),
+            label: "fn".into(),
+        };
+        answer.siblings = with_more((0..10).map(sibling), capped);
+        let test = |i| TestMatch {
+            path: file(i, 1),
+            line: line(i),
+            test_name: named(format!("test{i}")),
+        };
+        answer.tests = with_more((0..3).map(test), capped);
         answer.skipped_large = vec![PathBuf::from("/r/huge.rs")];
         answer
     }
@@ -423,14 +419,12 @@ pub(super) mod tests {
         let mut answer = bare();
         let lines: Vec<String> = (0..30).map(|i| format!("let v{i} = {i};")).collect();
         answer.body = Body::slice(&lines.join("\n"), LineRange::new(1, 30).unwrap(), 60);
-        answer.siblings = (0..30)
-            .map(|i| SiblingEntry {
-                name: format!("sibling{i}"),
-                lines: LineRange::one(1),
-                label: "fn sibling(a: usize, b: usize)".into(),
-            })
-            .collect();
-        answer.total_siblings = 30;
+        let sibling = |i| SiblingEntry {
+            name: format!("sibling{i}"),
+            lines: LineRange::one(1),
+            label: "fn sibling(a: usize, b: usize)".into(),
+        };
+        answer.siblings = with_more((0..30).map(sibling), 0);
         let out = print(&answer, &request(250));
         assert_eq!(
             read_body(&section(&out, Step::BodyLine).1, &answer.body),

@@ -389,9 +389,11 @@ mod tests {
     use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Capped, Fence, FenceLine, Rows};
+    use crate::search::answer::{Fence, FenceLine, Rows};
     use crate::search::callers;
-    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
+    use crate::types::{
+        Capped, FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre,
+    };
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
