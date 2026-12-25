@@ -250,7 +250,7 @@ pub(crate) fn bound_parts(target: tree_sitter::Node) -> Vec<tree_sitter::Node> {
 }
 
 /// Whether a node of `kind` takes a value apart, in any grammar.
-fn is_pattern(kind: &str) -> bool {
+pub(crate) fn is_pattern(kind: &str) -> bool {
     match kind {
         // Python's, Ruby's, Scala's and Kotlin's.
         "pattern_list"

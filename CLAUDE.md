@@ -15,7 +15,7 @@ crates/tilth-core/src/
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
     spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
-    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, what a statement passes on (Passes) and a file re-exports, how an import names the module around its file (Around), a header's prototypes, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
     treesitter.rs      Shared AST rules: extract_definition_name(), bound_parts() (the names in a pattern), one_line() (a node's text without its comments), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
@@ -30,8 +30,10 @@ crates/tilth-core/src/
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
+      importers.rs     The files that import the target, itself or through what others pass on of it: importers_of(), with_reexport_importers(), PassesOn. FileImports is what one file imports, read once for an analysis.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
+      bound.rs         Names: what a file's imports bind, and whether its own code gives a name another meaning at a place. The one rule leads and deps ask.
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/

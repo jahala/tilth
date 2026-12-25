@@ -115,7 +115,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("impl_item", Thing::Impl)
         .named(extract_impl_type)
         .differs(Difference::ONLY_IN_OUTLINE),
-    Row::new("mod_item", Thing::Module),
+    Row::new("mod_item", Thing::Module).differs(&[Difference::Closed]),
     Row::new("const_item", Thing::Constant),
     Row::new("static_item", Thing::Static),
     Row::new("macro_definition", Thing::Macro),

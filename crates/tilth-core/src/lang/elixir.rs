@@ -86,7 +86,7 @@ const DEFINES: Definitions = Definitions::keyed(
         // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[Difference::Weight(100)]),
+            .differs(&[Difference::Weight(100), Difference::Closed]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),
@@ -373,11 +373,13 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: directive_module,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: None,
     names_type: Some(names_module),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Whether `node` is the name of a module, where no `defmodule` or

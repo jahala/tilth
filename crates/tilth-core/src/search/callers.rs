@@ -117,7 +117,7 @@ where
     F: Fn(Vec<(String, CallerMatch)>) -> T + Sync,
 {
     let tally = Tally::new(targets, limits);
-    let live = || tally.live(targets);
+    let live = |_: &Path| tally.live(targets);
     let (per_file, skipped_large) = walk_naming(
         live,
         walk,
@@ -197,11 +197,12 @@ impl<'a> Tally<'a> {
 }
 
 /// What `per_file` gives of each code file `walk` visits whose text holds one
-/// of the words `live` gives at that time, in path order, and the files that
-/// hold one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once. The
-/// walk ends when no word is live. `visit` is given every file it comes by.
+/// of the words `live` gives for it at that time, in path order, and the files
+/// that hold one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once.
+/// The walk ends when no word is live. `visit` is given every file it comes
+/// by.
 pub(super) fn walk_naming<'w, T, F>(
-    live: impl Fn() -> Cow<'w, HashSet<String>> + Sync,
+    live: impl Fn(&Path) -> Cow<'w, HashSet<String>> + Sync,
     walk: Walk<'_>,
     visit: impl Fn(&Path) + Sync,
     bloom: &crate::index::bloom::BloomFilterCache,
@@ -213,7 +214,7 @@ where
 {
     let files = super::walk::walker(walk)?.collect(|| {
         |path: &Path| {
-            let live = live();
+            let live = live(path);
             if live.is_empty() {
                 return ControlFlow::Break(None);
             }
