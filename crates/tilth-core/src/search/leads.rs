@@ -87,9 +87,11 @@ impl Leads {
     /// reaches.
     #[must_use]
     pub fn lead_away(&self, name: &str, lead: &Lead) -> bool {
-        // Without a definition the calls are all that is known of the name.
+        // Without a definition the calls are all that is known of the name,
+        // and a walk that stopped looking for it does not know them all.
         let openings = self.openings.get(name);
-        let Some(openings) = openings.filter(|openings| openings.is_defined) else {
+        let openings = openings.filter(|openings| openings.is_defined);
+        let Some(openings) = openings.filter(|_| !self.retired.contains(name)) else {
             return false;
         };
         match lead {
@@ -110,9 +112,7 @@ impl Leads {
                             && !self.has_unread
                     }
                 };
-                is_closed
-                    && !self.retired.contains(name)
-                    && package.as_ref().is_none_or(|package| self.lacks(package))
+                is_closed && package.as_ref().is_none_or(|package| self.lacks(package))
             }
         }
     }
@@ -593,7 +593,6 @@ impl<'a, 't> CallingFile<'a, 't> {
             .map(|(at, _)| &text.as_bytes()[at.byte_range()]);
         let openings = Openings::read(self, &lines, name, &HashSet::new());
         let is_alone = !imports.any(|import| mentions(import, name))
-            && !openings.is_set
             && !openings.in_any_type
             && openings.of_traits.is_empty();
         // Where a file says which names it exports, one not marked as such can
@@ -1176,6 +1175,43 @@ mod tests {
         assert_eq!(lines, [11]);
     }
 
+    /// Past its limit of calls a name is not looked for, and a file too large
+    /// to read can give a type a function by a trait.
+    #[test]
+    fn what_the_walk_did_not_read_keeps_the_calls() {
+        let file = (
+            "a.go",
+            "package app\n\nimport \"errors\"\n\nfunc New() {}\n\nfunc a() {\n\terrors.New()\n\tNew()\n}\n",
+        );
+        assert_eq!(lead_away(&[file], "New", None), ["a.go:8"]);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file.0), file.1).unwrap();
+        let sought = Sought {
+            names: &HashSet::from(["New".to_owned()]),
+            owners_of: &HashSet::new(),
+            limits: Some(&HashMap::from([("New".to_owned(), 1)])),
+            defined_in: None,
+        };
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let (walked, leads) =
+            find_callers(sought, walk, &BloomFilterCache::new(), |sites, _| sites).unwrap();
+        let mut sites = walked.per_file.into_iter().flatten();
+        assert!(!sites.any(|(name, lead, _)| leads.lead_away(&name, &lead)));
+
+        let limit = usize::try_from(crate::source::MAX_FILE_SIZE).unwrap();
+        let large = "impl Open for std::path::Path { fn open() {} }\n".repeat(limit / 40);
+        let files = [
+            ("src/lib.rs", "pub struct E;\nimpl E { fn open() {} }\n"),
+            (
+                "src/a.rs",
+                "use std::path::Path;\nfn f() { Path::open(); }\n",
+            ),
+            ("src/large.rs", large.as_str()),
+        ];
+        assert_eq!(lead_away(&files[..2], "open", None), ["src/a.rs:2"]);
+        assert_eq!(lead_away(&files, "open", None), [""; 0]);
+    }
+
     /// The calls are all that is known of a name nothing defines.
     #[test]
     fn a_name_the_project_does_not_define_keeps_its_calls() {
@@ -1205,6 +1241,28 @@ mod tests {
             let found = lead_away(&[target, ("a.py", code), user], "get", Some("t.py"));
             assert_eq!(!found.is_empty(), leads_away, "{code}");
         }
+        let files = [
+            target,
+            ("a.py", "def get():\n    pass\n"),
+            ("use.py", "import a\na.get()\n"),
+            ("patch.py", "import a\nimport t\na.get = t.get\n"),
+        ];
+        let found = lead_away(&files[..3], "get", Some("t.py"));
+        assert_eq!(found, ["use.py:2"]);
+        assert_eq!(lead_away(&files, "get", Some("t.py")), [""; 0]);
+        // A trait's function is that of every type it is given to.
+        let files = [
+            ("src/a.rs", "pub trait Make { fn make() {} }\n"),
+            (
+                "src/b.rs",
+                "use crate::a::Make;\npub struct B;\nimpl Make for B { fn make() {} }\n",
+            ),
+            (
+                "src/user.rs",
+                "use crate::a::Make;\nfn f() { Make::make(); }\n",
+            ),
+        ];
+        assert_eq!(lead_away(&files, "make", Some("src/b.rs")), [""; 0]);
         let target = ("t.js", "export function get() {}\n");
         let user = ("use.js", "import { get } from './a';\nget();\n");
         let cases = [
