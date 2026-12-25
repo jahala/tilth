@@ -26,6 +26,23 @@ fn callers_of(query: &str, walk: Walk<'_>, expand: usize, full: bool) -> String 
     crate::search::answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
 }
 
+/// A name is seen where it stands as a word of its own. Inside a longer one
+/// it is a likely typo, and the ways to reach a symbol would mislead.
+#[test]
+fn a_name_inside_longer_ones_alone_is_not_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "fn running() {}\nfn rerun() {}\nfn go() {}\n",
+    )
+    .unwrap();
+    let walk = Walk::new(dir.path(), WalkConfig::default());
+    let absent = callers_of("run", walk, 0, false);
+    assert!(absent.contains("Check the spelling"), "{absent}");
+    let seen = callers_of("go", walk, 0, false);
+    assert!(seen.contains("\"go\" appears in the codebase"), "{seen}");
+}
+
 /// The answer holds what it shows as data: each site, the source of its
 /// caller when it expands, the second hop's rows and totals, and for a
 /// name with no call site, whether it appears at all.

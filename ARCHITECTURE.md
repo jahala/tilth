@@ -889,7 +889,8 @@ machinery:
   left out of the functions affected. When one type defines it, its
   sites are counted, and the affected total ends in `(method calls by
   name)`. When the walk returns empty, a small
-  `target_seen_in_scope` helper in the binary does a literal scan so
+  `target_seen_in_scope` helper in the binary looks for the name as a
+  whole word (`file_mentions`), so
   `no_callers_message` can distinguish typo from "real symbol with no
   direct callers" (indirect dispatch, dead code, framework
   registration). Each target's part names only the skipped files that hold

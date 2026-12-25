@@ -153,27 +153,16 @@ fn collect_sites(
     Ok((by_target, skipped))
 }
 
-/// Scan the files `walk` visits for the literal `target` byte sequence.
-/// Used to distinguish "typo, doesn't exist" from "real symbol with no
-/// direct callers" (indirect dispatch, dead code, framework registration, …)
-/// when the caller walk returned zero matches.
+/// Whether a file `walk` visits mentions `target`. It tells a typo from a
+/// real symbol with no direct callers (indirect dispatch, dead code,
+/// framework registration, …) when the caller walk found none.
 fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     let Ok(walker) = tilth_core::program::walk::walker(walk) else {
         return false;
     };
     let seen = walker.collect(|| {
-        // One finder per walker thread, its buffers reused for every file.
-        let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
-        move |path: &Path| {
-            // Read in chunks: the file can be of any size.
-            let is_seen = tilth_core::program::source::OpenFile::open(path)
-                .ok()
-                .flatten()
-                .is_some_and(|mut file| {
-                    let found = file.reader().and_then(|reader| finder.contains(reader));
-                    found.unwrap_or(false)
-                });
-            if is_seen {
+        |path: &Path| {
+            if tilth_core::program::source::file_mentions(path, &[target]) {
                 ControlFlow::Break(Some(()))
             } else {
                 ControlFlow::Continue(None)
