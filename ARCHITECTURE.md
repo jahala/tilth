@@ -10,7 +10,7 @@ Tilth is a Rust binary that exposes two surfaces: a CLI (`tilth`) and
 an MCP server (`tilth --mcp`). Both speak to the same core: a query
 classifier, a tree-sitter-driven search engine, a smart file reader,
 and supporting subsystems for diff, edit, blast-radius analysis, and
-codebase mapping. There's also an `install.rs` that writes MCP-host
+codebase mapping. There's also an `install/` that writes MCP-host
 configs, and an npm wrapper that fetches a prebuilt binary on
 `npm install`.
 
@@ -212,9 +212,21 @@ src/
 ├── fit.rs           What every fit shares: fits, the left-out line, prefix,
 │                    longest, fair_share
 ├── budget.rs        DEFAULT_BUDGET, and the map's cut by position: apply
-├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
-├── install.rs       Writes MCP server entries into 23 host configs
+│
+├── install/         `tilth install`: adds tilth to a host's own config
+│   ├── mod.rs           run(): one read, one write
+│   ├── hosts.rs         The 23 hosts, a row each: where its config is and
+│   │                    the key its servers are under
+│   └── config.rs        tilth's entry in a JSON or TOML text, the rest of
+│                        it kept as its owner wrote it; no reads
+│
+├── overview/        The project fingerprint that opens an MCP session
+│   ├── mod.rs           fingerprint(): its lines, one function each, and
+│   │                    the deadline they share
+│   ├── sample.rs        The walks: how many source files, and a sample of
+│   │                    the top that says where they are
+│   └── manifest.rs      What the project's manifest says of it
 │
 ├── write/           File writes (`tilth_write`)
 │   ├── mod.rs           Request; write() does every read and write into a
@@ -2393,7 +2405,7 @@ carry the door's own refusals) and what the fuzz targets call.
 Three modules sit outside the search/read flow but are still
 user-facing.
 
-- **`overview.rs`** — `fingerprint(root, walk, deadline)` names `root` in
+- **`overview/`** — `fingerprint(root, walk, deadline)` names `root` in
   its first line, and counts source files
   with the shared walker, up to 10,000 walk entries (a count cut short
   reads "N+ source files"), and takes the primary language from that
@@ -2430,13 +2442,14 @@ user-facing.
   outline's entries (members after their holder; imports and the
   bindings of a `require` left out), depth control. CLI-only — the MCP boundary doesn't expose it (no schema
   in `tools/list`, no dispatch arm).
-- **`install.rs`** — `tilth install <host>` writes tilth's MCP server
-  entry into a host's config file. Supports 23 hosts: claude-code,
-  cursor, windsurf, vscode, claude-desktop, opencode, gemini, codex,
-  amp, droid, antigravity, antigravity-cli, zed, copilot-cli, augment, kiro, kilo-code,
-  cline, roo-code, trae, qwen-code, crush, pi. Each host has its own
-  config-file location and JSON/TOML format quirks; `resolve_host`
-  returns a `HostInfo` that drives the right writer.
+- **`install/`** — `tilth install <host>` adds tilth's MCP server to a
+  host's config file. `hosts.rs` is the table of the hosts; a test holds
+  the README's list to it. The file is its owner's, so `config.rs` edits
+  the text in place, with a parser that keeps comments, key order and
+  layout for JSON (`jsonc-parser`) and TOML (`toml_edit`): it sets the
+  command and arguments of tilth's entry, and an environment or a time
+  limit set beside them stays. A config it cannot read is refused and left
+  as it is. A config that is a symbolic link stays one.
 
 ## Extension points
 
@@ -2469,9 +2482,9 @@ Concrete "if you wanted to change X, edit Y":
   hash-anchored). New `write::Op` variant and its struct; new MCP tool
   schema. The current `apply_edits` is small enough that adding a
   variant rather than abstracting is the right move.
-- **Add an MCP host** for `tilth install`. New `HostInfo` arm in
-  `install::resolve_host`; choose the writer (`write_json_config` or
-  `write_toml_config`) that matches the host's config format.
+- **Add an MCP host** for `tilth install`. A row in `install::hosts::HOSTS`,
+  and its line in the README; a `config::Format` variant only if the host
+  writes a server in a shape no other does.
 
 ## Open architectural threads
 

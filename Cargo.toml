@@ -144,6 +144,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { workspace = true }
 
+# Edits to a host's config that keep its comments, order and layout (`tilth install`)
+jsonc-parser = { version = "0.34", features = ["cst"] }
+toml_edit = "0.25"
+
 # MCP protocol (JSON-RPC over stdio)
 # (handled manually — no framework needed)
 
