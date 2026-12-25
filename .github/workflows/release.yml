@@ -211,11 +211,16 @@ jobs:
         with:
           pattern: tilth-*
           merge-multiple: true
+      # `sha256sum --check --ignore-missing SHA256SUMS` checks a download.
+      - name: Checksums of the archives
+        run: sha256sum tilth-*.tar.gz tilth-*.zip > SHA256SUMS
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # ratchet:softprops/action-gh-release@v3
         with:
           files: |
             tilth-*.tar.gz
             tilth-*.zip
+            SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
 
   # After the release assets, publish to crates.io. tilth depends on
