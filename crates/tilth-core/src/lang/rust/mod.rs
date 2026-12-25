@@ -9,7 +9,6 @@ use crate::lang::spec::{
     CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
     SiblingRules, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::extract_impl_type;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -113,7 +112,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     // An `impl` defines no name. It adds to a type defined elsewhere, and
     // search lists it by its trait.
     Row::new("impl_item", Thing::Impl)
-        .named(extract_impl_type)
+        .named_at(|node, _| node.child_by_field_name("type"))
         .differs(Difference::ONLY_IN_OUTLINE),
     Row::new("mod_item", Thing::Module),
     Row::new("const_item", Thing::Constant),

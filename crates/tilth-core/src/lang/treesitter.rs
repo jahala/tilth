@@ -380,29 +380,27 @@ fn imports(node: tree_sitter::Node, lines: &[&str], name: &str) -> bool {
         .any(|n| node_text_simple(n, lines, NodeTextMode::Full) == name)
 }
 
-/// Extract the name defined by a tree-sitter definition node.
-///
-/// Walks standard field names (`name`, `identifier`, `declarator`) and follows
-/// declarator chains to the declared identifier. A C/C++ type specifier
-/// without a body defines nothing, so it has no name.
+/// The name defined by a tree-sitter definition node: the text of its
+/// [`name_node`].
 #[must_use]
 pub(crate) fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    name_node(node).map(|name| name_text(name, lines))
+}
+
+/// The node of the name in a definition node, in a field most grammars keep it
+/// in, behind any declarators. A C/C++ type specifier without a body defines
+/// nothing, so it has no name.
+pub(crate) fn name_node(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     if is_type_reference(node) {
         return None;
     }
-
-    // Try standard field names. A JavaScript class field names itself in
-    // `property`.
-    for field in &["name", "identifier", "declarator", "property"] {
-        if let Some(child) = node.child_by_field_name(field) {
-            let text = name_text(declared_name(child), lines);
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-    }
-
-    None
+    // A JavaScript class field names itself in `property`.
+    ["name", "identifier", "declarator", "property"]
+        .iter()
+        .filter_map(|field| node.child_by_field_name(field))
+        .map(declared_name)
+        // A syntax error can leave the field empty.
+        .find(|name| !name.byte_range().is_empty())
 }
 
 /// Whether function `node` is declared without a body. Kotlin's grammar gives
