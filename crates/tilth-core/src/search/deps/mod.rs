@@ -8,9 +8,8 @@ pub(super) mod taken;
 use crate::canonical;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-
-use std::sync::Mutex;
 
 use tree_sitter::Node;
 
@@ -26,7 +25,7 @@ use crate::lang::{
 use crate::manifests::Manifests;
 use crate::outline::{UNNAMED, outline_entries};
 use crate::parsed::Parsed;
-use crate::search::callers::{CallerMatch, call_sites_at, walk_naming};
+use crate::search::callers::{CallerMatch, Scan, call_sites_at, split_scans, walk_naming};
 use crate::search::scope::{Caller, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
@@ -869,58 +868,17 @@ fn importers_of(
         .flat_map(|t| module_stems(t, search.manifests))
         .collect();
     let names: HashSet<&std::ffi::OsStr> = targets.iter().filter_map(|t| t.file_name()).collect();
-    let found: Mutex<Vec<Importer>> = Mutex::new(Vec::new());
-    let too_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let walker = super::walk::walker(search.walk)?;
-    walker.run(|| {
-        let found = &found;
-        let too_large = &too_large;
-        let wanted = Wanted {
-            targets,
-            modules: &modules,
-            stems: &stems,
-            names: &names,
-        };
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
-            let file = entry.path();
-            match imports_one_of(file, &wanted, search) {
-                ImportScan::Importer(importer) => found
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(importer),
-                ImportScan::TooLarge => too_large
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(file.to_path_buf()),
-                ImportScan::No => {}
-            }
-            ignore::WalkState::Continue
-        })
-    });
-    let mut found = found
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    found.sort_by(|a, b| a.path.cmp(&b.path));
-    skipped_large.extend(
-        too_large
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    let wanted = Wanted {
+        targets,
+        modules: &modules,
+        stems: &stems,
+        names: &names,
+    };
+    let files = super::walk::walker(search.walk)?
+        .collect(|| |file: &Path| ControlFlow::Continue(imports_one_of(file, &wanted, search)));
+    let (found, too_large) = split_scans(files);
+    skipped_large.extend(too_large);
     Ok(found)
-}
-
-/// What one file of an importer walk is.
-enum ImportScan {
-    Importer(Importer),
-    /// Over the size cap, with a target's module named in its text.
-    TooLarge,
-    No,
 }
 
 /// The files an importer walk looks for, and the words that pre-filter it.
@@ -937,26 +895,20 @@ struct Wanted<'a> {
 
 /// `file` as an `Importer` of one of the `wanted` targets, if its imports
 /// name one.
-fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> ImportScan {
+fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option<Scan<Importer>> {
     let resolvable = matches!(
         detect_file_type(file),
         FileType::Code(lang) if resolves_imports(lang)
     );
     if !resolvable {
-        return ImportScan::No;
+        return None;
     }
-    let Ok(meta) = std::fs::metadata(file) else {
-        return ImportScan::No;
-    };
+    let meta = std::fs::metadata(file).ok()?;
     if meta.len() > crate::source::MAX_FILE_SIZE {
         let modules: Vec<&str> = wanted.modules.iter().map(String::as_str).collect();
-        return if crate::source::file_mentions(file, &modules) {
-            ImportScan::TooLarge
-        } else {
-            ImportScan::No
-        };
+        return crate::source::file_mentions(file, &modules).then_some(Scan::TooLarge);
     }
-    importer_from(file, wanted, search).map_or(ImportScan::No, ImportScan::Importer)
+    importer_from(file, wanted, search).map(Scan::Read)
 }
 
 /// `file`, under the size cap, as an `Importer` of one of the `wanted`

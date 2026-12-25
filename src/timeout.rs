@@ -289,6 +289,9 @@ impl TimeLimit {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::ops::ControlFlow;
+    use std::path::Path;
+
     use crossbeam_channel::{Receiver, Sender, unbounded};
     use tilth_core::program::walk::walker;
     use tilth_core::{Walk, WalkConfig};
@@ -323,15 +326,12 @@ pub(crate) mod tests {
                 cancel,
                 ..WalkConfig::default()
             };
-            walker(Walk::new(&root, config)).unwrap().run(|| {
-                let go_rx = go_rx.clone();
-                Box::new(move |entry| {
-                    if entry.is_ok_and(|e| e.file_type().is_some_and(|t| t.is_file())) {
-                        // An error means the test is over and dropped `go`.
-                        let _ = go_rx.recv();
-                    }
-                    ignore::WalkState::Continue
-                })
+            walker(Walk::new(&root, config)).unwrap().collect(|| {
+                |_: &Path| {
+                    // An error means the test is over and dropped `go`.
+                    let _ = go_rx.recv();
+                    ControlFlow::Continue(None::<()>)
+                }
             });
             ended_tx.send(()).unwrap();
         });

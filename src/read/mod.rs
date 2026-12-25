@@ -10,7 +10,7 @@ use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::error::{Error, SectionFault, edit_distance, path_error};
 use crate::format;
@@ -421,34 +421,30 @@ fn read_text(path: &Path) -> Result<Option<(String, u64, bool)>, Error> {
 /// The default view of `path`, for the signature and stripped views of a
 /// file they do not reshape: one that is not code, or has no text.
 fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
-    answer_file(path, None, false, cache)
+    answer_view(path, View::Auto { anchors: false }, cache)
 }
 
-/// OGATE: whether `outline` is meaningfully smaller than the `tokens` of the
+/// Whether `outline` is meaningfully smaller than the `tokens` of the
 /// full file. If not, the full file is the better view: the same token cost
 /// with less information is strictly worse and forces a second read.
 fn outline_saves_enough(outline: &str, tokens: u64) -> bool {
     estimate_tokens(outline.len() as u64) < tokens * OUTLINE_MIN_COMPRESSION / 100
 }
 
-/// Read `path` once into what its view needs, by the decision tree of a
-/// whole-file read.
+/// Read `path` once into what its view needs, in three steps, each for the
+/// files the one before leaves: a file shown by its header, one shown by its
+/// first and last lines, and one read whole.
 ///
 /// `full_cap` asks for the whole file when it is at most that many bytes
 /// ([`Config::full_size_cap`](crate::config::Config::full_size_cap)); a
 /// file over the cap gets its outline under a banner instead. `None` lets
 /// the smart view choose.
-#[expect(
-    clippy::too_many_lines,
-    reason = "reading goes through one Source in #308"
-)]
 fn answer_file(
     path: &Path,
     full_cap: Option<u64>,
     anchors: bool,
     cache: &OutlineCache,
 ) -> Result<FileAnswer, Error> {
-    let full = full_cap.is_some();
     if let Some(answer) = without_lines(path)? {
         return Ok(answer);
     }
@@ -460,173 +456,213 @@ fn answer_file(
         return Ok(empty(path));
     };
     let byte_len = file.len();
-    let mtime = file
-        .metadata()
-        .modified()
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let mtime = file.metadata().modified().unwrap_or(SystemTime::UNIX_EPOCH);
 
-    // The binary, generated and minified checks look only at the head. A
-    // file they settle costs that small read plus a streamed line count, so
-    // a multi-gigabyte binary or bundle is never held in memory.
-    let mut reader = file.reader().map_err(|e| path_error(path, e))?;
-    let head = detection::read_head(&mut reader).map_err(|e| path_error(path, e))?;
-    if is_binary(&head) {
-        let mime = format::mime_from_ext(path);
-        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+    let failed = |e| path_error(path, e);
+    let mut reader = file.reader().map_err(failed)?;
+    let head = detection::read_head(&mut reader).map_err(failed)?;
+    if let Some(answer) = by_header(path, byte_len, &head, &mut reader).map_err(failed)? {
+        return Ok(answer);
     }
+    let bytes = match by_ends(path, byte_len, &head, &mut reader, full_cap).map_err(failed)? {
+        ByEnds::Answer(answer) => return Ok(answer),
+        ByEnds::Whole(bytes) => bytes,
+        ByEnds::Unread => file.read_all().map_err(failed)?,
+    };
+    Ok(read_whole_file(
+        path, bytes, mtime, full_cap, anchors, cache,
+    ))
+}
 
+/// The answer of a binary, generated or minified file of `byte_len` bytes,
+/// which shows its header alone; `None` for any other. `head` is the start of
+/// the file and `rest` reads on from there.
+///
+/// The checks look only at the head, so a file they settle costs that small
+/// read and a streamed line count: a multi-gigabyte binary or bundle is never
+/// held in memory.
+fn by_header(
+    path: &Path,
+    byte_len: u64,
+    head: &[u8],
+    rest: impl Read,
+) -> io::Result<Option<FileAnswer>> {
+    if is_binary(head) {
+        return Ok(Some(binary(path, byte_len)));
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    // Minified: the filename convention or, for big files, the newline
-    // density of the head.
-    let header_only =
-        if detection::is_generated_by_name(name) || detection::is_generated_by_content(&head) {
-            Some(ViewMode::Generated)
-        } else if detection::is_minified_by_name(name)
-            || (byte_len >= detection::MINIFIED_CHECK_THRESHOLD
-                && detection::is_minified_by_content(&head))
-        {
-            Some(ViewMode::Minified)
-        } else {
-            None
-        };
-    if let Some(mode) = header_only {
-        let mut counter = LineCounter::default();
-        let lossy = stream(&head, &mut reader, |chunk| {
-            counter.feed(chunk);
-            ControlFlow::Continue(())
-        })
-        .map_err(|e| path_error(path, e))?;
-        return Ok(answered(path, byte_len, counter.lines(), Body::Bare(mode)).decoded(lossy));
-    }
+    let mode = if detection::is_generated_by_name(name) || detection::is_generated_by_content(head)
+    {
+        ViewMode::Generated
+    } else if detection::is_minified_by_name(name)
+        // By the newline density of the head, for big files.
+        || (byte_len >= detection::MINIFIED_CHECK_THRESHOLD
+            && detection::is_minified_by_content(head))
+    {
+        ViewMode::Minified
+    } else {
+        return Ok(None);
+    };
+    let mut counter = LineCounter::default();
+    let lossy = stream(head, rest, |chunk| {
+        counter.feed(chunk);
+        ControlFlow::Continue(())
+    })?;
+    let answer = answered(path, byte_len, counter.lines(), Body::Bare(mode));
+    Ok(Some(answer.decoded(lossy)))
+}
 
-    // A log, CSV or unknown-type file that gets its outline shows only its
-    // first and last lines and its line count. It streams into them, so
-    // however large it is, only the lines shown are held.
-    let outlined = full_cap.map_or_else(
+/// The answer of a binary file.
+fn binary(path: &Path, byte_len: u64) -> FileAnswer {
+    let mime = format::mime_from_ext(path);
+    answered(path, byte_len, 0, Body::Binary { mime })
+}
+
+/// What streaming a file into its first and last lines settled.
+enum ByEnds {
+    Answer(FileAnswer),
+    /// The file has no more lines than its view shows, so these are all its
+    /// bytes, and it is shown as a file read whole.
+    Whole(Vec<u8>),
+    /// The file is still to be read whole: it is not shown by its ends, or
+    /// they save too little (see [`outline_saves_enough`]).
+    Unread,
+}
+
+/// The answer of a log, CSV or unknown-type file that gets its outline, which
+/// shows only its first and last lines and its line count. It streams into
+/// them, so however large it is, only the lines shown are held. The arguments
+/// are those of [`by_header`] and [`answer_file`].
+fn by_ends(
+    path: &Path,
+    byte_len: u64,
+    head: &[u8],
+    rest: impl Read,
+    full_cap: Option<u64>,
+) -> io::Result<ByEnds> {
+    let view = match outline::View::of(detect_file_type(path)) {
+        outline::View::Ends(view) if is_outlined(byte_len, full_cap) => view,
+        _ => return Ok(ByEnds::Unread),
+    };
+
+    // The views see the text without its byte-order mark.
+    let (mark, unmarked) = head.split_at(head.len() - strip_bom_bytes(head).len());
+    let mut collector = EndsCollector::new(view.shape());
+    let lossy = stream(unmarked, rest, |chunk| {
+        collector.feed(chunk);
+        ControlFlow::Continue(())
+    })?;
+    let ends = match collector.finish().into_whole() {
+        Ok(mut text) => {
+            text.splice(..0, mark.iter().copied());
+            return Ok(ByEnds::Whole(text));
+        }
+        Err(ends) => ends,
+    };
+
+    // The mark holds no line break, and this file has more lines than the
+    // view shows, so the count without it is the file's.
+    let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
+    let outline = view.generate(&ends, is_capped(byte_len, full_cap));
+    let saves_enough = outline_saves_enough(&outline, estimate_tokens(byte_len));
+    let outline = FileOutline::Text(outline.into());
+    let body = match full_cap {
+        Some(cap) => Body::OverCap { cap, outline },
+        None if saves_enough => Body::Large {
+            outline: Outlined {
+                outline,
+                mode: ViewMode::Outline,
+            },
+            whole: None,
+        },
+        None => return Ok(ByEnds::Unread),
+    };
+    let answer = answered(path, byte_len, line_count, body);
+    Ok(ByEnds::Answer(answer.decoded(lossy)))
+}
+
+/// Whether a file of `byte_len` bytes is too large to show whole: over its
+/// cap in a full read, over [`TOKEN_THRESHOLD`] in the smart view.
+fn is_outlined(byte_len: u64, full_cap: Option<u64>) -> bool {
+    full_cap.map_or_else(
         || estimate_tokens(byte_len) > TOKEN_THRESHOLD,
         |cap| byte_len > cap,
-    );
-    let ends_view = match outline::View::of(detect_file_type(path)) {
-        outline::View::Ends(view) if outlined => Some(view),
-        _ => None,
-    };
-    // The whole file, when a streamed pass has found it holds no more lines
-    // than its view shows: that pass then holds all of it already.
-    let mut whole = None;
-    if let Some(view) = ends_view {
-        // The views see the text without its byte-order mark.
-        let (mark, unmarked) = head.split_at(head.len() - strip_bom_bytes(&head).len());
-        let mut collector = EndsCollector::new(view.shape());
-        let lossy = stream(unmarked, &mut reader, |chunk| {
-            collector.feed(chunk);
-            ControlFlow::Continue(())
-        })
-        .map_err(|e| path_error(path, e))?;
-        match collector.finish().into_whole() {
-            Ok(mut text) => {
-                text.splice(..0, mark.iter().copied());
-                whole = Some(text);
-            }
-            Err(ends) => {
-                // The mark holds no line break, and this file has more lines
-                // than the view shows, so the count without it is the file's.
-                let line_count = u32::try_from(ends.total()).unwrap_or(u32::MAX);
-                let capped = full || byte_len > tilth_core::program::source::MAX_FILE_SIZE;
-                let outline = view.generate(&ends, capped);
-                if let Some(cap) = full_cap {
-                    let outline = FileOutline::Text(outline.into());
-                    let body = Body::OverCap { cap, outline };
-                    return Ok(answered(path, byte_len, line_count, body).decoded(lossy));
-                }
-                if outline_saves_enough(&outline, estimate_tokens(byte_len)) {
-                    let outline = Outlined {
-                        outline: FileOutline::Text(outline.into()),
-                        mode: ViewMode::Outline,
-                    };
-                    let body = Body::Large {
-                        outline,
-                        whole: None,
-                    };
-                    return Ok(answered(path, byte_len, line_count, body).decoded(lossy));
-                }
-                // OGATE prefers the full view, which needs the lines these
-                // ends left out: the file is read whole below, and outlined
-                // again from its text.
-            }
-        }
-    }
+    )
+}
 
-    let bytes = match whole {
-        Some(bytes) => bytes,
-        None => file.read_all().map_err(|e| path_error(path, e))?,
-    };
+/// Whether a file's outline lists at most `outline::OUTLINE_CAP` entries: one
+/// a full read shows for a file over its cap, and that of a file over the size
+/// limit search and the parse cache skip.
+fn is_capped(byte_len: u64, full_cap: Option<u64>) -> bool {
+    full_cap.is_some() || byte_len > tilth_core::program::source::MAX_FILE_SIZE
+}
+
+/// The answer of a file whose bytes are all of `bytes`, last changed at
+/// `mtime`. The other arguments are those of [`answer_file`].
+fn read_whole_file(
+    path: &Path,
+    bytes: Vec<u8>,
+    mtime: SystemTime,
+    full_cap: Option<u64>,
+    anchors: bool,
+    cache: &OutlineCache,
+) -> FileAnswer {
     let byte_len = bytes.len() as u64;
-    let tokens = estimate_tokens(byte_len);
+    let lossy = invalid_utf8(&bytes);
     // The head was not binary, so the bytes are text, unless the file was
     // rewritten since the head was read.
-    let lossy = invalid_utf8(&bytes);
-    let Some(content) = tilth_core::program::source::into_text(bytes) else {
-        let mime = format::mime_from_ext(path);
-        return Ok(answered(path, byte_len, 0, Body::Binary { mime }));
+    let Some(text) = tilth_core::program::source::into_text(bytes) else {
+        return binary(path, byte_len);
     };
     // Decoding leaves every line break where it was.
-    let head = Head {
-        path: path.to_path_buf(),
-        bytes: byte_len,
-        lines: count_lines(content.as_bytes()),
-        lossy,
+    let line_count = count_lines(text.as_bytes());
+    let whole = Whole { text, anchors };
+    let body = if is_outlined(byte_len, full_cap) {
+        outlined(path, whole, byte_len, mtime, full_cap, cache)
+    } else if full_cap.is_some() {
+        Body::Whole(whole)
+    } else {
+        let outline = None;
+        Body::Small { whole, outline }
     };
-    let body = 'body: {
-        let over_cap = full_cap.filter(|&cap| byte_len > cap);
-        let whole = Whole {
-            text: content,
-            anchors,
-        };
-        // Full mode or small file → the full content (skip smart view).
-        if over_cap.is_none() && full {
-            break 'body Body::Whole(whole);
-        }
-        if over_cap.is_none() && tokens <= TOKEN_THRESHOLD {
-            break 'body Body::Small {
-                whole,
-                outline: None,
-            };
-        }
+    answered(path, byte_len, line_count, body).decoded(lossy)
+}
 
-        // Large file → smart view by file type
-        let file_type = detect_file_type_with_content(path, &whole.text);
-
-        // A full read over its cap, and a file over the size limit search and the
-        // parse cache skip, get an outline of at most `outline::OUTLINE_CAP` entries.
-        let capped = full || byte_len > tilth_core::program::source::MAX_FILE_SIZE;
-
-        // The outline parses the file without its byte-order mark, as search
-        // does; the full view prints the bytes as they are, because its hash
-        // anchors must match what `tilth_write` reads from disk.
-        let text = strip_bom(&whole.text);
-        let code = declared(cache, path, file_type, text);
-        let max_lines = outline::max_lines(capped);
-        let outline = FileOutline::of(file_type, max_lines, code, || {
-            cache.text_outline(path, mtime, max_lines, |max_lines| {
-                outline::generate(path, file_type, text, max_lines)
-            })
-        });
-
-        // Guard: a full read of a very large file. Its outline + warning instead
-        // of dumping megabytes that would blow up the MCP client's timeout/memory.
-        if let Some(cap) = over_cap {
-            let outline = outline.unwrap_or_else(|| FileOutline::ends_of(text));
-            break 'body Body::OverCap { cap, outline };
-        }
-        match outline {
-            Some(outline) => Body::Large {
-                outline: Outlined::of(file_type, outline),
-                whole: Some(whole),
-            },
-            None => Body::Unoutlined(whole),
-        }
-    };
-    Ok(FileAnswer { head, body })
+/// The outline of a file too large to show `whole`, by its file type. The
+/// arguments are those of [`read_whole_file`].
+fn outlined(
+    path: &Path,
+    whole: Whole,
+    byte_len: u64,
+    mtime: SystemTime,
+    full_cap: Option<u64>,
+    cache: &OutlineCache,
+) -> Body {
+    let file_type = detect_file_type_with_content(path, &whole.text);
+    // The outline parses the file without its byte-order mark, as search
+    // does; the full view prints the bytes as they are, because its hash
+    // anchors must match what `tilth_write` reads from disk.
+    let text = strip_bom(&whole.text);
+    let code = declared(cache, path, file_type, text);
+    let max_lines = outline::max_lines(is_capped(byte_len, full_cap));
+    let outline = FileOutline::of(file_type, max_lines, code, || {
+        cache.text_outline(path, mtime, max_lines, |max_lines| {
+            outline::generate(path, file_type, text, max_lines)
+        })
+    });
+    match (full_cap, outline) {
+        // The whole of a very large file would blow up the MCP client's
+        // timeout and memory, so one without an outline shows its ends.
+        (Some(cap), outline) => Body::OverCap {
+            cap,
+            outline: outline.unwrap_or_else(|| FileOutline::ends_of(text)),
+        },
+        (None, Some(outline)) => Body::Large {
+            outline: Outlined::of(file_type, outline),
+            whole: Some(whole),
+        },
+        (None, None) => Body::Unoutlined(whole),
+    }
 }
 
 /// What `text`, the file at `path`, declares, when it is code.
@@ -1803,12 +1839,12 @@ pub(crate) mod tests {
         );
     }
 
-    // OGATE: "never-worse outline gate" — if the outline barely compresses
-    // (outline_tokens >= 80% of full-file tokens), return full content instead.
+    // `outline_saves_enough`: an outline of 80% of the full file's tokens or
+    // more saves too little, and the read returns the full content instead.
     #[test]
-    fn ogate_flat_file_over_the_budget_gets_its_outline_cut_to_fit() {
+    fn flat_file_over_the_budget_gets_its_outline_cut_to_fit() {
         use std::fmt::Write as _;
-        // The same flat file as the OGATE test below, read under a budget its
+        // The same flat file as the test below, read under a budget its
         // full view cannot fit. Falling back to the full view and cutting it
         // there showed the first few functions and hid the rest. The outline
         // path keeps every name it can and says what it left out.
@@ -1845,25 +1881,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ogate_flat_file_returns_full_when_outline_barely_compresses() {
+    fn flat_file_returns_full_when_outline_barely_compresses() {
         use std::fmt::Write as _;
         // A file of empty-body one-liner fns. The signature IS essentially the
         // whole source line (only ` {}` is dropped), so any signature-bearing
-        // outline is ≥80% of the full-file tokens and OGATE must fire. This holds
+        // outline is ≥80% of the full-file tokens and saves too little. This holds
         // regardless of the outline's per-entry formatting overhead, so the test
         // does not silently break if that format is ever tightened. Enough lines
         // to clear TOKEN_THRESHOLD (6k) — otherwise the small-file gate returns
-        // full before OGATE is even consulted, passing for the wrong reason.
+        // full before the outline is even made, passing for the wrong reason.
         let mut src = String::new();
         for i in 0..2000 {
             writeln!(src, "pub fn flat_{i}() {{}}").unwrap();
         }
         // ~2000 * ~21 bytes ≈ 43 KB ≈ 10.7k tokens (> TOKEN_THRESHOLD = 6k).
-        // Assert it so the test provably exercises OGATE rather than the
+        // Assert it so the test provably exercises the outline's rule, not the
         // small-file gate (which would also return `[full]`).
         assert!(
             estimate_tokens(src.len() as u64) > TOKEN_THRESHOLD,
-            "fixture must exceed TOKEN_THRESHOLD so OGATE, not the small-file gate, returns full"
+            "fixture must exceed TOKEN_THRESHOLD so the outline's rule, not the small-file gate, returns full"
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.rs");
@@ -1872,13 +1908,13 @@ pub(crate) mod tests {
         let cache = OutlineCache::new();
         let result = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
 
-        // Gate fired → full view. The header tag records the decision directly
-        // (an outline would read `[outline]`), and the trailing fn's body braces
-        // `() {}` only appear in verbatim full content — an outline renders the
-        // signature without the body.
+        // The header tag records the decision directly (an outline would read
+        // `[outline]`), and the trailing fn's body braces `() {}` only appear in
+        // verbatim full content — an outline renders the signature without the
+        // body.
         assert!(
             result.contains("[full]"),
-            "OGATE must return the full view; header was: {}",
+            "an outline that saves too little must give way to the full view; header was: {}",
             result.lines().next().unwrap_or("")
         );
         assert!(
@@ -1888,9 +1924,9 @@ pub(crate) mod tests {
     }
 
     /// Contrasting test: a large file with big function bodies compresses well
-    /// and must still return the OUTLINE (gate must NOT fire).
+    /// and must still return the OUTLINE.
     #[test]
-    fn ogate_large_compressible_file_returns_outline() {
+    fn large_compressible_file_returns_outline() {
         use std::fmt::Write as _;
         // Each function has a large body (many comment lines) so the outline
         // (which only shows the `fn` signature) is a tiny fraction of the
@@ -1916,7 +1952,7 @@ pub(crate) mod tests {
         let cache = OutlineCache::new();
         let result = read_whole(&path, View::Auto { anchors: false }, None, &cache).unwrap();
 
-        // Gate must NOT have fired: the output should be an outline, not full content.
+        // The output should be an outline, not full content.
         // An outline shows signatures but omits the body.
         assert!(
             result.contains("heavy_0"),
