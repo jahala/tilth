@@ -64,8 +64,10 @@ crates/tilth-core/src/
 │                    alone
 ├── lines.rs         LineRange: the lines from a first to a last, from 1,
 │                    both included. line_of, lines_of and lines_between
-│                    make one of a node or two points; no other file
-│                    turns a row into a line (tests/structure/lines.rs)
+│                    make one of a node or two points, and lines_through
+│                    one that takes in the line a definition ends on;
+│                    no other file turns a row into a line
+│                    (tests/structure/lines.rs)
 ├── parser.rs        The one parser: a text and a grammar give a tree,
 │                    bounded by the work it does and the levels of its
 │                    tree (clippy.toml forbids tree_sitter::Parser::new

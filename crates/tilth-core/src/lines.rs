@@ -118,6 +118,17 @@ pub fn lines_between(start: Point, end: Point) -> LineRange {
     }
 }
 
+/// The lines from the one `start` is on through the one `end` is on, though
+/// a text that ends at column 0 holds nothing of the last.
+///
+/// Search, call sites and the diff's look-up of a declaration count this way,
+/// so the lines they give a C `#define` take in the one after it. For all
+/// else, [`lines_between`].
+#[must_use]
+pub fn lines_through(start: Point, end: Point) -> LineRange {
+    LineRange::one(line_at(start)).joined(LineRange::one(line_at(end)))
+}
+
 fn line_at(point: Point) -> u32 {
     point.row as u32 + 1
 }
@@ -170,5 +181,6 @@ mod tests {
         assert_eq!(lines_between(at(0, 0), at(2, 1)), range(1, 3));
         assert_eq!(lines_between(at(0, 0), at(2, 0)), range(1, 2));
         assert_eq!(lines_between(at(2, 0), at(2, 0)), range(3, 3));
+        assert_eq!(lines_through(at(0, 0), at(2, 0)), range(1, 3));
     }
 }

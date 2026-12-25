@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use super::file_metadata;
 use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
 use tilth_core::program::lang::outline_language;
-use tilth_core::program::lines::{line_of, lines_between};
+use tilth_core::program::lines::{line_of, lines_between, lines_through};
 use tilth_core::program::outline::{heading_text, parse_markdown};
 use tilth_core::program::parser;
 use tilth_core::program::scope::{
@@ -709,12 +709,11 @@ impl DefinitionWalk<'_> {
 
 /// The lines of what `node` defines, from its wrapper or from the decorators
 /// beside it, whichever is first: an expanded result shows a route's
-/// decorator. A C macro's node ends on the line after it, and that line is in.
+/// decorator.
 fn range(node: tree_sitter::Node, wrapper_start: Option<tree_sitter::Point>) -> LineRange {
     let own = wrapper_start.unwrap_or_else(|| node.start_position());
     let start = decorators_start(node).map_or(own, |start| start.min(own));
-    let end = node.end_position();
-    lines_between(start, end).joined(lines_between(end, end))
+    lines_through(start, node.end_position())
 }
 
 /// Whether the children of `node` sit one nesting level deeper than `node`,

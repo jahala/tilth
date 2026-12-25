@@ -476,10 +476,10 @@ fn siblings(out: &mut String, siblings: &Capped<ResolvedSibling>, path: &str) {
 fn line_list(lines: &[u32]) -> String {
     let mut runs: Vec<LineRange> = Vec::new();
     for &line in lines {
-        let line = LineRange::one(line);
+        let alone = LineRange::one(line);
         match runs.last_mut() {
-            Some(run) if line.first() <= run.last() + 1 => *run = run.joined(line),
-            _ => runs.push(line),
+            Some(run) if line == run.last() || line == run.last() + 1 => *run = run.joined(alone),
+            _ => runs.push(alone),
         }
     }
     let parts: Vec<String> = runs
@@ -919,6 +919,12 @@ pub(crate) mod tests {
         let lines = line_list(&[2, 3, 4, 9]);
         heading(&mut out, "a.ts", &lines, "4 usages", Some("function host"));
         assert_eq!(out, "\n\n### a.ts:2-4,9 [4 usages in function host]");
+    }
+
+    #[test]
+    fn lines_out_of_order_are_no_run() {
+        assert_eq!(line_list(&[114, 125, 123]), "114,125,123");
+        assert_eq!(line_list(&[241, 235]), "241,235");
     }
 
     /// The message for `target`, whose `name` has no call site.

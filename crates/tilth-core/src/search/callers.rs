@@ -13,7 +13,7 @@ use streaming_iterator::StreamingIterator;
 use crate::error::TilthError;
 use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
-use crate::lines::{LineRange, line_of, lines_of};
+use crate::lines::{LineRange, line_of, lines_through};
 use crate::parsed::Parsed;
 use crate::search::scope::Caller;
 use crate::search::walk::Walk;
@@ -485,11 +485,8 @@ fn find_enclosing_function(
                     .any(|around| FUNCTION_KINDS.contains(&around.kind()))
             };
             let is_callable = !thing.is_binding() || holds_function();
-            (
-                Caller::Definition(path),
-                Some(lines_of(definition)),
-                is_callable,
-            )
+            let range = lines_through(definition.start_position(), definition.end_position());
+            (Caller::Definition(path), Some(range), is_callable)
         }
         None => (Caller::TopLevel, None, false),
     }

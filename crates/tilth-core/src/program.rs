@@ -38,7 +38,7 @@ pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }
 pub mod lines {
-    pub use crate::lines::{line_of, lines_between, lines_of};
+    pub use crate::lines::{line_of, lines_between, lines_of, lines_through};
 }
 pub mod manifests {
     pub use crate::manifests::{cargo_members, npm_members};

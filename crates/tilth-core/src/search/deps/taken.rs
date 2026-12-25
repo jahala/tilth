@@ -19,7 +19,7 @@ use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
-use crate::lines::{LineRange, line_of, lines_of};
+use crate::lines::{LineRange, line_of, lines_through};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -565,9 +565,10 @@ impl Defined {
                                     .extended_type
                                     .and_then(|read| read(child, parsed.text()))
                                     .and_then(|name| parts(name).pop());
+                                let (start, end) = (child.start_position(), child.end_position());
                                 let place = Place {
                                     file,
-                                    lines: lines_of(child),
+                                    lines: lines_through(start, end),
                                     thing,
                                     is_outlined,
                                     held,

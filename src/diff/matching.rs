@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::program::lang::outline_language;
-use tilth_core::program::lines::{line_of, lines_of};
+use tilth_core::program::lines::{line_of, lines_through};
 use tilth_core::program::outline::{header_end, walk_top_level};
 use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 
@@ -456,7 +456,7 @@ fn text_signature_key(signature: Option<&str>) -> u64 {
     hash_string(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The function and Rust impl nodes of one tree, by the last line of each,
+/// The function and Rust impl nodes of one tree, by the line each ends on,
 /// so a symbol finds its node without scanning every node.
 struct DeclarationNodes<'t> {
     functions: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
@@ -480,7 +480,8 @@ impl<'t> DeclarationNodes<'t> {
                 None
             };
             if let Some(map) = by_end {
-                map.entry(lines_of(node).last()).or_default().push(node);
+                let lines = lines_through(node.start_position(), node.end_position());
+                map.entry(lines.last()).or_default().push(node);
             }
             if cursor.goto_first_child() || cursor.goto_next_sibling() {
                 continue;
