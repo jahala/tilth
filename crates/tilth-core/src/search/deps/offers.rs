@@ -1,6 +1,7 @@
 //! The names a file offers others, and which of them the search for its
 //! dependents looks for.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use super::importers::Importer;
@@ -21,8 +22,89 @@ use crate::types::{Lang, OutlineEntry, OutlineKind};
 /// about this file.
 pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 
+/// The names a file offers.
+pub(super) struct Offers<'a> {
+    /// Each as a use spells it, sorted.
+    names: Vec<String>,
+    /// Those whose calls say less of the file, the least telling last: an
+    /// interface's methods, since a call by name may run any implementation;
+    /// what the file only declares; and what a class in a namespace holds.
+    weaker: [HashSet<&'a str>; 3],
+}
+
+impl<'a> Offers<'a> {
+    /// What the file whose outline is `entries` offers: nothing where it has
+    /// no tree, `parsed`. What another file imports of it, if it
+    /// `is_importable`, may be a prototype; a source file's are of what it
+    /// calls itself.
+    pub(super) fn of(
+        parsed: Option<&'a Parsed>,
+        entries: &'a [OutlineEntry],
+        is_importable: bool,
+    ) -> Self {
+        let header = parsed.filter(|_| is_importable);
+        let prototypes = header.map_or_else(Vec::new, prototypes);
+        let names = parsed.map_or_else(Vec::new, |parsed| {
+            exported_names(entries, &prototypes, parsed.lang())
+        });
+        Self {
+            names: names.into_iter().map(str::to_owned).collect(),
+            weaker: [
+                declared_only(entries),
+                prototypes.into_iter().collect(),
+                held_by_members(entries),
+            ],
+        }
+    }
+
+    /// How many there are.
+    pub(super) fn count(&self) -> usize {
+        self.names.len()
+    }
+
+    /// The names to search for call sites, and the ones left out: all of them
+    /// up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
+    /// without an import that names this one, then the names the most
+    /// `importers` name in their import statements, then those that are not
+    /// `weaker`, then the longest.
+    ///
+    /// Ranked by how many files mention a name, in the whole tree or in the
+    /// importers' text, the generic names won: `new`, `default` and `build`
+    /// took ripgrep's searcher from 14 dependents to 68, nearly all of them
+    /// false. An import statement names what a file takes from this one.
+    pub(super) fn chosen(
+        self,
+        importers: &[Importer],
+        types: &HashSet<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        if self.names.len() <= MAX_EXPORTED_SYMBOLS {
+            return (self.names, Vec::new());
+        }
+        let imported_by = |name: &str| {
+            let statements = importers.iter().map(|i| i.statements.as_bytes());
+            statements.filter(|text| mentions(text, name)).count()
+        };
+        let mut searched = self.names;
+        searched.sort_by_cached_key(|name| {
+            let is_type = types.contains(name.as_str());
+            // `None`, a name in no set, comes first.
+            let mut weaker = self.weaker.iter();
+            let weaker = weaker.position(|names| names.contains(name.as_str()));
+            (
+                Reverse(is_type),
+                Reverse(imported_by(name)),
+                weaker,
+                Reverse(name.len()),
+                name.clone(),
+            )
+        });
+        let unsearched = searched.split_off(MAX_EXPORTED_SYMBOLS);
+        (searched, unsearched)
+    }
+}
+
 /// The names of the functions `parsed` declares for another file to define.
-pub(super) fn prototypes(parsed: &Parsed) -> Vec<&str> {
+fn prototypes(parsed: &Parsed) -> Vec<&str> {
     let read = spec(parsed.lang()).imports.prototypes;
     let names = read.map(|read| read(parsed.root())).into_iter().flatten();
     names
@@ -63,7 +145,7 @@ pub(super) fn exported_names<'a>(
 
 /// The names `entries` and their members only declare, without a body: an
 /// interface's or a trait's methods.
-pub(super) fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
+fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
     let with_members = entries
         .iter()
         .chain(entries.iter().flat_map(|e| &e.children));
@@ -75,59 +157,13 @@ pub(super) fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
 
 /// The names that only what the members of `entries` hold has: a method of a
 /// class in a namespace.
-pub(super) fn held_by_members(entries: &[OutlineEntry]) -> HashSet<&str> {
+fn held_by_members(entries: &[OutlineEntry]) -> HashSet<&str> {
     let members = entries.iter().flat_map(|entry| &entry.children);
     let nearer = entries.iter().chain(members);
     let nearer: HashSet<&str> = nearer.flat_map(OutlineEntry::names).collect();
     let names = with_members(entries).into_iter();
     let names = names.flat_map(OutlineEntry::names);
     names.filter(|name| !nearer.contains(name)).collect()
-}
-
-/// The names to search for call sites, and the ones left out: all of
-/// them up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
-/// without an import that names this one, then the names the most
-/// `importers` name in their import statements, then the names in none of the
-/// `weaker` sets before those of the first, and so on, then the longest.
-/// Ranked by how many files mention a name, in the whole tree or in the
-/// importers' text, the generic names won: `new`, `default` and `build`
-/// took ripgrep's searcher from 14 dependents to 68, nearly all of them
-/// false. An import statement names what a file takes from this one. A
-/// call of an interface method by name may run any implementation, so it
-/// is weaker evidence of a dependent than a call of a function. What a class
-/// in a namespace holds is weaker than the class and the functions beside it.
-pub(super) fn choose_names(
-    names: Vec<String>,
-    importers: &[Importer],
-    types: &HashSet<&str>,
-    weaker: &[HashSet<&str>],
-) -> (Vec<String>, Vec<String>) {
-    if names.len() <= MAX_EXPORTED_SYMBOLS {
-        return (names, Vec::new());
-    }
-    let mut ranked: Vec<(bool, usize, Option<usize>, String)> = names
-        .into_iter()
-        .map(|name| {
-            let imported_by = importers
-                .iter()
-                .filter(|i| mentions(i.statements.as_bytes(), &name))
-                .count();
-            let is_type = types.contains(name.as_str());
-            // `None`, a name in no set, comes first.
-            let weaker = weaker.iter().position(|names| names.contains(&*name));
-            (is_type, imported_by, weaker, name)
-        })
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| b.3.len().cmp(&a.3.len()))
-            .then_with(|| a.3.cmp(&b.3))
-    });
-    let mut searched: Vec<String> = ranked.into_iter().map(|(.., name)| name).collect();
-    let unsearched = searched.split_off(MAX_EXPORTED_SYMBOLS);
-    (searched, unsearched)
 }
 
 /// `entries` and all they hold, each before what it holds. The outline lists the

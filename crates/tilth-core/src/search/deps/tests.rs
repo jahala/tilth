@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
+use super::offers::exported_names;
 use super::*;
 use crate::imports::resolves_imports;
 

@@ -84,9 +84,8 @@ impl<'a> Target<'a> {
     }
 
     /// `parsed`, the file at `path`, as a dependent, for its use of the names
-    /// of the target. `None` for the target itself, whose
-    /// calls are references to itself, and for a file with nothing that can
-    /// reach it.
+    /// of the target. `None` for the target itself, whose calls are references
+    /// to itself.
     fn dependent(
         &self,
         path: &Path,
@@ -104,64 +103,42 @@ impl<'a> Target<'a> {
             .into_iter()
             .map(|(node, name, site)| (node, (name, site)))
             .unzip();
-        let bindings = importer.map_or(&[][..], |importer| &importer.bindings);
-        let imports = &spec(parsed.lang()).imports;
-        let members = imports.package.as_ref().map(|package| &package.members);
-        let is_by_directory = matches!(members, Some(Members::Directory { .. }));
-        let of_file = (importer.is_some() || is_by_directory).then(|| Names::new(parsed));
-        let imported = importer.zip(of_file.as_ref());
+        let file = Calling::new(path, parsed, importer);
         let exports = self.exports.as_ref();
-        let reading = exports.and_then(|exports| exports.read(path, parsed, &sites, bindings));
-        // A file that declares the target as its module (through `#[path]`)
-        // is of its build package, whatever its place.
-        let declares_target = importer.is_some_and(|i| i.via.is_none() && i.declares);
-        let other_package = !self.private_names.is_empty()
-            && !declares_target
-            && manifest_root(path, self.lang.as_slice()) != self.build_package;
+        let reading =
+            exports.and_then(|exports| exports.read(path, parsed, &sites, file.bindings()));
         let reading = reading.unwrap_or_default();
-        let meanings = reading.calls.into_iter().map(Some);
-        // `os.Open()`: a package that is a directory passes on no function of
-        // another.
-        let is_elsewhere = |callee: Node| {
-            let through = receiver(callee, parsed.text()).unwrap_or_default();
-            let module = Binding::source(through);
-            let names = of_file.as_ref().filter(|_| is_by_directory);
-            let first = first_name(callee, parsed).unwrap_or(callee);
-            !bindings.contains(&module)
-                && names.is_some_and(|names| names.binds(&module) && !names.is_own(first, false))
-        };
-        let calls = names
-            .into_iter()
-            .zip(sites)
-            .zip(meanings.chain(std::iter::repeat(None)))
-            .filter(|((_, (name, _)), _)| !(other_package && self.private_names.contains(name)))
-            .filter_map(|((node, (name, m)), meaning)| {
-                let is_elsewhere = is_elsewhere(node);
-                if is_elsewhere && self.is_importable {
-                    return None;
-                }
-                let mut link = link(node, parsed, &m, imported, &self.top_level);
-                if link != Link::Imports && self.is_at_the_path_of(node, path, parsed, manifests) {
-                    link = Link::Imports;
-                }
-                if let Some(Meaning::Target(said) | Meaning::UnlessNearer(said, _)) = meaning {
-                    link = link.min(said);
-                }
-                if reading.same_package && !is_elsewhere {
-                    link = link.min(Link::SamePackage);
-                }
-                let call = Call {
-                    link,
-                    in_test: m.in_test,
-                    caller: m.caller,
-                    name,
-                    line: m.line,
-                };
-                let is_looked_for = call.link == Link::Imports || searched.contains(&call.name);
-                (is_looked_for && meaning != Some(Meaning::Another)).then_some((call, meaning))
-            });
-        let uses = reading.uses.into_iter();
+        let is_apart = self.is_apart_from(path, importer);
+        let meanings = reading.calls.into_iter();
+        let meanings = meanings.chain(std::iter::repeat(Meaning::Unsaid));
+        let sites = names.into_iter().zip(sites).zip(meanings);
+        let calls = sites.filter_map(|((node, (name, site)), meaning)| {
+            let is_elsewhere = file.is_elsewhere(node);
+            if meaning == Meaning::Another
+                || is_apart && self.private_names.contains(&name)
+                || is_elsewhere && self.is_importable
+            {
+                return None;
+            }
+            let mut link = file.link(node, &site, self, manifests);
+            if let Meaning::Target(said) | Meaning::UnlessNearer(said, _) = meaning {
+                link = link.min(said);
+            }
+            if reading.same_package && !is_elsewhere {
+                link = link.min(Link::SamePackage);
+            }
+            let is_looked_for = link == Link::Imports || searched.contains(&name);
+            let call = Call {
+                caller: site.caller,
+                name,
+                line: site.line,
+                link,
+                in_test: site.in_test,
+            };
+            is_looked_for.then_some((call, meaning))
+        });
         let import_lines = reading.import_lines.into_iter();
+        let nearer = reading.nearer.into_iter();
         let mut found = Found {
             dependent: Dependent {
                 import_lines: import_lines.map(ImportLine::outside_tests).collect(),
@@ -170,42 +147,126 @@ impl<'a> Target<'a> {
             },
             if_program_wide: Vec::new(),
             is_program_wide: reading.is_program_wide,
-            unless_nearer: reading
-                .nearer
-                .into_iter()
-                .map(|n| (n, Vec::new()))
-                .collect(),
+            unless_nearer: nearer.map(|nearer| (nearer, Vec::new())).collect(),
             defines: reading.defines,
             own_names: defined_in(parsed, searched),
         };
-        for (call, meaning) in calls.chain(uses.map(|(call, meaning)| (call, Some(meaning)))) {
-            let calls = match meaning {
-                Some(Meaning::IfProgramWide) => &mut found.if_program_wide,
-                Some(Meaning::UnlessNearer(_, place)) => &mut found.unless_nearer[place].1,
-                _ => &mut found.dependent.calls,
-            };
-            calls.push(call);
+        for (call, meaning) in calls.chain(reading.uses) {
+            found.add(call, meaning);
         }
         Some(found)
     }
 
-    /// Whether the call of `callee` in `parsed`, the file at `path`, says by a
-    /// path from a word of the language's own that this file defines what it
-    /// calls: Rust's `crate::classify::classify()`.
-    fn is_at_the_path_of(
+    /// Whether the file at `path` is of another build package, and so cannot
+    /// use the private names. One that declares the target as its module
+    /// (through `#[path]`) is of the target's, whatever its place.
+    fn is_apart_from(&self, path: &Path, importer: Option<&Importer>) -> bool {
+        let declares_target = importer.is_some_and(|i| i.via.is_none() && i.declares);
+        !self.private_names.is_empty()
+            && !declares_target
+            && manifest_root(path, self.lang.as_slice()) != self.build_package
+    }
+}
+
+/// A file that calls names the target has, as those calls are judged.
+struct Calling<'f> {
+    path: &'f Path,
+    parsed: &'f Parsed,
+    /// What it imports of the target.
+    importer: Option<&'f Importer>,
+    /// What its own text gives a meaning. `None` where nothing asks: it does
+    /// not import the target, and its packages are no directories.
+    names: Option<Names<'f>>,
+    /// A package of its language is a directory.
+    is_by_directory: bool,
+}
+
+impl<'f> Calling<'f> {
+    fn new(path: &'f Path, parsed: &'f Parsed, importer: Option<&'f Importer>) -> Self {
+        let package = spec(parsed.lang()).imports.package.as_ref();
+        let is_by_directory =
+            package.is_some_and(|package| matches!(package.members, Members::Directory { .. }));
+        let is_asked = importer.is_some() || is_by_directory;
+        Self {
+            path,
+            parsed,
+            importer,
+            names: is_asked.then(|| Names::new(parsed)),
+            is_by_directory,
+        }
+    }
+
+    /// What its imports of the target bind.
+    fn bindings(&self) -> &'f [Binding] {
+        self.importer
+            .map_or(&[], |importer| importer.bindings.as_slice())
+    }
+
+    /// Whether the call of `callee` is written through a package it imports
+    /// that is not the target's, as `os.Open()` is: a package that is a
+    /// directory passes on no function of another.
+    fn is_elsewhere(&self, callee: Node) -> bool {
+        let Some(names) = self.names.as_ref().filter(|_| self.is_by_directory) else {
+            return false;
+        };
+        let module = Binding::source(receiver(callee, self.parsed.text()).unwrap_or_default());
+        let first = first_name(callee, self.parsed).unwrap_or(callee);
+        !self.bindings().contains(&module) && names.binds(&module) && !names.is_own(first, false)
+    }
+
+    /// How the way the call `site` of `callee` is written ties it to `target`.
+    fn link(
         &self,
         callee: Node,
-        path: &Path,
-        parsed: &Parsed,
+        site: &CallerMatch,
+        target: &Target<'_>,
         manifests: &Manifests,
-    ) -> bool {
-        let (text, lang) = (parsed.text(), parsed.lang());
-        let start = first_name(callee, parsed);
+    ) -> Link {
+        let is_tied = self.binds(callee, site, &target.top_level)
+            || self.leads_to(target.path, callee, manifests);
+        if is_tied { Link::Imports } else { Link::ByName }
+    }
+
+    /// Whether an import of the target ties the call `site` of `callee`: it
+    /// binds the first name the call is written with (the called name, in a
+    /// bare call) or the module it is written through, or it binds every name
+    /// of the target and the call is bare or written through one of its
+    /// `top_level` names. None does where the file gives the first name a
+    /// meaning of its own. Where a dot follows a value alone, as in Rust, a
+    /// call is written through a module by `::`.
+    fn binds(&self, callee: Node, site: &CallerMatch, top_level: &HashSet<&str>) -> bool {
+        let (Some(names), Some(head)) = (&self.names, site.head.as_deref()) else {
+            return false;
+        };
+        let text = self.parsed.text();
+        let is_scoped = text[..callee.start_byte()].trim_end().ends_with("::");
+        let dot_follows_value = spec(self.parsed.lang()).call_forms.dot_follows_value;
+        let can_name_module = is_scoped || !dot_follows_value;
+        let mut written = parts(receiver(callee, text).unwrap_or_default());
+        written.push(text[callee.byte_range()].to_string());
+        let is_bound = self.bindings().iter().any(|binding| match binding {
+            Binding::Source { name } => {
+                let module = parts(name);
+                can_name_module && !module.is_empty() && written.starts_with(&module)
+            }
+            Binding::Member { name, .. } => name == head,
+            Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
+        });
+        let first = first_name(callee, self.parsed).unwrap_or(callee);
+        is_bound && !names.is_own(first, is_scoped)
+    }
+
+    /// Whether the call of `callee` says by a path from a word of the
+    /// language's own that the file at `target` defines what it calls: Rust's
+    /// `crate::classify::classify()`.
+    fn leads_to(&self, target: &Path, callee: Node, manifests: &Manifests) -> bool {
+        let (text, lang) = (self.parsed.text(), self.parsed.lang());
+        let start = first_name(callee, self.parsed);
         let written = start.map_or_else(Vec::new, |start| written_out(start, text, lang));
         let mut files = written
             .iter()
-            .flat_map(|reference| reference.resolve(path, lang, manifests));
-        files.any(|file| canonical::path(&file).is_ok_and(|file| file == self.path))
+            .flat_map(|reference| reference.resolve(self.path, lang, manifests));
+        files.any(|file| canonical::path(&file).is_ok_and(|file| file == target))
     }
 }
 
@@ -228,6 +289,16 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
+    /// Takes in a call, or a use of a type, by what the file says it means.
+    fn add(&mut self, call: Call, meaning: Meaning) {
+        let calls = match meaning {
+            Meaning::IfProgramWide => &mut self.if_program_wide,
+            Meaning::UnlessNearer(_, place) => &mut self.unless_nearer[place].1,
+            _ => &mut self.dependent.calls,
+        };
+        calls.push(call);
+    }
+
     /// What it is once every file is read: whether one `is_program_wide`, the
     /// packages that hold a type of each name the target has one of, and how
     /// many files define each name.
@@ -365,44 +436,6 @@ pub(super) fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec
     };
     used_by.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)));
     used_by
-}
-
-/// How the file's imports of the target, as `importer` found them, tie its
-/// call `m` of `callee` in `parsed`: an import binds the first name the call is
-/// written with (the called name, in a bare call) or the module it is written
-/// through, or an import binds every name of the target and the call is bare or
-/// written through one of its `top_level` names. None does where the file gives
-/// the first name a meaning of its own. Where a dot follows a value alone, as
-/// in Rust, a call is written through a module by `::`.
-fn link(
-    callee: Node,
-    parsed: &Parsed,
-    m: &CallerMatch,
-    importer: Option<(&Importer, &Names)>,
-    top_level: &HashSet<&str>,
-) -> Link {
-    let (Some((importer, names)), Some(head)) = (importer, m.head.as_deref()) else {
-        return Link::ByName;
-    };
-    let text = parsed.text();
-    let is_scoped = text[..callee.start_byte()].trim_end().ends_with("::");
-    let can_name_module = is_scoped || !spec(parsed.lang()).call_forms.dot_follows_value;
-    let mut written = parts(receiver(callee, text).unwrap_or_default());
-    written.push(text[callee.byte_range()].to_string());
-    let bound = importer.bindings.iter().any(|binding| match binding {
-        Binding::Source { name } => {
-            let module = parts(name);
-            can_name_module && !module.is_empty() && written.starts_with(&module)
-        }
-        Binding::Member { name, .. } => name == head,
-        Binding::Glob => m.qualifier.is_none() || top_level.contains(head),
-    });
-    let first = first_name(callee, parsed).unwrap_or(callee);
-    if bound && !names.is_own(first, is_scoped) {
-        Link::Imports
-    } else {
-        Link::ByName
-    }
 }
 
 /// The node of the first name of what the call of `callee` is written through.

@@ -34,7 +34,7 @@ use dependents::{Target, Wide, add_importers, callers_of, in_order};
 use importers::{PassesOn, Search, importers_of, with_reexport_importers};
 use names::Exports;
 pub use offers::MAX_EXPORTED_SYMBOLS;
-use offers::{choose_names, declared_only, exported_names, held_by_members, prototypes};
+use offers::Offers;
 use taken::{User, Uses};
 
 /// Result of a full dependency analysis for a single file.
@@ -233,14 +233,8 @@ pub fn analyze_deps(
     let parsed = read_target(path, lang)?;
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
     let importable = lang.is_none_or(|lang| reached_by_import(path, lang, manifests));
-    // A source file's prototypes are of what it calls itself.
-    let header = parsed.as_ref().filter(|_| importable);
-    let prototypes = header.map_or_else(Vec::new, prototypes);
-    let names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        let names = exported_names(&entries, &prototypes, parsed.lang());
-        names.into_iter().map(str::to_owned).collect()
-    });
-    let exported_count = names.len();
+    let offers = Offers::of(parsed.as_ref(), &entries, importable);
+    let exported_count = offers.count();
 
     // The files that import this one. What their import statements name
     // is what other files use, so past the cap those names are searched
@@ -260,12 +254,7 @@ pub fn analyze_deps(
     )?;
     let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
     let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
-    let weaker = [
-        declared_only(&entries),
-        prototypes.into_iter().collect(),
-        held_by_members(&entries),
-    ];
-    let (searched, unsearched) = choose_names(names, &direct, &types, &weaker);
+    let (searched, unsearched) = offers.chosen(&direct, &types);
 
     let (uses_local, uses_external) = parsed
         .as_ref()
