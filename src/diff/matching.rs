@@ -93,10 +93,10 @@ fn renamed(old: &DiffSymbol) -> ChangeType {
     }
 }
 
-/// Three-phase symbol matching: identity → structural → fuzzy.
+/// The change to each symbol of a file, unchanged ones too, in file order.
 ///
-/// Returns a `SymbolChange` for **every** matched pair (including unchanged)
-/// plus any unmatched old (Deleted) and unmatched new (Added), in file order.
+/// Symbols pair by their identity, then by the structure of their text, then
+/// by how alike their texts are. One that nothing pairs was deleted or added.
 pub(crate) fn match_symbols(old: &[DiffSymbol], new: &[DiffSymbol]) -> Vec<SymbolChange> {
     let matched = match_with_texts(old, new).into_iter();
     matched.map(|(change, _)| change).collect()
@@ -107,123 +107,143 @@ pub(super) fn match_with_texts<'a>(
     old: &'a [DiffSymbol],
     new: &'a [DiffSymbol],
 ) -> Vec<Matched<'a>> {
-    let mut old_matched = vec![false; old.len()];
-    let mut new_matched = vec![false; new.len()];
-    let mut changes: Vec<Matched> = Vec::new();
+    let mut matching = Matching::new(old, new);
+    matching.pair_by_identity();
+    matching.pair_by_same_text();
+    matching.pair_by_similar_text();
+    matching.leave_the_rest_unpaired();
+    matching.in_file_order()
+}
 
-    // ------------------------------------------------------------------
-    // Phase 1: Identity match
-    // ------------------------------------------------------------------
-    let old_by_id = index_by_identity(old);
-    let new_by_id = index_by_identity(new);
+/// The symbols of a file on both sides, and what became of those taken so
+/// far.
+struct Matching<'a> {
+    old: &'a [DiffSymbol],
+    new: &'a [DiffSymbol],
+    /// Which of `old` and of `new` a change holds. Only [`Self::take`] sets
+    /// them.
+    old_taken: Vec<bool>,
+    new_taken: Vec<bool>,
+    changes: Vec<Matched<'a>>,
+}
 
-    for (id, old_indices) in &old_by_id {
-        if let Some(new_indices) = new_by_id.get(id) {
-            // Pair overloads by exact content-hash first, then the remainder
-            // by position. Naive positional zip mis-pairs a reordered or
-            // mid-list-inserted overload with its positional neighbour and
-            // reports a spurious edit.
-            for (oi, ni) in pair_overloads(old, new, old_indices, new_indices) {
-                let (o, n) = (&old[oi], &new[ni]);
-                old_matched[oi] = true;
-                new_matched[ni] = true;
-                let change = if o.content_hash == n.content_hash {
+impl<'a> Matching<'a> {
+    fn new(old: &'a [DiffSymbol], new: &'a [DiffSymbol]) -> Self {
+        Self {
+            old,
+            new,
+            old_taken: vec![false; old.len()],
+            new_taken: vec![false; new.len()],
+            changes: Vec::new(),
+        }
+    }
+
+    /// Takes the symbol `at` its index on each side that has it, and records
+    /// what became of it.
+    fn take(&mut self, at: Versions<usize>, change: ChangeType, confidence: MatchConfidence) {
+        let symbol = match at {
+            Versions::Old(old) => Versions::Old(&self.old[old]),
+            Versions::New(new) => Versions::New(&self.new[new]),
+            Versions::Both(old, new) => Versions::Both(&self.old[old], &self.new[new]),
+        };
+        if let Some(old) = at.before() {
+            self.old_taken[old] = true;
+        }
+        if let Some(new) = at.after() {
+            self.new_taken[new] = true;
+        }
+        self.changes.push(change_of(symbol, change, confidence));
+    }
+
+    /// The old and the new symbols no change holds yet, by their index.
+    fn left(&self) -> [Vec<Keyed<'a, usize>>; 2] {
+        [(self.old, &self.old_taken), (self.new, &self.new_taken)].map(|(symbols, taken)| {
+            let symbols = symbols.iter().enumerate();
+            symbols.filter(|&(at, _)| !taken[at]).collect()
+        })
+    }
+
+    /// Overloads share an identity. Where one side has more of them, the rest
+    /// are left to the steps after.
+    fn pair_by_identity(&mut self) {
+        let new_by_id = index_by_identity(self.new);
+        for (id, old) in index_by_identity(self.old) {
+            let Some(new) = new_by_id.get(&id) else {
+                continue;
+            };
+            for (old, new) in pair_overloads(self.old, self.new, &old, new) {
+                let (before, after) = (&self.old[old], &self.new[new]);
+                let change = if before.content_hash == after.content_hash {
                     ChangeType::Unchanged
                 } else {
-                    ChangeType::Edited(edit_between(o, n))
+                    ChangeType::Edited(edit_between(before, after))
                 };
-                changes.push(change_of(
-                    Versions::Both(o, n),
-                    change,
-                    MatchConfidence::Exact,
-                ));
+                self.take(Versions::Both(old, new), change, MatchConfidence::Exact);
             }
-            // Leftovers on either side fall through to the later phases.
         }
     }
 
-    // ------------------------------------------------------------------
-    // Phase 2: Structural hash match (unmatched only)
-    // ------------------------------------------------------------------
-    let same = same_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
-    for (old_idxs, new_idxs) in same {
-        for &oi in &old_idxs {
-            old_matched[oi] = true;
-        }
-        for &ni in &new_idxs {
-            new_matched[ni] = true;
-        }
-        if let ([oi], [ni]) = (&old_idxs[..], &new_idxs[..]) {
-            let (o, n) = (&old[*oi], &new[*ni]);
-            changes.push(change_of(
-                Versions::Both(o, n),
-                renamed(o),
-                MatchConfidence::Structural,
-            ));
-            continue;
-        }
-        // Ambiguous — every candidate on both sides stays unpaired.
-        let confidence = MatchConfidence::Ambiguous;
-        let gone = old_idxs.iter().map(|&oi| Versions::Old(&old[oi]));
-        let come = new_idxs.iter().map(|&ni| Versions::New(&new[ni]));
-        changes.extend(gone.map(|side| change_of(side, ChangeType::Deleted, confidence)));
-        changes.extend(come.map(|side| change_of(side, ChangeType::Added, confidence)));
-    }
-
-    // ------------------------------------------------------------------
-    // Phase 3: Fuzzy similarity (still-unmatched)
-    // ------------------------------------------------------------------
-    let similar = similar_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
-
-    // Greedy: the best pair first.
-    for ((oi, o), (ni, n), _) in similar {
-        if old_matched[oi] || new_matched[ni] {
-            continue;
-        }
-        old_matched[oi] = true;
-        new_matched[ni] = true;
-
-        let change = if o.identity.name == n.identity.name {
-            ChangeType::Edited(Edit::Body)
-        } else {
-            renamed(o)
-        };
-        changes.push(change_of(
-            Versions::Both(o, n),
-            change,
-            MatchConfidence::Fuzzy,
-        ));
-    }
-
-    // ------------------------------------------------------------------
-    // Remaining: unmatched old → Deleted, unmatched new → Added
-    // ------------------------------------------------------------------
-    for (i, matched) in old_matched.iter().enumerate() {
-        if !matched {
-            changes.push(change_of(
-                Versions::Old(&old[i]),
-                ChangeType::Deleted,
-                MatchConfidence::Exact,
-            ));
-        }
-    }
-    for (i, matched) in new_matched.iter().enumerate() {
-        if !matched {
-            changes.push(change_of(
-                Versions::New(&new[i]),
-                ChangeType::Added,
-                MatchConfidence::Exact,
-            ));
+    fn pair_by_same_text(&mut self) {
+        let [old, new] = self.left();
+        for (old, new) in same_text(&old, &new) {
+            if let (&[old], &[new]) = (&old[..], &new[..]) {
+                let change = renamed(&self.old[old]);
+                self.take(
+                    Versions::Both(old, new),
+                    change,
+                    MatchConfidence::Structural,
+                );
+                continue;
+            }
+            for old in old {
+                let at = Versions::Old(old);
+                self.take(at, ChangeType::Deleted, MatchConfidence::Ambiguous);
+            }
+            for new in new {
+                let at = Versions::New(new);
+                self.take(at, ChangeType::Added, MatchConfidence::Ambiguous);
+            }
         }
     }
 
-    // The phases walk hash maps, whose order changes from run to run. Sort
-    // so the output is the same every time, in file order.
-    changes.sort_by(|(a, _), (b, _)| {
-        let place = |c: &SymbolChange| (c.span(), c.qualified_name(), c.spans.before());
-        place(a).cmp(&place(b))
-    });
-    changes
+    /// The most alike first.
+    fn pair_by_similar_text(&mut self) {
+        let [old, new] = self.left();
+        for ((old, before), (new, after), _) in similar_text(&old, &new) {
+            if self.old_taken[old] || self.new_taken[new] {
+                continue;
+            }
+            let change = if before.identity.name == after.identity.name {
+                ChangeType::Edited(Edit::Body)
+            } else {
+                renamed(before)
+            };
+            self.take(Versions::Both(old, new), change, MatchConfidence::Fuzzy);
+        }
+    }
+
+    fn leave_the_rest_unpaired(&mut self) {
+        let [old, new] = self.left();
+        for (old, _) in old {
+            let at = Versions::Old(old);
+            self.take(at, ChangeType::Deleted, MatchConfidence::Exact);
+        }
+        for (new, _) in new {
+            let at = Versions::New(new);
+            self.take(at, ChangeType::Added, MatchConfidence::Exact);
+        }
+    }
+
+    /// The steps walk hash maps, whose order changes from run to run, so the
+    /// changes are sorted.
+    fn in_file_order(self) -> Vec<Matched<'a>> {
+        let mut changes = self.changes;
+        changes.sort_by(|(a, _), (b, _)| {
+            let place = |c: &SymbolChange| (c.span(), c.qualified_name(), c.spans.before());
+            place(a).cmp(&place(b))
+        });
+        changes
+    }
 }
 
 /// How alike two texts are, from 0 to 1, when one symbol may have become the
@@ -288,12 +308,6 @@ pub(super) fn edit_between(old: &DiffSymbol, new: &DiffSymbol) -> Edit {
     } else {
         Edit::Signature
     }
-}
-
-/// The symbols not yet matched, by their index.
-fn unmatched<'a>(symbols: &'a [DiffSymbol], matched: &[bool]) -> Vec<Keyed<'a, usize>> {
-    let symbols = symbols.iter().enumerate();
-    symbols.filter(|&(i, _)| !matched[i]).collect()
 }
 
 fn index_by_identity(symbols: &[DiffSymbol]) -> HashMap<SymbolIdentity, Vec<usize>> {
