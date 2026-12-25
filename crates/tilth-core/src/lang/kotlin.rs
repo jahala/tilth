@@ -3,6 +3,7 @@
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     ImportRules, Members, Package, Statements, is_under, module_by_stem, one_package,
     source_by_shape,
@@ -101,6 +102,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
             "constructor_delegation_call",
             "block",
         ],
+        doc_marks: DocMarks::BLOCK,
         ..EntryRules::COMMON
     },
     imports: IMPORTS,

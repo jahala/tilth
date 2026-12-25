@@ -1,6 +1,7 @@
 //! TypeScript language spec. Shares callee/sibling queries with JS/TSX.
 
 use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::javascript::{
     CALLEE_QUERY, CONSTANT, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
 };
@@ -54,6 +55,7 @@ pub(crate) const ENTRIES: EntryRules = EntryRules {
         "expression_statement",
         "assignment_expression",
     ],
+    doc_marks: DocMarks::BLOCK,
     ..EntryRules::COMMON
 };
 

@@ -6,7 +6,7 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::entries::doc_comment;
+use crate::lang::entries::{DocMarks, doc_comment};
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
@@ -153,11 +153,11 @@ fn is_declared(node: Node) -> bool {
 
 /// The comment above a member of a group documents the member. A declaration
 /// of one spec has its comment above the keyword.
-fn spec_doc(node: Node, lines: &[&str]) -> Option<String> {
+fn spec_doc(node: Node, lines: &[&str], marks: &DocMarks) -> Option<String> {
     let alone = node.parent().filter(|declaration| {
         ENTRIES.groups.contains(&declaration.kind()) && !has_child(*declaration, "(")
     });
-    doc_comment(alone.unwrap_or(node), lines)
+    doc_comment(alone.unwrap_or(node), lines, marks)
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

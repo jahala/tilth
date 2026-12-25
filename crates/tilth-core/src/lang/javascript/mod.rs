@@ -5,6 +5,7 @@ pub(crate) mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
     StdlibRule, StripFamily, TestRules,
@@ -62,6 +63,7 @@ pub(crate) const WORDS: OutlineWords = OutlineWords {
 /// or in another, `req.get = req.header = function () {}`.
 const ENTRIES: EntryRules = EntryRules {
     groups: &["expression_statement", "assignment_expression"],
+    doc_marks: DocMarks::BLOCK,
     ..EntryRules::COMMON
 };
 

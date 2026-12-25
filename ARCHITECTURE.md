@@ -1473,10 +1473,10 @@ So a new language is its own file and the lines that point at it:
   folders that hold tests in this language alone, tests inside
   application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
-  group definitions, which definitions are entries, the doc comment, the
-  signature, and the nodes that hold a definition's code where the
-  grammar gives them no `body` field, before which a signature ends), the
-  words its outline
+  group definitions, which definitions are entries, how a doc comment is
+  marked (`DocMarks`) and where it stands, the signature, and the nodes
+  that hold a definition's code where the grammar gives them no `body`
+  field, before which a signature ends), the words its outline
   prints (`OutlineWords`), and its `ImportRules`. An answer most
   languages share has a name, as `TestRules::BY_DIRECTORY`,
   `EntryRules::COMMON` and `OutlineWords::COMMON` do.
@@ -1596,7 +1596,11 @@ else an entry says is the outline's, or the language's where languages differ
 `companion object`, a C declaration of a variable (`struct bill { ... }
 bills[1];`) or the statement around an assignment or a TypeScript `namespace`
 does. A doc comment stands above the decorators and the wrapper of what it
-documents, and in Elixir it is the `@doc` above it. Python and
+documents, and in Elixir it is the `@doc` above it. It touches them. A blank
+line can stand between only below a mark that the language's tools read as the
+doc of the next definition (`DocMarks::next`: `/**`, Rust's `///`), and not
+where the comment opens the file, as a licence does. Rust's `//!` is of the
+module around it (`DocMarks::around`). Python and
 Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds, or in Elixir and Ruby the words it
 starts with, stand in the language's `ImportRules`, since the query there also

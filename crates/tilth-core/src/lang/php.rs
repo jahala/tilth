@@ -5,6 +5,7 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
     ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
@@ -78,6 +79,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     defines: DEFINES,
     entries: EntryRules {
         bodies: &["property_hook_list"],
+        doc_marks: DocMarks::BLOCK,
         ..EntryRules::COMMON
     },
     imports: IMPORTS,

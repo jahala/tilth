@@ -6,6 +6,7 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::is_under;
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
@@ -453,7 +454,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &["build.sbt"],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        doc_marks: DocMarks::BLOCK,
+        ..EntryRules::COMMON
+    },
     imports: imports::IMPORTS,
     names: NameRule {
         signs: &[],

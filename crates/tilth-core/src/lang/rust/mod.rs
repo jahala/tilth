@@ -6,7 +6,7 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::header_end;
+use crate::lang::entries::{DocMarks, header_end};
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, InSourceTests, LangSpec, ModuleAround, NameRule, OutlineWords,
     OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
@@ -169,6 +169,10 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 ]);
 
 const ENTRIES: EntryRules = EntryRules {
+    doc_marks: DocMarks {
+        around: &["//!", "/*!"],
+        ..DocMarks::BLOCK_OR_LINE
+    },
     // A macro reads by its name: its rules are its code.
     header_end: |node, kind, bodies, lines| match node.kind() {
         "macro_definition" => Some(node.child_by_field_name("name")?.end_position()),

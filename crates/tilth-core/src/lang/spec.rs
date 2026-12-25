@@ -12,7 +12,7 @@ use tree_sitter::{Node, Point};
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
-use crate::lang::entries::{doc_comment, header, header_end};
+use crate::lang::entries::{DocMarks, doc_comment, header, header_end};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::test_calls::called_tests;
 use crate::types::{Lang, OutlineKind, TestEntry};
@@ -331,8 +331,10 @@ pub(crate) struct EntryRules {
     pub(crate) groups: &'static [&'static str],
     /// Whether the node of a definition is an entry.
     pub(crate) is_entry: fn(Node) -> bool,
-    /// The doc comment of a node.
-    pub(crate) doc: fn(Node, &[&str]) -> Option<String>,
+    /// How its doc comments are marked.
+    pub(crate) doc_marks: DocMarks,
+    /// The doc comment of a node, given the lines of its file and `doc_marks`.
+    pub(crate) doc: fn(Node, &[&str], &DocMarks) -> Option<String>,
     /// The kinds of the nodes that hold a definition's code where the grammar
     /// gives them no `body` field: the accessors of a property.
     pub(crate) bodies: &'static [&'static str],
@@ -348,6 +350,7 @@ impl EntryRules {
     pub(crate) const COMMON: Self = Self {
         groups: &[],
         is_entry: |_| true,
+        doc_marks: DocMarks::NONE,
         doc: doc_comment,
         bodies: &[],
         header_end,

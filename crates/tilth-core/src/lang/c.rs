@@ -6,7 +6,7 @@ use std::path::Path;
 use tree_sitter::{Node, Point};
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::{header, header_end};
+use crate::lang::entries::{DocMarks, header, header_end};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
     header_name, module_by_stem, source_by_shape, text,
@@ -81,6 +81,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 pub(crate) const ENTRIES: EntryRules = EntryRules {
     // `struct bill { ... } bills[1];` defines a type as well as a variable.
     groups: &["declaration"],
+    // No standard sets them. These are what C's documentation tools read.
+    doc_marks: DocMarks {
+        next: &["/**", "///", "/*!", "//!"],
+        around: &[],
+    },
     header_end: macro_or_header_end,
     signature,
     ..EntryRules::COMMON

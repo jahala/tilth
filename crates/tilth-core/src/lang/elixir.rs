@@ -5,6 +5,7 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
     module_by_stem, text,
@@ -282,14 +283,12 @@ fn header_end(
 
 /// The text of the `@doc` or `@typedoc` above a definition, past the
 /// attributes that say more of it, such as `@spec` and `@impl`. A `@moduledoc`
-/// is one right before it alone.
-fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let nearest = node.prev_sibling()?;
-    let mut said = nearest;
+/// is of the module around it.
+fn doc(node: tree_sitter::Node, lines: &[&str], _: &DocMarks) -> Option<String> {
+    let mut said = node.prev_sibling()?;
     loop {
         match attribute_name(said, lines)? {
             "doc" | "typedoc" => break,
-            "moduledoc" if said == nearest => break,
             // An attribute that defines nothing itself.
             name if name != "moduledoc" && word(said, lines).is_empty() => {
                 said = said.prev_sibling()?;

@@ -3,6 +3,7 @@
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Statements, compact, last_name,
     module_by_stem, source_by_shape,
@@ -109,6 +110,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
             "willset_didset_block",
             "protocol_property_requirements",
         ],
+        doc_marks: DocMarks::BLOCK_OR_LINE,
         ..EntryRules::COMMON
     },
     imports: IMPORTS,
