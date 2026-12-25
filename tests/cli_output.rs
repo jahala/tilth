@@ -511,7 +511,7 @@ fn a_command_that_failed_on_the_way_exits_1() {
             (
                 1,
                 false,
-                "install error: invalid JSON in ",
+                "install error: ROOT/.gemini/settings.json: invalid JSON: ",
                 &["install gemini"],
             ),
         ],
