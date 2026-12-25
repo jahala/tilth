@@ -124,6 +124,7 @@ fn is_device(name: &str) -> bool {
 mod tests {
     use super::{normalize_path, path, plain};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn normalize_collapses_dot_and_parent_components() {
@@ -155,6 +156,34 @@ mod tests {
                 .starts_with(br"\\?\"),
             "{resolved:?}"
         );
+    }
+
+    /// A file that is replaced while its path is resolved resolves to its
+    /// path, or not at all, and never to another place.
+    #[test]
+    fn a_file_replaced_meanwhile_resolves_to_its_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, "0").unwrap();
+        let own = path(&file).unwrap();
+
+        let writer_done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let next = dir.path().join("next.txt");
+                for _ in 0..1_000 {
+                    // Windows refuses some of these while the file is open
+                    // elsewhere; the ones it takes are the test.
+                    let _ = std::fs::write(&next, "1").and_then(|()| std::fs::rename(&next, &file));
+                }
+                writer_done.store(true, Ordering::SeqCst);
+            });
+            while !writer_done.load(Ordering::SeqCst) {
+                if let Ok(seen) = path(&file) {
+                    assert_eq!(seen, own);
+                }
+            }
+        });
     }
 
     #[test]
