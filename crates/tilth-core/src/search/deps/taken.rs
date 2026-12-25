@@ -219,6 +219,8 @@ impl<'t> User<'t> {
     pub(super) fn takes(&self, taken: &Taken) -> BTreeSet<String> {
         let files = Files::new(&taken.files);
         let mut names = BTreeSet::new();
+        let words = self.words().values().flatten();
+        let words: Vec<&Word> = words.filter(|word| !self.is_own(word)).collect();
         for binding in &taken.bindings {
             match binding {
                 // Only the file that imports it has a name for a default.
@@ -233,12 +235,18 @@ impl<'t> User<'t> {
                 }
                 Binding::Source { .. } | Binding::Glob => {}
             }
-            for word in self.words().values().flatten() {
+            for word in &words {
                 let led = self.led(word, binding, &files).unwrap_or_default();
                 names.extend(word.path[led].iter().map(ToString::to_string));
             }
         }
         names
+    }
+
+    /// Whether the file itself gives the first name of `word` its meaning there.
+    fn is_own(&self, word: &Word<'t>) -> bool {
+        let is_scoped = self.parsed.text()[word.node.end_byte()..].starts_with("::");
+        self.names.is_own(word.node, is_scoped)
     }
 
     pub(crate) fn own(&self) -> &Defined {
@@ -813,6 +821,19 @@ mod tests {
                 "src/shop.rs: Till open"
             ]
         );
+    }
+
+    /// What a parameter of the module's name holds, no file says.
+    #[test]
+    fn a_name_the_file_binds_again_leads_to_no_file() {
+        let files = [
+            ("shop.py", "def ring():\n    pass\ndef close():\n    pass\n"),
+            (
+                "app.py",
+                "import shop\n\ndef a(shop):\n    shop.ring()\n\ndef b():\n    shop.close()\n",
+            ),
+        ];
+        assert_eq!(takes("app.py", &files), ["shop.py: close"]);
     }
 
     #[test]

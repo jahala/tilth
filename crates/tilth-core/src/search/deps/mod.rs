@@ -31,6 +31,7 @@ use crate::search::scope::{Caller, after_qualifier, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
+use bound::Names;
 use names::{Exports, Meaning, parts};
 use taken::{User, Uses};
 
@@ -380,6 +381,7 @@ impl<'a> Target<'a> {
             .map(|(node, name, site)| (node, (name, site)))
             .unzip();
         let bindings = importer.map_or(&[][..], |importer| &importer.bindings);
+        let imported = importer.map(|importer| (importer, Names::new(parsed)));
         let exports = self.exports.as_ref();
         let reading = exports.and_then(|exports| exports.read(path, parsed, &sites, bindings));
         // A file that declares the target as its module (through `#[path]`)
@@ -396,7 +398,7 @@ impl<'a> Target<'a> {
             .zip(meanings.chain(std::iter::repeat(None)))
             .filter(|((_, (name, _)), _)| !(other_package && self.private_names.contains(name)))
             .filter_map(|((node, (name, m)), meaning)| {
-                let mut link = link(node, parsed, &m, importer, &self.top_level);
+                let mut link = link(node, parsed, &m, imported.as_ref(), &self.top_level);
                 if link != Link::Imports && self.is_at_the_path_of(node, path, parsed, manifests) {
                     link = Link::Imports;
                 }
@@ -442,10 +444,7 @@ impl<'a> Target<'a> {
         manifests: &Manifests,
     ) -> bool {
         let (text, lang) = (parsed.text(), parsed.lang());
-        let first = receiver(callee, text).and_then(|path| path.split(|c| !is_word_char(c)).next());
-        let start = first
-            .filter(|first| !first.is_empty())
-            .and_then(|first| parsed.node_of(first));
+        let start = first_name(callee, parsed);
         let written = start.map_or_else(Vec::new, |start| written_out(start, text, lang));
         let mut files = written
             .iter()
@@ -646,16 +645,17 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
 /// call `m` of `callee` in `parsed`: an import binds the first name the call is
 /// written with (the called name, in a bare call) or the module it is written
 /// through, or an import binds every name of the target and the call is bare or
-/// written through one of its `top_level` names. Where a dot follows a value
-/// alone, as in Rust, a call is written through a module by `::`.
+/// written through one of its `top_level` names. None does where the file gives
+/// the first name a meaning of its own. Where a dot follows a value alone, as
+/// in Rust, a call is written through a module by `::`.
 fn link(
     callee: Node,
     parsed: &Parsed,
     m: &CallerMatch,
-    importer: Option<&Importer>,
+    importer: Option<&(&Importer, Names)>,
     top_level: &HashSet<&str>,
 ) -> Link {
-    let (Some(importer), Some(head)) = (importer, m.head.as_deref()) else {
+    let (Some((importer, names)), Some(head)) = (importer, m.head.as_deref()) else {
         return Link::ByName;
     };
     let text = parsed.text();
@@ -671,7 +671,21 @@ fn link(
         Binding::Member { name, .. } => name == head,
         Binding::Glob => m.qualifier.is_none() || top_level.contains(head),
     });
-    if bound { Link::Imports } else { Link::ByName }
+    let first = first_name(callee, parsed).unwrap_or(callee);
+    if bound && !names.is_own(first, is_scoped) {
+        Link::Imports
+    } else {
+        Link::ByName
+    }
+}
+
+/// The node of the first name of what the call of `callee` is written through.
+/// `None` for a bare call, and where that starts with no name.
+fn first_name<'t>(callee: Node, parsed: &'t Parsed) -> Option<Node<'t>> {
+    let through = receiver(callee, parsed.text())?;
+    let first = through.split(|c| !is_word_char(c)).next()?;
+    let first = (!first.is_empty()).then_some(first)?;
+    parsed.node_of(first)
 }
 
 /// A file found to import one of the files it was searched for.
@@ -3763,5 +3777,55 @@ mod tests {
                 ("user.py", 6, "start", Link::ByName),
             ])
         );
+    }
+
+    /// A name the calling file gives a meaning of its own is not the import's
+    /// there: a function beside an import of every name, or a parameter named as
+    /// an imported module.
+    #[test]
+    fn an_import_ties_no_call_of_a_name_the_file_binds_again() {
+        for (till, user, tied) in [
+            (
+                ("src/till.rs", "pub fn open() {}\npub fn shut() {}\n"),
+                (
+                    "src/user.rs",
+                    "use crate::till::*;\nfn open() {}\nfn a() { open(); }\nfn b() { shut(); }\n",
+                ),
+                [(3, "open", Link::ByName), (4, "shut", Link::Imports)],
+            ),
+            (
+                ("till.py", "def open_it():\n    pass\n"),
+                (
+                    "user.py",
+                    "import till\ndef a(till):\n    till.open_it()\ndef b():\n    till.open_it()\n",
+                ),
+                [(3, "open_it", Link::ByName), (5, "open_it", Link::Imports)],
+            ),
+            (
+                ("till.js", "export function open() {}\n"),
+                (
+                    "user.js",
+                    "import * as till from './till';\nfunction a(till) {\n  till.open();\n}\ntill.open();\n",
+                ),
+                [(3, "open", Link::ByName), (5, "open", Link::Imports)],
+            ),
+            (
+                ("till/till.go", "package till\n\nfunc Open() {}\n"),
+                (
+                    "user.go",
+                    "package m\n\nimport \"example.com/m/till\"\n\nfunc a(till T) { till.Open() }\nfunc b() { till.Open() }\n",
+                ),
+                [(5, "Open", Link::ByName), (6, "Open", Link::Imports)],
+            ),
+        ] {
+            let files = [
+                ("go.mod", "module example.com/m\n"),
+                ("src/lib.rs", "mod till;\nmod user;\n"),
+                till,
+                user,
+            ];
+            let tied = tied.map(|(line, name, link)| (user.0, line, name, link));
+            assert_eq!(calls_of(&files, till.0), owned(&tied), "{}", user.0);
+        }
     }
 }
