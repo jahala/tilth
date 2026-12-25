@@ -2,11 +2,12 @@
 //! callers walk and map visits.
 
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, mpsc};
 
-use ignore::{WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 
 use crate::error::TilthError;
 
@@ -246,28 +247,50 @@ impl ParallelWalk {
         }
     }
 
-    /// Hand every entry to a visitor `visitors` builds, one per thread, as
-    /// [`ignore::WalkParallel::run`] does. Once the flag is set, every
-    /// visitor quits at its next entry: the filter cannot stop the files
-    /// the walk has already queued.
-    pub fn run<'s, F>(self, mut visitors: F)
+    /// What the walk's visitors make of its files, each with its file, in path
+    /// order. `visitors` builds one visitor per thread, which may keep a
+    /// buffer or a parser of its own. A visitor is given each file and gives
+    /// back what it found there, if anything; one that breaks stops the walk
+    /// for every thread. An entry that cannot be read is left out.
+    ///
+    /// Once the flag is set, every visitor quits at its next entry: the filter
+    /// cannot stop the files the walk has already queued.
+    pub fn collect<T, V>(self, mut visitors: impl FnMut() -> V) -> Vec<(DirEntry, T)>
     where
-        F: FnMut() -> Box<
-            dyn FnMut(Result<ignore::DirEntry, ignore::Error>) -> WalkState + Send + 's,
-        >,
+        T: Send,
+        V: FnMut(&Path) -> ControlFlow<Option<T>, Option<T>> + Send,
     {
         let Self { walk, cancel } = self;
-        let cancel = &cancel;
+        let (sender, receiver) = mpsc::channel();
         walk.run(|| {
+            let (cancel, sender) = (&cancel, sender.clone());
             let mut visit = visitors();
             Box::new(move |entry| {
                 if cancel.is_set() {
-                    WalkState::Quit
-                } else {
-                    visit(entry)
+                    return WalkState::Quit;
                 }
+                let Ok(entry) = entry else {
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    return WalkState::Continue;
+                }
+                let (found, next) = match visit(entry.path()) {
+                    ControlFlow::Continue(found) => (found, WalkState::Continue),
+                    ControlFlow::Break(found) => (found, WalkState::Quit),
+                };
+                if let Some(found) = found {
+                    // It fails only without a receiver, which outlives the walk.
+                    let _ = sender.send((entry, found));
+                }
+                next
             })
         });
+        drop(sender);
+        let mut files: Vec<_> = receiver.into_iter().collect();
+        // The threads finish in any order.
+        files.sort_unstable_by(|(a, _), (b, _)| a.path().cmp(b.path()));
+        files
     }
 }
 
@@ -306,9 +329,8 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
-    use std::sync::Mutex;
 
-    /// Collect all file paths from a walker into a sorted Vec.
+    /// The paths of the files a walker visits, in path order.
     fn walk_paths(scope: &Path, glob: Option<&str>) -> Vec<PathBuf> {
         let walk = Walk {
             glob,
@@ -326,21 +348,11 @@ mod tests {
     }
 
     fn collect_walk_paths(w: ParallelWalk) -> Vec<PathBuf> {
-        let paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-        w.run(|| {
-            let paths = &paths;
-            Box::new(move |entry| {
-                if let Ok(e) = entry
-                    && e.file_type().is_some_and(|ft| ft.is_file())
-                {
-                    paths.lock().unwrap().push(e.into_path());
-                }
-                ignore::WalkState::Continue
-            })
-        });
-        let mut v = paths.into_inner().unwrap();
-        v.sort();
-        v
+        let files = w.collect(|| |_: &Path| ControlFlow::Continue(Some(())));
+        files
+            .into_iter()
+            .map(|(file, ())| file.into_path())
+            .collect()
     }
 
     fn extensions(paths: &[PathBuf]) -> HashSet<String> {
@@ -603,6 +615,62 @@ mod tests {
                     "glob {glob:?}, respect_gitignore={respect_gitignore}"
                 );
             }
+        }
+    }
+
+    /// Forty files in eight folders, for a walk whose threads share the work.
+    fn many_files() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..40 {
+            let dir = tmp.path().join(format!("d{}", i % 8));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("f{i}.rs")), "").unwrap();
+        }
+        tmp
+    }
+
+    #[test]
+    fn a_walk_gives_what_its_visitors_found_in_path_order() {
+        let tmp = many_files();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let found = walker(walk).unwrap().collect(|| {
+            |path: &Path| {
+                let name = path.file_name().unwrap().to_owned();
+                ControlFlow::Continue((name != "f7.rs").then_some(name))
+            }
+        });
+        for (file, name) in &found {
+            assert_eq!(file.file_name(), name, "a result stays with its file");
+        }
+        let paths: Vec<&Path> = found.iter().map(|(file, _)| file.path()).collect();
+        assert_eq!(paths.len(), 39, "a file with nothing found is left out");
+        assert!(paths.is_sorted(), "{paths:?}");
+    }
+
+    #[test]
+    fn a_visitor_that_breaks_ends_the_walk_and_its_last_find_counts() {
+        let tmp = many_files();
+        let config = WalkConfig {
+            threads: Some(NonZeroUsize::MIN),
+            ..WalkConfig::default()
+        };
+        for last in [Some(3), None] {
+            let walk = walker(Walk::new(tmp.path(), config)).unwrap();
+            let found = walk.collect(|| {
+                let mut seen = 0;
+                move |_: &Path| {
+                    seen += 1;
+                    if seen == 3 {
+                        ControlFlow::Break(last)
+                    } else {
+                        ControlFlow::Continue(Some(seen))
+                    }
+                }
+            });
+            let mut seen: Vec<i32> = found.into_iter().map(|(_, seen)| seen).collect();
+            seen.sort_unstable();
+            let want: Vec<i32> = [1, 2].into_iter().chain(last).collect();
+            assert_eq!(seen, want);
         }
     }
 

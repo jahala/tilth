@@ -1,6 +1,5 @@
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
 
 use super::file_metadata;
 
@@ -32,10 +31,6 @@ pub fn search(
 /// The display cap and the per-file collection bound are the same number in
 /// production. They are separate parameters so a test can raise one without
 /// the other and show that the bound leaves the displayed set untouched.
-#[expect(
-    clippy::too_many_lines,
-    reason = "reading goes through one Source in #308"
-)]
 fn search_capped(
     pattern: &str,
     walk: Walk<'_>,
@@ -54,147 +49,48 @@ fn search_capped(
         reason: QueryFault::Syntax(e.to_string()),
     })?;
 
-    let matches: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
-    let places: Mutex<Vec<FileMatches>> = Mutex::new(Vec::new());
-    let past_line_bound: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-    let walker = tilth_core::program::walk::walker(walk)?;
     // One clock for the per-file bound and the final sort, so both rank by
     // the same scores.
     let now = std::time::SystemTime::now();
-
-    walker.run(|| {
-        let matcher = &matcher;
-        let matches = &matches;
-        let places = &places;
-        let past_line_bound = &past_line_bound;
+    // Each file offers only its own first `per_file_cap`. The first
+    // `max_matches` of all are among them, since both follow one total
+    // order, so the bound changes nothing displayed. It bounds the hits held
+    // by files × cap, not by their number. It is decided inside one file, so
+    // it does not depend on thread timing, as a shared count would.
+    let keep_best = |hits: &mut Vec<Hit>| {
+        rank::retain_top_k(hits, pattern, walk.scope, context, now, per_file_cap);
+    };
+    let files = tilth_core::program::walk::walker(walk)?.collect(|| {
         let mut blocks = LineBlocks::new();
-
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
-
-            let path = entry.path();
-
-            let Ok(Some(mut file)) = OpenFile::open(path) else {
-                return ignore::WalkState::Continue;
-            };
-            let Ok(reader) = file.reader() else {
-                return ignore::WalkState::Continue;
-            };
-
-            let (file_lines, mtime) = file_metadata(path);
-
-            let mut file_matches = Vec::new();
-            let mut lines = Vec::new();
-            let mut searcher = Searcher::new();
-
-            // The file streams in blocks of whole lines, so a file of any
-            // size costs a block of memory, and a binary one has no text.
-            // A minified bundle is one long line: it is searched like any
-            // other, and the renderer shows a window of the matched line.
-            // A read error ends the file's search with the matches so far.
-            let _ = blocks.read(reader, |lines_before, text| {
-                // The sink fails only on a line that is not UTF-8, and the
-                // text holds none, so the search cannot fail.
-                let _ = searcher.search_slice(
-                    matcher,
-                    text.as_bytes(),
-                    UTF8(|line_num, line| {
-                        let line_num = (lines_before as u64 + line_num) as u32;
-                        lines.push(line_num);
-                        let mut hit = Hit::new(
-                            path,
-                            line_num,
-                            line,
-                            false,
-                            file_lines,
-                            mtime,
-                            HitKind::Usage,
-                        );
-                        hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
-                        file_matches.push(hit);
-                        Ok(true)
-                    }),
-                );
-                // Carry only the file's own top `per_file_cap` forward, from
-                // each block. The global top-N is always a subset of the
-                // per-block top-Ns under the same total order, so nothing
-                // displayed changes, while the collected set stays bounded by
-                // files × cap rather than by the hit count, and one file holds
-                // at most a block's matches.
-                rank::retain_top_k(
-                    &mut file_matches,
-                    pattern,
-                    walk.scope,
-                    context,
-                    now,
-                    per_file_cap,
-                );
-                ControlFlow::Continue(())
-            });
-
-            // A line of exactly the bound's length was read whole.
-            for hit in &mut file_matches {
-                hit.cut &= blocks.cut_a_line();
-            }
-
-            if !lines.is_empty() {
-                matches
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(file_matches);
-                places
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(FileMatches {
-                        path: path.to_path_buf(),
-                        lines,
-                    });
-            }
-            if blocks.cut_a_line() && hit_past_bound(path, matcher) {
-                past_line_bound
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(path.to_path_buf());
-            }
-
-            ignore::WalkState::Continue
-        })
+        let (matcher, keep_best) = (&matcher, &keep_best);
+        move |path: &Path| {
+            ControlFlow::Continue(hits_in_file(path, matcher, &mut blocks, keep_best))
+        }
     });
 
-    // The walk always completes, so `total` is the exact hit count and the
-    // discovered set no longer depends on thread timing — quitting on a racy
-    // shared counter made identical calls return different totals and silently
-    // miss whole files. What bounds the work is the per-file cap above, which
-    // is deterministic because it is decided inside one file. Of a match past
-    // that cap only the line number is kept.
-    let mut places = places
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let (mut matches, mut places) = (Vec::new(), Vec::new());
+    let mut past_line_bound = Vec::new();
+    for (file, found) in files {
+        if found.is_past_line_bound {
+            past_line_bound.push(file.path().to_path_buf());
+        }
+        if !found.lines.is_empty() {
+            matches.extend(found.best);
+            places.push(FileMatches {
+                path: file.into_path(),
+                lines: found.lines,
+            });
+        }
+    }
     let total = FileMatches::total(&places);
-    let mut all_matches = matches
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    rank::sort(&mut all_matches, pattern, walk.scope, context, now);
-    all_matches.truncate(max_matches);
-    let mut past_line_bound = past_line_bound
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    past_line_bound.sort();
+    rank::sort(&mut matches, pattern, walk.scope, context, now);
+    matches.truncate(max_matches);
 
     Ok(SearchResult {
         query: pattern.to_string(),
         scope: walk.scope.to_path_buf(),
         searched: walk.searched().to_path_buf(),
-        matches: all_matches,
+        matches,
         places: places.into(),
         total_found: total,
         definitions: 0,
@@ -207,6 +103,77 @@ fn search_capped(
         held: vec![pattern.to_string()],
         other_owners: Vec::new(),
         hits: matcher,
+    })
+}
+
+/// What a text search finds in one file.
+struct FileHits {
+    /// The hits `keep_best` kept.
+    best: Vec<Hit>,
+    /// The line of every hit.
+    lines: Vec<u32>,
+    /// See [`hit_past_bound`].
+    is_past_line_bound: bool,
+}
+
+/// The hits of `matcher` in the file at `path`, read through `blocks`, if it
+/// has any. `keep_best` drops the hits not worth holding.
+fn hits_in_file(
+    path: &Path,
+    matcher: &RegexMatcher,
+    blocks: &mut LineBlocks,
+    keep_best: impl Fn(&mut Vec<Hit>),
+) -> Option<FileHits> {
+    let mut file = OpenFile::open(path).ok()??;
+    let reader = file.reader().ok()?;
+    let (file_lines, mtime) = file_metadata(path);
+
+    let mut best = Vec::new();
+    let mut lines = Vec::new();
+    let mut searcher = Searcher::new();
+
+    // The file streams in blocks of whole lines, so a file of any size costs
+    // a block of memory, and a binary one has no text. A minified bundle is
+    // one long line: it is searched like any other, and the renderer shows a
+    // window of the matched line. A read error ends the file's search with
+    // the matches so far.
+    let _ = blocks.read(reader, |lines_before, text| {
+        // The sink fails only on a line that is not UTF-8, and the text holds
+        // none, so the search cannot fail.
+        let _ = searcher.search_slice(
+            matcher,
+            text.as_bytes(),
+            UTF8(|line_num, line| {
+                let line_num = (lines_before as u64 + line_num) as u32;
+                lines.push(line_num);
+                let mut hit = Hit::new(
+                    path,
+                    line_num,
+                    line,
+                    false,
+                    file_lines,
+                    mtime,
+                    HitKind::Usage,
+                );
+                hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
+                best.push(hit);
+                Ok(true)
+            }),
+        );
+        // After each block, so one file holds at most a block's hits.
+        keep_best(&mut best);
+        ControlFlow::Continue(())
+    });
+
+    // A line of exactly the bound's length was read whole.
+    for hit in &mut best {
+        hit.cut &= blocks.cut_a_line();
+    }
+    let is_past_line_bound = blocks.cut_a_line() && hit_past_bound(path, matcher);
+    (is_past_line_bound || !lines.is_empty()).then_some(FileHits {
+        best,
+        lines,
+        is_past_line_bound,
     })
 }
 

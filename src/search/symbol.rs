@@ -1,7 +1,6 @@
 use std::collections::HashSet;
-use std::ops::RangeInclusive;
+use std::ops::{ControlFlow, RangeInclusive};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
@@ -121,11 +120,6 @@ fn search_capped(
         others => others,
     };
     let mut merged = walked.kept;
-    let mut skipped = walked.skipped;
-    skipped.too_large.sort();
-    skipped.minified.sort();
-    // Those of one file came together, in the order of the file.
-    skipped.unread_sides.sort_by(|a, b| a.path.cmp(&b.path));
     let mut other_owners = walked.other_owners;
     if definitions > 0 {
         other_owners.clear();
@@ -133,12 +127,11 @@ fn search_capped(
     other_owners.sort();
     rank::sort(&mut merged, name, walk.scope, context, now);
 
-    let (file_facets, mut places): (Vec<_>, Vec<_>) = walked
+    let (file_facets, places): (Vec<_>, Vec<_>) = walked
         .per_file
         .into_iter()
         .map(|f| (f.facets, f.places))
         .unzip();
-    places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let total = FileMatches::total(&places);
     let facet_totals =
         super::facets::totals(&file_facets, merged.iter().find(|m| m.is_definition()));
@@ -161,7 +154,7 @@ fn search_capped(
             UsagesAre::Name
         },
         facet_totals,
-        skipped,
+        skipped: walked.skipped,
         past_line_bound: Vec::new(),
         held: vec![name.to_string()],
         other_owners,
@@ -181,20 +174,25 @@ struct FileCount {
     facets: super::facets::FileFacets,
 }
 
+/// What a symbol search found in one file.
+struct FileFound {
+    /// Its first `keep` matches in display order.
+    kept: Vec<Hit>,
+    count: FileCount,
+    /// See [`FileDefs`].
+    others: Vec<OtherOwner>,
+    unread_sides: Vec<RangeInclusive<u32>>,
+}
+
+/// What a symbol search found in every file, in path order.
+#[derive(Default)]
 struct Walked {
-    /// The first `keep` matches in display order.
+    /// The first `keep` matches of each file.
     kept: Vec<Hit>,
     per_file: Vec<FileCount>,
     skipped: Skipped,
     /// Definitions of a qualified query's name that other owners hold.
     other_owners: Vec<OtherOwner>,
-}
-
-/// What one file adds to a symbol search.
-enum Scan {
-    Matches(FileDefs),
-    /// Not searched, and the name occurs in it.
-    Skipped(Skip),
 }
 
 /// The matches found in one file, definitions first, and the definitions
@@ -214,14 +212,44 @@ impl FileDefs {
     fn is_empty(&self) -> bool {
         self.matches.is_empty() && self.others.is_empty() && self.unread_sides.is_empty()
     }
+
+    /// What `self`, found in the file at `path` and in display order, adds to
+    /// a search under `scope`: its counts, and its first `keep` matches.
+    fn counted(self, path: &Path, scope: &Path, keep: usize) -> FileFound {
+        let mut matches = self.matches;
+        // Two grammar nodes can name one definition, as a C `typedef
+        // struct` does: the first in display order is its one hit.
+        let mut defined = HashSet::new();
+        matches.retain(|m| {
+            !m.is_definition() || defined.insert((m.line, m.range(), m.name().map(str::to_owned)))
+        });
+        let mut lines: Vec<u32> = matches.iter().map(|m| m.line).collect();
+        lines.sort_unstable();
+        let count = FileCount {
+            places: FileMatches {
+                path: path.to_path_buf(),
+                lines,
+            },
+            definitions: matches.iter().filter(|m| m.is_definition()).count(),
+            in_code: matches!(tilth_core::detect_file_type(path), FileType::Code(_)),
+            constructors: self.constructors,
+            facets: super::facets::count_file(path, scope, &matches),
+        };
+        matches.truncate(keep);
+        FileFound {
+            kept: matches,
+            count,
+            others: self.others,
+            unread_sides: self.unread_sides,
+        }
+    }
 }
 
 /// Walk once and collect the definitions and usages of `query`.
 /// Every file is visited and counted, so the totals are exact. Only the
-/// first `keep` matches in display order are held: each file's first `keep`
-/// are merged into the running first `keep` as the file is read. The display
-/// order is total across files, since it ends on path and line, so what is
-/// kept does not depend on the order files arrive in.
+/// first `keep` matches of each file in display order are held. That loses
+/// none of the first `keep` of all: the order is total across files, since
+/// it ends on path and line.
 fn walk_scope(
     wanted: Wanted,
     usage: &RegexMatcher,
@@ -230,96 +258,37 @@ fn walk_scope(
     now: SystemTime,
     keep: usize,
 ) -> Result<Walked, Error> {
-    let found: Mutex<Walked> = Mutex::new(Walked {
-        kept: Vec::new(),
-        per_file: Vec::new(),
-        skipped: Skipped::default(),
-        other_owners: Vec::new(),
+    let files = tilth_core::program::walk::walker(walk)?.collect(|| {
+        |path: &Path| {
+            let scan = matches_in_file(path, wanted, usage);
+            ControlFlow::Continue(scan.map(|scan| {
+                scan.map(|mut found| {
+                    rank::sort(&mut found.matches, wanted.name, walk.scope, context, now);
+                    found.counted(path, walk.scope, keep)
+                })
+            }))
+        }
     });
 
-    let walker = tilth_core::program::walk::walker(walk)?;
-
-    walker.run(|| {
-        let found = &found;
-
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
-
-            let path = entry.path();
-            let FileDefs {
-                matches: mut file_matches,
-                others,
-                constructors,
-                unread_sides,
-            } = match matches_in_file(path, wanted, usage) {
-                Scan::Matches(found) if found.is_empty() => return ignore::WalkState::Continue,
-                Scan::Matches(found) => found,
-                Scan::Skipped(why) => {
-                    let skipped = &mut found
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .skipped;
-                    match why {
-                        Skip::TooLarge => skipped.too_large.push(path.to_path_buf()),
-                        Skip::Minified => skipped.minified.push(path.to_path_buf()),
-                    }
-                    return ignore::WalkState::Continue;
-                }
-            };
-
-            rank::sort(&mut file_matches, wanted.name, walk.scope, context, now);
-            // Two grammar nodes can name one definition, as a C `typedef
-            // struct` does: the first in display order is its one hit.
-            let mut defined = HashSet::new();
-            file_matches.retain(|m| {
-                !m.is_definition()
-                    || defined.insert((m.line, m.range(), m.name().map(str::to_owned)))
-            });
-            let mut lines: Vec<u32> = file_matches.iter().map(|m| m.line).collect();
-            lines.sort_unstable();
-            let count = FileCount {
-                places: FileMatches {
-                    path: path.to_path_buf(),
+    let mut walked = Walked::default();
+    for (file, scan) in files {
+        match scan {
+            Ok(found) => {
+                walked.kept.extend(found.kept);
+                walked.per_file.push(found.count);
+                walked.other_owners.extend(found.others);
+                let unread_sides = found.unread_sides.into_iter().map(|lines| UnreadSide {
+                    path: file.path().to_path_buf(),
                     lines,
-                },
-                definitions: file_matches.iter().filter(|m| m.is_definition()).count(),
-                in_code: matches!(
-                    tilth_core::detect_file_type(path),
-                    tilth_core::FileType::Code(_)
-                ),
-                constructors,
-                facets: super::facets::count_file(path, walk.scope, &file_matches),
-            };
-            file_matches.truncate(keep);
-
-            let mut found = found
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            found.kept.extend(file_matches);
-            rank::sort(&mut found.kept, wanted.name, walk.scope, context, now);
-            found.kept.truncate(keep);
-            found.per_file.push(count);
-            found.other_owners.extend(others);
-            let unread_sides = unread_sides.into_iter().map(|lines| UnreadSide {
-                path: path.to_path_buf(),
-                lines,
-                defines: wanted.name.to_owned(),
-            });
-            found.skipped.unread_sides.extend(unread_sides);
-
-            ignore::WalkState::Continue
-        })
-    });
-
-    Ok(found
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner))
+                    defines: wanted.name.to_owned(),
+                });
+                walked.skipped.unread_sides.extend(unread_sides);
+            }
+            Err(Skip::TooLarge) => walked.skipped.too_large.push(file.into_path()),
+            Err(Skip::Minified) => walked.skipped.minified.push(file.into_path()),
+        }
+    }
+    Ok(walked)
 }
 
 /// The definitions and usages of `query` in one file, with a usage on a
@@ -330,17 +299,18 @@ fn walk_scope(
 /// `tilth_core::program::source::into_text` for both the tree-sitter
 /// definition pass and the word-boundary usage pass. Definitions fall back
 /// to a keyword heuristic for code without a grammar.
-fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
-    let none = || Scan::Matches(FileDefs::default());
+///
+/// `None` for a file that adds nothing, and [`Skip`] for one that was not
+/// searched although the name occurs in it.
+fn matches_in_file(
+    path: &Path,
+    wanted: Wanted,
+    usage: &RegexMatcher,
+) -> Option<Result<FileDefs, Skip>> {
     // A file may define `name` without spelling the qualified text, so a
     // file skipped is named when it holds the bare name.
-    let skipped = |why| {
-        if tilth_core::program::source::file_mentions(path, &[wanted.name]) {
-            Scan::Skipped(why)
-        } else {
-            none()
-        }
-    };
+    let skipped =
+        |why| tilth_core::program::source::file_mentions(path, &[wanted.name]).then_some(Err(why));
     let query = wanted.query;
     // Skip files that look minified by filename — `.min.js`, `app-min.css`.
     if path
@@ -363,21 +333,15 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         Err(_) => 0,
     };
 
-    let Ok(bytes) = tilth_core::program::source::read(path) else {
-        return none();
-    };
+    let bytes = tilth_core::program::source::read(path).ok()?;
 
     // Fast byte check — a word-boundary usage or a definition both need the
     // name's bytes somewhere in the file.
-    if memchr::memmem::find(&bytes, wanted.name.as_bytes()).is_none() {
-        return none();
-    }
+    memchr::memmem::find(&bytes, wanted.name.as_bytes())?;
 
     // A binary file has no definitions and no usages, by the rule every
     // read uses.
-    let Some(text) = tilth_core::program::source::into_text(bytes) else {
-        return none();
-    };
+    let text = tilth_core::program::source::into_text(bytes)?;
     let content = tilth_core::program::source::strip_bom(&text);
 
     // Catch unmarked minified bundles that slipped past the filename check.
@@ -389,13 +353,8 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
 
     let (file_lines, mtime) = file_metadata(path);
 
-    let FileDefs {
-        mut matches,
-        others,
-        constructors,
-        unread_sides,
-    } = definitions_in(path, wanted, content, file_lines, mtime);
-    let def_count = matches.len();
+    let mut found = definitions_in(path, wanted, content, file_lines, mtime);
+    let def_count = found.matches.len();
 
     let mut searcher = Searcher::new();
     // The sink fails only on a line that is not UTF-8, and the text holds
@@ -405,9 +364,11 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         content.as_bytes(),
         UTF8(|line_num, line| {
             let line_num = line_num as u32;
-            let on_definition = matches[..def_count].iter().any(|d| d.line == line_num);
+            let on_definition = found.matches[..def_count]
+                .iter()
+                .any(|d| d.line == line_num);
             if !on_definition {
-                matches.push(Hit::new(
+                found.matches.push(Hit::new(
                     path,
                     line_num,
                     line,
@@ -421,12 +382,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         }),
     );
 
-    Scan::Matches(FileDefs {
-        matches,
-        others,
-        constructors,
-        unread_sides,
-    })
+    (!found.is_empty()).then_some(Ok(found))
 }
 
 /// The definitions of `query` in one file's content.
@@ -1783,11 +1739,11 @@ Body to end.
             format!("{:?}", unbounded.facet_totals)
         );
         let one = run(1);
-        assert_eq!(one.matches.len(), 1, "one match is kept");
+        assert_eq!(one.matches.len(), 6, "one match of each file is kept");
         assert_eq!(
             (&one.matches[0].path, one.matches[0].line),
             (&bounded.matches[0].path, bounded.matches[0].line),
-            "the best one"
+            "the best one first"
         );
         assert_eq!(one.total_found, 87, "and the count stays exact");
     }

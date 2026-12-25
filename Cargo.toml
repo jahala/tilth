@@ -65,9 +65,8 @@ option_if_let_else = "warn"
 # modules from the unwrap, expect, print and dbg lints; a helper function in
 # tests/*.rs needs its own #[expect]. An exception is an #[expect] with a
 # reason on the item or statement it excuses, which fails once its violation
-# is gone; allow_attributes forbids #[allow]. The reason names the issue
-# that removes the exception, or starts with "by design: " for a permanent
-# one; tests/expect_reasons.rs holds that.
+# is gone; allow_attributes forbids #[allow]. The reason starts with
+# "by design: "; tests/expect_reasons.rs holds that.
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 undocumented_unsafe_blocks = "warn"

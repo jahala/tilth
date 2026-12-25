@@ -4,14 +4,13 @@
 mod fit;
 mod print;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use globset::GlobMatcher;
-use ignore::{DirEntry, WalkState};
+use ignore::DirEntry;
 
 use crate::error::Error;
 use tilth_core::Walk;
@@ -215,42 +214,40 @@ fn found(
 ) -> Result<(Vec<DirEntry>, Vec<String>), Error> {
     let mut builder = walk_builder(walk)?;
     builder.max_depth(depth);
-    let matched = Mutex::new(Vec::new());
-    let extensions = Mutex::new(BTreeSet::new());
-    ParallelWalk::new(builder, walk.config).run(|| {
-        let (matched, extensions) = (&matched, &extensions);
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return WalkState::Continue;
-            }
-            let path = entry.path();
-            if let Some(ext) = path.extension().and_then(OsStr::to_str) {
-                extensions
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(ext.to_owned());
-            }
+    let files = ParallelWalk::new(builder, walk.config).collect(|| {
+        let mut extensions = HashSet::new();
+        move |path: &Path| {
+            let extension = path.extension().and_then(OsStr::to_str);
             let name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
             let rel = path.strip_prefix(walk.scope).unwrap_or(path);
-            if patterns.iter().any(|p| p.is_match(name) || p.is_match(rel)) {
-                matched
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(entry);
-            }
-            WalkState::Continue
-        })
+            let seen = Seen {
+                is_match: patterns.iter().any(|p| p.is_match(name) || p.is_match(rel)),
+                // Each thread names an extension once.
+                new_extension: extension
+                    .filter(|&ext| !extensions.contains(ext))
+                    .map(str::to_owned),
+            };
+            extensions.extend(seen.new_extension.clone());
+            let is_told = seen.is_match || seen.new_extension.is_some();
+            ControlFlow::Continue(is_told.then_some(seen))
+        }
     });
-    // The parallel walk visits files in no fixed order.
-    let mut matched = matched.into_inner().unwrap_or_else(PoisonError::into_inner);
-    matched.sort_by(|a, b| a.path().cmp(b.path()));
-    let extensions = extensions
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut matched = Vec::new();
+    let mut extensions = BTreeSet::new();
+    for (file, seen) in files {
+        extensions.extend(seen.new_extension);
+        if seen.is_match {
+            matched.push(file);
+        }
+    }
     Ok((matched, extensions.into_iter().collect()))
+}
+
+/// What the walk sees of one file.
+struct Seen {
+    is_match: bool,
+    /// Its extension, where its thread has not seen that before.
+    new_extension: Option<String>,
 }
 
 fn preview(path: &Path) -> Option<Preview> {
