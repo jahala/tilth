@@ -1067,7 +1067,7 @@ mod tests {
     // 17. Log format — per-commit with function markers
     #[test]
     fn test_log_format() {
-        use crate::diff::CommitSummary;
+        use crate::diff::answer::CommitSummary;
         let overlay = make_overlay("src/lib.rs", vec![make_change("foo", ChangeType::Added)]);
         let summary = CommitSummary {
             hash: "abc1234def".to_string(),

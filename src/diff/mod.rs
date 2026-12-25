@@ -4,6 +4,7 @@ mod error;
 mod fit;
 pub mod format;
 mod gaps;
+mod log;
 pub mod matching;
 pub mod overlay;
 pub mod parse;
@@ -14,24 +15,19 @@ mod untracked;
 pub(crate) mod warnings;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 use tilth_core::WalkConfig;
 
-use rayon::prelude::*;
-
-use crate::git::{self, Git};
-
-pub(crate) use self::answer::{Answer, CommitSummary, Nothing};
+pub(crate) use self::answer::{Answer, Nothing};
 use self::change::{ChangeType, FileOverlay};
 pub use self::error::{DiffError, Unread};
 use self::gaps::ViewLine;
-use self::overlay::Unlinked;
+use self::log::log;
+use self::overlay::patch_overlays;
 use self::parse::FileStatus;
-use self::scope::{Hit, ScopeSpec, Selection, checkout, function};
+use self::scope::{ScopeSpec, Selection, checkout, function};
 pub use self::sides::Source;
-use self::sides::{
-    Side, Sides, expand_parent_shorthand, resolve_sides, run_git_diff, source_label,
-};
+use self::sides::{Side, expand_parent_shorthand, resolve_sides, run_git_diff, source_label};
 use self::warnings::{Warning, compute_blast, signature_warnings};
 pub use crate::budget::DEFAULT_BUDGET;
 
@@ -134,23 +130,6 @@ impl<'a> Ask<'a> {
             Self::Log { range, .. } => range.clone(),
         }
     }
-}
-
-/// Parse a patch and build one overlay per file, then match moves across
-/// files.
-fn build_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
-    overlay::cross_file_matching(patch_overlays(raw, sides, repo))
-}
-
-/// One overlay per file of a patch, before moves are matched across files.
-fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
-    let file_diffs = parse::parse_unified_diff(raw);
-    // Each FileDiff is independent and `compute_overlay` builds its own
-    // tree-sitter parsers, so no shared mutable state crosses workers.
-    file_diffs
-        .par_iter()
-        .map(|fd| overlay::compute_overlay(fd, sides, repo))
-        .collect()
 }
 
 /// The files a diff changed, and how many untracked files it left out.
@@ -350,107 +329,6 @@ fn expanded(files: &[FileOverlay], n: usize) -> Vec<(usize, usize)> {
         .take(n)
         .map(|(at, _)| at)
         .collect()
-}
-
-/// Log mode pipeline: run per-commit diffs into commit summaries, each
-/// commit's age counted to `now`.
-fn log(
-    range: &str,
-    base: &Path,
-    scope: Option<&str>,
-    now: SystemTime,
-) -> Result<Answer, DiffError> {
-    let (_, top) = checkout(base, scope)?;
-    let repo = top.as_path();
-    let scope = scope.map(|s| ScopeSpec::new(s, base, Some(repo)));
-    let scope = scope.as_ref();
-    // A directory known before any commit is read is refused once, here,
-    // whether or not the range touched it.
-    if let Some(spec) = scope
-        && let Some(f) = &spec.function
-        && (spec.is_dir || spec.is_dir_on_disk)
-    {
-        return Err(spec.function_needs_a_file(f));
-    }
-
-    // Fields end in NUL so a subject may hold any other character; the
-    // subject comes last because only it may be empty or hold spaces.
-    let stdout = Git::new(repo, "log")
-        .args(&["--format=%H%x00%P%x00%at%x00%an%x00%s"])
-        .range(range)
-        .run()?;
-    let mut summaries: Vec<CommitSummary> = Vec::new();
-    let mut empty = None;
-
-    for line in stdout.lines() {
-        let mut fields = line.splitn(5, '\0');
-        let (Some(hash), Some(parents), Some(timestamp), Some(author), Some(message)) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        ) else {
-            continue;
-        };
-
-        // A commit is compared with its first parent; a root commit has
-        // none, so it is compared with the empty tree.
-        let parent = if let Some(p) = parents.split_whitespace().next() {
-            p.to_string()
-        } else {
-            if empty.is_none() {
-                empty = Some(git::empty_tree(repo)?);
-            }
-            empty.clone().unwrap_or_default()
-        };
-        let commit_source = Source::Rev(format!("{parent}..{hash}"));
-        let sides = Sides {
-            old: Side::Rev(parent),
-            new: Side::Rev(hash.to_string()),
-        };
-        let raw = run_git_diff(&commit_source, &sides, repo)?;
-        let mut overlays = build_overlays(&raw, &sides, repo);
-        if let Some(spec) = scope {
-            overlays.retain(|o| spec.hit(o).is_some());
-            // `file:function` keeps the commits that changed the function,
-            // and names only it in them. A directory that is gone from disk
-            // shows only in the commits that touched it.
-            if let Some(f) = &spec.function {
-                if overlays.iter().any(|o| spec.hit(o) == Some(Hit::Under)) {
-                    return Err(spec.function_needs_a_file(f));
-                }
-                for overlay in &mut overlays {
-                    overlay
-                        .symbol_changes
-                        .retain(|c| !matches!(c.change, ChangeType::Unchanged) && c.answers_to(f));
-                }
-                overlays.retain(|o| !o.symbol_changes.is_empty());
-            }
-            if overlays.is_empty() {
-                continue;
-            }
-        }
-
-        summaries.push(CommitSummary {
-            hash: hash.to_string(),
-            timestamp: timestamp.parse().unwrap_or(0),
-            message: message.to_string(),
-            author: author.to_string(),
-            overlays,
-        });
-    }
-
-    if summaries.is_empty() {
-        return Ok(Answer::Nothing(Nothing::Commits));
-    }
-
-    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    Ok(Answer::Log {
-        range: range.to_owned(),
-        commits: summaries,
-        now,
-    })
 }
 
 #[cfg(test)]
@@ -971,7 +849,7 @@ diff --git a/src/main.rs b/src/main.rs
     fn changed_symbols(source: &Source, dir: &Path) -> Vec<(PathBuf, Option<String>, Vec<String>)> {
         let sides = resolve_sides(source, dir).unwrap();
         let raw = run_git_diff(source, &sides, dir).unwrap();
-        build_overlays(&raw, &sides, dir)
+        super::log::build_overlays(&raw, &sides, dir)
             .into_iter()
             .map(|o| {
                 let names = o
@@ -1029,33 +907,6 @@ diff --git a/src/main.rs b/src/main.rs
         assert_eq!(
             changed_symbols(&Source::Files(a, b.clone()), dir.path()),
             [(b, None, vec!["f".to_string()])]
-        );
-    }
-
-    // 17. test_log_mode
-    #[test]
-    fn test_log_mode() {
-        let dir = setup_test_repo();
-        let main_rs = dir.path().join("src/main.rs");
-
-        // Make a second commit.
-        let content = fs::read_to_string(&main_rs).unwrap();
-        fs::write(
-            &main_rs,
-            content.replace("println!(\"hello\")", "println!(\"log test\")"),
-        )
-        .unwrap();
-        git(dir.path(), &["add", "-A"]);
-        git(dir.path(), &["commit", "-m", "second commit"]);
-
-        let result = log_at(dir.path(), "HEAD~1..HEAD", None).unwrap();
-        assert!(
-            result.contains("# Log:"),
-            "expected log header in:\n{result}"
-        );
-        assert!(
-            result.contains("second commit"),
-            "expected commit message in:\n{result}"
         );
     }
 
@@ -1643,19 +1494,6 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(!out.contains("return 1;"), "{out}");
     }
 
-    #[test]
-    fn log_includes_the_root_commit() {
-        let dir = repo_with(&[("src/a.rs", "fn alpha() {\n    1\n}\n")]);
-        write_files(dir.path(), &[("src/a.rs", "fn alpha() {\n    2\n}\n")]);
-        commit_all(dir.path(), "second");
-        let out = log_at(dir.path(), "HEAD", None).unwrap();
-        assert!(out.contains("2 commits"), "{out}");
-        assert!(
-            out.contains("\"base\"") && out.contains("[+] alpha"),
-            "{out}"
-        );
-    }
-
     /// The search filter drops files; each kept file keeps its own
     /// generated/binary label, not the label of a dropped neighbour.
     #[test]
@@ -2011,64 +1849,6 @@ diff --git a/src/main.rs b/src/main.rs
         assert!(out.contains("[↦]      helper"), "{out}");
     }
 
-    /// In log mode `file:function` keeps the commits that changed that
-    /// function, and names only it.
-    #[test]
-    fn log_function_scope_keeps_commits_that_changed_the_function() {
-        let dir = repo_with(&[(
-            "src/a.rs",
-            "fn alpha() {\n    1\n}\n\nfn beta() {\n    1\n}\n",
-        )]);
-        write_files(
-            dir.path(),
-            &[(
-                "src/a.rs",
-                "fn alpha() {\n    2\n}\n\nfn beta() {\n    1\n}\n",
-            )],
-        );
-        commit_all(dir.path(), "touch alpha");
-        write_files(
-            dir.path(),
-            &[(
-                "src/a.rs",
-                "fn alpha() {\n    2\n}\n\nfn beta() {\n    2\n}\n",
-            )],
-        );
-        commit_all(dir.path(), "touch beta");
-        let out = log_at(dir.path(), "HEAD~2..HEAD", Some("src/a.rs:beta")).unwrap();
-        assert!(out.contains("1 commit,"), "{out}");
-        assert!(
-            out.contains("touch beta") && !out.contains("touch alpha"),
-            "{out}"
-        );
-        assert!(out.contains("[~] beta") && !out.contains("alpha"), "{out}");
-        let err = log_at(dir.path(), "HEAD~2..HEAD", Some("src/:beta")).unwrap_err();
-        assert!(
-            matches!(err, DiffError::FunctionInDirectory { .. }),
-            "{err}"
-        );
-    }
-
-    /// `dir:function` is refused in log mode whether or not a commit of the
-    /// range touched the directory. Checked inside the commit loop, it was
-    /// refused only then, and a range that never touched it logged nothing.
-    #[test]
-    fn log_refuses_a_function_in_a_directory_the_range_never_touched() {
-        let dir = repo_with(&[
-            ("src/a.rs", "fn alpha() {\n    1\n}\n"),
-            ("lib/b.rs", "fn beta() {\n    1\n}\n"),
-        ]);
-        write_files(dir.path(), &[("src/a.rs", "fn alpha() {\n    2\n}\n")]);
-        commit_all(dir.path(), "touch alpha");
-        for scope in ["lib:beta", "lib/:beta"] {
-            let err = log_at(dir.path(), "HEAD~1..HEAD", Some(scope)).unwrap_err();
-            assert!(
-                matches!(&err, DiffError::FunctionInDirectory { function, .. } if function == "beta"),
-                "{scope}: {err}"
-            );
-        }
-    }
-
     /// The overview's lines after its `# Diff:` header, whose token count
     /// grows with the output.
     fn after_header(out: &str) -> &str {
@@ -2269,7 +2049,7 @@ diff --git a/src/main.rs b/src/main.rs
         let dir = repo_with(&[("src/lib.rs", "fn old() {}\n")]);
         write_build_files(dir.path(), untracked::CAP + 3);
         write_files(dir.path(), &[("src/new.rs", NEW_RS)]);
-        let top = git::toplevel(dir.path()).unwrap();
+        let top = crate::git::toplevel(dir.path()).unwrap();
         let scope = ScopeSpec::new("src/new.rs", dir.path(), Some(&top));
 
         let changes = changes(&Source::Uncommitted, dir.path(), Some(&scope)).unwrap();

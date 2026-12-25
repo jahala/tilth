@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use rayon::prelude::*;
 use tilth_core::program::lines::lines_between;
 use tilth_core::program::{conflict, source};
 use tilth_core::{
@@ -14,13 +15,24 @@ use super::change::{
 use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
 use super::matching::{Keyed, edit_between, match_with_texts, same_text, similar_text};
-use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk};
+use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk, parse_unified_diff};
 use super::sides::{Side, Sides, file_under, read_side};
 use super::symbols::{DiffSymbol, build_diff_symbols};
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/// One overlay per file of a patch, before moves are matched across files.
+pub(super) fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
+    let file_diffs = parse_unified_diff(raw);
+    // Each FileDiff is independent and `compute_overlay` builds its own
+    // tree-sitter parsers, so no shared mutable state crosses workers.
+    file_diffs
+        .par_iter()
+        .map(|fd| compute_overlay(fd, sides, repo))
+        .collect()
+}
 
 /// Build a structural overlay for a single file diff.
 ///
