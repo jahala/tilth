@@ -10,7 +10,7 @@ use super::fit::{Holds, Lines, Text, rows};
 use super::outline;
 use super::size::outline_saves_enough;
 use crate::anchor::anchored;
-use crate::fit::{Room, bytes, counted, fair_share, left_out, longest};
+use crate::fit::{Room, bytes, counted, fair_share, left_out};
 use crate::format::{self, argument};
 use crate::types::{ViewMode, estimate_tokens};
 use tilth_core::program::shown;
@@ -208,12 +208,17 @@ fn joined(files: impl Iterator<Item = String>, left: Option<String>) -> String {
 /// One file of a batch over its budget, for a share of it to cut.
 struct Part<'a> {
     file: &'a Printed<'a>,
+    /// That of the call.
+    budget: u64,
+    /// Kept free, for the budget its last line names to grow into.
+    spare: u64,
     /// ` of <path>`, for the last line of a cut text: the header is far
     /// above it there, and a line of the file can look like one.
     of: String,
     /// The least the file prints.
     floor: String,
-    /// The tokens its floor and its whole print take, each with the separator.
+    /// The tokens its floor, with those it keeps free, and its whole print
+    /// take, each with the separator.
     least: u64,
     most: u64,
 }
@@ -224,7 +229,7 @@ fn separated(text: usize) -> u64 {
 }
 
 impl<'a> Part<'a> {
-    fn of(path: &Path, file: &'a Printed<'a>, budget: u64) -> Self {
+    fn of(path: &Path, file: &'a Printed<'a>, budget: u64, spare: u64) -> Self {
         let of = if file.cuts_to_lines() {
             format!(" of {}", shown::path(path))
         } else {
@@ -232,12 +237,14 @@ impl<'a> Part<'a> {
         };
         let most = separated(file.len());
         let mut floor = file.fit(Room { tokens: 0, budget }, &of);
-        let mut least = separated(floor.len());
+        let mut least = separated(floor.len()) + spare;
         if most <= least {
             (floor, least) = (file.whole(), most);
         }
         Self {
             file,
+            budget,
+            spare,
             of,
             floor,
             least,
@@ -245,16 +252,19 @@ impl<'a> Part<'a> {
         }
     }
 
-    /// The file within `share` of the `budget`, or the least it prints.
-    fn within(&self, share: u64, budget: u64) -> String {
+    /// The file within `share` of the budget, or the least it prints.
+    fn within(&self, share: u64) -> String {
         if share >= self.most {
             return self.file.whole();
         }
         if share <= self.least {
             return self.floor.clone();
         }
-        let tokens = share - separated(0);
-        self.file.fit(Room { tokens, budget }, &self.of)
+        let room = Room {
+            tokens: share.saturating_sub(separated(0) + self.spare),
+            budget: self.budget,
+        };
+        self.file.fit(room, &self.of)
     }
 }
 
@@ -275,25 +285,35 @@ pub(super) fn batch(answer: &Batch, budget: Option<u64>) -> String {
     if batch.fits(budget) {
         return joined(files.map(|(_, file)| file.whole()), unread);
     }
+    let stopped = unread.as_ref().map(|line| separated(line.len()));
+    let whole = files.clone().map(|(_, file)| separated(file.len()));
+    let spare = more_digits(budget, whole.chain(stopped).sum());
     let parts: Vec<Part> = files
-        .map(|(path, file)| Part::of(path, file, budget))
+        .map(|(path, file)| Part::of(path, file, budget, spare))
         .collect();
-    let stopped = unread.iter().map(|line| {
-        let tokens = separated(line.len());
-        (tokens, tokens)
-    });
     let costs = parts.iter().map(|part| (part.least, part.most));
+    let stopped = stopped.map(|tokens| (tokens, tokens));
     let costs: Vec<(u64, u64)> = costs.chain(stopped).collect();
     if let Some(share) = fair_share(&costs, budget) {
-        return joined(parts.iter().map(|part| part.within(share, budget)), unread);
+        return joined(parts.iter().map(|part| part.within(share)), unread);
     }
-    let floors = |kept: usize| parts.iter().take(kept).map(|part| part.floor.clone());
-    longest(
-        parts.len().saturating_sub(1),
-        budget,
-        |more| joined(floors(1 + more), None),
-        |more| joined(floors(1 + more), batch.left(1 + more, budget)),
-    )
+    let left = |kept: usize| batch.left(kept, budget);
+    let kept = (1..parts.len()).rev().find(|&kept| {
+        let floors: u64 = parts[..kept].iter().map(|part| part.least).sum();
+        floors + left(kept).map_or(0, |line| estimate_tokens(line.len() as u64)) <= budget
+    });
+    let kept = kept.unwrap_or(1);
+    let floors = parts.into_iter().take(kept).map(|part| part.floor);
+    joined(floors, left(kept))
+}
+
+/// How many more digits `whole` has than `budget`, the call's for a batch
+/// that takes `whole` tokens. Every file the budget cuts names it, so one more
+/// digit makes each of them longer while the batch gains a token. Each keeps a
+/// token free for every digit to come, so a larger budget never shows less.
+fn more_digits(budget: u64, whole: u64) -> u64 {
+    let digits = |n: u64| n.checked_ilog10().unwrap_or(0);
+    digits(whole).saturating_sub(digits(budget)).into()
 }
 
 /// The "Related:" hint naming `units`, each as `related` shows it: the
