@@ -19,6 +19,7 @@ use tilth_core::program::treesitter::{
 use tilth_core::{FileType, Lang, LineRange, Parsed, Walk, detect_file_type_with_content};
 
 use crate::error::{Error, QueryFault};
+use crate::format::contains_identifier;
 use crate::search::rank;
 use crate::types::{
     FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UnreadSide, UsagesAre,
@@ -840,25 +841,6 @@ fn without_trailing_blanks(section: LineRange, lines: &[&str]) -> LineRange {
     let trailing = section.of(lines).iter().rev().take_while(blank).count();
     let last = section.last().saturating_sub(trailing as u32);
     LineRange::new(section.first(), last).unwrap_or_else(|| LineRange::one(section.first()))
-}
-
-/// True if `query` appears in `text` as a whole identifier — flanked by
-/// non-word characters (anything outside `[A-Za-z0-9_]`) or string ends.
-fn contains_identifier(text: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return false;
-    }
-    text.match_indices(query).any(|(abs, _)| {
-        let bytes = text.as_bytes();
-        let before_ok = abs == 0 || !is_word_byte(bytes[abs - 1]);
-        let end_pos = abs + query.len();
-        let after_ok = end_pos == bytes.len() || !is_word_byte(bytes[end_pos]);
-        before_ok && after_ok
-    })
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// Keyword heuristic fallback — only used when tree-sitter grammar unavailable.

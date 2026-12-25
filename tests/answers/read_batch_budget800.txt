@@ -3,8 +3,7 @@
 [1-]   imports: crate::core::context::Context, crate::core::router::Router
 [4-6]        struct Engine
 [8-131]      impl Engine
-  [10-130]     fn run
-             pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
+  [10-130]     pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
 
 > Read lines with section: "4-6", or several with sections: ["4-6", "10-130"].
 

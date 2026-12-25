@@ -1756,8 +1756,17 @@ Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds, or in Elixir and Ruby the words it
 starts with, stand in the language's `ImportRules`, since the query there also
 matches what no outline lists as an import: a Rust `mod`, a JavaScript
-`require`. The word before an entry's name is the language's
-(`OutlineWords::of`), and grok's sibling list prints the same one.
+`require`. An `impl` adds to a type and defines no name: its entry holds the
+type as `name` and a Rust trait as `implements`, and each reader writes from
+the two what it shows, the map `impl Foo` and the diff `impl Display for Foo`.
+
+An outline prints an entry by its signature, which holds the name, so the name
+stands once. An entry without one shows a word and its name: `struct Foo`,
+`const LIMIT`. The word follows from the `OutlineKind`, and a language has its
+own only for a function (`def`, `fun`) and a variable (`let`)
+(`OutlineWords::of`); grok's sibling list prints the same one. A signature
+over 120 characters is cut in its middle. Where that takes the name, the entry
+shows both, on a line each.
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in

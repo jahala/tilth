@@ -3,8 +3,7 @@
 ## File overview: core/router.rs (5 lines)
 [1-]   imports: crate::core::context::Context
 [3-5]        trait Router
-  [4]          fn route
-             fn route(&self, ctx: &Context)
+  [4]          fn route(&self, ctx: &Context)
 
 ## Definitions (1)
 
@@ -46,4 +45,4 @@
 
 ... truncated: 1 expansion left out (budget: 400). Raise budget, or narrow with scope.
 
-(~328 tokens)
+(~323 tokens)

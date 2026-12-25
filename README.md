@@ -8,20 +8,16 @@ tilth is one binary. It works as a command-line tool and as an MCP server, which
 
 ```
 $ tilth fastapi/dependencies/utils.py
-# fastapi/dependencies/utils.py (1026 lines, ~9.6k tokens)
+# fastapi/dependencies/utils.py (1026 lines, ~9.6k tokens) [outline]
 
-[1-]   imports: dataclasses, inspect, sys
-[86-110]     fn ensure_multipart_is_installed
-           def ensure_multipart_is_installed() -> None
-[113-125]    fn get_parameterless_sub_dependant
-           def get_parameterless_sub_dependant(*, depends: params.Depends, path: str) -> Dependant
-[128-179]    fn get_flat_dependant
-           def get_flat_dependant(
+[1-]   imports: dataclasses(2), inspect, sys, collections.abc, contextlib, and 21 more
+[71-75]      var multipart_not_installed_error
+[76-83]      var multipart_incorrect_install_error
+[86-110]     def ensure_multipart_is_installed() -> None
+[113-125]    def get_parameterless_sub_dependant(*, depends: params.Depends, path: str) -> Dependant
 ...
-[203-215]    fn _get_signature
-           def _get_signature(call: Callable[..., Any]) -> inspect.Signature
-[218-232]    fn get_typed_signature
-           def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
+[203-215]    def _get_signature(call: Callable[..., Any]) -> inspect.Signature
+[218-232]    def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
 ...
 ```
 
