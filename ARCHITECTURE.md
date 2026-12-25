@@ -2438,13 +2438,17 @@ A handful of small files cut across every subsystem.
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's
   revision or path goes after `--end-of-options` or `--` (#277). Every
-  command pins `core.quotePath` and `diff.suppressBlankEmpty` and reads
-  no stdin. `deadline` stops a command still running at a given
+  command pins the settings that would change what it prints (`PINNED`:
+  the context, algorithm, renames, order and submodules of a diff, the
+  encoding of a log), so the reader's config never changes an answer, and
+  reads no stdin. `deadline` stops a command still running at a given
   instant, and reads its output while it runs, so output larger than a
   pipe cannot hold git up (#356). A failure
-  is a `GitError` (`Io`, `NotARepository`, `Failed`, `TimedOut`) whose
-  text is git's own words after the command that failed; nothing parses
-  git's stderr, because git translates it. `clippy.toml` forbids
+  is a `GitError` whose text is git's own words after the command that
+  failed, or, for a revision the caller wrote, that git does not know it
+  (`UnknownRevision`) or that it names one file (`OneFile`), both asked of
+  git once the command has failed. Nothing parses git's stderr, because git
+  translates it. `clippy.toml` forbids
   `Command::new` anywhere else; the pager in `main.rs` is the one other
   program tilth starts.
 - **`types.rs`** — already covered above; the type alphabet that every
