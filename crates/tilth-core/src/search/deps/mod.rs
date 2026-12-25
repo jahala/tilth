@@ -3,6 +3,7 @@
 //! `tilth_deps`.
 
 pub(super) mod bound;
+mod definers;
 mod importers;
 mod names;
 pub(super) mod taken;
@@ -28,6 +29,7 @@ use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use bound::Names;
+use definers::{Definers, defined_in};
 use importers::{Importer, PassesOn, Search, importers_of, with_reexport_importers};
 use names::{Exports, Meaning, Nearer, Parts, parts};
 use taken::{User, Uses};
@@ -55,8 +57,9 @@ pub struct DepsResult {
     /// standard library, sorted.
     pub uses_external: Vec<String>,
     /// Every file that calls one of the target's symbols, uses one of its
-    /// types or imports it, same directory first, then non-tests before
-    /// tests, then by path.
+    /// types or imports it: those an import or the package ties, then those
+    /// only a name does, by their `other_definers`. Among equals the target's
+    /// directory comes first, then non-tests before tests, then the path.
     pub used_by: Vec<Dependent>,
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
@@ -123,6 +126,10 @@ pub struct Dependent {
     /// of the three that declares the same package; in C# and PHP, one with
     /// code in the same namespace.
     pub same_package: bool,
+    /// Of the names that alone tie it to the target, how many other files in
+    /// the scope define the rarest. The more there are, the likelier it means
+    /// one of them. 0 where no name alone ties it.
+    pub other_definers: usize,
 }
 
 impl Dependent {
@@ -208,7 +215,8 @@ pub fn analyze_deps(
     let header = parsed.as_ref().filter(|_| importable);
     let prototypes = header.map_or_else(Vec::new, prototypes);
     let names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        exported_names(&entries, &prototypes, parsed.lang())
+        let names = exported_names(&entries, &prototypes, parsed.lang());
+        names.into_iter().map(str::to_owned).collect()
     });
     let exported_count = names.len();
 
@@ -408,7 +416,7 @@ impl<'a> Target<'a> {
         importer: Option<&Importer>,
         manifests: &Manifests,
         scope: &Path,
-    ) -> Option<Found> {
+    ) -> Option<Found<'_>> {
         if path == self.path {
             return None;
         }
@@ -488,6 +496,7 @@ impl<'a> Target<'a> {
                 .map(|n| (n, Vec::new()))
                 .collect(),
             defines: reading.defines,
+            own_names: defined_in(parsed, searched),
         };
         for (call, meaning) in calls.chain(uses.map(|(call, meaning)| (call, Some(meaning)))) {
             let calls = match meaning {
@@ -521,7 +530,7 @@ impl<'a> Target<'a> {
 }
 
 /// What one file's own text says of its use of the target.
-struct Found {
+struct Found<'a> {
     dependent: Dependent,
     /// Its calls of the target's names, and uses of its types, if some file
     /// `is_program_wide`.
@@ -534,15 +543,19 @@ struct Found {
     /// The types it defines by a name of one of the target's, each with its
     /// package.
     defines: Vec<(Parts, String)>,
+    /// The target's names that it defines too.
+    own_names: Vec<&'a str>,
 }
 
-impl Found {
-    /// What it is once every file is read: whether one `is_program_wide`, and
-    /// the packages that hold a type of each name the target has one of.
+impl Found<'_> {
+    /// What it is once every file is read: whether one `is_program_wide`, the
+    /// packages that hold a type of each name the target has one of, and how
+    /// many files define each name.
     fn settled(
         self,
         is_program_wide: bool,
         holding: &HashMap<String, HashSet<Parts>>,
+        definers: &Definers,
     ) -> Dependent {
         let mut dependent = self.dependent;
         if is_program_wide {
@@ -560,6 +573,7 @@ impl Found {
         dependent.import_lines.dedup();
         dependent.calls.sort();
         dependent.calls.dedup();
+        dependent.other_definers = definers.of_rarest(&dependent.calls);
         dependent
     }
 }
@@ -574,6 +588,7 @@ impl Dependent {
             import_lines: Vec::new(),
             via: None,
             same_package: false,
+            other_definers: 0,
         }
     }
 }
@@ -630,9 +645,10 @@ fn callers_of(
             .or_default()
             .insert(package.clone());
     }
+    let definers = Definers::count(found.iter().flat_map(|found| &found.own_names));
     let dependents = found
         .into_iter()
-        .map(|found| found.settled(is_program_wide, &holding));
+        .map(|found| found.settled(is_program_wide, &holding, &definers));
     Ok(dependents
         .filter(|d| !d.calls.is_empty() || !d.import_lines.is_empty())
         .map(|d| (d.path.clone(), d))
@@ -653,17 +669,15 @@ fn add_importers(found: &mut HashMap<PathBuf, Dependent>, importers: Vec<Importe
     }
 }
 
-/// The dependents `found` of `target`: those in its directory first, then
-/// non-tests before tests, then by path.
+/// The dependents `found` of `target`, in the order of `DepsResult::used_by`.
 fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent> {
     let mut used_by: Vec<Dependent> = found.into_values().collect();
-    used_by.sort_by(|a, b| {
-        let elsewhere = |d: &Dependent| d.path.parent() != target.parent();
-        elsewhere(a)
-            .cmp(&elsewhere(b))
-            .then_with(|| a.is_test.cmp(&b.is_test))
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    let rank = |d: &Dependent| {
+        let by_name = (d.link() == Link::ByName).then_some(d.other_definers);
+        let is_elsewhere = d.path.parent() != target.parent();
+        (by_name, is_elsewhere, d.is_test)
+    };
+    used_by.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)));
     used_by
 }
 
@@ -683,7 +697,7 @@ fn exported_names<'a>(
     entries: &'a [OutlineEntry],
     declared: &[&'a str],
     lang: Lang,
-) -> Vec<String> {
+) -> Vec<&'a str> {
     let mut names = declared.to_vec();
     for entry in entries {
         match entry.kind {
@@ -700,12 +714,9 @@ fn exported_names<'a>(
             _ => collect_symbol_names(entry, &mut names),
         }
     }
-    let mut names: Vec<String> = names
-        .into_iter()
-        .filter_map(|name| spelled(name, lang))
-        .map(str::to_owned)
-        .collect();
-    names.sort();
+    let names = names.into_iter().filter_map(|name| spelled(name, lang));
+    let mut names: Vec<&str> = names.collect();
+    names.sort_unstable();
     names.dedup();
     names
 }
