@@ -322,7 +322,7 @@ impl<'a> Page<'a> {
 }
 
 /// The note that names what the call-site search left out, or nothing when
-/// it searched every name. Importers are found whatever the cap.
+/// it searched every name. An importer is searched for every name.
 fn unsearched_note(result: &DepsResult) -> String {
     /// Left-out names spelled out before the rest are counted.
     const NAMED: usize = 10;
@@ -344,9 +344,14 @@ fn unsearched_note(result: &DepsResult) -> String {
     } else {
         "first the ones other files import by name"
     };
+    let callers = if result.importable {
+        "Callers by name"
+    } else {
+        "Callers"
+    };
     format!(
-        "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, then the longest. \
-         Not searched: {named}.",
+        "> {callers} searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, \
+         then the longest. Not searched: {named}.",
         result.exported_count
     )
 }
@@ -610,7 +615,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("> Callers searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
+            out.contains("> Callers by name searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
             "{out}"
         );
         assert!(!out.contains("barrel file detected"), "{out}");
@@ -618,6 +623,7 @@ mod tests {
             target: PathBuf::from("/r/Lib.java"),
             exported_count: 26,
             unsearched: vec!["x_y".to_string()],
+            importable: false,
             ..twenty_dependents()
         };
         let out = print(&answered(left_out, false), None, u64::MAX);
@@ -1296,7 +1302,7 @@ mod tests {
         for budget in BUDGETS {
             let out = fitted(budget);
             assert!(
-                out.contains("\n> Callers searched for 25 of 37 names"),
+                out.contains("\n> Callers by name searched for 25 of 37 names"),
                 "{out}"
             );
             assert!(out.contains("was not searched: big.ts"), "{out}");

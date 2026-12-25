@@ -35,9 +35,10 @@ use bound::Names;
 use names::{Exports, Meaning, parts};
 use taken::{User, Uses};
 
-/// How many of a file's names the call-site search looks for. Each name
-/// widens the walk's pre-filter, and a file with hundreds of names would
-/// parse most of the tree. Past this many, the file's types come first in a
+/// How many of a file's names the call-site search looks for in the files
+/// that do not import it. Each name widens the walk's pre-filter, and a file
+/// with hundreds of names would parse most of the tree. A file that imports it
+/// is searched for every name. Past this many, the file's types come first in a
 /// language that names another file's types without an import of the file;
 /// then the names other files import by name, the most imported first; then
 /// the longest, with the methods an interface only declares last. A short
@@ -65,8 +66,9 @@ pub struct DepsResult {
     pub skipped_large: Vec<PathBuf>,
     /// How many names it defines that another file can use.
     pub exported_count: usize,
-    /// The names left out of the call-site search, because the file has more
-    /// than one search takes. Empty when every name was searched.
+    /// The names left out of the call-site search in the files that do not
+    /// import this one, because it has more than one search takes. Empty when
+    /// every name was searched.
     pub unsearched: Vec<String>,
     /// Whether what uses the target imports it, by an import tilth resolves,
     /// so a dependent no import confirms is one found by name only. Where it
@@ -250,10 +252,13 @@ pub fn analyze_deps(
     if let Some(exports) = &mut exports {
         exports.retain(&searched);
     }
-    let target = Target::new(path, lang, parsed.as_ref(), &entries, exports);
+    let names = Wide {
+        searched,
+        every: every_name.into_iter().collect(),
+    };
+    let target = Target::new(path, lang, parsed.as_ref(), &entries, names, exports);
     let mut found = callers_of(
         &target,
-        &searched,
         &importers,
         walk,
         manifests,
@@ -319,10 +324,20 @@ fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
     declared.filter(|name| !bodied.contains(name)).collect()
 }
 
+/// The names of the target that calls are looked for of.
+struct Wide {
+    /// In any file.
+    searched: HashSet<String>,
+    /// In a file that imports the target, where a call that the import ties
+    /// says enough of any name.
+    every: HashSet<String>,
+}
+
 /// The file whose dependents are looked for, as the files that use it see it.
 struct Target<'a> {
     path: &'a Path,
     lang: Option<Lang>,
+    names: Wide,
     /// The names only its own build package can use.
     private_names: HashSet<String>,
     /// The nearest directory above it with a manifest of its language.
@@ -343,6 +358,7 @@ impl<'a> Target<'a> {
         lang: Option<Lang>,
         parsed: Option<&Parsed>,
         entries: &'a [OutlineEntry],
+        names: Wide,
         exports: Option<Exports<'a>>,
     ) -> Self {
         let private_names = parsed.and_then(|parsed| {
@@ -353,6 +369,7 @@ impl<'a> Target<'a> {
         Self {
             path,
             lang,
+            names,
             private_names: private_names.unwrap_or_default(),
             build_package: manifest_root(path, lang.as_slice()),
             top_level: top_level.flat_map(OutlineEntry::names).collect(),
@@ -360,15 +377,14 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// `parsed`, the file at `path`, as a dependent, for its use of the
-    /// `searched` names of the target. `None` for the target itself, whose
+    /// `parsed`, the file at `path`, as a dependent, for its use of the names
+    /// of the target. `None` for the target itself, whose
     /// calls are references to itself, and for a file with nothing that can
     /// reach it.
     fn dependent(
         &self,
         path: &Path,
         parsed: &Parsed,
-        searched: &HashSet<String>,
         importer: Option<&Importer>,
         manifests: &Manifests,
         scope: &Path,
@@ -376,7 +392,9 @@ impl<'a> Target<'a> {
         if path == self.path {
             return None;
         }
-        let (names, sites): (Vec<_>, Vec<_>) = call_sites_at(path, searched, parsed)
+        let Wide { searched, every } = &self.names;
+        let looked_for = if importer.is_some() { every } else { searched };
+        let (names, sites): (Vec<_>, Vec<_>) = call_sites_at(path, looked_for, parsed)
             .into_iter()
             .map(|(node, name, site)| (node, (name, site)))
             .unzip();
@@ -414,7 +432,8 @@ impl<'a> Target<'a> {
                     name,
                     line: m.line,
                 };
-                (meaning != Some(Meaning::Another)).then_some((call, meaning))
+                let is_looked_for = call.link == Link::Imports || searched.contains(&call.name);
+                (is_looked_for && meaning != Some(Meaning::Another)).then_some((call, meaning))
             });
         let uses = reading.uses.into_iter();
         let (loose, calls): (Vec<_>, Vec<_>) = calls
@@ -477,18 +496,17 @@ impl Dependent {
     }
 }
 
-/// The files `walk` finds that use one of the `searched` names of `target`,
-/// by path. A file it does not read for its size is added to `skipped_large`
+/// The files `walk` finds that use one of the names of `target`, by path. A file it does not read for its size is added to `skipped_large`
 /// when its text holds one.
 fn callers_of(
     target: &Target<'_>,
-    searched: &HashSet<String>,
     importers: &[Importer],
     walk: Walk<'_>,
     manifests: &Manifests,
     bloom: &crate::index::bloom::BloomFilterCache,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<HashMap<PathBuf, Dependent>, TilthError> {
+    let Wide { searched, every } = &target.names;
     if searched.is_empty() {
         return Ok(HashMap::new());
     }
@@ -504,13 +522,16 @@ fn callers_of(
     let program_wide = exports.and_then(Exports::program_wide);
     let is_only_that = program_wide.is_some_and(|word| words.insert(word.to_string()));
     let (found, mut skipped) = walk_naming(
-        || Cow::Borrowed(&words),
+        |path| {
+            let is_importer = every.len() > searched.len() && importer_of.contains_key(path);
+            Cow::Borrowed(if is_importer { every } else { &words })
+        },
         walk,
         |_| {},
         bloom,
         |path, parsed, _| {
             let importer = importer_of.get(path).copied();
-            target.dependent(path, parsed, searched, importer, manifests, walk.scope)
+            target.dependent(path, parsed, importer, manifests, walk.scope)
         },
     )?;
     if let Some(word) = program_wide.filter(|_| is_only_that) {
@@ -1870,6 +1891,28 @@ mod tests {
         assert_eq!(
             calls_of(&files, "till.h"),
             owned(&[("a.cpp", 1, "open", Link::ByName)])
+        );
+    }
+
+    /// The cap is on what is looked for by name alone: a file that imports the
+    /// target is searched for every name, and has each call its import ties.
+    #[test]
+    fn past_the_cap_an_importer_is_searched_for_every_name() {
+        let mut target = String::from("def go():\n    pass\n\ndef at():\n    pass\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS {
+            let _ = writeln!(target, "def a_longer_name_{i:02}():\n    pass\n");
+        }
+        let files = [
+            ("lib.py", target.as_str()),
+            ("app.py", "import lib\n\nlib.go()\nx.at()\n"),
+            ("other.py", "go()\na_longer_name_01()\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "lib.py"),
+            owned(&[
+                ("app.py", 3, "go", Link::Imports),
+                ("other.py", 2, "a_longer_name_01", Link::ByName),
+            ])
         );
     }
 

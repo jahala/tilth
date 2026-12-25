@@ -308,7 +308,7 @@ where
             }
         }
     };
-    let live = || tally.live(sought.names);
+    let live = |_: &Path| tally.live(sought.names);
     let (per_file, skipped_large) = walk_naming(live, walk, visit, bloom, |path, parsed, live| {
         let sites = call_sites_at(path, live, parsed);
         let owners = owners_in_file(parsed, sought.owners_of);
