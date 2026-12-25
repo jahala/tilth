@@ -2063,6 +2063,30 @@ mod tests {
         }
     }
 
+    /// A crate's root is where its manifest says, not only in a `src`.
+    #[test]
+    fn a_file_of_a_crate_rooted_elsewhere_has_its_importers() {
+        let files = [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"shop\"\n\n[lib]\npath = \"code/shop.rs\"\n",
+            ),
+            ("code/shop.rs", "mod till;\nmod tax;\npub fn open() {}\n"),
+            ("code/till.rs", "pub fn ring() {}\n"),
+            (
+                "code/tax/vat.rs",
+                "use crate::open;\nuse crate::till::ring;\nfn f() { open(); ring(); }\n",
+            ),
+        ];
+        for (target, name) in [("code/shop.rs", "open"), ("code/till.rs", "ring")] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("code/tax/vat.rs", 3, name, Link::Imports)]),
+                "{target}"
+            );
+        }
+    }
+
     /// Past the cap, the names other files import are searched first, and
     /// the rest are reported. By length alone, the short and central `run`
     /// was the one left out (#285).

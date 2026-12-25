@@ -47,7 +47,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name,
     around: Some(Around {
-        holds: |file| {
+        holds: |file, _| {
             file.parent()
                 .filter(|_| is_index(file))
                 .map(Path::to_path_buf)
@@ -58,10 +58,10 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     names_type: None,
     program_wide: None,
     reexports: Some(ReExports {
-        passes_imports: |_| false,
+        passes_imports: |_, _| false,
         // `Object.assign(exports, require("m"))`, TypeScript's
         // `export = require("m")`.
-        may_pass_all: |_, text| {
+        may_pass_all: |_, text, _| {
             let words = ["export *", "exports", "export ="];
             words.iter().any(|word| text.contains(word))
         },

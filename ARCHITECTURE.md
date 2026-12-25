@@ -1306,7 +1306,11 @@ machinery:
   imports resolve by the module tree: a bodiless `mod foo;` imports
   `foo.rs` or `foo/mod.rs` (or its `#[path]` file), beside a crate root
   or `mod.rs` and under `x/` for any other `x.rs`, and `self::` and
-  `super::` start from the same directories. A path that starts with
+  `super::` start from the same directories. A crate root is a file Cargo
+  finds by its name or that the package's `Cargo.toml` names (`[lib]`,
+  `[[bin]]`, `[[test]]`, `[[example]]` and `[[bench]]` `path`), and
+  `crate::` starts beside the nearest one above the file, or at the nearest
+  `src/`. A path that starts with
   the name of a library of the Cargo workspace (each member's `[lib]`
   name, else its package name with `-` as `_`; a package no workspace
   claims is its own) resolves into that library's module tree, and to

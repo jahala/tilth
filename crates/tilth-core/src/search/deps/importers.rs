@@ -313,14 +313,15 @@ impl<'a> Wanted<'a> {
             passes_on,
             module_name: module_name(path, search.manifests),
             module_stems: module_stems(path, search.manifests),
-            around: around.and_then(|around| Some(((around.holds)(path)?, around.words))),
+            around: around
+                .and_then(|around| Some(((around.holds)(path, search.manifests)?, around.words))),
             // An importer gives a default a name of its own.
             spelled: spelled.filter(|spelled| !spelled.contains(DEFAULT)),
         }
     }
 
     /// Whether `file`, with the text `content`, can import it.
-    fn can_be_taken_by(&self, file: &Path, content: &str) -> bool {
+    fn can_be_taken_by(&self, file: &Path, content: &str, manifests: &Manifests) -> bool {
         let holds =
             |word: &str| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some();
         let around = self.around.iter().filter(|(dir, _)| file.starts_with(dir));
@@ -333,7 +334,7 @@ impl<'a> Wanted<'a> {
                 spelled.any(|name| mentions(content.as_bytes(), name))
                     || import_rules_of(file)
                         .and_then(|rules| rules.reexports.as_ref())
-                        .is_some_and(|rules| (rules.may_pass_all)(file, content))
+                        .is_some_and(|rules| (rules.may_pass_all)(file, content, manifests))
             })
     }
 }
@@ -367,7 +368,7 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
     let content = crate::source::read_source(file).ok().flatten()?;
     let wanted = wanted.iter();
     let wanted: Vec<&Wanted> = wanted
-        .filter(|wanted| wanted.can_be_taken_by(file, &content))
+        .filter(|wanted| wanted.can_be_taken_by(file, &content, search.manifests))
         .collect();
     if wanted.is_empty() {
         return None;
@@ -505,7 +506,7 @@ impl FileImports {
         });
         Some(Self {
             imports: imports.collect(),
-            passes_imports: reexports.is_some_and(|rules| (rules.passes_imports)(file)),
+            passes_imports: reexports.is_some_and(|rules| (rules.passes_imports)(file, manifests)),
             exported: exported.unwrap_or_default(),
         })
     }

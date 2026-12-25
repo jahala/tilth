@@ -55,6 +55,9 @@ pub(crate) struct Manifests {
     /// Per directory, the library of the nearest Cargo package at or above
     /// it, for a package no workspace above claims.
     packages: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
+    /// Per directory, the root files the nearest Cargo package at or above it
+    /// names for its targets.
+    roots: DashMap<PathBuf, Option<Arc<[PathBuf]>>>,
     /// Per directory, the load path of the Ruby gem whose gemspec is the
     /// nearest at or above it.
     gems: DashMap<PathBuf, Option<Arc<[PathBuf]>>>,
@@ -98,6 +101,13 @@ impl Manifests {
     pub(crate) fn rust_package_library(&self, dir: &Path) -> Option<String> {
         let libraries = nearest(&self.packages, dir, read_package)?;
         libraries.first().map(|library| library.name.clone())
+    }
+
+    /// The files the package `dir` belongs to names as the roots of its
+    /// library, programs, tests, examples and benches. Cargo finds those it
+    /// does not name by convention.
+    pub(crate) fn rust_roots(&self, dir: &Path) -> Arc<[PathBuf]> {
+        nearest(&self.roots, dir, read_roots).unwrap_or_default()
     }
 
     /// Whether the Rust package `dir` belongs to depends on a crate from
@@ -261,6 +271,20 @@ fn read_package(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
         }
         _ => ControlFlow::Continue(()),
     }
+}
+
+/// The root files the package `dir/Cargo.toml` describes names.
+fn read_roots(dir: &Path) -> ControlFlow<Option<Arc<[PathBuf]>>> {
+    let manifest = read_manifest(dir).filter(|manifest| manifest.contains_key("package"));
+    let Some(manifest) = manifest else {
+        return ControlFlow::Continue(());
+    };
+    let lists = ["bin", "test", "example", "bench"].into_iter();
+    let lists = lists.filter_map(|kind| manifest.get(kind)?.as_array());
+    let targets = manifest.get("lib").into_iter().chain(lists.flatten());
+    let roots = targets.filter_map(|target| target.get("path")?.as_str());
+    let roots = roots.map(|root| normalize_path(&dir.join(root)));
+    ControlFlow::Break(Some(roots.collect()))
 }
 
 /// The names, in the code of the package `dir/Cargo.toml` describes, of the
