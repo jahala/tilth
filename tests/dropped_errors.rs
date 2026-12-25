@@ -203,9 +203,9 @@ fn mcp_refuses_a_scope_it_cannot_enter() {
     let scope = locked.path.to_str().expect("utf-8 temp path");
     let out = mcp(&["--mcp", "--scope", scope], tmp.path(), "");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert_eq!(out.status.code(), Some(4), "stderr: {stderr}");
     assert!(
-        stderr.contains("cannot enter scope"),
+        stderr.contains(&format!("{scope} [permission denied]")),
         "the scope must be named as the cause, got: {stderr}"
     );
 }
