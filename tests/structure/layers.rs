@@ -143,7 +143,7 @@ const LANG: Order = &[
 /// calls by what its file takes from others.
 const SEARCH: Order = &[
     &["walk", "bloom_walk", "callee_query", "scope"],
-    &["callers", "siblings"],
+    &["callers", "form", "siblings"],
     &["deps"],
     &["callees"],
     &["leads"],

@@ -312,13 +312,18 @@ pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Optio
             return Some(token_receiver(before));
         }
         let mut separators = MEMBER_SEPARATORS.iter();
-        let Some(rest) = separators.find_map(|sep| before.strip_suffix(sep)) else {
+        let written = separators.find_map(|sep| Some((*sep, before.strip_suffix(sep)?)));
+        let Some((separator, rest)) = written else {
             let is_infix = holder.child_by_field_name("operator") == Some(callee);
             return (!is_infix).then_some("");
         };
         let rest = rest.trim_end();
         if !rest.is_empty() {
             return Some(own_object(rest).unwrap_or(rest));
+        }
+        // `::run()` and `\run()` start at the root, through nothing.
+        if matches!(separator, "::" | "\\") {
+            return Some(rest);
         }
         holder = holder.parent()?;
     }

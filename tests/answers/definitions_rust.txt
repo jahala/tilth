@@ -59,6 +59,13 @@ macro_rules! entry {                        entry 80                    macro en
 }                                           -                           macro entry                     -
 
 // function_item
+#[proc_macro]                               -                           -                               -
+/// Asks.                                   -                           -                               -
+pub fn query(input: TokenStream) -> TokenStream {query 80                    macro query                     Function query
+input                                       -                           macro query                     -
+}                                           -                           macro query                     -
+
+// function_item
 fn locals() {                               locals 100                  function locals                 Function locals
 const LOCAL_CONST: u8 = 1;                  -                           function locals                 -
 static LOCAL_STATIC: u8 = 1;                -                           function locals                 -

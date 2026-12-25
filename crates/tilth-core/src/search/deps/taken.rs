@@ -122,6 +122,21 @@ impl<'a> Files<'a> {
     }
 }
 
+/// What `parsed`, the file at `path`, defines each of `names` as. A name that
+/// nothing but a function of it holds has none.
+pub(crate) fn things_named(
+    names: &HashSet<String>,
+    path: &Path,
+    parsed: &Parsed,
+) -> HashMap<String, Vec<Thing>> {
+    let user = User::new(path, parsed);
+    let things = |name: &String| {
+        let places = user.own().places(name).iter();
+        (name.clone(), places.map(|place| place.thing).collect())
+    };
+    names.iter().map(things).collect()
+}
+
 /// What some files define, but for what their functions hold.
 #[derive(Default)]
 pub(crate) struct Defined {

@@ -20,3 +20,11 @@ fn main() {
     L::make(); // calls make in main (through the type)
     let f = fzz::<u8>; // names fzz (a function value)
 }
+macro_rules! tray { () => { 1 }; }
+fn marked(b: L) {
+    tray!(); // calls tray in marked (a macro)
+    crate::tray!(); // calls tray in marked (a macro through a path)
+    println!("{}", tray!()); // calls println in marked (a macro); tray in marked (a macro among another's arguments)
+    println!("{}", tray![]); // calls println in marked (a macro); tray in marked (the same with brackets)
+    println!("{}", tray != (1)); // calls println in marked (a macro)
+}

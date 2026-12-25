@@ -77,6 +77,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         bases: &["superclass", "super_interfaces"],
+        type_mark: Some("new"),
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_SOURCE_SET,

@@ -763,6 +763,20 @@ fn a_call_site_names_the_owner_it_is_written_through() {
     }
 }
 
+/// A name that starts at the root is written through what follows that, never
+/// through the code before it.
+#[test]
+fn a_call_that_starts_at_the_root_is_not_written_through_what_precedes_it() {
+    let cpp =
+        "int drive(int n) {\n  n += ::run(1);\n  n += ::Engine::run(1);\n  return ::run(n);\n}\n";
+    let php = "<?php function drive($n) {\n  $n = \\run(1);\n  $n = \\Engine\\run(1);\n  return \\run($n);\n}\n";
+    for (file, source) in [("m.cpp", cpp), ("m.php", php)] {
+        let sites = sites(file, source, "run", CallerMatch::named_owner);
+        let engine = Some("Engine".to_owned());
+        assert_eq!(sites, [(2, None), (3, engine), (4, None)], "{file}");
+    }
+}
+
 /// Type arguments after the called name, and a cast of the object the code
 /// is in, hide nothing of what the call is written through.
 #[test]

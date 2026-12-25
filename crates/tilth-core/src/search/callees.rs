@@ -10,6 +10,7 @@ use tree_sitter::Node;
 use super::callee_query::each_callee;
 use super::deps::read_code;
 use super::deps::taken::{Files, Held, Place, User, Uses, Word, passed_on};
+use super::form::Form;
 use super::scope::{is_own, is_word_char, owners_around, receiver};
 use crate::bloom::BloomFilterCache;
 use crate::imports::written_out;
@@ -72,6 +73,7 @@ pub(super) struct Call<'t> {
     node: Node<'t>,
     name: &'t str,
     through: Through<'t>,
+    form: Form,
 }
 
 /// What a call is written through.
@@ -98,6 +100,7 @@ impl<'t> Call<'t> {
             node,
             name: &parsed.text()[node.byte_range()],
             through: through(node, parsed),
+            form: Form::of(node, parsed),
         }
     }
 
@@ -115,11 +118,6 @@ impl<'t> Call<'t> {
         };
         path.push(self.name);
         Some(Word { node, path })
-    }
-
-    fn is_macro(&self) -> bool {
-        let parent = self.node.parent();
-        parent.is_some_and(|parent| parent.kind() == "macro_invocation")
     }
 }
 
@@ -235,7 +233,9 @@ impl<'r, 't: 'r> Reach<'r, 't> {
                 let bindings = taken.bindings.iter();
                 let reached =
                     bindings.filter_map(|binding| self.user.reached(&word, binding, files));
-                let reached = reached.flatten().filter(|place| can_call(call, place));
+                let reached = reached
+                    .flatten()
+                    .filter(|place| call.form.can_mean(place.thing));
                 let reached: Vec<&Place> = reached.collect();
                 if !reached.is_empty() {
                     return Some(self.found(call, at + 1, reached, false));
@@ -265,7 +265,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     fn own(&'r self, call: &Call<'t>) -> Vec<&'r Place> {
         let own = self.user.own();
         let places = own.places(call.name).iter();
-        let places = places.filter(|place| can_call(call, place));
+        let places = places.filter(|place| call.form.can_mean(place.thing));
         match &call.through {
             Through::Nothing => self.own_by_bare_name(call, &places.collect::<Vec<_>>()),
             Through::Own => {
@@ -365,7 +365,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             Through::Path { .. } | Through::Value => return Vec::new(),
         };
         let places = self.beside.defined().places(call.name).iter();
-        let places = places.filter(|place| can_call(call, place));
+        let places = places.filter(|place| call.form.can_mean(place.thing));
         places
             .filter(|place| place.is_held_by(holder.as_deref()))
             .collect()
@@ -386,7 +386,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         // the call to it.
         let called_on = |place: &'r Place| -> Option<Option<&'r str>> {
             match &place.held {
-                _ if call.is_macro() => (place.thing == Thing::Macro).then_some(None),
+                _ if call.form.is_macro() => (place.thing == Thing::Macro).then_some(None),
                 Held::Alone(None) if forms.macros_open_scopes && (is_scoped || is_on_own) => {
                     Some(None)
                 }
@@ -408,7 +408,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         let is_other = head.is_some_and(|head| self.bound.contains(head))
             || (matches!(call.through, Through::Nothing)
                 && !forms.members_bare
-                && !call.is_macro());
+                && !call.form.is_macro());
         if is_other {
             return ByName::Nothing;
         }
@@ -548,11 +548,6 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             by_name,
         }
     }
-}
-
-/// A macro is called by a syntax of its own where Rust has one.
-fn can_call(call: &Call, place: &Place) -> bool {
-    !call.is_macro() || place.thing == Thing::Macro
 }
 
 fn are_of_one_type(members: &[(usize, &Place, Option<&str>)]) -> bool {

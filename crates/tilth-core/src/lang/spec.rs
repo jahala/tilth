@@ -38,6 +38,12 @@ pub(crate) struct CallForms {
     /// writes no types for its values, so that a type it does not name can
     /// still be the one a member is called on.
     pub(crate) bases: &'static [&'static str],
+    /// What stands after the name of a macro where it is called, and after no
+    /// other name that is.
+    pub(crate) macro_mark: Option<char>,
+    /// The word before the name of a type where a value of it is made, and
+    /// before no other name that is called.
+    pub(crate) type_mark: Option<&'static str>,
 }
 
 impl CallForms {
@@ -49,6 +55,8 @@ impl CallForms {
         macros_open_scopes: false,
         extended_type: None,
         bases: &[],
+        macro_mark: None,
+        type_mark: None,
     };
 }
 

@@ -463,6 +463,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         bases: &["extends_clause"],
+        type_mark: Some("new"),
         ..CallForms::PLAIN
     },
     tests: TESTS,

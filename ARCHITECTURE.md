@@ -546,7 +546,10 @@ binary's `src/search/`. The cross-file queries that return data live in
 members, enclosing scopes and dependency analysis. The walker preamble
 (size gating + bloom filter) is factored into `bloom_walk.rs` so
 all relational paths share it; AST-scope walking is in `scope.rs`; the
-call-expression queries live in `callee_query.rs`.
+call-expression queries live in `callee_query.rs`, and what the form of
+a call says it can mean in `form.rs`: `find!()` calls a macro and no
+method, `new Till()` a type and no function (`CallForms` states each
+language's marks).
 
 Every tree-sitter `Query` tilth matches with (call sites, callees,
 siblings, the Go receiver, import statements) comes from
