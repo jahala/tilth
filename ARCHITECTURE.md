@@ -1289,7 +1289,8 @@ machinery:
   import of `m` like an ES `import`, unless the file declares a
   function `require` in a scope around it. A specifier naming a
   JavaScript file that is not there names its TypeScript source, by the
-  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`). A
+  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`), and in a
+  TypeScript file it does so where both are there. A
   declaration file is found last, and beside a JavaScript file of the same
   name the import names both: the program runs one, the compiler reads the
   other. A Ruby `require`, `load` or `autoload` resolves on the load path

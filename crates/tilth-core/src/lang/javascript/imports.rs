@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
+use crate::lang::detect_file_type;
 use crate::lang::import_rules::{
     Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, Passes, ReExports,
     Reference, Resolver, Statements, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
+use crate::types::{FileType, Lang};
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -426,7 +428,7 @@ fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
     if is_external(source) {
         return None;
     }
-    let mut files = vec![module_file(file.parent()?, source)?];
+    let mut files = vec![module_file(file, source)?];
     if files[0]
         .extension()
         .is_some_and(|e| e == "js" || e == "jsx")
@@ -437,10 +439,11 @@ fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
     Some(Target::Files(files))
 }
 
-/// The file `source` names from a file in `dir`: with an extension added, as
-/// written, by the source it is the output of, or as a directory's index.
-fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
-    let base = dir.join(source);
+/// The file `source` names in `file`: with an extension added, as written, by
+/// the source it is the output of, or as a directory's index. The TypeScript
+/// compiler reads that source though its output is there.
+fn module_file(file: &Path, source: &str) -> Option<PathBuf> {
+    let base = file.parent()?.join(source);
     // Try with extensions
     for ext in &[".ts", ".tsx", ".js", ".jsx", ".d.ts"] {
         let mut candidate = base.clone().into_os_string();
@@ -451,11 +454,13 @@ fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
         }
     }
     // Already has extension
-    if base.exists() && base.is_file() {
-        return Some(base);
-    }
-    if let Some(source) = typescript_source(&base) {
+    let is_there = base.is_file();
+    let is_read = |source: &PathBuf| !is_there || is_typescript(file) && !is_declaration(source);
+    if let Some(source) = typescript_source(&base).filter(is_read) {
         return Some(source);
+    }
+    if is_there {
+        return Some(base);
     }
     // Index files
     for name in &[
@@ -473,8 +478,7 @@ fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
     None
 }
 
-/// The TypeScript source that `base`, a JavaScript file that is not there,
-/// is the output of. TypeScript keeps a relative specifier as written, so
+/// The TypeScript source that `base`, a JavaScript file, is the output of. TypeScript keeps a relative specifier as written, so
 /// an ES module source names `./types.js` for `types.ts`. By the
 /// compiler's resolution rule, `.js` is looked for as `.ts`, `.tsx` and
 /// `.d.ts`; `.jsx` as `.tsx`, `.ts` and `.d.ts`; `.mjs` as `.mts` and
@@ -491,6 +495,19 @@ fn typescript_source(base: &Path) -> Option<PathBuf> {
         .iter()
         .map(|extension| base.with_extension(extension))
         .find(|candidate| candidate.is_file())
+}
+
+fn is_typescript(file: &Path) -> bool {
+    matches!(
+        detect_file_type(file),
+        FileType::Code(Lang::TypeScript | Lang::Tsx)
+    )
+}
+
+/// Whether `file` is declarations alone: `types.d.ts`.
+fn is_declaration(file: &Path) -> bool {
+    file.file_stem()
+        .is_some_and(|stem| Path::new(stem).extension() == Some("d".as_ref()))
 }
 
 /// Whether `file` is its directory's index, or the declarations of one, which
@@ -589,7 +606,6 @@ mod tests {
     use crate::imports::{extract_imports, references, resolve_related_files};
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, member, related, sources, whole, write_tree};
-    use crate::types::Lang;
 
     /// An import written across several lines names its module on the last
     /// one. Read off the first line alone, the source was `{`.
@@ -633,6 +649,26 @@ mod tests {
                 named,
                 "{specifier} {files:?}"
             );
+        }
+    }
+
+    /// Built beside its source, a file is one to the program that runs and the
+    /// other to the compiler.
+    #[test]
+    fn a_file_with_its_output_beside_it_is_named_by_language() {
+        for (importer, specifier, files, named) in [
+            ("main.ts", "./a.js", ["a.js", "a.ts"], "a.ts"),
+            ("main.tsx", "./a.jsx", ["a.jsx", "a.tsx"], "a.tsx"),
+            ("main.mts", "./a.mjs", ["a.mjs", "a.mts"], "a.mts"),
+            ("main.js", "./a.js", ["a.js", "a.ts"], "a.js"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let import = format!("import {{ a }} from \"{specifier}\";\n");
+            write_tree(tmp.path(), &[(importer, &import)]);
+            for file in files {
+                write_tree(tmp.path(), &[(file, "")]);
+            }
+            assert_eq!(related(tmp.path(), importer), [named], "{importer}");
         }
     }
 

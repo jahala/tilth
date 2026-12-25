@@ -3006,7 +3006,7 @@ mod tests {
             [
                 "esm.mts",
                 "lib/index.ts",
-                "plain.js",
+                "plain.ts",
                 "types.ts",
                 "view.tsx"
             ]
