@@ -861,8 +861,10 @@ machinery:
   `e.run()`) and the first (`scope::call_head`); among a Rust macro's
   tokens, a call is bare unless a path stands right before it.
   `scope::matched_by_name` says whether its syntax leaves its owner
-  open; `self`, `Self`, `this` and `cls` name the owner of the function
-  the call sits in. When some site of a qualified target does, the
+  open. What names the object the code is in is each language's own
+  (`CallForms::own`, or the name a Go method gives its receiver), and
+  names the owner of the function the call sits in; Rust's `super::`
+  names a module around the call (`CallForms::around`). When some site of a qualified target does, the
   header says `By name:`, and that what each call is called on is not
   checked. grok and the
   blast radius apply the same rule with the holder of the definition
@@ -958,7 +960,8 @@ machinery:
   which leaves out what `-- calls --` shows.
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
-  + external) and every dependent in `Used by`. A dependent calls one
+  + external, or "not looked up" where a language's imports name
+  packages: `DepsResult::looks_up_imports`) and every dependent in `Used by`. A dependent calls one
   of the file's names, uses one of its types, or imports the file. The
   names of a C or C++ header include those of the functions it only
   declares (`ImportRules::prototypes`), and an include of it ties their

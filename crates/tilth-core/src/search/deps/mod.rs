@@ -21,7 +21,7 @@ use crate::bloom::BloomFilterCache;
 use crate::canonical;
 use crate::error::TilthError;
 use crate::imports::{Unit, is_external, reached_by_import};
-use crate::lang::import_rules::Import;
+use crate::lang::import_rules::{Import, Members};
 use crate::lang::table::spec;
 use crate::lang::{detect_file_type, refine_lang};
 use crate::manifests::Manifests;
@@ -45,8 +45,9 @@ pub struct DepsResult {
     /// What it uses of the project, sorted by path: the units its imports
     /// name, and the files that define what it calls.
     pub uses_local: Vec<LocalDep>,
-    /// The modules it imports from outside the project and its language's
-    /// standard library, sorted.
+    /// The modules it imports that lead to no file of the project, sorted,
+    /// without those of its language's standard library where tilth knows
+    /// them. See [`Self::looks_up_imports`].
     pub uses_external: Vec<String>,
     /// Every file that calls one of the target's symbols, uses one of its
     /// types or imports it: those an import or the package ties, then those
@@ -80,6 +81,19 @@ impl DepsResult {
             FileType::Code(lang) => spec(lang).imports.names_type.is_some(),
             _ => false,
         }
+    }
+
+    /// Whether tilth looks for the files that the target's imports name. A
+    /// language whose imports name packages does not say where their files
+    /// are, so one of the project's own is among `uses_external` there.
+    #[must_use]
+    pub fn looks_up_imports(&self) -> bool {
+        let FileType::Code(lang) = detect_file_type(&self.target) else {
+            return true;
+        };
+        let imports = &spec(lang).imports;
+        let members = imports.package.as_ref().map(|package| &package.members);
+        imports.resolver.is_some() && !matches!(members, Some(Members::Jvm | Members::Namespace))
     }
 }
 
