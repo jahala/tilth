@@ -198,10 +198,8 @@ impl<'t> User<'t> {
     /// The paths in its code that lead to a file without an import: those
     /// that start with a word of the language's own, such as Rust's `crate`.
     pub(super) fn paths(&self) -> impl Iterator<Item = Reference> + use<'_, 't> {
-        let words = self.words().iter().flat_map(|(head, words)| {
-            let is_keyword = |word: &&Word| word.node.kind() == *head && word.path.len() > 1;
-            words.iter().filter(is_keyword)
-        });
+        let words = self.words().values().flatten();
+        let words = words.filter(|word| word.path.len() > 1);
         words.flat_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
     }
 
