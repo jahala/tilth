@@ -15,7 +15,7 @@ use crate::lang::definitions::Definitions;
 use crate::lang::entries::{doc_comment, header, header_end};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::test_calls::called_tests;
-use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
+use crate::types::{Lang, OutlineKind, TestEntry};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -89,7 +89,9 @@ pub struct LangSpec {
     /// splits names elsewhere never holds names such as Ruby's `save!` or
     /// Python's `größe`.
     pub(crate) names: NameRule,
-    /// Coarse comment-syntax family for cognitive-load stripping.
+    /// What opens a comment that runs to the end of its line.
+    pub line_comment: &'static str,
+    /// What stripping reads as noise besides (`strip::strip_noise`).
     pub strip_family: Option<StripFamily>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
@@ -218,7 +220,7 @@ pub fn words(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
+/// Coarse grouping of doc comment and log syntax for `strip::strip_noise`.
 /// Deliberately *not* a 1:1 sibling of `Lang` (many languages share a family).
 #[expect(
     missing_docs,
@@ -292,9 +294,10 @@ pub struct TestRules {
     /// The test convention a file follows by the stem and the extension of
     /// its name, as a pattern: `*_test.go`.
     pub(crate) file_name: fn(&str, &str) -> Option<&'static str>,
-    /// The test convention a directory of this name follows for its files,
-    /// besides those `lang::test_dir` knows in every language.
-    pub(crate) directory: fn(&str) -> Option<&'static str>,
+    /// The test convention a directory follows for its files, besides those
+    /// `lang::test_dir` knows in every language. It is given by its path, as
+    /// far as that is known.
+    pub(crate) directory: fn(&Path) -> Option<&'static str>,
     /// How a file that is no test file holds tests. `None` for a language
     /// that keeps them in test files.
     pub in_source: Option<InSourceTests>,
@@ -317,7 +320,8 @@ impl TestRules {
     /// A module (`orders-test`) or a package (`test_utils`) may be code the
     /// project ships.
     pub(crate) const BY_SOURCE_SET: Self = Self {
-        directory: |name| {
+        directory: |dir| {
+            let name = dir.file_name()?.to_str()?;
             let camel_case = name.chars().all(char::is_alphanumeric);
             let is_test = |word: &str| matches!(word, "test" | "tests" | "Test" | "Tests");
             (camel_case && words(name).any(is_test)).then_some("*Test*/")
@@ -328,7 +332,10 @@ impl TestRules {
     /// The rules of a language whose build keeps the tests of a target in a
     /// folder of their own, named after it: `AppTests`.
     pub(crate) const BY_TARGET: Self = Self {
-        directory: |name| name.ends_with("Tests").then_some("*Tests/"),
+        directory: |dir| {
+            let name = dir.file_name()?.to_str()?;
+            name.ends_with("Tests").then_some("*Tests/")
+        },
         ..Self::BY_DIRECTORY
     };
 }
@@ -346,41 +353,41 @@ pub struct InSourceTests {
 pub struct OutlineWords {
     /// A function or method.
     pub(crate) function: &'static str,
-    /// An interface, a trait or a protocol.
-    pub(crate) interface: &'static str,
     /// A variable that can be assigned again.
     pub(crate) variable: &'static str,
-    /// A module, or an object that groups definitions as one does.
-    pub(crate) module: &'static str,
 }
 
 impl OutlineWords {
     /// tilth's own words, for a language that keeps none of its own.
     pub(crate) const COMMON: Self = Self {
         function: "fn",
-        interface: "interface",
         variable: "var",
-        module: "mod",
     };
 
-    /// The word for `entry`.
+    /// The word for an entry of `kind`.
     #[must_use]
-    pub fn of(&self, entry: &OutlineEntry) -> &'static str {
-        match entry.kind {
-            // A Rust `impl` is outlined as a module is, and named `impl Store`.
-            OutlineKind::Module if entry.name.starts_with("impl ") => "impl",
+    pub fn of(&self, kind: OutlineKind) -> &'static str {
+        match kind {
             OutlineKind::Function => self.function,
             OutlineKind::Class => "class",
+            OutlineKind::Actor => "actor",
             OutlineKind::Struct => "struct",
-            OutlineKind::Interface => self.interface,
+            OutlineKind::Union => "union",
+            OutlineKind::Interface => "interface",
+            OutlineKind::Trait => "trait",
+            OutlineKind::Protocol => "protocol",
             OutlineKind::TypeAlias => "type",
             OutlineKind::Enum => "enum",
             OutlineKind::Constant => "const",
+            OutlineKind::Static => "static",
             OutlineKind::ImmutableVariable => "val",
             OutlineKind::Variable => self.variable,
             OutlineKind::Export => "export",
             OutlineKind::Property => "prop",
-            OutlineKind::Module => self.module,
+            OutlineKind::Module => "mod",
+            OutlineKind::Object => "object",
+            OutlineKind::Extension => "extension",
+            OutlineKind::Impl => "impl",
             OutlineKind::Import => "import",
         }
     }

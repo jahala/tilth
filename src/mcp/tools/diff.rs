@@ -42,7 +42,7 @@ impl<'a> Request<'a> {
             budget: args
                 .whole_number("budget", 1)?
                 .unwrap_or(crate::fit::DEFAULT_BUDGET),
-            root: args.string("root")?.map(Path::new),
+            root: args.root()?,
         })
     }
 }
@@ -59,7 +59,7 @@ pub(in crate::mcp) fn tool_diff(
     // relative file, patch and scope args anchor under it. Falling back to
     // the server's root when there is no such folder would silently diff the
     // wrong checkout, so it fails closed instead.
-    let root = request.root.filter(|root| root.is_absolute());
+    let root = request.root;
     if let Some(root) = root.filter(|root| !root.is_dir()) {
         return Err(format!(
             "root \"{}\" is not a valid directory. Set \"root\" to an absolute checkout \
@@ -81,7 +81,7 @@ pub(in crate::mcp) fn tool_diff(
         now,
     )
     .map_err(|e| e.to_string())?;
-    anchor(&mut ask, request.root).map_err(|e| e.to_string())?;
+    anchor(&mut ask, root).map_err(|e| e.to_string())?;
     let base = match (root, server_root) {
         (Some(root), _) => Ok(root),
         (None, Some(server_root)) if names_its_folder(&ask) => Ok(server_root.dir()),
@@ -238,23 +238,6 @@ mod tests {
         assert!(
             err.contains("relative a") && err.contains("root"),
             "refusal must name the arg and the root escape hatch: {err}"
-        );
-    }
-
-    /// A relative `root` places nothing, as in every tool that only reads: a
-    /// call that needs no placing starts from the server's root, and one that
-    /// does is refused.
-    #[test]
-    fn tool_diff_relative_root_places_nothing() {
-        let repo = repo_with_uncommitted_fn("marker");
-        let run = |args: &Value| run_tool_diff_in(repo.path(), args);
-        let out = run(&serde_json::json!({ "root": "some/checkout" })).unwrap();
-        assert!(out.contains("marker"), "{out}");
-        let err = run(&serde_json::json!({ "root": "some/checkout", "scope": "f.rs" }));
-        let err = err.unwrap_err();
-        assert!(
-            err.contains("\"root\" is itself relative (\"some/checkout\")"),
-            "{err}"
         );
     }
 

@@ -26,29 +26,29 @@ func turned() {                             turned 100                  function
 }                                           -                           enum Side                       -
 
 // class_declaration
-actor Clerk {                               Clerk 100                   actor Clerk                     Class Clerk
+actor Clerk {                               Clerk 100                   actor Clerk                     Actor Clerk
 func stamp() {                              stamp 100                   function Clerk.stamp            Function stamp
 }                                           -                           function Clerk.stamp            -
 }                                           -                           actor Clerk                     -
 
 // class_declaration
-extension Purse {                           Purse 90                    extension Purse                 Module Purse
+extension Purse {                           Purse 90                    extension Purse                 Extension Purse
 func empty() {                              empty 100                   function Purse.empty            Function empty
 }                                           -                           function Purse.empty            -
 }                                           -                           extension Purse                 -
 
 // protocol_declaration
-protocol Report {                           Report 100                  protocol Report                 Interface Report
+protocol Report {                           Report 100                  protocol Report                 Protocol Report
 }                                           -                           protocol Report                 -
 
 // protocol_function_declaration
-protocol Audit {                            Audit 100                   protocol Audit                  Interface Audit
+protocol Audit {                            Audit 100                   protocol Audit                  Protocol Audit
 func check(                                 check 50                    function Audit.check            Function check, bodiless
 )                                           -                           function Audit.check            -
 }                                           -                           protocol Audit                  -
 
 // protocol_property_declaration
-protocol Page {                             Page 100                    protocol Page                   Interface Page
+protocol Page {                             Page 100                    protocol Page                   Protocol Page
 var width: Int { get }                      width 70                    property Page.width             Property width
 }                                           -                           protocol Page                   -
 
@@ -77,7 +77,7 @@ work()                                      -                           function
 }                                           -                           class Vault                     -
 
 // init_declaration
-protocol Safe {                             Safe 100                    protocol Safe                   Interface Safe
+protocol Safe {                             Safe 100                    protocol Safe                   Protocol Safe
 init(size: Int)                             init 50                     function Safe.init              Function init, bodiless
 }                                           -                           protocol Safe                   -
 
@@ -98,7 +98,7 @@ let (left, right) = pair                    left 70, right 70           property
 import Shop                                 -                           -                               Import import Shop
 
 // associatedtype_declaration
-protocol Shelf {                            Shelf 100                   protocol Shelf                  Interface Shelf
+protocol Shelf {                            Shelf 100                   protocol Shelf                  Protocol Shelf
 associatedtype Item: Equatable              Item 100                    type Shelf.Item                 TypeAlias Item
 }                                           -                           protocol Shelf                  -
 
@@ -110,7 +110,7 @@ work()                                      -                           function
 }                                           -                           struct Drawer                   -
 
 // subscript_declaration
-protocol Indexed {                          Indexed 100                 protocol Indexed                Interface Indexed
+protocol Indexed {                          Indexed 100                 protocol Indexed                Protocol Indexed
 subscript(at: Int) -> Int { get }           subscript 50                function Indexed.subscript      Function subscript, bodiless
 }                                           -                           protocol Indexed                -
 

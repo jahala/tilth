@@ -9,7 +9,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{NodeTextMode, first_line, node_text_simple};
+use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -29,8 +29,8 @@ pub(crate) const NAMES: NameRule = NameRule {
     marks: &[],
 };
 
-/// The outline words of JavaScript, TypeScript, and TSX: `let` for each of
-/// `const`, `let` and `var`.
+/// The outline words of JavaScript, TypeScript, and TSX: `let` for a `var`
+/// too.
 pub(crate) const WORDS: OutlineWords = OutlineWords {
     variable: "let",
     ..OutlineWords::COMMON
@@ -53,9 +53,12 @@ pub(crate) const TESTS: TestRules = TestRules {
             (".spec", "*.spec.*"),
             ("_test", "*_test.*"),
             ("_spec", "*_spec.*"),
+            // Node's own runner takes these two.
+            ("-test", "*-test.*"),
         ]
         .into_iter()
-        .find_map(|(end, convention)| stem.ends_with(end).then_some(convention)),
+        .find_map(|(end, convention)| stem.ends_with(end).then_some(convention))
+        .or_else(|| stem.starts_with("test-").then_some("test-*.*")),
     },
     ..TestRules::BY_DIRECTORY
 };
@@ -66,8 +69,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_definition", Thing::Function),
     Row::new("class_declaration", Thing::Class),
     Row::new("class", Thing::Class),
-    declaration("lexical_declaration"),
-    declaration("variable_declaration"),
+    CONSTANT,
+    declaration("lexical_declaration", Thing::Variable),
+    declaration("variable_declaration", Thing::Variable),
     Row::new("field_definition", Thing::Field),
     EXPORT,
     MEMBER_FUNCTION,
@@ -78,9 +82,13 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 /// A `const`, `let` or `var`: each of its declarators declares a name or a
 /// pattern.
-pub(crate) const fn declaration(kind: &'static str) -> Row {
-    Row::new(kind, Thing::Variable).binding(declared, |_, _| true)
+pub(crate) const fn declaration(kind: &'static str, thing: Thing) -> Row {
+    Row::new(kind, thing).binding(declared, |_, _| true)
 }
+
+/// A `const`, whatever its value: a function set to one is still a value.
+pub(crate) const CONSTANT: Row = declaration("lexical_declaration", Thing::Constant)
+    .when(|declaration| has_child(declaration, "const"));
 
 /// What the declarators of `declaration` declare.
 fn declared(declaration: Node) -> Vec<Node> {
@@ -199,6 +207,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     entries: ENTRIES,
     imports: imports::IMPORTS,
     names: NAMES,
+    line_comment: "//",
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,

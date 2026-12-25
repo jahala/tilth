@@ -10,13 +10,25 @@ use tilth_core::program::spec::StripFamily;
 use tilth_core::program::table::spec;
 use tilth_core::{FileType, LineRange, detect_file_type};
 
-/// The comment syntax of the language `path`'s ending names, where stripping
-/// knows it. A file without an ending, such as `.bashrc`, is not stripped.
-fn detect_lang(path: &Path) -> Option<StripFamily> {
-    match detect_file_type(path) {
-        FileType::Code(lang) if path.extension().is_some() => spec(lang).strip_family,
-        _ => None,
-    }
+/// How a language writes what is stripped.
+#[derive(Clone, Copy)]
+struct Syntax {
+    family: StripFamily,
+    line_comment: &'static str,
+}
+
+/// The syntax of the language `path`'s ending names, where stripping knows
+/// it. A file without an ending, such as `.bashrc`, is not stripped.
+fn syntax_of(path: &Path) -> Option<Syntax> {
+    let FileType::Code(lang) = detect_file_type(path) else {
+        return None;
+    };
+    path.extension()?;
+    let spec = spec(lang);
+    Some(Syntax {
+        family: spec.strip_family?,
+        line_comment: spec.line_comment,
+    })
 }
 
 /// Returns the set of 1-based line numbers to skip when rendering an expanded
@@ -36,7 +48,7 @@ pub(crate) fn strip_noise(
         return skip;
     };
 
-    let Some(lang) = detect_lang(path) else {
+    let Some(syntax) = syntax_of(path) else {
         return skip;
     };
 
@@ -63,13 +75,13 @@ pub(crate) fn strip_noise(
         consecutive_blanks = 0;
 
         // --- Rule (b): Logging/debug stripping ---
-        if is_debug_log(trimmed, lang) {
+        if is_debug_log(trimmed, syntax.family) {
             skip.insert(line_num);
             continue;
         }
 
         // --- Rule (c): Inline comment stripping ---
-        if is_strippable_comment(trimmed, lang) {
+        if is_strippable_comment(trimmed, syntax) {
             skip.insert(line_num);
         }
     }
@@ -136,65 +148,21 @@ fn is_debug_log(trimmed: &str, lang: StripFamily) -> bool {
 const KEEP_MARKERS: &[&str] = &["TODO", "FIXME", "NOTE", "HACK", "SAFETY", "WARN"];
 
 /// Returns `true` if the line is a plain comment that should be stripped.
-/// Preserves: doc comments, comments containing keep-markers.
+/// Preserves: doc comments, a shebang, comments containing keep-markers.
 ///
 /// Scope: line-comment stripping only. `/* */` block comments are NOT removed
-/// in any language — matching is per-line on the trimmed prefix, so a block
+/// in any language: matching is per-line on the trimmed prefix, so a block
 /// comment's interior lines have no comment prefix and survive. Stripping them
 /// needs multi-line state tracking across lines, which this pass does not do.
-fn is_strippable_comment(trimmed: &str, lang: StripFamily) -> bool {
-    let is_comment = match lang {
-        StripFamily::Rust => {
-            // Doc comments: `///`, `//!`, `/** */`, `#[doc`
-            if trimmed.starts_with("///")
-                || trimmed.starts_with("//!")
-                || trimmed.starts_with("/**")
-                || trimmed.starts_with("#[doc")
-            {
-                return false;
-            }
-            trimmed.starts_with("//")
-        }
-        StripFamily::Python => {
-            // Doc strings: `"""`, `'''`
-            if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
-                return false;
-            }
-            trimmed.starts_with('#')
-        }
-        StripFamily::Go => trimmed.starts_with("//"),
-        StripFamily::JsTs => {
-            // Doc comments: `/**`, `* ` (JSDoc continuation)
-            if trimmed.starts_with("/**") || trimmed.starts_with("* ") || trimmed == "*/" {
-                return false;
-            }
-            trimmed.starts_with("//")
-        }
-        StripFamily::JavaKotlinCSharp => {
-            // Doc comments: `/**`, `///` (C#)
-            if trimmed.starts_with("/**") || trimmed.starts_with("///") {
-                return false;
-            }
-            trimmed.starts_with("//")
-        }
-        StripFamily::CppC => {
-            // Doxygen: `/**`, `///`, `//!`
-            if trimmed.starts_with("/**")
-                || trimmed.starts_with("///")
-                || trimmed.starts_with("//!")
-            {
-                return false;
-            }
-            trimmed.starts_with("//")
-        }
-        StripFamily::Bash => {
-            // Keep shebangs (`#!`) and any line-comment starting with `#!`.
-            if trimmed.starts_with("#!") {
-                return false;
-            }
-            trimmed.starts_with('#')
-        }
+fn is_strippable_comment(trimmed: &str, syntax: Syntax) -> bool {
+    let kept: &[&str] = match syntax.family {
+        StripFamily::Rust | StripFamily::CppC => &["///", "//!"],
+        StripFamily::JavaKotlinCSharp => &["///"],
+        StripFamily::Bash => &["#!"],
+        StripFamily::Python | StripFamily::Go | StripFamily::JsTs => &[],
     };
+    let is_comment = trimmed.starts_with(syntax.line_comment)
+        && !kept.iter().any(|opener| trimmed.starts_with(opener));
 
     if !is_comment {
         return false;

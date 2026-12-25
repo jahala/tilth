@@ -3,32 +3,11 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::folders::Holds;
 use crate::types::{Hit, HitKind};
-use tilth_core::is_test_file;
 use tilth_core::program::spec::words;
-
-/// Folders of other people's code that the walk enters: the rest are in its
-/// `SKIP_DIRS`.
-const VENDORED_DIRS: &[&str] = &["venv"];
-const DOCS_DIRS: &[&str] = &["doc", "docs"];
-/// Folders of code that shows how to use the project, or stands in for it in
-/// a test.
-const EXAMPLE_DIRS: &[&str] = &[
-    "example",
-    "examples",
-    "sample",
-    "samples",
-    "fixture",
-    "fixtures",
-    "testdata",
-    "mock",
-    "mocks",
-    "__mocks__",
-    "stub",
-    "stubs",
-    "fake",
-    "fakes",
-];
+use tilth_core::program::table::spec;
+use tilth_core::{FileType, detect_file_type, is_test_file};
 
 /// What a file is by its path below a search's scope. The order is the one a
 /// search lists the definitions of a name in: the tests come last.
@@ -38,46 +17,32 @@ struct Place {
     holds: Holds,
 }
 
-/// What a file holds, the project's own code first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Holds {
-    Code,
-    Generated,
-    Example,
-    Docs,
-    Vendored,
-}
-
 impl Place {
     fn of(path: &Path, scope: &Path) -> Self {
         let below = below(scope, path);
-        let within = |names: &[&str]| {
-            below.parent().is_some_and(|dirs| {
-                dirs.iter()
-                    .any(|dir| names.iter().any(|name| dir.eq_ignore_ascii_case(name)))
-            })
-        };
+        let folders = below.parent().into_iter().flatten();
+        // A search ranks tooling as the project's code, which it is.
+        let by_folder = folders
+            .filter_map(Holds::below)
+            .filter(|holds| *holds != Holds::Tooling);
         let is_prose = below.extension().is_some_and(|ext| {
             ["md", "mdx", "rst", "txt"]
                 .iter()
                 .any(|prose| ext == *prose)
         });
-        let text = below.as_os_str().as_encoded_bytes();
+        // `schema.generated.ts`, `monster_generated.h`.
+        let name = below.file_name().unwrap_or_default().as_encoded_bytes();
+        let is_generated = name
+            .split(|&byte| byte == b'.')
+            .any(|part| part == b"generated" || part.ends_with(b"_generated"));
 
-        let holds = if within(VENDORED_DIRS) {
-            Holds::Vendored
-        } else if is_prose || within(DOCS_DIRS) {
-            Holds::Docs
-        } else if within(EXAMPLE_DIRS) {
-            Holds::Example
-        } else if memchr::memmem::find(text, b"generated").is_some() {
-            Holds::Generated
-        } else {
-            Holds::Code
-        };
+        let holds = by_folder
+            .chain(is_prose.then_some(Holds::Docs))
+            .chain(is_generated.then_some(Holds::Generated))
+            .max();
         Self {
             in_tests: is_test_file(path, scope),
-            holds,
+            holds: holds.unwrap_or(Holds::Code),
         }
     }
 
@@ -90,7 +55,7 @@ impl Place {
             0
         };
         let holds = match self.holds {
-            Holds::Code => 0,
+            Holds::Code | Holds::Tooling => 0,
             Holds::Example => 90,
             Holds::Generated => 150,
             Holds::Vendored => 200,
@@ -413,25 +378,18 @@ fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
 
     let text = m.text.trim();
     let q_lower = query.to_ascii_lowercase();
+    let opener = line_comment(&m.path);
 
-    // Only use unambiguous comment prefixes — avoid '#' (Python/C preprocessor/Rust attrs)
-    // and '*' (could be pointer deref, multiplication, glob, etc.)
     // Exempt /// doc comments — they're often the most useful context for a symbol.
-    let is_comment = (text.starts_with("//") && !text.starts_with("///"))
+    let is_comment = (text.starts_with(opener) && !text.starts_with("///"))
         || text.starts_with("/*")
         || text.starts_with("<!--");
-
-    // For '#' lines: only treat as comment in languages where # is always a comment
-    let is_hash_comment = text.starts_with('#') && {
-        let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        matches!(
-            ext,
-            "py" | "rb" | "sh" | "bash" | "zsh" | "yaml" | "yml" | "toml" | "pl" | "r" | "R"
-        )
-    };
-
-    if is_comment || is_hash_comment {
+    if is_comment {
         return 150;
+    }
+    // After code, a `#` is as often part of it: a shell's `$#`, Ruby's `"#{name}"`.
+    if opener != "//" {
+        return 0;
     }
 
     // Check if query only appears in a trailing comment (after //)
@@ -450,6 +408,19 @@ fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
     }
 
     0
+}
+
+/// What opens a comment to the end of its line in the file at `path`: what its
+/// language says, and in a file of no language what its ending does.
+fn line_comment(path: &Path) -> &'static str {
+    if let FileType::Code(lang) = detect_file_type(path) {
+        return spec(lang).line_comment;
+    }
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    match ending {
+        Some("yaml" | "yml" | "toml" | "zsh" | "pl" | "r" | "R") => "#",
+        _ => "//",
+    }
 }
 
 fn multi_word_boost(m: &Hit, path: &Path, query: &str) -> i32 {
@@ -525,9 +496,8 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DOCS_DIRS, EXAMPLE_DIRS, Holds, Place, VENDORED_DIRS, asks_for_tests, retain_top_k, sort,
-    };
+    use super::{Holds, Place, asks_for_tests, retain_top_k, sort};
+    use crate::folders;
     use crate::types::{Hit, HitKind};
     use std::collections::HashMap;
     use std::path::Path;
@@ -712,6 +682,11 @@ mod tests {
             ("src/examples_parser.rs", false, Holds::Code),
             ("tests/auth.rs", true, Holds::Code),
             ("src/generated/types.ts", false, Holds::Generated),
+            ("src/__generated__/query.ts", false, Holds::Generated),
+            ("src/schema.generated.ts", false, Holds::Generated),
+            ("api/zz_generated.deepcopy.go", false, Holds::Generated),
+            ("src/degenerated/a.rs", false, Holds::Code),
+            ("src/generated_columns.rb", false, Holds::Code),
             ("examples/demo.rs", false, Holds::Example),
             ("Samples/Demo.cs", false, Holds::Example),
             ("src/fixtures/mock_stub_fake.ts", false, Holds::Example),
@@ -720,10 +695,13 @@ mod tests {
             ("tests/fixtures/auth.js", true, Holds::Example),
             ("docs/guide.md", false, Holds::Docs),
             ("docs/conf.py", false, Holds::Docs),
+            ("docs_src/first_steps/tutorial001.py", false, Holds::Docs),
+            ("Documentation/conf.py", false, Holds::Docs),
             ("examples/guide.md", false, Holds::Docs),
             ("tests/README.md", true, Holds::Docs),
             ("venv/lib/site.py", false, Holds::Vendored),
             // The name of a folder says nothing as the name of a file.
+            ("scripts/release.py", false, Holds::Code),
             ("tools/build", false, Holds::Code),
             ("tools/mock", false, Holds::Code),
             ("tools/docs", false, Holds::Code),
@@ -738,8 +716,20 @@ mod tests {
     /// rank nothing.
     #[test]
     fn the_walk_skips_built_and_foreign_folders_and_ranks_the_rest() {
-        let skipped = ["node_modules", "vendor", "dist", "build", "target", "out"];
-        let ranked = [EXAMPLE_DIRS, DOCS_DIRS, VENDORED_DIRS].concat();
+        let skipped = [
+            "node_modules",
+            "site-packages",
+            "vendor",
+            "dist",
+            "build",
+            "target",
+            "out",
+        ];
+        let ranked: Vec<&str> = folders::NAMES
+            .iter()
+            .flat_map(|row| row.1)
+            .copied()
+            .collect();
         let root = tempfile::tempdir().unwrap();
         for name in skipped.iter().chain(&ranked) {
             std::fs::create_dir(root.path().join(name)).unwrap();
@@ -876,19 +866,18 @@ mod tests {
                 - Place::of(&hit.path, scope).penalty(false)
         };
         let mut changed = Vec::new();
-        for (rule, query, folders) in [
-            ("Place::of", "go", EXAMPLE_DIRS),
-            ("Place::of", "go", DOCS_DIRS),
-            ("Place::of", "go", VENDORED_DIRS),
-            ("Place::of", "go", &["generated"]),
+        let named = folders::NAMES
+            .iter()
+            .map(|(_, names)| ("Place::of", "go", *names));
+        for (rule, query, folders) in named.chain([
             (
                 "is_test_file",
                 "go",
-                &["test", "tests", "spec", "__tests__"],
+                &["test", "tests", "spec", "specs", "__tests__"][..],
             ),
             ("basename_boost", "go", &["go"]),
             ("multi_word_boost", "go there", &["go", "there"]),
-        ] {
+        ]) {
             let elsewhere = score_in("/work/project", query);
             for folder in folders {
                 for scope in [format!("/work/{folder}"), format!("/work/{folder}/project")] {
@@ -951,6 +940,27 @@ mod tests {
         // # in .py files IS a comment — should be penalized
         let m = make_match("/repo/src/main.py", "# handle_auth is deprecated", None);
         assert_eq!(super::incidental_text_penalty(&m, "handle_auth"), 150);
+    }
+
+    #[test]
+    fn a_comment_is_what_the_file_s_language_says_it_is() {
+        for (file, line, penalty) in [
+            ("shop.ex", "# handle_auth is deprecated", 150),
+            ("cli.bats", "# handle_auth is deprecated", 150),
+            ("Dockerfile", "# handle_auth is deprecated", 150),
+            ("Makefile", "# handle_auth is deprecated", 150),
+            ("app.gemspec", "# handle_auth is deprecated", 150),
+            ("ci.yml", "# handle_auth is deprecated", 150),
+            ("shop.php", "// handle_auth is deprecated", 150),
+            ("shop.php", "#[handle_auth]", 0),
+            // A floor division.
+            ("shop.py", "half = total // handle_auth", 0),
+            ("shop.proto", "// handle_auth is deprecated", 150),
+        ] {
+            let hit = make_match(file, line, None);
+            let found = super::incidental_text_penalty(&hit, "handle_auth");
+            assert_eq!(found, penalty, "{file}: {line}");
+        }
     }
 
     #[test]

@@ -64,25 +64,25 @@ defexception [:message]                     defexception 80             struct B
 end                                         -                           module Broke                    -
 
 # defprotocol
-defprotocol Audit do                        Audit 100                   protocol Audit                  Interface Audit
+defprotocol Audit do                        Audit 100                   protocol Audit                  Protocol Audit
 def check(a)                                check 50                    function Audit.check            Function check, bodiless
 end                                         -                           protocol Audit                  -
 
 # defimpl
-defimpl Audit, for: Purse do                Audit 90                    impl Audit                      Module impl Audit
+defimpl Audit, for: Purse do                Audit 90                    impl Audit                      Impl Audit
 def check(a), do: a                         check 100                   function Audit.check            Function check
 end                                         -                           impl Audit                      -
 
 # defprotocol
 defmodule Outer do                          Outer 100                   module Outer                    Module Outer
-defprotocol Inner do                        Inner 100                   protocol Outer.Inner            Interface Inner
+defprotocol Inner do                        Inner 100                   protocol Outer.Inner            Protocol Inner
 [[def deep_in_protocol, do: 1]]             deep_in_protocol 100        protocol Outer.Inner            -
 end                                         -                           protocol Outer.Inner            -
 end                                         -                           module Outer                    -
 
 # defimpl
 defmodule Outer1 do                         Outer1 100                  module Outer1                   Module Outer1
-defimpl Audit do                            Audit 90                    impl Outer1.Audit               Module impl Audit
+defimpl Audit do                            Audit 90                    impl Outer1.Audit               Impl Audit
 [[def deep_in_impl, do: 1]]                 deep_in_impl 100            impl Outer1.Audit               -
 end                                         -                           impl Outer1.Audit               -
 end                                         -                           module Outer1                   -
@@ -152,7 +152,7 @@ defmodule Innermost do                      Innermost 100               module I
 def in_innermost, do: 1                     in_innermost 100            function Innermost.in_innermost Function in_innermost
 end                                         -                           module Inner2.Innermost         -
 end                                         -                           module Outer4.Inner2            -
-defprotocol Audit1 do                       Audit1 100                  protocol Outer4.Audit1          Interface Audit1
+defprotocol Audit1 do                       Audit1 100                  protocol Outer4.Audit1          Protocol Audit1
 def check1(a)                               check1 50                   function Audit1.check1          Function check1, bodiless
 end                                         -                           protocol Outer4.Audit1          -
 end                                         -                           module Outer4                   -

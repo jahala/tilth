@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use crate::imports::extract_imports;
-use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::definitions::{Definition, Reader};
 use crate::lang::entries::doc_comment;
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
@@ -97,7 +97,8 @@ pub struct Declared<'t> {
     pub node: tree_sitter::Node<'t>,
     /// The `export` around `node`, or `node` itself.
     pub statement: tree_sitter::Node<'t>,
-    /// The bytes that spell its names. An import goes by its first line.
+    /// The bytes that spell its names, and for an `impl` the trait it
+    /// implements. An import goes by its first line.
     pub names: Vec<Range<usize>>,
     /// Where the header that its signature shows ends. `None` for an entry
     /// whose signature is no header, or that has none.
@@ -225,24 +226,23 @@ fn node_to_entry<'t>(
         Vec::new()
     };
     let bodiless = definition.is_bodiless();
-    let keyword = if definition.thing() == Thing::Impl {
-        "impl "
-    } else {
-        ""
-    };
+    let implemented = node
+        .child_by_field_name("trait")
+        .filter(|_| kind == OutlineKind::Impl);
     let name = bound(&definition, lines);
     let name = name.unwrap_or_else(|| definition.name().to_owned());
     let mut binds: Vec<String> = definition.names().map(|name| name.text.clone()).collect();
     if binds == [name.as_str()] {
         binds.clear();
     }
-    let names = definition.name_nodes(lines).into_iter();
+    let names = definition.name_nodes(lines).into_iter().chain(implemented);
     let names = names.map(|name| name.byte_range()).collect();
-    let declared = entry_of(node, kind, format!("{keyword}{name}"), lines, lang);
+    let declared = entry_of(node, kind, name, lines, lang);
     Some(Declared {
         entry: OutlineEntry {
             binds,
             bodiless,
+            implements: implemented.map(|name| statement_on_one_line(name, lines)),
             ..declared.entry
         },
         names,
@@ -308,6 +308,7 @@ fn entry_of<'t>(
         doc: (rules.doc)(node, lines),
         bodiless: false,
         local_name: None,
+        implements: None,
     };
     let start = node.start_byte();
     let its_first_line = start..start + first_line(node, lines).len();
@@ -439,6 +440,7 @@ fn export_clause_entries<'t>(
             doc: doc.clone(),
             bodiless: false,
             local_name,
+            implements: None,
         };
         entries.push(Declared {
             entry,
@@ -992,10 +994,10 @@ mod outline_tree_tests {
         // Functions carry their bare name whatever wraps it, the include
         // guard does not hide the types inside it, and the forward
         // `struct point;` and the prototype are not entries.
-        use OutlineKind::{Enum, Function, Struct, TypeAlias};
+        use OutlineKind::{Enum, Function, Struct, TypeAlias, Union};
         let expected = vec![
             leaf("point", Struct, 4, 4),
-            leaf("number", Struct, 5, 5),
+            leaf("number", Union, 5, 5),
             leaf("color", Enum, 6, 6),
             leaf("point_t", TypeAlias, 7, 7),
             leaf("compare_fn", TypeAlias, 8, 8),
@@ -1298,7 +1300,7 @@ type (
     /// without a default body, associated types and associated consts.
     #[test]
     fn a_rust_trait_lists_its_items() {
-        use OutlineKind::{Constant, Function, Interface, TypeAlias};
+        use OutlineKind::{Constant, Function, Trait, TypeAlias};
         let src = "pub trait Store {
     type Key;
     const LIMIT: usize;
@@ -1310,7 +1312,7 @@ type (
 ";
         let expected = vec![Node(
             "Store".into(),
-            Interface,
+            Trait,
             1,
             8,
             vec![
@@ -1339,11 +1341,39 @@ type (
         );
     }
 
+    /// An `impl` adds to a type defined elsewhere, so it defines no name; its
+    /// type and its trait are data.
+    #[test]
+    fn an_impl_holds_its_type_and_its_trait_and_defines_no_name() {
+        let src = "impl Till { fn open() {} }\nimpl<T> From<shop::Bill<T>> for Till<T> {}\n";
+        let entries = entries_of(src, Lang::Rust);
+        let said: Vec<_> = entries
+            .iter()
+            .map(|e| (e.kind, e.name.as_str(), e.implements.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (OutlineKind::Impl, "Till", None),
+                (OutlineKind::Impl, "Till<T>", Some("From<shop::Bill<T>>")),
+            ]
+        );
+        assert!(entries.iter().all(|e| e.names().next().is_none()));
+        assert!(entries[0].children[0].defines("open"));
+
+        let entries = entries_of("defimpl Shop.Till, for: Atom do\nend\n", Lang::Elixir);
+        assert_eq!(
+            (entries[0].kind, &*entries[0].name),
+            (OutlineKind::Impl, "Shop.Till")
+        );
+        assert_eq!(entries[0].names().next(), None);
+    }
+
     /// The interfaces that listed their members before #284 list them as
     /// they did.
     #[test]
     fn java_csharp_swift_and_kotlin_interfaces_keep_their_members() {
-        use OutlineKind::{Function, Interface, Property};
+        use OutlineKind::{Function, Interface, Property, Protocol};
         let java = "public interface Store {
     String get(String key);
     void set(String key, String value);
@@ -1367,40 +1397,49 @@ type (
     val size: Int
 }
 ";
-        let store = |members: Vec<Node>| {
+        let store = |kind, members: Vec<Node>| {
             let end = members.last().map_or(1, |m| m.3) + 1;
-            vec![Node("Store".into(), Interface, 1, end, members)]
+            vec![Node("Store".into(), kind, 1, end, members)]
         };
         assert_eq!(
             tree(entries_of(java, Lang::Java)),
-            store(vec![
-                leaf("get", Function, 2, 2),
-                leaf("set", Function, 3, 3)
-            ])
+            store(
+                Interface,
+                vec![leaf("get", Function, 2, 2), leaf("set", Function, 3, 3)]
+            )
         );
         assert_eq!(
             tree(entries_of(csharp, Lang::CSharp)),
-            store(vec![
-                leaf("Get", Function, 2, 2),
-                leaf("Set", Function, 3, 3),
-                leaf("Size", Property, 4, 4),
-            ])
+            store(
+                Interface,
+                vec![
+                    leaf("Get", Function, 2, 2),
+                    leaf("Set", Function, 3, 3),
+                    leaf("Size", Property, 4, 4),
+                ]
+            )
         );
         assert_eq!(
             tree(entries_of(swift, Lang::Swift)),
-            store(vec![
-                leaf("get", Function, 2, 2),
-                leaf("set", Function, 3, 3),
-                leaf("size", Property, 4, 4),
-            ])
+            store(
+                Protocol,
+                vec![
+                    leaf("get", Function, 2, 2),
+                    leaf("set", Function, 3, 3),
+                    leaf("size", Property, 4, 4),
+                ]
+            )
         );
         assert_eq!(
             tree(entries_of(kotlin, Lang::Kotlin)),
-            store(vec![
-                leaf("get", Function, 2, 2),
-                leaf("set", Function, 3, 3),
-                leaf("size", Property, 4, 4),
-            ])
+            store(
+                Interface,
+                vec![
+                    leaf("get", Function, 2, 2),
+                    leaf("set", Function, 3, 3),
+                    leaf("size", Property, 4, 4),
+                ]
+            )
         );
     }
 

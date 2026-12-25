@@ -311,12 +311,7 @@ def three():
         assert_defines(
             Lang::Rust,
             RUST,
-            &[
-                ("one", 1, 7),
-                ("S", 9, 9),
-                ("impl S", 11, 13),
-                ("two", 12, 12),
-            ],
+            &[("one", 1, 7), ("S", 9, 9), ("S", 11, 13), ("two", 12, 12)],
         );
         assert_defines(
             Lang::Python,

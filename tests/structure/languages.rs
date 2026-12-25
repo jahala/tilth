@@ -29,11 +29,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         "spec",
         "the one dispatch from a language to its table",
     ),
-    (
-        "src/search/rank.rs",
-        "incidental_text_penalty",
-        "the files in which a line that opens with `#` is a comment",
-    ),
 ];
 
 /// Each language `code` names, as `Lang::Go` or, in the type's own code,

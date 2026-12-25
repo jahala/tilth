@@ -13,7 +13,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
-    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
+    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         header(), header_end() and doc_comment(): what most languages' outline entries say of a node, and where its header stops and its code starts, from the tree.
@@ -119,10 +119,18 @@ src/
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
-    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View), answer(): reads each file once, by the file below that knows how, and read(), which is answer() then print().
+    answer.rs          The answer as data: FileAnswer (Head, Body) and what a Body holds, Batch, and Related, how the hint names a file.
+    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but answer.rs, fit.rs, size.rs and outline/.
     fit.rs             Cuts what a read prints of one file to its budget. Text: the lines asked for (full, stripped, signature, ranges), the longest prefix that fits, and a last line that names those left out as the section or sections that read them. rows(): the same for an outline's or a listing's rows.
+    file.rs            One file whole or as its outline, in up to three steps (Asked): by its header, by its first and last lines, by its text.
     views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
+    sections.rs        The lines a read names: what a range or a heading means, and LineSelector, which takes the lines out of a file as it streams.
+    headings.rs        Which lines of a Markdown text a heading names, and the headings closest to one that names none.
+    open.rs            What stands at a path: open_file(), a directory's entries, and what has no lines to show.
+    related.rs         The local files a file imports, for the "Related:" hint.
+    size.rs            Whether a file shows whole or as its outline: TOKEN_THRESHOLD, and when an outline saves enough.
+    stream.rs          stream(): the one pass over a file's bytes in pieces, with its UTF-8 check; and LineCounter, the one rule for a line count.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
@@ -150,6 +158,7 @@ src/
     mod.rs             run(): `tilth install <host>` adds tilth to the host's config, with one read and one write. InstallError says why it could not.
     hosts.rs           HOSTS, a row for each of the 23: where its config is (Place) and the format and key of its servers. A test holds the README's list to it.
     config.rs          with_tilth(): the text of a config with tilth's entry in it, and all its owner wrote kept (comments, key order, what they set on the entry). Reads no file.
+  folders.rs           Holds: what a folder's name says of the files below it (docs, examples, tooling, generated, vendored), for the ranking of a search and the overview's `dirs` line. A folder of tests is the library's to tell (test_dir()).
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   anchor.rs            Anchor: a line by its number and a short hash of its text (`42:a3f`), which an edit-mode read shows and a write takes back, and LineHash. anchored() writes lines under theirs.
@@ -171,7 +180,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module uses only the modules below it, in `src/`, in its `diff/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in its `diff/` and `read/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 

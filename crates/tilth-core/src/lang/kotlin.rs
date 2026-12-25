@@ -90,6 +90,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     imports: IMPORTS,
     names: NameRule::PLAIN,
+    line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
     is_callee_keyword: |_| false,
@@ -102,7 +103,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords {
         function: "fun",
-        module: "object",
         ..OutlineWords::COMMON
     },
 };

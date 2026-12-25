@@ -3,8 +3,7 @@
 ## File overview: core/context.rs (9 lines)
 [1-3]        struct Context
 [5-9]        impl Context
-  [6-8]        fn new
-             pub fn new() -> Self
+  [6-8]        pub fn new() -> Self
 
 ## Definitions (2)
 

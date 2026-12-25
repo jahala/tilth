@@ -7,7 +7,7 @@ use std::ops::Range;
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::outline::{Declared, walk_top_level};
 use tilth_core::program::parser;
-use tilth_core::{Lang, LineRange, OutlineKind};
+use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 
 use tree_sitter::{Node, Point};
 
@@ -16,7 +16,7 @@ use super::change::qualified;
 #[derive(Debug, Clone)]
 pub(crate) struct DiffSymbol {
     pub identity: SymbolIdentity,
-    /// As [`tilth_core::OutlineEntry::binds`].
+    /// As [`OutlineEntry::binds`].
     pub binds: Vec<String>,
     pub span: LineRange,
     pub signature: Option<String>,
@@ -69,29 +69,48 @@ struct Parent {
 }
 
 impl Parent {
-    /// The parent of the children of the entry named `name` inside this one.
+    /// The parent of the children of `entry`, called `name`, inside this one.
     /// Each name is joined as it is, never split again, since a name such
     /// as `impl fmt::Display for Foo` holds a `::` of its own.
-    fn child(&self, name: &str) -> Self {
+    fn child(&self, entry: &OutlineEntry, name: &str) -> Self {
         Self {
             path: qualified(&self.path, name),
-            display: qualified(&self.display, &display_segment(name)),
+            display: qualified(&self.display, &display_segment(entry)),
         }
     }
 }
 
-/// How an enclosing entry reads in a qualified name: a Rust `impl Foo` block
-/// by its type, so a method reads `Foo::method`, and a trait impl in Rust's
+/// What a change to `entry` is called: its name, and an `impl` by its header,
+/// `impl From<A> for Foo`.
+fn symbol_name(entry: &OutlineEntry) -> String {
+    let name = &entry.name;
+    match (entry.kind, &entry.implements) {
+        (OutlineKind::Impl, Some(implemented)) => format!("impl {implemented} for {name}"),
+        (OutlineKind::Impl, None) => format!("impl {name}"),
+        _ => name.clone(),
+    }
+}
+
+/// The kind a symbol keeps when an edit changes only its keyword, a `const` to
+/// a `let` or a `class` to an `actor`: such a symbol changed, and is no new one.
+fn kept_kind(kind: OutlineKind) -> OutlineKind {
+    match kind {
+        OutlineKind::Constant | OutlineKind::Static => OutlineKind::Variable,
+        OutlineKind::Union => OutlineKind::Struct,
+        OutlineKind::Actor => OutlineKind::Class,
+        OutlineKind::Trait | OutlineKind::Protocol => OutlineKind::Interface,
+        kind => kind,
+    }
+}
+
+/// How an enclosing entry reads in a qualified name: an `impl Foo` by its
+/// type, so a method reads `Foo::method`, and one of a trait in Rust's
 /// qualified form, `<Foo as From<A>>::from`.
-fn display_segment(name: &str) -> String {
-    name.strip_prefix("impl ").map_or_else(
-        || name.to_string(),
-        |header| {
-            header.split_once(" for ").map_or_else(
-                || header.to_string(),
-                |(trait_name, ty)| format!("<{ty} as {trait_name}>"),
-            )
-        },
+fn display_segment(entry: &OutlineEntry) -> String {
+    let name = &entry.name;
+    entry.implements.as_ref().map_or_else(
+        || name.clone(),
+        |implemented| format!("<{name} as {implemented}>"),
     )
 }
 
@@ -103,9 +122,10 @@ fn push_symbols(
     out: &mut Vec<DiffSymbol>,
 ) {
     for symbol in declared {
-        let entry = symbol.entry;
+        let (entry, names) = (symbol.entry, symbol.names);
+        let name = symbol_name(&entry);
+        let inside = parent.child(&entry, &name);
         let span = entry.lines();
-        let (name, names) = trait_impl(symbol.node, content).unwrap_or((entry.name, symbol.names));
         let source = span.of(lines).join("\n");
         let header = symbol
             .header_end
@@ -116,10 +136,9 @@ fn push_symbols(
             let key = text_signature_key(entry.signature.as_deref());
             (entry.signature, key)
         };
-        let inside = parent.child(&name);
         out.push(DiffSymbol {
             identity: SymbolIdentity {
-                kind: entry.kind,
+                kind: kept_kind(entry.kind),
                 parent_path: parent.path.clone(),
                 name,
             },
@@ -141,20 +160,6 @@ fn push_symbols(
 fn text_signature_key(signature: Option<&str>) -> u64 {
     let text = signature.unwrap_or("");
     hash_string(&text.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// The name of a Rust impl of a trait, by its trait and type, `impl From<A>
-/// for Foo`, and where both stand. The outline names it by its type alone,
-/// which would not tell the impls of two traits, or their methods, apart.
-fn trait_impl(node: Node, content: &str) -> Option<(String, Vec<Range<usize>>)> {
-    if node.kind() != "impl_item" {
-        return None;
-    }
-    let part = |field| Some(node.child_by_field_name(field)?.byte_range());
-    let (of, ty) = (part("trait")?, part("type")?);
-    let text = |range: &Range<usize>| content.get(range.clone());
-    let name = format!("impl {} for {}", text(&of)?, text(&ty)?);
-    Some((name, vec![of, ty]))
 }
 
 /// A declaration header: its tokens, minus comments and the punctuation a

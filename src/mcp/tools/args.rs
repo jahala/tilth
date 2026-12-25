@@ -9,7 +9,10 @@
 //! what was sent. A name the tool's schema does not list never
 //! reaches a reader: `dispatch_tool` refuses it first ([`super::unknown`]).
 
+use std::path::Path;
+
 use serde_json::{Map, Value};
+use tilth_core::program::shown;
 
 /// The arguments of one tool call.
 pub(super) struct Args<'a> {
@@ -62,6 +65,19 @@ impl<'a> Args<'a> {
                     .ok_or_else(|| refusal(name, "a string", value))
             })
             .transpose()
+    }
+
+    /// The folder `root`, which places the call's relative paths. The server
+    /// cannot see where the caller stands, so a relative one names no folder.
+    pub(super) fn root(&self) -> Result<Option<&'a Path>, String> {
+        let root = self.string("root")?.map(Path::new);
+        if let Some(relative) = root.filter(|root| !root.is_absolute()) {
+            return Err(format!(
+                "root must be an absolute path, got \"{}\"",
+                shown::path(relative)
+            ));
+        }
+        Ok(root)
     }
 
     /// The string `name`, an empty one too: text to write, which may be none.

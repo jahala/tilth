@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::format;
+use crate::format::{self, contains_identifier};
 use tilth_core::program::imports::extract_import_source;
 use tilth_core::program::table::spec;
 use tilth_core::{
@@ -10,11 +10,12 @@ use tilth_core::{
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
-    /// Kind and name, the signature on a line of its own, and the doc
-    /// comment.
+    /// The signature, which holds the name, and the doc comment. An entry
+    /// with no signature shows its kind and name, and one whose signature is
+    /// cut where the name stood shows both, on a line each.
     Full,
-    /// The signature in place of kind and name, one line per entry, and no
-    /// doc comment. An entry with no signature shows its kind and name.
+    /// The signature, or kind and name where there is none, one line per
+    /// entry, and no doc comment.
     Signatures,
     /// Kind and name alone, one line per entry.
     Names,
@@ -249,8 +250,8 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
     let prefix = "  ".repeat(indent);
     let range = format_range(entry.lines());
 
-    let word = spec(lang).words.of(entry);
-    // An `impl Store` and an `import Plug.Conn` start with their word.
+    let word = spec(lang).words.of(entry.kind);
+    // An `import Plug.Conn` starts with its word.
     let after_word = entry.name.strip_prefix(word);
     let title = if after_word.is_some_and(|rest| rest.starts_with(' ')) {
         entry.name.clone()
@@ -264,29 +265,26 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
         return format!("{prefix}{range:<12} export {rest}");
     }
 
-    match (detail, &entry.signature) {
-        (Detail::Full, _) => {}
-        (Detail::Signatures, Some(signature)) => return format!("{prefix}{range:<12} {signature}"),
-        (Detail::Signatures | Detail::Names, _) => {
-            return format!("{prefix}{range:<12} {title}");
+    let names_all = |text: &str| entry.names().all(|name| contains_identifier(text, name));
+    let said = match (detail, &entry.signature) {
+        (Detail::Names, _) | (_, None) => title,
+        // A long signature is cut in its middle, and its name can be there.
+        (Detail::Full, Some(signature)) if !names_all(signature) => {
+            format!("{title}\n{prefix}{:<12} {signature}", "")
         }
-    }
-
-    let sig = entry
-        .signature
-        .as_ref()
-        .map_or_else(String::new, |s| format!("\n{prefix}           {s}"));
-
-    let doc = entry.doc.as_ref().map_or_else(String::new, |d| {
-        let truncated = if d.len() > 60 {
-            format!("{}...", tilth_core::program::types::truncate_str(d, 57))
+        (Detail::Full | Detail::Signatures, Some(signature)) => signature.clone(),
+    };
+    let doc = entry.doc.as_ref().filter(|_| detail == Detail::Full);
+    let doc = doc.map_or_else(String::new, |doc| {
+        let truncated = if doc.len() > 60 {
+            format!("{}...", tilth_core::program::types::truncate_str(doc, 57))
         } else {
-            d.clone()
+            doc.clone()
         };
         format!("  // {truncated}")
     });
 
-    format!("{prefix}{range:<12} {title}{sig}{doc}")
+    format!("{prefix}{range:<12} {said}{doc}")
 }
 
 /// Fallback when tree-sitter grammar isn't available: the unknown-type view.
@@ -341,43 +339,61 @@ type UserId = String
         assert!(outline.contains("def create"));
     }
 
-    /// The words of an outline are the language's own, so a row reads as its
-    /// source does.
+    /// A row reads as its source does: by its signature, and without one by
+    /// the word its language has for the thing.
     #[test]
     fn each_language_prints_its_own_words() {
         for (lang, source, rows) in [
             (
                 Lang::Rust,
-                "mod m {\n    fn f() {}\n}\ntrait T {}\nimpl T for S {}\n",
-                &["mod m", "fn f", "trait T", " impl S"][..],
+                "mod m {\n    fn f() {}\n}\ntrait T {}\nimpl T for S {}\nunion U {}\nstatic V: u8 = 1;\n",
+                &[
+                    "mod m", "fn f()", "trait T", " impl S", "union U", "static V",
+                ][..],
             ),
-            (Lang::TypeScript, "let v = 1;\n", &["let v"]),
+            (Lang::C, "union U { int a; };\n", &["union U"]),
+            (Lang::Cpp, "union U { int a; };\n", &["union U"]),
+            (
+                Lang::Php,
+                "<?php\ntrait T {}\ninterface I {}\n",
+                &["trait T", "interface I"],
+            ),
+            (
+                Lang::JavaScript,
+                "const LIMIT = 1;\nconst run = () => {};\nlet v = 1;\n",
+                &["const LIMIT", "const run", "let v"],
+            ),
+            (
+                Lang::TypeScript,
+                "export const LIMIT = 1;\nlet v = 1;\n",
+                &["const LIMIT", "let v"],
+            ),
             (
                 Lang::Go,
                 "package p\n\nvar v = 1\n\nfunc f() {}\n",
-                &["var v", "fn f"],
+                &["var v", "func f()"],
             ),
             (Lang::Python, "v = 1\n", &["var v"]),
             (Lang::Bash, "v=1\n", &["var v"]),
             (
                 Lang::Swift,
-                "protocol P {}\nextension S {}\n",
-                &["protocol P", "extension S"],
+                "protocol P {}\nextension S {}\nactor A {}\n",
+                &["protocol P", "extension S", "actor A"],
             ),
             (
                 Lang::Elixir,
-                "defprotocol P do\nend\ndefmodule M do\n  import Shop.Till\nend\n",
-                &["protocol P", " import Shop.Till"],
+                "defprotocol P do\nend\ndefimpl P, for: Atom do\nend\ndefmodule M do\n  import Shop.Till\nend\n",
+                &["protocol P", " impl P", "mod M", " import Shop.Till"],
             ),
             (
                 Lang::Kotlin,
-                "object O {\n    fun f() {}\n}\n",
-                &["object O", "fun f"],
+                "object O {\n    fun f() {}\n}\nval v = 1\n",
+                &["object O", "fun f()", "val v = 1"],
             ),
             (
                 Lang::Scala,
                 "object O {\n  var v = 1\n  def f() = 1\n}\ntrait T\n",
-                &["object O", "var v", "def f", "trait T"],
+                &["object O", "var v", "def f()", "trait T"],
             ),
         ] {
             let outline = outline(source, lang, 1000);
@@ -390,6 +406,25 @@ type UserId = String
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_entry_says_its_name_once_and_never_not_at_all() {
+        let named = "/// Adds.\nfn add(a: u8, b: u8) -> u8 { a + b }\n";
+        assert_eq!(
+            outline(named, Lang::Rust, 1000),
+            "[2]          fn add(a: u8, b: u8) -> u8  // Adds."
+        );
+        // The name is in the middle a long signature is cut in.
+        let notice = "x".repeat(100);
+        let long = format!(
+            "class A {{ @Notice(\"{notice}\") int size(int a, int b, int c, int d) {{ return 1; }} }}\n"
+        );
+        let rows = outline(&long, Lang::Java, 1000);
+        let rows: Vec<&str> = rows.lines().skip(1).collect();
+        assert_eq!(rows[0], "  [1]          fn size");
+        assert!(rows[1].starts_with("               @Notice"), "{rows:?}");
+        assert_eq!(rows.len(), 2);
     }
 
     /// The import summary names each module a statement imports. Read off
@@ -508,7 +543,7 @@ type UserId = String
             let rendered = outline(ts, lang, 1000);
             let lines: Vec<&str> = rendered.lines().collect();
             assert_eq!(
-                lines[2..],
+                lines[1..],
                 [
                     "[2]          export { readPlan as parsePlan, readNode };",
                     "[3-6]        export { a, b as c, } from \"./y\";",
@@ -544,9 +579,9 @@ class UserService {
 
         assert!(outline.contains("mod App\\Services"));
         assert!(outline.contains("imports: App\\Support\\Client"));
-        assert!(outline.contains("interface LogsQueries"));
+        assert!(outline.contains("trait LogsQueries"));
         assert!(outline.contains("class UserService"));
-        assert!(outline.contains("fn findUser"));
+        assert!(outline.contains("public function findUser(int $id): array"));
     }
 
     #[test]
@@ -612,11 +647,8 @@ fun main() {
         assert!(outline.contains("fun draw"), "should have draw method");
         assert!(outline.contains("fun resize"), "should have resize method");
         // Properties inside classes
-        assert!(outline.contains("prop width"), "should have width property");
-        assert!(
-            outline.contains("prop height"),
-            "should have height property"
-        );
+        assert!(outline.contains("val width = 800"), "{outline}");
+        assert!(outline.contains("var height = 600"), "{outline}");
         // Object declaration
         assert!(
             outline.contains("object Registry"),
@@ -630,7 +662,7 @@ fun main() {
         assert!(outline.contains("enum Color"), "should have Color enum");
         // Top-level functions
         assert!(
-            outline.contains("fun isPalindrome"),
+            outline.contains("fun String.isPalindrome(): Boolean"),
             "should have extension fun"
         );
         assert!(outline.contains("fun main"), "should have main");
@@ -675,8 +707,8 @@ export default class Bar {}
         // Wrapped declarations must render with the real kind, not as
         // `OutlineKind::Export` carrying the entire source as `name`.
         assert!(
-            outline.contains("fn foo"),
-            "export async function foo should render as `fn foo`:\n{outline}"
+            outline.contains("export async function foo()"),
+            "export async function foo should render by its signature:\n{outline}"
         );
         assert!(
             outline.contains("class Foo"),

@@ -214,6 +214,8 @@ src/
 ├── anchor.rs        Anchor: a line by its number and a hash of its text
 ├── format.rs        Output headers, line numbering, the wording several
 │                    tools print
+├── folders.rs       Holds: what a folder's name says of the files below
+│                    it, for a search's ranking and the overview
 ├── strip.rs         Which lines of a source text are noise: plain
 │                    comments, debug logs, repeated blank lines
 ├── blast.rs         The callers an edit may have broken
@@ -281,17 +283,28 @@ src/
 │                        caller's source, the 2nd hop
 │
 ├── read/            Read engine
-│   ├── mod.rs           Request (One, Batch; Show, View, Related);
-│   │                    answer() reads each file once into a FileAnswer;
-│   │                    read() is answer() then print(); the decision
-│   │                    tree, line ranges, heading resolver, suggestion
-│   │                    fallback
+│   ├── mod.rs           Request (One, Batch; Show, View); answer()
+│   │                    reads each file once into a FileAnswer; read()
+│   │                    is answer() then print()
+│   ├── answer.rs        The answer as data: FileAnswer (Head, Body),
+│   │                    Batch, Related
 │   ├── print.rs         Writes an Answer to its budget; reads nothing
 │   │                    (a test in it holds that)
 │   ├── fit.rs           Cuts what a read prints of one file to its
 │   │                    budget: a text by its lines, naming those left
 │   │                    out, an outline or a listing by its rows
+│   ├── file.rs          One file whole or as its outline: by its header,
+│   │                    by its first and last lines, or by its text
 │   ├── views.rs         The signature and stripped views, as answers
+│   ├── sections.rs      Lines of a file, by ranges or headings
+│   ├── headings.rs      The lines a heading names, and the headings
+│   │                    closest to one that names none
+│   ├── open.rs          What stands at a path: a file with lines, a
+│   │                    directory's entries, or nothing to show
+│   ├── related.rs       The local files a file imports, for the hint
+│   ├── size.rs          Whether a file shows whole or as its outline
+│   ├── stream.rs        A file's bytes in pieces: line count and UTF-8
+│   │                    check
 │   ├── ends.rs          A text's first and last lines and line count,
 │   │                    from memory or a stream
 │   └── outline/
@@ -360,12 +373,17 @@ mind and nothing else. What two tools share goes below both: wording to
 `format`, a cut to `fit`. What needs two tools goes above both, as
 `blast` does with `diff` and `search`.
 
-One of its folders has an order of its own, `diff` (`DIFF`). The two sides,
-the patch and `change`, which says what became of a file and its symbols,
+Two of its folders have an order of their own. In `diff` (`DIFF`) the two
+sides, the patch and `change`, which says what became of a file and its symbols,
 come first. What tells of the changes (`warnings`, `answer`, `scope`,
 `format`) stands on `change` and below what finds them (`symbols`,
 `matching`, `overlay`, `moves`), so no wording can depend on how a change
 was found. `log`, a diff for each commit, is above them all.
+
+In `read` (`READ`) the rules about bytes, sizes and budgets come first, then
+what an outline is made of. `answer`, what a read holds of its files, and
+`print` stand on those and below all that opens a file (`open`, `related`,
+`file`, `sections`, `views`), so the printing cannot depend on the reading.
 
 The library's is `LIBRARY`, from the bottom up:
 
@@ -504,9 +522,9 @@ over stdio. The body is a hand-rolled loop, not a framework.
 Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
-with no `scope` and no absolute `root` searches it. The process's working
-directory never changes. This was added specifically to handle MCP hosts (Codex was the
-documented case) that launch tilth with `cwd=/`.
+with no `scope` and no `root` searches it. The process's working directory
+never changes. This was added specifically to handle MCP hosts (Codex was
+the documented case) that launch tilth with `cwd=/`.
 
 The root of the file system and the user's home folder hold every
 project, so neither is one (`scope::Wide`, the one rule; #530). A server
@@ -527,17 +545,18 @@ directory cannot be read and no other root arrives, the server warns on
 stderr once it knows none is coming, and each call that needs the root
 fails with the words of `ScopeError::NoServerRoot` in its result.
 
-A relative path or scope is placed by the call's absolute `root`
+A call's `root` is an absolute path, judged once, where the arguments are
+read (`Args::root`). A relative path or scope is placed by it
 (`scope::anchor_path`) and refused without one, since the server cannot see
 the caller's working directory. `tilth_write` alone then places it in the
 server's root, and warns when that is another worktree.
 
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
-falls back to the caller's `root`, when the call passes an absolute
-one, with a warning that carries the same hint (`scope::Fallback`,
+falls back to the caller's `root`, when the call passes one, with
+a warning that carries the same hint (`scope::Fallback`,
 which prints itself), so a typo still finds the answer and the next
-call can narrow. With no absolute `root` there is no safe directory to
+call can narrow. With no `root` there is no safe directory to
 fall back to, so the call fails with that hint. The CLI refuses a
 missing `--scope` with that hint instead of answering "0 matches".
 A `scope` that names a file resolves to `Scope::File`: search, list,
@@ -860,7 +879,7 @@ every walk visits files by the same policy:
 - **Always-skipped directories** (`SKIP_DIRS`): build artifacts,
   dependency caches, VCS internals — `.git`, `node_modules`, `target`,
   `dist`, `build`, `__pycache__`, `vendor`, `.next`, `.venv`,
-  `.mypy_cache`, etc. ~30 entries.
+  `site-packages`, `.mypy_cache`, etc. ~30 entries.
 - **`.tilthignore`** files are always honored, at the scope and above it.
 - **`.gitignore`, global gitignore, `.git/info/exclude` and `.ignore`
   files are off by default**, because grep-style queries need to see
@@ -1040,8 +1059,12 @@ named boosts and penalties add the rest:
 A `Place` is what a path says its file is: whether it is in the tests
 (`is_test_file`), and what it `Holds`. That is the first of these that fits:
 vendored code (`venv`; the walk skips the other folders of foreign code),
-documentation (`docs/`, prose), an example (`examples/`, `samples/`,
-fixtures, mocks), generated code, or the project's own code. A file in the
+documentation (`docs/`, `docs_src/`, prose), an example (`examples/`,
+`samples/`, fixtures, mocks), generated code (a `generated/` folder,
+`schema.generated.ts`, `monster_generated.h`), or the project's own code. The
+folder names are in `src/folders.rs`, which the overview reads too: its `dirs`
+line leaves out each folder named there, tooling included (`scripts/`,
+`bench/`), which a search ranks as the project's code. A file in the
 tests loses 120, unless the query asks for tests by one of its words
 (`asks_for_tests`), and what it holds costs it up to 250.
 
@@ -1073,9 +1096,10 @@ display behaviors worth knowing:
 `src/strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,
 consecutive blank lines — to fit more useful content in the same
-budget. Per-language rules follow each language's `StripFamily` in
-`tilth-core`'s `lang/spec.rs` (Rust, Python, Go, JS/TS,
-Java/Kotlin/C#, C/C++, Bash).
+budget. What opens a comment is the language's `line_comment`, which the
+ranking asks too. The logging calls and the doc comments it keeps follow each
+language's `StripFamily` in `tilth-core`'s `lang/spec.rs` (Rust, Python, Go,
+JS/TS, Java/Kotlin/C#, C/C++, Bash).
 
 `truncate.rs` is a separate step: an expanded body over 80 lines keeps
 at most 40 of them, chosen for variety and for holding the query
@@ -1450,8 +1474,7 @@ nothing to show); a lone read's answer
 adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it or `read/fit.rs` names a read, another that fails if either takes from
-the read module anything but the answer's types, the fit and outline
-modules and `outline_saves_enough`,
+the read module anything but `answer.rs`, `fit.rs`, `size.rs` and `outline/`,
 and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
 answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
@@ -1494,11 +1517,11 @@ line on (`[start of file]`), cut and closed as any lines are
 
 A small file gets its outline (`FileAnswer::add_outline`) only when the
 read, or the batch, does not fit its budget whole, so a small file that fits
-is never parsed. `answer_file` reads a file in three steps, each a function
-whose type says what it settles and what it leaves: `by_header` (step 5
-below), `by_ends` (step 6) and `read_whole_file` (steps 7 to 9). The whole
-order (`full_cap` is `Some(cap)` for a full read and bounds it at `cap`
-bytes):
+is never parsed. `answer_file` (`read/file.rs`) reads a file in up to three
+steps, each a function whose type says what it settles and what it leaves:
+`by_header` (step 5 below), `by_ends` (step 6) and `by_text` (steps 7 to 9).
+The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
+`cap` bytes):
 
 1. `metadata` and open errors → typed `Error::NotFound` /
    `PermissionDenied` / `Io` (`Error::from_io`, one mapping
@@ -1622,7 +1645,7 @@ The `outline/` submodule dispatches on `FileType` through
 
 A whole-file read of a file large enough to outline (`would_outline`)
 gets the related-file hint (`"Related: foo.ts, bar.ts"`) when its
-`Related` asks for it. `resolve_related_units` in `read/mod.rs`
+`Related` asks for it. `resolve_related_units` in `read/related.rs`
 does the resolution: it returns every local import as a `Unit`: a file,
 or the package a Go import names, which the hint shows as its directory
 (`binding/`, which a read lists). The hint names the first
@@ -1666,10 +1689,8 @@ which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
 outside the languages' own files and that one dispatch, and on a string
 that is one of a language's extensions or file names. The test lists
-the items that still name a language, with the rule each holds: besides
-`Lang::ALL`, the diff's rule that a Rust `impl` is named by its trait too,
-and the ranking's list of files in which a line that opens with `#` is a
-comment.
+the items that may name a language, with the rule each holds: `Lang::ALL`
+and the dispatch itself.
 
 So a new language is its own file and the lines that point at it:
 
@@ -1682,7 +1703,8 @@ So a new language is its own file and the lines that point at it:
   (or `None` to skip outlines), what its nodes define (`Definitions`),
   the callee query with its filter and the keywords that parse as calls,
   what the form of a call says of what it calls (`CallForms`),
-  how a member names its own object (`SiblingRules`), its `StripFamily`,
+  how a member names its own object (`SiblingRules`), what opens a comment
+  to the end of a line, its `StripFamily`,
   where its tests are (`TestRules`: the names of test files and of
   folders that hold tests in this language alone, tests inside
   application files, the cases of a test file), how its
@@ -1806,8 +1828,17 @@ Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds, or in Elixir and Ruby the words it
 starts with, stand in the language's `ImportRules`, since the query there also
 matches what no outline lists as an import: a Rust `mod`, a JavaScript
-`require`. The word before an entry's name is the language's
-(`OutlineWords::of`), and grok's sibling list prints the same one.
+`require`. An `impl` adds to a type and defines no name: its entry holds the
+type as `name` and a Rust trait as `implements`, and each reader writes from
+the two what it shows, the map `impl Foo` and the diff `impl Display for Foo`.
+
+An outline prints an entry by its signature, which holds the name, so the name
+stands once. An entry without one shows a word and its name: `struct Foo`,
+`const LIMIT`. The word follows from the `OutlineKind`, and a language has its
+own only for a function (`def`, `fun`) and a variable (`let`)
+(`OutlineWords::of`); grok's sibling list prints the same one. A signature
+over 120 characters is cut in its middle. Where that takes the name, the entry
+shows both, on a line each.
 
 A test checks each row's kind against the grammar, since a misspelled one
 would match nothing, and another that each row is pinned in
@@ -2056,9 +2087,9 @@ again after deleting the repository it came from, and another fails if
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
    become an `Ask`) — a patch, a log or a file pair, of which a call
-   names one at most, or else `source`. A log keeps no search, blast or expand: both
-   doors ignore them (#585). `Source` names the changes: `Uncommitted`
-   (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
+   names one at most, or else `source`. A log keeps no search, blast or
+   expand: both doors ignore them (#585). `Source` names the changes:
+   `Uncommitted` (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
    repository top (`git rev-parse --show-toplevel`), because git prints
@@ -2088,7 +2119,7 @@ again after deleting the repository it came from, and another fails if
    outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
    qualified by their type (`A::run`), so same-named methods stay apart,
-   and one whose type was renamed is a rename. A rename by a similar text
+   and one whose type was renamed counts as renamed. A rename by a similar text
    says whether the signature changed beside the name, or the body alone.
    The outline's walk gives each symbol with its node, its name's place
    and the end of its header (`outline::Declared`), so nothing is looked up
@@ -2109,8 +2140,8 @@ again after deleting the repository it came from, and another fails if
    Each side reads the file by the path the patch names on that side; in
    a file pair that path starts at the side's own root. When a side
    cannot be read, the file keeps its lines and has no symbols, and the
-   formatters say why (`read_error`). A patch has no side to read, which
-   a file with no symbols to list does not say.
+   formatters say why (`read_error`). A patch has no side to read,
+   which is said only of a file that could have symbols.
 6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
    the working tree, uncommitted or from a revision, adds each file git
    neither tracks nor ignores
