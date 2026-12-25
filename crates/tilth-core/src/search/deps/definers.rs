@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Call, Link, exported_names};
+use super::offers::exported_names;
+use super::{Call, Link};
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 

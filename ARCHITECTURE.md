@@ -126,7 +126,10 @@ crates/tilth-core/src/
 │   │                    can mean
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
-│   ├── deps/            mod.rs: analyze_deps → DepsResult; importers.rs:
+│   ├── deps/            mod.rs: analyze_deps → DepsResult; offers.rs: the
+│   │                    names a file offers, and which are searched for;
+│   │                    dependents.rs: who uses them, and by what tie;
+│   │                    importers.rs:
 │   │                    the files that import the target, itself or
 │   │                    through what others pass on; names.rs: what
 │   │                    the names in a file mean of the target; taken.rs:

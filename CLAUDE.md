@@ -29,7 +29,9 @@ crates/tilth-core/src/
     siblings.rs        Sibling members: the fields and methods of its own type that a definition uses through self/this or its Go receiver, wherever they stand in the file.
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps/
-      mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
+      mod.rs           File-level dependency analysis: analyze_deps() → DepsResult, and what the file itself uses.
+      offers.rs        The names a file offers others, and which of them the search for its dependents looks for.
+      dependents.rs    callers_of(): every file that uses one of those names, with what ties each use to the target (Link), and the order they are told in.
       importers.rs     The files that import the target, itself or through what others pass on of it: importers_of(), with_reexport_importers(), PassesOn. FileImports is what one file imports, read once for an analysis.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
