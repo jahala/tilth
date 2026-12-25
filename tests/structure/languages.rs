@@ -30,11 +30,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         "the one dispatch from a language to its table",
     ),
     (
-        "src/diff/symbols.rs",
-        "build_diff_symbols",
-        "a Rust impl is named by its trait too",
-    ),
-    (
         "src/search/rank.rs",
         "incidental_text_penalty",
         "the files in which a line that opens with `#` is a comment",

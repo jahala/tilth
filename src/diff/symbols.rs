@@ -1,14 +1,15 @@
 //! The symbols of one side of a file: each with its name, its whole
 //! declaration header and the hashes that say when two are the same.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::program::lang::outline_language;
-use tilth_core::program::lines::{line_of, lines_of};
-use tilth_core::program::outline::{header_end, walk_top_level};
-use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
+use tilth_core::program::outline::{Declared, walk_top_level};
+use tilth_core::program::parser;
+use tilth_core::{Lang, LineRange, OutlineKind};
+
+use tree_sitter::{Node, Point};
 
 use super::change::qualified;
 
@@ -24,8 +25,8 @@ pub(crate) struct DiffSymbol {
     pub parent: String,
     pub content_hash: u64,
     pub structural_hash: u64,
-    /// Hash of the declaration header's tokens, so a header that is only
-    /// reformatted keeps its key.
+    /// Hash of the declaration header's tokens but for its name, so a header
+    /// that is only reformatted or renamed keeps its key.
     pub signature_key: u64,
     pub source_text: String,
 }
@@ -38,31 +39,23 @@ pub(crate) struct SymbolIdentity {
 }
 
 /// Build the `DiffSymbol` entries of one side of a diff from its content,
-/// parsed once: the outline and the declaration headers come from the same
-/// tree.
+/// parsed once: the outline, the hashes and the declaration headers come from
+/// the same tree.
 ///
-/// A function's signature is read from its syntax tree: the whole header
-/// before the body, however many lines it spans, keyed by its tokens. The
-/// outline's signature is display text, so keying on it would flag a
-/// header that was only re-wrapped or had a comment added. A Rust trait impl
-/// is named by its trait too (`impl From<A> for Foo`), so the impls of two
-/// traits for one type, and their methods, stay apart.
+/// A signature is read from the syntax tree: the whole header before the body,
+/// however many lines it spans, keyed by its tokens. The outline's signature
+/// is display text, so keying on it would flag a header that was only
+/// re-wrapped or had a comment added, and miss a change in the middle of a
+/// long one.
 pub(crate) fn build_diff_symbols(content: &str, lang: Lang) -> Vec<DiffSymbol> {
-    let Some(language) = outline_language(lang) else {
-        return Vec::new();
-    };
-    let Some(tree) = tilth_core::program::parser::tree(&language, content) else {
+    let tree = outline_language(lang).and_then(|language| parser::tree(&language, content));
+    let Some(tree) = tree else {
         return Vec::new();
     };
     let lines: Vec<&str> = content.lines().collect();
-    let mut entries = walk_top_level(tree.root_node(), &lines, lang);
-    let nodes = DeclarationNodes::of(tree.root_node());
-    if lang == Lang::Rust {
-        name_trait_impls(&mut entries, &nodes, content.as_bytes());
-    }
+    let declared = walk_top_level(tree.root_node(), &lines, lang);
     let mut out = Vec::new();
-    build_symbols_recursive(&entries, &lines, lang, &Parent::default(), &mut out);
-    apply_headers(&mut out, &nodes, content.as_bytes(), lang);
+    push_symbols(declared, &lines, content, &Parent::default(), &mut out);
     out
 }
 
@@ -102,61 +95,46 @@ fn display_segment(name: &str) -> String {
     )
 }
 
-fn build_symbols_recursive(
-    entries: &[OutlineEntry],
+fn push_symbols(
+    declared: Vec<Declared>,
     lines: &[&str],
-    lang: Lang,
+    content: &str,
     parent: &Parent,
     out: &mut Vec<DiffSymbol>,
 ) {
-    for entry in entries {
-        let source = entry.lines().of(lines).join("\n");
-        let content_hash = hash_string(&source);
-        let structural_hash = compute_structural_hash(&source, &entry.name, lang);
-
-        let identity = SymbolIdentity {
-            kind: entry.kind,
-            parent_path: parent.path.clone(),
-            name: entry.name.clone(),
+    for symbol in declared {
+        let entry = symbol.entry;
+        let span = entry.lines();
+        let (name, names) = trait_impl(symbol.node, content).unwrap_or((entry.name, symbol.names));
+        let source = span.of(lines).join("\n");
+        let header = symbol
+            .header_end
+            .and_then(|end| Header::of(symbol.node, end, content, &names));
+        let (signature, signature_key) = if let Some(header) = header {
+            (Some(header.display), header.key)
+        } else {
+            let key = text_signature_key(entry.signature.as_deref());
+            (entry.signature, key)
         };
-
+        let inside = parent.child(&name);
         out.push(DiffSymbol {
-            identity,
-            binds: entry.binds.clone(),
-            span: entry.lines(),
-            signature: entry.signature.clone(),
+            identity: SymbolIdentity {
+                kind: entry.kind,
+                parent_path: parent.path.clone(),
+                name,
+            },
+            binds: entry.binds,
+            span,
+            signature,
             parent: parent.display.clone(),
-            content_hash,
-            structural_hash,
-            signature_key: text_signature_key(entry.signature.as_deref()),
+            content_hash: hash_string(&source),
+            structural_hash: structural_hash(symbol.statement, content, &names),
+            signature_key,
             source_text: source,
         });
-
-        // Recurse into children, with this entry as their parent.
-        if !entry.children.is_empty() {
-            let child_parent = parent.child(&entry.name);
-            build_symbols_recursive(&entry.children, lines, lang, &child_parent, out);
-        }
+        push_symbols(symbol.members, lines, content, &inside, out);
     }
 }
-
-/// Node kinds the outline reports as functions. Their header, everything
-/// before the body, is the signature.
-const FUNCTION_NODE_KINDS: &[&str] = &[
-    "function_declaration",
-    "function_definition",
-    "function_item",
-    "generator_function_declaration",
-    "method_definition",
-    "method_declaration",
-    "constructor_declaration",
-    "init_declaration",
-    "deinit_declaration",
-    "protocol_function_declaration",
-    "abstract_method_signature",
-    "method",
-    "singleton_method",
-];
 
 /// The key of a signature known only as outline text, with runs of
 /// whitespace counted as one space.
@@ -165,95 +143,18 @@ fn text_signature_key(signature: Option<&str>) -> u64 {
     hash_string(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The function and Rust impl nodes of one tree, by the line each ends on,
-/// so a symbol finds its node without scanning every node.
-struct DeclarationNodes<'t> {
-    functions: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
-    impls: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
-}
-
-impl<'t> DeclarationNodes<'t> {
-    fn of(root: tree_sitter::Node<'t>) -> Self {
-        let mut nodes = Self {
-            functions: HashMap::new(),
-            impls: HashMap::new(),
-        };
-        let mut cursor = root.walk();
-        loop {
-            let node = cursor.node();
-            let by_end = if FUNCTION_NODE_KINDS.contains(&node.kind()) {
-                Some(&mut nodes.functions)
-            } else if node.kind() == "impl_item" {
-                Some(&mut nodes.impls)
-            } else {
-                None
-            };
-            if let Some(map) = by_end {
-                let lines = lines_of(node);
-                map.entry(lines.last()).or_default().push(node);
-            }
-            if cursor.goto_first_child() || cursor.goto_next_sibling() {
-                continue;
-            }
-            loop {
-                if !cursor.goto_parent() {
-                    return nodes;
-                }
-                if cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
+/// The name of a Rust impl of a trait, by its trait and type, `impl From<A>
+/// for Foo`, and where both stand. The outline names it by its type alone,
+/// which would not tell the impls of two traits, or their methods, apart.
+fn trait_impl(node: Node, content: &str) -> Option<(String, Vec<Range<usize>>)> {
+    if node.kind() != "impl_item" {
+        return None;
     }
-
-    /// The outermost node of `by_end` for the span of an outline entry. It
-    /// runs from an `export` keyword or an attribute to the end of the
-    /// declaration, so the node ends on the last line and starts within it.
-    fn for_span(
-        by_end: &HashMap<u32, Vec<tree_sitter::Node<'t>>>,
-        span: LineRange,
-    ) -> Option<tree_sitter::Node<'t>> {
-        by_end
-            .get(&span.last())?
-            .iter()
-            .filter(|n| span.holds(line_of(**n)))
-            .min_by_key(|n| line_of(**n))
-            .copied()
-    }
-}
-
-/// Name each Rust impl of a trait by its trait and type, `impl From<A> for
-/// Foo`, where the outline names it by its type alone.
-fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, source: &[u8]) {
-    for entry in entries {
-        if entry.kind == OutlineKind::Module && entry.name.starts_with("impl ") {
-            let node = DeclarationNodes::for_span(&nodes.impls, entry.lines());
-            let named = node.and_then(|node| {
-                let text = |field| node.child_by_field_name(field)?.utf8_text(source).ok();
-                Some(format!("impl {} for {}", text("trait")?, text("type")?))
-            });
-            if let Some(name) = named {
-                entry.name = name;
-            }
-        }
-        name_trait_impls(&mut entry.children, nodes, source);
-    }
-}
-
-/// Replace each function's outline signature with its full header from the
-/// syntax tree, and key it by the header's tokens. A function whose node is
-/// not found keeps its outline signature.
-fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &[u8], lang: Lang) {
-    for symbol in symbols {
-        if symbol.identity.kind != OutlineKind::Function || symbol.signature.is_none() {
-            continue;
-        }
-        let node = DeclarationNodes::for_span(&nodes.functions, symbol.span);
-        if let Some(header) = node.and_then(|n| Header::of(n, source, lang)) {
-            symbol.signature = Some(header.display);
-            symbol.signature_key = header.key;
-        }
-    }
+    let part = |field| Some(node.child_by_field_name(field)?.byte_range());
+    let (of, ty) = (part("trait")?, part("type")?);
+    let text = |range: &Range<usize>| content.get(range.clone());
+    let name = format!("impl {} for {}", text(&of)?, text(&ty)?);
+    Some((name, vec![of, ty]))
 }
 
 /// A declaration header: its tokens, minus comments and the punctuation a
@@ -261,19 +162,16 @@ fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &
 struct Header {
     /// The tokens on one line, spaced where the source had a gap.
     display: String,
-    /// Hash of the token texts, blind to layout.
+    /// Hash of the token texts, blind to layout and to the name.
     key: u64,
 }
 
 impl Header {
-    fn of(node: tree_sitter::Node, source: &[u8], lang: Lang) -> Option<Self> {
+    /// The header of `node` up to `end`, whose name stands at `names`.
+    fn of(node: Node, end: Point, content: &str, names: &[Range<usize>]) -> Option<Self> {
         let mut tokens: Vec<Range<usize>> = Vec::new();
-        header_tokens(node, header_end(node, lang), &mut tokens);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "by design: a token's bytes in text that is already UTF-8, cut where tree-sitter cuts"
-        )]
-        let text = |r: &Range<usize>| std::str::from_utf8(&source[r.clone()]).unwrap_or("");
+        header_tokens(node, end, &mut tokens);
+        let text = |r: &Range<usize>| content.get(r.clone()).unwrap_or("");
 
         // A comma before a closing bracket is a trailing comma, which
         // formatters add when they break a list over lines.
@@ -303,7 +201,9 @@ impl Header {
                 }
             }
             display.push_str(t);
-            t.hash(&mut hasher);
+            if !overlaps(names, token) {
+                t.hash(&mut hasher);
+            }
             previous = Some(token);
         }
         Some(Self {
@@ -316,7 +216,7 @@ impl Header {
 /// The byte ranges of the leaf tokens of `node` before `end`, without
 /// comments, and without the optional `|` or `&` that may open a TypeScript
 /// union or intersection type (`| string | number`).
-fn header_tokens(node: tree_sitter::Node, end: tree_sitter::Point, out: &mut Vec<Range<usize>>) {
+fn header_tokens(node: Node, end: Point, out: &mut Vec<Range<usize>>) {
     if node.start_position() >= end || node.kind().contains("comment") {
         return;
     }
@@ -342,98 +242,44 @@ fn hash_string(s: &str) -> u64 {
     hasher.finish()
 }
 
-fn compute_structural_hash(source: &str, symbol_name: &str, lang: Lang) -> u64 {
-    let Some(ts_lang) = outline_language(lang) else {
-        return hash_string(source);
-    };
+/// Whether `token` lies in one of `names`.
+fn overlaps(names: &[Range<usize>], token: &Range<usize>) -> bool {
+    let mut names = names.iter();
+    names.any(|name| token.start < name.end && token.end > name.start)
+}
 
-    let Some(tree) = tilth_core::program::parser::tree(&ts_lang, source) else {
-        return hash_string(source);
-    };
-
-    let name_range = find_name_range(source, symbol_name);
+/// Hash of the kinds and texts of the nodes in `node`, without comments,
+/// layout and the text of the `names` it defines: two definitions with one
+/// hash are the same but for their name.
+fn structural_hash(node: Node, content: &str, names: &[Range<usize>]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    walk_ast_for_hash(
-        tree.root_node(),
-        source.as_bytes(),
-        name_range.as_ref(),
-        &mut hasher,
-    );
+    hash_structure(node, content, names, &mut hasher);
     hasher.finish()
 }
 
-fn find_name_range(source: &str, name: &str) -> Option<Range<usize>> {
-    // Find first occurrence of the symbol name as a whole word
-    let bytes = source.as_bytes();
-    let name_bytes = name.as_bytes();
-    if name_bytes.is_empty() {
-        return None;
-    }
-    let mut pos = 0;
-    while pos + name_bytes.len() <= bytes.len() {
-        if let Some(idx) = source[pos..].find(name) {
-            let abs = pos + idx;
-            let before_ok =
-                abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
-            let after = abs + name_bytes.len();
-            let after_ok = after >= bytes.len()
-                || !bytes[after].is_ascii_alphanumeric() && bytes[after] != b'_';
-            if before_ok && after_ok {
-                return Some(abs..after);
-            }
-            pos = abs + 1;
-        } else {
-            break;
-        }
-    }
-    // Fallback: any occurrence
-    source.find(name).map(|i| i..i + name.len())
-}
-
-fn walk_ast_for_hash(
-    node: tree_sitter::Node,
-    source_bytes: &[u8],
-    name_range: Option<&Range<usize>>,
-    hasher: &mut DefaultHasher,
-) {
+fn hash_structure(node: Node, content: &str, names: &[Range<usize>], hasher: &mut DefaultHasher) {
     let kind = node.kind();
-
-    // Skip comment nodes entirely
     if kind.contains("comment") {
         return;
     }
-
-    // Hash the node kind
     kind.hash(hasher);
-
     if node.child_count() == 0 {
-        // Leaf node — hash text, but exclude symbol name bytes
-        let start = node.start_byte();
-        let end = node.end_byte();
-        let text = &source_bytes[start..end];
-        let trimmed = text.trim_ascii();
-
-        if let Some(nr) = name_range {
-            // If this leaf overlaps the name range, skip its text
-            if start < nr.end && end > nr.start {
-                // Don't hash the text — it's the symbol name
-                return;
-            }
+        let token = node.byte_range();
+        if !overlaps(names, &token) {
+            content.get(token).map(str::trim).hash(hasher);
         }
-
-        trimmed.hash(hasher);
-    } else {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            walk_ast_for_hash(child, source_bytes, name_range, hasher);
-        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        hash_structure(child, content, names, hasher);
     }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::diff::change::{ChangeType, Edit, SymbolChange};
+    use crate::diff::change::{ChangeType, Edit, MatchConfidence, SymbolChange};
     use crate::diff::matching::tests::changes_for;
 
     /// Every language: an edit inside a body is a body change, an edit to a
@@ -682,6 +528,85 @@ pub(super) mod tests {
         }
     }
 
+    /// However a grammar declares a function or a property, its whole header
+    /// is compared: a type changed in the middle of a long one, which an
+    /// outline shortens there, is a signature change.
+    #[test]
+    fn a_change_in_the_middle_of_a_long_header_is_a_signature_change() {
+        let long = |word: &str| format!("{word}{}", "x".repeat(120));
+        let (first, last) = (long("first"), long("last"));
+        for (lang, name, source) in [
+            (
+                Lang::Rust,
+                "f",
+                format!("trait T {{\n    fn f({first}: A, b: OLD, {last}: C);\n}}\n"),
+            ),
+            (
+                Lang::Elixir,
+                "f",
+                format!("defmodule M do\n  def f({first}, OLD, {last}) do\n    1\n  end\nend\n"),
+            ),
+            (
+                Lang::Elixir,
+                "f",
+                format!("defmodule M do\n  @callback f({first}, OLD, {last}) :: a\nend\n"),
+            ),
+            (
+                Lang::TypeScript,
+                "f",
+                format!("interface I {{\n  f({first}: A, b: OLD, {last}: C): void;\n}}\n"),
+            ),
+            (
+                Lang::JavaScript,
+                "f",
+                format!("res.f = function ({first}, OLD, {last}) {{\n  go();\n}};\n"),
+            ),
+            (
+                Lang::Cpp,
+                "f",
+                format!("class A {{\n  int f(A {first}, OLD b, C {last});\n}};\n"),
+            ),
+            (Lang::C, "F", format!("#define F({first}, OLD, {last}) 1\n")),
+            (
+                Lang::Kotlin,
+                "p",
+                format!("class A {{\n  val p: Map<{first}, OLD, {last}> = a()\n}}\n"),
+            ),
+        ] {
+            let changes = changes_for(lang, &source, &source.replace("OLD", "NEW"));
+            let changed = changes.iter().find(|c| c.name == name).unwrap();
+            assert!(
+                matches!(changed.change, ChangeType::Edited(Edit::Signature)),
+                "{source}{changed:#?}"
+            );
+            for (side, word) in [(&changed.old_sig, "OLD"), (&changed.new_sig, "NEW")] {
+                assert!(side.as_deref().unwrap().contains(word), "{changed:#?}");
+            }
+        }
+    }
+
+    /// The name left out of a definition's structure is its own, not the same
+    /// word before it.
+    #[test]
+    fn a_renamed_function_keeps_its_structure_where_its_name_stands_before_it() {
+        for (lang, source, renamed) in [
+            (
+                Lang::Go,
+                "package p\n\nfunc (run *T) run(a int) int {\n\treturn a\n}\n",
+                "package p\n\nfunc (run *T) stop(a int) int {\n\treturn a\n}\n",
+            ),
+            (
+                Lang::C,
+                "struct point point(int a) {\n    return a;\n}\n",
+                "struct point corner(int a) {\n    return a;\n}\n",
+            ),
+        ] {
+            let changes = changes_for(lang, source, renamed);
+            assert_eq!(changes.len(), 1, "{changes:#?}");
+            assert_eq!(changes[0].match_confidence, MatchConfidence::Structural);
+        }
+    }
+
     /// What only opens a body, or closes a declaration without one, is no
     /// part of a signature: a function that gains a body keeps its own.
     #[test]
@@ -807,6 +732,14 @@ pub(super) mod tests {
         assert_eq!(save.new_sig.as_deref(), Some("def save"), "{save:#?}");
     }
 
+    /// The structural hash of a Rust definition called `name`.
+    fn hash_of(source: &str, name: &str) -> u64 {
+        let language = outline_language(Lang::Rust).unwrap();
+        let tree = parser::tree(&language, source).unwrap();
+        let named = source.find(name).map(|at| at..at + name.len());
+        structural_hash(tree.root_node(), source, named.as_slice())
+    }
+
     pub(in crate::diff) fn make_sym(
         kind: OutlineKind,
         name: &str,
@@ -814,7 +747,7 @@ pub(super) mod tests {
         sig: Option<&str>,
     ) -> DiffSymbol {
         let content_hash = hash_string(source);
-        let structural_hash = compute_structural_hash(source, name, Lang::Rust);
+        let structural_hash = hash_of(source, name);
         DiffSymbol {
             identity: SymbolIdentity {
                 kind,
@@ -834,15 +767,15 @@ pub(super) mod tests {
 
     #[test]
     fn structural_hash_excludes_name() {
-        let hash_a = compute_structural_hash("fn foo(x: i32) -> i32 { x + 1 }", "foo", Lang::Rust);
-        let hash_b = compute_structural_hash("fn bar(x: i32) -> i32 { x + 1 }", "bar", Lang::Rust);
+        let hash_a = hash_of("fn foo(x: i32) -> i32 { x + 1 }", "foo");
+        let hash_b = hash_of("fn bar(x: i32) -> i32 { x + 1 }", "bar");
         assert_eq!(hash_a, hash_b, "structural hash should exclude symbol name");
     }
 
     #[test]
     fn structural_hash_differs_for_bodies() {
-        let hash_a = compute_structural_hash("fn foo() { 1 + 2 }", "foo", Lang::Rust);
-        let hash_b = compute_structural_hash("fn foo() { 3 * 4 }", "foo", Lang::Rust);
+        let hash_a = hash_of("fn foo() { 1 + 2 }", "foo");
+        let hash_b = hash_of("fn foo() { 3 * 4 }", "foo");
         assert_ne!(
             hash_a, hash_b,
             "different bodies should produce different hashes"
@@ -851,12 +784,8 @@ pub(super) mod tests {
 
     #[test]
     fn structural_hash_skips_comments() {
-        let hash_a = compute_structural_hash("fn foo() { x + 1 }", "foo", Lang::Rust);
-        let hash_b = compute_structural_hash(
-            "// this is a comment\nfn foo() { x + 1 }",
-            "foo",
-            Lang::Rust,
-        );
+        let hash_a = hash_of("fn foo() { x + 1 }", "foo");
+        let hash_b = hash_of("// this is a comment\nfn foo() { x + 1 }", "foo");
         assert_eq!(hash_a, hash_b, "comments should not affect structural hash");
     }
 

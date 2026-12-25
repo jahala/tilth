@@ -45,7 +45,7 @@ pub mod manifests {
 }
 pub mod outline {
     pub use crate::outline::{
-        header_end, heading_level, heading_text, parse_markdown, walk_top_level,
+        Declared, heading_level, heading_text, parse_markdown, walk_top_level,
     };
 }
 pub mod parser {

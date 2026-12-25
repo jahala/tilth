@@ -4,7 +4,7 @@
 mod imports;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::{header, signature_of};
+use crate::lang::entries::header_end;
 use crate::lang::spec::{
     CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
     SiblingRules, StdlibRule, StripFamily, TestRules,
@@ -123,12 +123,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 const ENTRIES: EntryRules = EntryRules {
     // A macro reads by its name: its rules are its code.
-    signature: |node, kind, bodies, lines| match node.kind() {
-        "macro_definition" => {
-            let name = node.child_by_field_name("name")?;
-            Some(header(node, name.end_position(), lines))
-        }
-        _ => signature_of(node, kind, bodies, lines),
+    header_end: |node, kind, bodies, lines| match node.kind() {
+        "macro_definition" => Some(node.child_by_field_name("name")?.end_position()),
+        _ => header_end(node, kind, bodies, lines),
     },
     ..EntryRules::COMMON
 };

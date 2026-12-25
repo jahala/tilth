@@ -5,7 +5,6 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::header;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
     module_by_stem, text,
@@ -249,18 +248,18 @@ fn callback_name<'t>(node: tree_sitter::Node<'t>, lines: &[&str]) -> Option<tree
 
 const ENTRIES: EntryRules = EntryRules {
     doc,
-    signature,
+    header_end,
     ..EntryRules::COMMON
 };
 
 /// An attribute reads whole. A function reads to its body: a `do` block
 /// stands after its arguments, and `, do: ...` is the last of them.
-fn signature(
+fn header_end(
     node: tree_sitter::Node,
     kind: OutlineKind,
     _: &[&str],
     lines: &[&str],
-) -> Option<String> {
+) -> Option<tree_sitter::Point> {
     let last = match (node.kind(), kind) {
         ("unary_operator", _) => node,
         (_, OutlineKind::Function) => {
@@ -277,7 +276,7 @@ fn signature(
         }
         _ => return None,
     };
-    Some(header(node, last.end_position(), lines))
+    Some(last.end_position())
 }
 
 /// The text of the `@doc` or `@typedoc` above a definition, past the

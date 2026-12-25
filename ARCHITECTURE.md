@@ -149,9 +149,9 @@ crates/tilth-core/src/
 │   │                    import rules have a file of their own
 │   ├── spec.rs          LangSpec, what a language is to tilth, and the
 │   │                    types of its fields
-│   ├── entries.rs       signature_of and doc_comment: what most languages'
-│   │                    outline entries say of a node; header_end, where a
-│   │                    definition's header stops and its code starts
+│   ├── entries.rs       header, header_end and doc_comment: what most
+│   │                    languages' outline entries say of a node, and where
+│   │                    its header stops and its code starts
 │   ├── test_calls.rs    called_tests: the describe/it/test calls most
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
@@ -2088,9 +2088,11 @@ again after deleting the repository it came from, and another fails if
    outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
    qualified by their type (`A::run`), so same-named methods stay apart.
-   A function's signature is its whole header from the syntax tree, which
-   ends where the outline's does (`outline::header_end`). It is compared by
-   tokens, so a re-wrapped header is not a signature change and a change on
+   The outline's walk gives each symbol with its node, its name's place
+   and the end of its header (`outline::Declared`), so nothing is looked up
+   again by line or by text. The signature of a function, however its
+   grammar declares it, or of a property is its whole header, compared by
+   tokens: a re-wrapped header is not a signature change and a change on
    its third line is one. Each changed line goes to the
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
