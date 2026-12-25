@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use super::{LineCounter, count_lines};
+use super::stream::{LineCounter, count_lines};
 
 /// How many lines a view shows from each end of a text.
 #[derive(Clone, Copy)]
