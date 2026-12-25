@@ -17,7 +17,8 @@ allow-dbg-in-tests = true
 
 # A file's bytes become text by one rule,
 # `tilth_core::program::source::into_text`: binary when a NUL falls in the
-# first 512 bytes, else lossy UTF-8. A strict decode drops a whole file, or a search's later matches, over one byte.
+# first 512 bytes, else lossy UTF-8. A strict decode drops a whole file, or a
+# search's later matches, over one byte.
 # The hash-anchored writes decode strictly, through
 # `tilth_core::program::source::read_to_string`, and each other strict read
 # carries an #[expect] that names its issue.

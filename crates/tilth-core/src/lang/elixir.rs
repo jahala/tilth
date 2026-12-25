@@ -361,11 +361,6 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_directive,
     },
-    is_line: |line| {
-        ["alias ", "import ", "use ", "require "]
-            .iter()
-            .any(|directive| line.starts_with(directive))
-    },
     is_external: |_| true,
     source_in: directive_module,
     resolver: None,

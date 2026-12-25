@@ -10,6 +10,7 @@ pub(crate) mod print;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use tilth_core::program::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
@@ -551,7 +552,6 @@ pub(crate) struct Answer {
 /// `walk` bounds both: a symbol target resolves among the files it visits,
 /// and its callers and tests are found there. A `path:line` target is
 /// relative to `walk.scope`.
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #315")]
 fn gather(
     target_spec: &str,
     walk: Walk<'_>,
@@ -560,156 +560,31 @@ fn gather(
     config: &Config,
 ) -> Result<Answer, Error> {
     let (target, content, parsed) = resolve_with_source(target_spec, walk, config)?;
-    let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
-
-    // --- Callees -----------------------------------------------------------
-    let callee_names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        extract_callee_names(parsed, Some((target.start_line, target.end_line)))
-    });
-    let resolved = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        resolve_callees(&callee_names, &target.path, parsed, bloom)
-    });
-
-    let resolved_names: HashSet<&str> = resolved.iter().map(|c| c.name.as_str()).collect();
-    let externals: Vec<String> = callee_names
-        .iter()
-        .filter(|n| !resolved_names.contains(n.as_str()))
-        .cloned()
-        .collect();
-    let callees_maybe_in = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        oversized_imports_holding(&target.path, parsed, &externals)
-    });
-
-    // The target's path may differ from canonical form (symlinks, `../` segments).
-    // The walker hands us canonical absolute paths in match/callee results; we
-    // canonicalize once so the self-reference filter below can compare cleanly.
-    // Fallback to raw target.path is harmless — comparisons will simply never
-    // match, and recursion will surface in the callers section (still correct,
-    // just unfiltered).
+    // The target's path may differ from canonical form (symlinks, `../`
+    // segments), and the walks give canonical paths, by which a recursive call
+    // is told and left out. Without one, it shows like any other.
     let canonical_target = canonical::path(&target.path).unwrap_or_else(|_| target.path.clone());
 
-    // Drop self-references: a recursive call shows up as a "callee" because the
-    // tree-sitter query matches every call expression, including those pointing
-    // back at the target itself. Keep callers (where recursion is meaningful)
-    // and filter callees (where recursion is just noise about the target's own
-    // identifier appearing in its body).
-    let resolved: Vec<ResolvedCallee> = resolved
-        .into_iter()
-        .filter(|c| !is_self_definition(c, &canonical_target, &target))
-        .collect();
-
-    let total_callees_internal = resolved.len();
-    let total_callees_external = externals.len();
-
-    // Capture the sole internal callee before the caps below truncate `resolved`,
-    // so thin-wrapper expansion stays correct independent of `caps.max_callees`
-    // (which could be 0). `Some` here iff there is exactly one internal callee.
-    let lone_internal_callee: Option<ResolvedCallee> = if total_callees_internal == 1 {
-        resolved.first().cloned()
-    } else {
-        None
-    };
-
-    // --- Callers + tests (one walk, partitioned by is_test_file) ----------
-    // Callers and tests are found by the target's bare name. Its definition's
-    // holder, its owner or else its module, tells which of them may call
-    // another definition of the name, however the target was spelled.
-    let holder = parsed.as_ref().and_then(|parsed| {
-        scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
+    let mut callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
+        callees_of(&target, &canonical_target, parsed, bloom)
     });
-    let matched_by_name = |m: &CallerMatch| {
-        holder
-            .as_ref()
-            .is_some_and(|h| h.matched_by_name(m.named_owner()))
-    };
-
-    // Both are counted in full. The ones kept are spread across files: every
-    // file's first call site, by path, before any file's second, so a few
-    // shown callers name as many places as they can. Each file offers its
-    // first ones by line with their rank in the file, and they are merged
-    // into the running first ones as files arrive; (rank, path, line) is a
-    // total order, so the result does not depend on arrival order. Only the
-    // capped number are held at once, since each holds its file's text.
-    let symbols: HashSet<String> = std::iter::once(target.name.clone()).collect();
-    let spread = |a: &(usize, CallerMatch), b: &(usize, CallerMatch)| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.path.cmp(&b.1.path))
-            .then_with(|| a.1.line.cmp(&b.1.line))
-    };
-    let split: std::sync::Mutex<CallerSplit> = std::sync::Mutex::new(CallerSplit::default());
-    let walked = find_callers_batch(&symbols, walk, bloom, None, |sites| {
-        let mut file = CallerSplit::default();
-        for (_, m) in sites {
-            if is_recursive_call_site(&m, &canonical_target, &target) {
-                continue;
-            }
-            if !is_test_file(&m.path, walk.scope) && !m.in_test {
-                file.callers_matched_by_name |= matched_by_name(&m);
-                if file.callers.len() < caps.max_callers {
-                    file.callers.push((file.total_callers, m));
-                }
-                file.total_callers += 1;
-            } else {
-                file.tests_matched_by_name |= matched_by_name(&m);
-                if file.tests.len() < caps.max_tests {
-                    file.tests.push((file.total_tests, m));
-                }
-                file.total_tests += 1;
-            }
-        }
-        let mut all = split
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        all.total_callers += file.total_callers;
-        all.total_tests += file.total_tests;
-        all.callers_matched_by_name |= file.callers_matched_by_name;
-        all.tests_matched_by_name |= file.tests_matched_by_name;
-        all.callers.extend(file.callers);
-        all.callers.sort_by(spread);
-        all.callers.truncate(caps.max_callers);
-        all.tests.extend(file.tests);
-        all.tests.sort_by(spread);
-        all.tests.truncate(caps.max_tests);
-    })?;
-    let all = split
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let total_callers = all.total_callers;
-    let total_tests = all.total_tests;
-    let callers_matched_by_name = all.callers_matched_by_name;
-    let tests_matched_by_name = all.tests_matched_by_name;
-    let prod_callers: Vec<CallerMatch> = all.callers.into_iter().map(|(_, m)| m).collect();
-
-    // --- Siblings ----------------------------------------------------------
-    let siblings_all = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        collect_siblings(&entries, &target, &spec(parsed.lang()).words)
+    let (Calls { callers, tests }, skipped_large) = find_calls(
+        &target,
+        &canonical_target,
+        parsed.as_ref(),
+        walk,
+        bloom,
+        caps,
+    )?;
+    let mut siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+        collect_siblings(
+            &outline_entries(parsed),
+            &target,
+            &spec(parsed.lang()).words,
+        )
     });
-    let total_siblings = siblings_all.len();
 
-    // --- Apply caps --------------------------------------------------------
-    let mut callees_internal = resolved;
-    callees_internal.truncate(caps.max_callees);
-
-    let mut callees_external = externals;
-    callees_external.truncate(caps.max_callees);
-
-    let mut callers = prod_callers;
-    callers.truncate(caps.max_callers);
-
-    let mut siblings = siblings_all;
-    siblings.truncate(caps.max_siblings);
-
-    let mut tests: Vec<TestMatch> = all
-        .tests
-        .into_iter()
-        .map(|(_, m)| TestMatch {
-            path: m.path,
-            line: m.line,
-            test_name: m.caller,
-        })
-        .collect();
-    tests.truncate(caps.max_tests);
-
+    let delegate_body = delegate_body(&target, &content, &callees, caps.max_body_lines);
     let body = Body::slice(
         &content,
         target.start_line,
@@ -717,57 +592,184 @@ fn gather(
         caps.max_body_lines,
     );
 
-    // --- Thin-wrapper auto-expansion --------------------------------------
-    // Predicate: the target's definition span is short (≤ WRAPPER_MAX_BODY_LINES),
-    // there is exactly one resolved internal callee (pre-cap total), and
-    // there are zero external callees. When this fires, slice the single
-    // callee's body and attach it to the result for the formatter to render.
-    let delegate_body = if target.start_line > 0
-        && (target.end_line.saturating_sub(target.start_line) as usize + 1)
-            <= WRAPPER_MAX_BODY_LINES
-        && total_callees_internal == 1
-        && total_callees_external == 0
-    {
-        // `lone_internal_callee` is the pre-cap single callee, so it is `Some`
-        // here whatever `caps.max_callees` is. The `start_line > 0` guard skips a
-        // degenerate/unresolved target (line numbers are 1-based; 0 means
-        // unresolved), mirroring `Body::slice`.
-        lone_internal_callee.as_ref().and_then(|callee| {
-            let callee_content = read_delegate_content(
-                &callee.file,
-                &target.path,
-                &content,
-                tilth_core::program::source::MAX_FILE_SIZE,
-            );
-            callee_content.map(|cc| {
-                let sliced =
-                    Body::slice(&cc, callee.start_line, callee.end_line, caps.max_body_lines);
-                (callee.clone(), sliced)
-            })
-        })
-    } else {
-        None
-    };
+    let total_callees_internal = callees.internal.len();
+    let total_callees_external = callees.external.len();
+    let total_siblings = siblings.len();
+    callees.internal.truncate(caps.max_callees);
+    callees.external.truncate(caps.max_callees);
+    siblings.truncate(caps.max_siblings);
 
     Ok(Answer {
         target,
         body,
-        callees_internal,
-        callees_external,
-        callees_maybe_in,
-        callers,
-        siblings,
-        tests,
+        callees_internal: callees.internal,
+        callees_external: callees.external,
+        callees_maybe_in: callees.maybe_in,
         total_callees_internal,
         total_callees_external,
-        total_callers,
-        callers_matched_by_name,
+        total_callers: callers.total,
+        callers_matched_by_name: callers.matched_by_name,
+        callers: callers.kept.into_iter().map(|(_, site)| site).collect(),
+        siblings,
         total_siblings,
-        total_tests,
-        tests_matched_by_name,
+        total_tests: tests.total,
+        tests_matched_by_name: tests.matched_by_name,
+        tests: tests
+            .kept
+            .into_iter()
+            .map(|(_, site)| TestMatch {
+                path: site.path,
+                line: site.line,
+                test_name: site.caller,
+            })
+            .collect(),
         delegate_body,
-        skipped_large: walked.skipped_large,
+        skipped_large,
     })
+}
+
+/// What a target calls, all of it.
+#[derive(Default)]
+struct Callees {
+    internal: Vec<ResolvedCallee>,
+    /// The names that resolved to no definition.
+    external: Vec<String>,
+    /// See [`Answer::callees_maybe_in`].
+    maybe_in: Vec<PathBuf>,
+}
+
+/// What the target in `parsed`, its file, calls, without its calls of itself.
+fn callees_of(
+    target: &ResolvedTarget,
+    canonical_target: &Path,
+    parsed: &Parsed,
+    bloom: &BloomFilterCache,
+) -> Callees {
+    let names = extract_callee_names(parsed, Some((target.start_line, target.end_line)));
+    let mut internal = resolve_callees(&names, &target.path, parsed, bloom);
+    let resolved: HashSet<&str> = internal.iter().map(|c| c.name.as_str()).collect();
+    let external: Vec<String> = names
+        .iter()
+        .filter(|name| !resolved.contains(name.as_str()))
+        .cloned()
+        .collect();
+    internal.retain(|callee| !is_self_definition(callee, canonical_target, target));
+    Callees {
+        internal,
+        maybe_in: oversized_imports_holding(&target.path, parsed, &external),
+        external,
+    }
+}
+
+/// The callee a thin wrapper hands its work to, with its body: the only thing
+/// the target calls, when the target is at most [`WRAPPER_MAX_BODY_LINES`]
+/// long. `content` is the target's file, `callees` all that it calls.
+fn delegate_body(
+    target: &ResolvedTarget,
+    content: &str,
+    callees: &Callees,
+    max_body_lines: usize,
+) -> Option<(ResolvedCallee, Body)> {
+    let [callee] = callees.internal.as_slice() else {
+        return None;
+    };
+    // Lines count from 1; 0 stands for a target that has none.
+    let lines = target.end_line.saturating_sub(target.start_line) as usize + 1;
+    if target.start_line == 0 || lines > WRAPPER_MAX_BODY_LINES || !callees.external.is_empty() {
+        return None;
+    }
+    let content = read_delegate_content(
+        &callee.file,
+        &target.path,
+        content,
+        tilth_core::program::source::MAX_FILE_SIZE,
+    )?;
+    let body = Body::slice(&content, callee.start_line, callee.end_line, max_body_lines);
+    Some((callee.clone(), body))
+}
+
+/// What calls a target.
+#[derive(Default)]
+struct Calls {
+    callers: CallSites,
+    tests: CallSites,
+}
+
+/// Find what calls the target, in one walk, and the files of
+/// [`Answer::skipped_large`]. Its callers and tests are found
+/// by its bare name; its definition's holder, its owner or else its module,
+/// tells which of them may call another definition of the name, however the
+/// target was spelled.
+fn find_calls(
+    target: &ResolvedTarget,
+    canonical_target: &Path,
+    parsed: Option<&Parsed>,
+    walk: Walk<'_>,
+    bloom: &BloomFilterCache,
+    caps: GrokCaps,
+) -> Result<(Calls, Vec<PathBuf>), Error> {
+    let holder = parsed.and_then(|parsed| {
+        scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
+    });
+    let symbols = HashSet::from([target.name.clone()]);
+    let found = Mutex::new(Calls::default());
+    let walked = find_callers_batch(&symbols, walk, bloom, None, |sites| {
+        let mut file = Calls::default();
+        for (_, site) in sites {
+            if is_recursive_call_site(&site, canonical_target, target) {
+                continue;
+            }
+            let by_name = holder
+                .as_ref()
+                .is_some_and(|h| h.matched_by_name(site.named_owner()));
+            if site.in_test || is_test_file(&site.path, walk.scope) {
+                file.tests.add(site, by_name, caps.max_tests);
+            } else {
+                file.callers.add(site, by_name, caps.max_callers);
+            }
+        }
+        let mut all = found.lock().unwrap_or_else(PoisonError::into_inner);
+        all.callers.merge(file.callers, caps.max_callers);
+        all.tests.merge(file.tests, caps.max_tests);
+    })?;
+    let calls = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok((calls, walked.skipped_large))
+}
+
+/// Call sites counted in full, with only the first ones kept, up to a cap:
+/// each holds its file's text. They are spread across files: every file's
+/// first call site, by path, before any file's second, so a few shown name as
+/// many places as they can.
+#[derive(Default)]
+struct CallSites {
+    total: usize,
+    /// Some site's syntax does not name the target's holder.
+    matched_by_name: bool,
+    /// Each with its rank among the sites of its file. (rank, path, line) is a
+    /// total order, so the ones kept do not depend on the order files arrive.
+    kept: Vec<(usize, CallerMatch)>,
+}
+
+impl CallSites {
+    /// Count `site`, the next by line in its file.
+    fn add(&mut self, site: CallerMatch, matched_by_name: bool, cap: usize) {
+        self.matched_by_name |= matched_by_name;
+        if self.kept.len() < cap {
+            self.kept.push((self.total, site));
+        }
+        self.total += 1;
+    }
+
+    /// Take in the sites of one more file.
+    fn merge(&mut self, file: Self, cap: usize) {
+        self.total += file.total;
+        self.matched_by_name |= file.matched_by_name;
+        self.kept.extend(file.kept);
+        self.kept.sort_by(|(rank_a, a), (rank_b, b)| {
+            (rank_a, &a.path, a.line).cmp(&(rank_b, &b.path, b.line))
+        });
+        self.kept.truncate(cap);
+    }
 }
 
 /// The code files `parsed`, the text of `path`, imports that are over the
@@ -795,21 +797,6 @@ fn is_self_definition(
     target: &ResolvedTarget,
 ) -> bool {
     callee.file == canonical_target && callee.start_line == target.start_line
-}
-
-/// A target's callers split into production code and tests, counted in
-/// full, with only the first ones kept up to the grok caps. Each kept site
-/// carries its rank among its file's sites of the same kind.
-#[derive(Default)]
-struct CallerSplit {
-    total_callers: usize,
-    /// Some caller's syntax does not name the target's holder.
-    callers_matched_by_name: bool,
-    total_tests: usize,
-    /// Some test's syntax does not name the target's holder.
-    tests_matched_by_name: bool,
-    callers: Vec<(usize, CallerMatch)>,
-    tests: Vec<(usize, CallerMatch)>,
 }
 
 /// Is this caller match a recursive call from inside the target's own body?
@@ -2660,6 +2647,25 @@ pub fn multi(x: u32) -> u32 {
             !rendered.contains("## delegate body"),
             "multi-callee function must not render delegate body section"
         );
+    }
+
+    /// Beside its one callee in the project it calls another, so it does more
+    /// than hand its work on.
+    #[test]
+    fn thinwrap_external_callee_does_not_expand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = "fn a() -> u32 { 1 }\n\nfn b() -> u32 {\n    elsewhere();\n    a()\n}\n";
+        write_fixture(tmp.path(), "src/lib.rs", lib);
+        let result = gather(
+            "b",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &BloomFilterCache::default(),
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .unwrap();
+        assert_eq!(result.callees_external, ["elsewhere"]);
+        assert!(result.delegate_body.is_none());
     }
 
     /// No recursion: a wrapper whose single callee is itself a thin wrapper

@@ -110,7 +110,6 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_import,
     },
-    is_line,
     is_external: |_| true,
     source_in: source_by_shape,
     resolver: None,
@@ -154,19 +153,6 @@ fn names_type(node: Node, src: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `line` opens an import, after its attributes and access level:
-/// `@testable import A`, `public import A`.
-fn is_line(line: &str) -> bool {
-    let is_modifier = |word: &str| {
-        word.starts_with('@')
-            || matches!(
-                word,
-                "public" | "package" | "internal" | "fileprivate" | "private"
-            )
-    };
-    line.split_whitespace().find(|word| !is_modifier(word)) == Some("import")
 }
 
 /// `import A` binds the module and every public name in it;
