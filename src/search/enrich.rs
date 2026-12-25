@@ -205,7 +205,7 @@ impl<'r> Reader<'r> {
                 self.left -= 1;
             }
             Some(Body {
-                source: Source::Above { of },
+                code: Source::Above { of },
                 uses,
             })
         } else if self.slots(&hit.path, several_files) > 0 {
@@ -299,7 +299,7 @@ impl<'r> Reader<'r> {
         self.left -= 1;
         self.files.insert(hit.path.clone());
         Some(Body {
-            source: Source::Here(fence),
+            code: Source::Here(fence),
             uses,
         })
     }
@@ -793,7 +793,7 @@ mod tests {
             section: None,
             body:
                 Some(Body {
-                    source: Source::Here(fence),
+                    code: Source::Here(fence),
                     ..
                 }),
             ..
@@ -834,7 +834,7 @@ mod tests {
         let entries = reader.entries(&hits.iter().collect::<Vec<_>>());
         let fenced = |fence: &Fence| format!("{}-{}", fence.range.first(), fence.range.last());
         let shown = entries.iter().map(|entry| match entry {
-            Entry::Definition { body, .. } => match body.as_ref().map(|body| &body.source) {
+            Entry::Definition { body, .. } => match body.as_ref().map(|body| &body.code) {
                 Some(Source::Here(fence)) => fenced(fence),
                 Some(Source::Above { of }) => format!("above, of {of}"),
                 None => String::new(),
