@@ -102,7 +102,7 @@ src/
     answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
     change.rs          What changed, as data: FileOverlay (a file) and SymbolChange (a symbol in it), with the Versions, ChangeType and Edit that say how.
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
-    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file. The one place that knows what a range means.
+    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file (Texts: one git reads many). The one place that knows what a range means.
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>, with the types a patch is told in.
     symbols.rs         The symbols of one side of a file (DiffSymbol): name, whole declaration header, and the hashes that say when two are the same.
     matching.rs        Which symbol became which (Matching): by identity, then by the same text, then by a similar one. The one home of when two bodies are the same or alike.
@@ -173,7 +173,7 @@ src/
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
   util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
-  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
+  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit), texts() (many files by one git) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Capped, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 garden.json            What tilth is to the tools that install it beside others: how to install it, its CLI, skill and MCP faces, and what a session pays up front. tests/garden.rs holds it to the code; the release archives carry it and skills/SKILL.md.

@@ -1,20 +1,21 @@
 //! The one way tilth runs git.
 //!
 //! Every git command is a [`Git`]: it runs in the directory it is given,
-//! pins the settings tilth's parsers depend on, and reads nothing from
-//! stdin. Options are `&'static str`, so only text tilth wrote can become
-//! one. A revision or path from anywhere else goes after `--end-of-options`
-//! or `--`, so git never reads it as an option: `--output=<file>` would
-//! otherwise make git overwrite that file (#277).
+//! pins the settings tilth's parsers depend on, and reads from stdin only
+//! what tilth hands it. Options are `&'static str`, so only text tilth wrote
+//! can become one. A revision or path from anywhere else goes after
+//! `--end-of-options` or `--`, so git never reads it as an option:
+//! `--output=<file>` would otherwise make git overwrite that file (#277).
 //!
 //! A failure is a [`GitError`]. Its text is git's own words after the
 //! command that failed, or names the revision git cannot use. Nothing
 //! reads meaning out of git's stderr, because git translates it; the variants
 //! come from what was asked and how git exited.
 
-use std::io::{self, Read};
+use std::collections::HashMap;
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,8 @@ pub(crate) struct Git<'a> {
     /// The ones of `revisions` that the caller wrote.
     ranges: Vec<&'a str>,
     paths: Vec<&'a Path>,
+    /// What git reads from stdin.
+    input: Option<String>,
     also_success: Option<i32>,
     deadline: Option<Instant>,
 }
@@ -73,6 +76,7 @@ impl<'a> Git<'a> {
             revisions: Vec::new(),
             ranges: Vec::new(),
             paths: Vec::new(),
+            input: None,
             also_success: None,
             deadline: None,
         }
@@ -105,6 +109,12 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Text for git to read from stdin.
+    fn input(mut self, input: String) -> Self {
+        self.input = Some(input);
+        self
+    }
+
     /// Read exit code `code` as success too. `git diff --no-index` exits 1
     /// when the files differ.
     pub(crate) fn success_on(mut self, code: i32) -> Self {
@@ -121,11 +131,11 @@ impl<'a> Git<'a> {
     }
 
     /// Run git and return what it printed on stdout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: git prints text, which every caller parses as it was printed"
-    )]
     pub(crate) fn run(&self) -> Result<String, GitError> {
+        self.run_for_bytes().map(|printed| as_text(&printed))
+    }
+
+    fn run_for_bytes(&self) -> Result<Vec<u8>, GitError> {
         let command = self.command;
         // A deadline already past leaves no time to run anything, however
         // fast git would be: deciding before the spawn keeps the outcome
@@ -137,7 +147,13 @@ impl<'a> Git<'a> {
             return Err(GitError::TimedOut { command });
         }
         let io = |source| GitError::Io { command, source };
-        let child = self.to_command().spawn().map_err(io)?;
+        let mut child = self.to_command().spawn().map_err(io)?;
+        if let Some((pipe, input)) = child.stdin.take().zip(self.input.clone())
+            && let Err(source) = feed(pipe, input)
+        {
+            stop(&mut child);
+            return Err(io(source));
+        }
         let output = match self.deadline {
             None => child.wait_with_output().map_err(io)?,
             Some(deadline) => wait_until(child, deadline)
@@ -149,10 +165,10 @@ impl<'a> Git<'a> {
             let refused = ranges.find_map(|range| refused_range(self.dir, range));
             return Err(refused.unwrap_or_else(|| GitError::Failed {
                 command,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                stderr: as_text(&output.stderr).trim().to_string(),
             }));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     }
 
     #[expect(
@@ -179,9 +195,14 @@ impl<'a> Git<'a> {
         if !self.paths.is_empty() {
             cmd.arg("--").args(&self.paths);
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let has_input = self.input.is_some();
+        cmd.stdin(if has_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         cmd
     }
 }
@@ -235,6 +256,14 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Starts a thread that writes `input` to `pipe` and closes it. Git may print
+/// before it has read it all, and wait for a reader, so nothing waits for the
+/// thread. Git may also end first, and how it exits then says why.
+fn feed(mut pipe: ChildStdin, input: String) -> io::Result<()> {
+    let write = move || drop(pipe.write_all(input.as_bytes()));
+    thread::Builder::new().spawn(write).map(drop)
+}
+
 /// A thread that reads `pipe` to its end.
 fn drain(mut pipe: impl Read + Send + 'static) -> io::Result<JoinHandle<io::Result<Vec<u8>>>> {
     thread::Builder::new().spawn(move || {
@@ -253,6 +282,60 @@ fn drained(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         },
     )
+}
+
+/// Text as git printed it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: git prints text, which every caller parses as it was printed"
+)]
+fn as_text(printed: &[u8]) -> String {
+    String::from_utf8_lossy(printed).into_owned()
+}
+
+/// The text of each file that one of `specs` names, as `<rev>:<path>` or, in
+/// the index, `:<path>`. One git reads them all: to start git takes longer
+/// than to read a file. A spec that names no file gives nothing, and neither
+/// does one with a line break, since git reads a spec per line.
+pub(crate) fn texts(
+    dir: &Path,
+    specs: impl Iterator<Item = String>,
+) -> Result<HashMap<String, String>, GitError> {
+    let specs: Vec<String> = specs.filter(|spec| !spec.contains('\n')).collect();
+    if specs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let command = "cat-file";
+    let input = specs
+        .iter()
+        .flat_map(|spec| [spec.as_str(), "\n"])
+        .collect();
+    let git = Git::new(dir, command).args(&["--batch"]).input(input);
+    let printed = git.run_for_bytes()?;
+    let mut rest = &printed[..];
+    let texts = specs.into_iter().filter_map(|spec| {
+        let text = next_text(&mut rest).transpose()?;
+        Some(text.map(|text| (spec, text)))
+    });
+    let texts: io::Result<_> = texts.collect();
+    texts.map_err(|source| GitError::Io { command, source })
+}
+
+/// Reads the next answer of `git cat-file --batch` off `printed`: a line
+/// `<id> <type> <size>`, the object and a line break, or for a spec that names
+/// nothing a line that says so.
+fn next_text(printed: &mut &[u8]) -> io::Result<Option<String>> {
+    let mut header = String::new();
+    printed.read_line(&mut header)?;
+    let mut fields = header.trim_end().rsplit(' ');
+    let size = fields.next().and_then(|size| size.parse().ok());
+    let Some((size, kind)) = size.zip(fields.next()) else {
+        return Ok(None);
+    };
+    let mut object = vec![0; size];
+    printed.read_exact(&mut object)?;
+    printed.read_exact(&mut [0])?;
+    Ok((kind == "blob").then(|| as_text(&object)))
 }
 
 /// What is wrong with `range`, where a command failed on it: an end that
@@ -531,6 +614,69 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("create tempdir");
         git(dir.path(), &["init", "-q"]);
         dir
+    }
+
+    /// Each text is the one `git show` gives, whatever it holds, and what names
+    /// no file leaves the texts after it in their place.
+    #[test]
+    fn one_git_reads_the_texts_of_many_files() {
+        let repo = repo();
+        let p = repo.path();
+        std::fs::create_dir(p.join("in")).unwrap();
+        for (name, text) in [
+            ("in/a b.rs", &b"fn a() {}\n"[..]),
+            ("empty", b""),
+            ("no final break", b"one\ntwo"),
+            ("like a header", b"0123 blob 7\nmissing\n\n"),
+            ("latin", b"caf\xe9\n"),
+        ] {
+            std::fs::write(p.join(name), text).unwrap();
+        }
+        git(
+            p,
+            &["add", "in", "empty", "no final break", "like a header"],
+        );
+        git(p, &["commit", "-qm", "files"]);
+        git(p, &["add", "latin"]);
+        let files = [
+            "HEAD:in/a b.rs",
+            "HEAD:empty",
+            "HEAD:no final break",
+            ":like a header",
+            ":latin",
+        ];
+        let none = [
+            "HEAD:gone blob 3",
+            "HEAD:in",
+            "HEAD:latin",
+            "HEAD:two\nlines",
+        ];
+        let asked = none
+            .iter()
+            .zip(&files)
+            .flat_map(|(none, file)| [none, file]);
+        let asked = asked.chain(&files[4..]).map(ToString::to_string);
+        let given = texts(p, asked).unwrap();
+        let alone = files.map(|spec| {
+            let text = Git::new(p, "show").revision(spec).run().unwrap();
+            (spec.to_owned(), text)
+        });
+        assert_eq!(given, HashMap::from(alone));
+        assert!(texts(p, std::iter::empty()).unwrap().is_empty());
+    }
+
+    /// A pipe holds less than either end of this has to say: git waits for a
+    /// reader before it has read every spec.
+    #[test]
+    fn a_long_list_of_files_does_not_hang_git() {
+        let repo = repo();
+        let text = "line\n".repeat(20_000);
+        std::fs::write(repo.path().join("long.txt"), &text).unwrap();
+        git(repo.path(), &["add", "long.txt"]);
+        let long = std::iter::repeat_n(":long.txt".to_owned(), 20);
+        let gone = (0..20_000).map(|n| format!(":gone{n}"));
+        let given = texts(repo.path(), long.chain(gone)).unwrap();
+        assert_eq!(given, HashMap::from([(":long.txt".to_owned(), text)]));
     }
 
     /// A revision that starts with `-` still reaches git as a revision:
