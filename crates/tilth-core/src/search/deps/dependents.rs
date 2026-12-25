@@ -10,18 +10,21 @@ use super::bound::Names;
 use super::definers::{Definers, defined_in};
 use super::importers::Importer;
 use super::names::{Exports, Meaning, Nearer, Parts, parts};
+use super::taken::things_named;
 use super::{Call, Dependent, ImportLine, Link};
 use crate::bloom::BloomFilterCache;
 use crate::canonical;
 use crate::error::TilthError;
 use crate::imports::written_out;
+use crate::lang::definitions::Thing;
 use crate::lang::import_rules::{Binding, Members};
 use crate::lang::table::spec;
 use crate::lang::{is_test_file, manifest_root};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::callers::{CallerMatch, call_sites_at, walk_naming};
-use crate::search::scope::{is_word_char, receiver};
+use crate::search::form::{Form, first_name};
+use crate::search::scope::receiver;
 use crate::search::walk::Walk;
 use crate::source::file_mentions;
 use crate::types::{Lang, OutlineEntry, OutlineKind};
@@ -40,6 +43,8 @@ pub(super) struct Target<'a> {
     path: &'a Path,
     lang: Option<Lang>,
     names: Wide,
+    /// What each of the names is defined as. None for a name it only passes on.
+    things: HashMap<String, Vec<Thing>>,
     /// The names only its own build package can use.
     private_names: HashSet<String>,
     /// The nearest directory above it with a manifest of its language.
@@ -71,10 +76,12 @@ impl<'a> Target<'a> {
             Some(names(parsed.root(), parsed.text()))
         });
         let top_level = entries.iter().filter(|e| e.kind != OutlineKind::Import);
+        let things = parsed.map(|parsed| things_named(&names.every, path, parsed));
         Self {
             path,
             lang,
             names,
+            things: things.unwrap_or_default(),
             private_names: private_names.unwrap_or_default(),
             build_package: manifest_root(path, lang.as_slice()),
             top_level: top_level.flat_map(OutlineEntry::names).collect(),
@@ -114,7 +121,12 @@ impl<'a> Target<'a> {
         let sites = names.into_iter().zip(sites).zip(meanings);
         let calls = sites.filter_map(|((node, (name, site)), meaning)| {
             let is_elsewhere = file.is_elsewhere(node);
+            let form = Form::of(node, parsed);
+            let mut things = self.things.get(&name).into_iter().flatten().peekable();
+            let is_of_another =
+                things.peek().is_some() && !things.any(|thing| form.can_mean(*thing));
             if meaning == Meaning::Another
+                || is_of_another
                 || is_apart && self.private_names.contains(&name)
                 || is_elsewhere && self.is_importable
             {
@@ -436,13 +448,4 @@ pub(super) fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec
     };
     used_by.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)));
     used_by
-}
-
-/// The node of the first name of what the call of `callee` is written through.
-/// `None` for a bare call, and where that starts with no name.
-fn first_name<'t>(callee: Node, parsed: &'t Parsed) -> Option<Node<'t>> {
-    let through = receiver(callee, parsed.text())?;
-    let first = through.split(|c| !is_word_char(c)).next()?;
-    let first = (!first.is_empty()).then_some(first)?;
-    parsed.node_of(first)
 }

@@ -11,6 +11,8 @@
 use std::fs;
 use std::path::Path;
 
+use tilth_core::{DataFormat, DataOutline};
+
 /// The longest limit a job may have, in minutes: three times the slowest job
 /// measured, the tests on Windows.
 const LONGEST: u32 = 25;
@@ -43,6 +45,19 @@ fn jobs(text: &str) -> Vec<(&str, Option<u32>)> {
         }
     }
     jobs
+}
+
+/// GitHub runs nothing of a workflow it cannot read, and no check of a pull
+/// request says so.
+#[test]
+fn every_workflow_can_be_read() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        let outline = DataOutline::of(&text, DataFormat::Yaml).unwrap();
+        assert_eq!(outline.unread, [], "{path:?}");
+    }
 }
 
 #[test]

@@ -14,7 +14,15 @@ use crate::lang::spec::{
 use crate::lang::treesitter::{declarators, is_bodiless};
 use crate::types::Lang;
 
-const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
+const CALLEE_QUERY: &str = concat!(
+    "(method_invocation name: (identifier) @callee)\n",
+    // `new Till()`, `new books.Till()`, and each with type arguments.
+    "(object_creation_expression type: [\n",
+    "  (type_identifier) @callee\n",
+    "  (scoped_type_identifier (type_identifier) @callee .)\n",
+    "  (generic_type [(type_identifier) @callee (scoped_type_identifier (type_identifier) @callee .)])\n",
+    "])\n",
+);
 
 const SIBLING_QUERY: &str = concat!(
     "(field_access object: (this) field: (identifier) @ref)\n",
@@ -69,6 +77,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         bases: &["superclass", "super_interfaces"],
+        type_mark: Some("new"),
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_SOURCE_SET,

@@ -18,7 +18,8 @@ use super::callers::{
     CallerMatch, CallerWalk, FileCalls, Tally, call_sites_at, owners_in_file, walk_until_spent,
 };
 use super::deps::bound::{Names, Statement, is_in};
-use super::deps::taken::{Files, Place, User, Word, is_name};
+use super::deps::taken::{Files, Place, User, Word, is_name, things_named};
+use super::form::{Form, is_after};
 use super::scope::{Caller, SymbolPath, after_qualifier, base_type_name};
 use super::walk::Walk;
 use crate::bloom::BloomFilterCache;
@@ -71,6 +72,22 @@ impl Sought<'_> {
     fn is_in_reach(&self, name: &str, lang: Lang) -> bool {
         let known = self.known_in(name, lang);
         known.is_none_or(|mut known| known.next().is_some())
+    }
+
+    /// What each name that only one file defines is there. Nothing where that
+    /// file is not at hand.
+    fn things(&self) -> HashMap<String, Vec<Thing>> {
+        let Some((path, parsed)) = self.before else {
+            return HashMap::new();
+        };
+        let mut things = things_named(self.names, path, parsed);
+        let is_alone = |name: &String| {
+            self.defined_in
+                .get(name)
+                .is_some_and(|files| files.len() == 1)
+        };
+        things.retain(|name, things| !things.is_empty() && is_alone(name));
+        things
     }
 
     /// Whether `site`, the call of `name` at `node` of `file`, may call one. A
@@ -363,6 +380,7 @@ where
         defined_in: sought.defined_in,
         leads_on: DashMap::new(),
     };
+    let things = sought.things();
     let openings = Mutex::new(HashMap::new());
     let note = |file: &CallingFile, names: &HashSet<String>, called: &HashSet<usize>| {
         let lines = file.parsed.lines();
@@ -400,7 +418,11 @@ where
             note(&file, live, &called);
         }
         let sites = sites.into_iter().filter_map(|(node, name, site)| {
-            if !sought.may_be_called(&name, &site, node, &file) {
+            let form = Form::of(node, parsed);
+            let can_mean = |things: &Vec<Thing>| things.iter().any(|thing| form.can_mean(*thing));
+            if !things.get(&name).is_none_or(can_mean)
+                || !sought.may_be_called(&name, &site, node, &file)
+            {
                 return None;
             }
             let lead = file.lead(node);
@@ -483,7 +505,8 @@ impl<'a, 't> CallingFile<'a, 't> {
     }
 
     /// Whether the call of the name at `callee` is on a value, as far as the
-    /// file says: not bare, nor through a name one of its imports binds.
+    /// file says: not bare, nor through a name one of its imports binds, nor
+    /// after `new`, which a type stands behind whatever holds it.
     fn is_on_value(&self, callee: Node<'t>) -> bool {
         let call = Call::at(callee, self.parsed);
         let is_named = |word: Word<'t>| {
@@ -491,6 +514,7 @@ impl<'a, 't> CallingFile<'a, 't> {
             let mut references = self.references();
             word.path.len() == 1
                 || call.is_scoped()
+                || is_after(callee, self.parsed, "new")
                 || references.any(|(_, reference)| reference.bound().any(|name| name == head))
         };
         !call.word().is_some_and(is_named)
@@ -1479,6 +1503,58 @@ mod tests {
         }
     }
 
+    /// A call whose form cannot mean what the file defines is none of it.
+    #[test]
+    fn a_call_of_another_form_is_not_of_the_definition() {
+        let sites = |files: &[(&str, &str)], name: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            for (file, text) in files {
+                std::fs::write(dir.path().join(file), text).unwrap();
+            }
+            let root = canonical::path(dir.path()).unwrap();
+            let target = root.join(files[0].0);
+            let FileType::Code(lang) = detect_file_type(&target) else {
+                panic!("no code");
+            };
+            let parsed = Parsed::new(files[0].1.to_owned(), lang).unwrap();
+            let sought = Sought {
+                names: &HashSet::from([name.to_owned()]),
+                known: &HashSet::new(),
+                owners_of: &HashSet::new(),
+                limits: None,
+                defined_in: &HashMap::from([(name.to_owned(), HashSet::from([target.clone()]))]),
+                before: Some((&target, &parsed)),
+            };
+            let walk = Walk::new(&root, WalkConfig::default());
+            let bloom = BloomFilterCache::new();
+            let (walked, _) = find_callers(sought, walk, &bloom, |sites, _| sites).unwrap();
+            let sites = walked.per_file.into_iter().flatten();
+            let lines = sites.map(|(_, _, site)| site.line);
+            lines.collect::<Vec<_>>()
+        };
+        let user = (
+            "use.rs",
+            "fn a(v: V) {\n    find!();\n    v.find(1);\n    find(1);\n}\n",
+        );
+        assert_eq!(
+            sites(
+                &[("m.rs", "macro_rules! find { () => {} }\n"), user],
+                "find"
+            ),
+            [2]
+        );
+        assert_eq!(
+            sites(&[("f.rs", "pub fn find(n: u8) {}\n"), user], "find"),
+            [3, 4]
+        );
+        let user = (
+            "Use.java",
+            "class Use {\n  void a(H h) {\n    new Till();\n    h.Till();\n  }\n}\n",
+        );
+        let method = "class H {\n  void Till() {}\n}\n";
+        assert_eq!(sites(&[("H.java", method), user], "Till"), [4]);
+    }
+
     /// Each name maps to the types whose definitions of it a caller label
     /// would name. A plain function of the same name adds no type, and
     /// neither does a trait method declared without a body.
@@ -1532,6 +1608,7 @@ mod tests {
                 "e.py",
                 "import lib\nlib.data()\nx.data()\nOuter.data()\nself.data()\n",
             ),
+            ("f.js", "function f(o) {\n  new o.data();\n  o.data();\n}\n"),
         ] {
             std::fs::write(dir.path().join(file), text).unwrap();
         }
@@ -1572,5 +1649,6 @@ mod tests {
         assert_eq!(calls(Lang::C, false), in_c);
         assert_eq!(calls(Lang::Cpp, true), in_c[..3]);
         assert_eq!(calls(Lang::Python, true), ["e.py:2", "e.py:4"]);
+        assert_eq!(calls(Lang::JavaScript, true), ["f.js:2"]);
     }
 }

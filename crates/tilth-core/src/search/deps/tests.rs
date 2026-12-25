@@ -2478,6 +2478,77 @@ pub(super) fn calls_of(files: &[(&str, &str)], target: &str) -> Vec<(String, u32
     calls
 }
 
+/// How a call is written says what it can mean: in Rust a macro is called with
+/// a `!` and nothing else is, and in most languages `new` makes a value of a
+/// type and calls no function.
+#[test]
+fn a_call_ties_a_file_to_what_its_form_can_mean() {
+    let rust = [
+        ("m.rs", "macro_rules! find { () => {} }\npub fn seek() {}\n"),
+        ("a.rs", "fn a(v: V) { v.find(1); find(1); }\n"),
+        ("b.rs", "fn b() { find!(); }\n"),
+        ("c.rs", "fn c() { seek!(); }\n"),
+        ("d.rs", "fn d() { seek(); }\n"),
+        ("e.rs", "fn e() { println!(\"{}\", find!()); }\n"),
+    ];
+    let found = calls_of(&rust, "m.rs");
+    let found: Vec<_> = found
+        .iter()
+        .map(|(f, _, n, _)| (f.as_str(), n.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [("b.rs", "find"), ("d.rs", "seek"), ("e.rs", "find")]
+    );
+
+    let of_marked = [
+        (
+            "lib.rs",
+            "#[proc_macro]\npub fn query(input: T) -> T { input }\n",
+        ),
+        ("a.rs", "fn a() { query!(1); }\n"),
+        ("b.rs", "fn b() { query(1); }\n"),
+    ];
+    let found = calls_of(&of_marked, "lib.rs");
+    let found: Vec<_> = found
+        .iter()
+        .map(|(f, _, n, _)| (f.as_str(), n.as_str()))
+        .collect();
+    assert_eq!(found, [("a.rs", "query")]);
+
+    let csharp = [
+        (
+            "Sink.cs",
+            "namespace S;\nclass Sink { public void Till(int n) {} }\n",
+        ),
+        (
+            "A.cs",
+            "namespace A;\nclass A { void F(S.Sink s) { s.Till(1); } }\n",
+        ),
+        (
+            "B.cs",
+            "namespace B;\nclass B { void F() { var t = new Till(1); } }\n",
+        ),
+        (
+            "C.cs",
+            "namespace C;\nclass C { void F() { var t = new Books.Till(1); } }\n",
+        ),
+    ];
+    let files = calls_of(&csharp, "Sink.cs");
+    let of_till: Vec<_> = files.iter().filter(|(_, _, n, _)| n == "Till").collect();
+    assert_eq!(of_till.len(), 1, "{files:?}");
+    assert_eq!(of_till[0].0, "A.cs");
+
+    let php = [
+        ("lib.php", "<?php\nfunction Till() {}\n"),
+        ("a.php", "<?php\nfunction a() { return \\Till(); }\n"),
+        ("b.php", "<?php\nfunction b() { return new \\Till(); }\n"),
+    ];
+    let files = calls_of(&php, "lib.php");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0].0, "a.php");
+}
+
 /// The lines of the imports of the target in `dependent`.
 fn import_lines(dependent: &Dependent) -> Vec<u32> {
     let imports = dependent.import_lines.iter();

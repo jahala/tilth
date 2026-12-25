@@ -10,6 +10,7 @@ use tree_sitter::Node;
 use super::callee_query::each_callee;
 use super::deps::read_code;
 use super::deps::taken::{Files, Held, Place, User, Uses, Word, passed_on};
+use super::form::Form;
 use super::scope::{is_own, is_word_char, owners_around, receiver};
 use crate::bloom::BloomFilterCache;
 use crate::imports::written_out;
@@ -72,6 +73,7 @@ pub(super) struct Call<'t> {
     node: Node<'t>,
     name: &'t str,
     through: Through<'t>,
+    form: Form,
 }
 
 /// What a call is written through.
@@ -84,7 +86,7 @@ enum Through<'t> {
     Path {
         start: Node<'t>,
         names: Vec<&'t str>,
-        /// What parts the called name from them is `::`.
+        /// What parts the called name from them is `::`, or PHP's `\`.
         is_scoped: bool,
     },
     /// Any other value: `make().run()`.
@@ -98,6 +100,7 @@ impl<'t> Call<'t> {
             node,
             name: &parsed.text()[node.byte_range()],
             through: through(node, parsed),
+            form: Form::of(node, parsed),
         }
     }
 
@@ -115,11 +118,6 @@ impl<'t> Call<'t> {
         };
         path.push(self.name);
         Some(Word { node, path })
-    }
-
-    fn is_macro(&self) -> bool {
-        let parent = self.node.parent();
-        parent.is_some_and(|parent| parent.kind() == "macro_invocation")
     }
 }
 
@@ -166,7 +164,7 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     let before = text[..callee.start_byte()].trim_end();
     let on_value = before.ends_with("->")
         || (spec(parsed.lang()).call_forms.dot_follows_value && before.ends_with('.'));
-    let is_path = |c| is_word_char(c) || c.is_whitespace() || matches!(c, '.' | ':');
+    let is_path = |c| is_word_char(c) || c.is_whitespace() || matches!(c, '.' | ':' | '\\');
     if on_value || !receiver.chars().all(is_path) {
         return Through::Value;
     }
@@ -180,7 +178,7 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
         .map_or(Through::Value, |start| Through::Path {
             start,
             names,
-            is_scoped: before.ends_with("::"),
+            is_scoped: before.ends_with("::") || before.ends_with('\\'),
         })
 }
 
@@ -235,7 +233,9 @@ impl<'r, 't: 'r> Reach<'r, 't> {
                 let bindings = taken.bindings.iter();
                 let reached =
                     bindings.filter_map(|binding| self.user.reached(&word, binding, files));
-                let reached = reached.flatten().filter(|place| can_call(call, place));
+                let reached = reached
+                    .flatten()
+                    .filter(|place| call.form.can_mean(place.thing));
                 let reached: Vec<&Place> = reached.collect();
                 if !reached.is_empty() {
                     return Some(self.found(call, at + 1, reached, false));
@@ -265,7 +265,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     fn own(&'r self, call: &Call<'t>) -> Vec<&'r Place> {
         let own = self.user.own();
         let places = own.places(call.name).iter();
-        let places = places.filter(|place| can_call(call, place));
+        let places = places.filter(|place| call.form.can_mean(place.thing));
         match &call.through {
             Through::Nothing => self.own_by_bare_name(call, &places.collect::<Vec<_>>()),
             Through::Own => {
@@ -365,7 +365,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             Through::Path { .. } | Through::Value => return Vec::new(),
         };
         let places = self.beside.defined().places(call.name).iter();
-        let places = places.filter(|place| can_call(call, place));
+        let places = places.filter(|place| call.form.can_mean(place.thing));
         places
             .filter(|place| place.is_held_by(holder.as_deref()))
             .collect()
@@ -386,7 +386,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         // the call to it.
         let called_on = |place: &'r Place| -> Option<Option<&'r str>> {
             match &place.held {
-                _ if call.is_macro() => (place.thing == Thing::Macro).then_some(None),
+                _ if call.form.is_macro() => (place.thing == Thing::Macro).then_some(None),
                 Held::Alone(None) if forms.macros_open_scopes && (is_scoped || is_on_own) => {
                     Some(None)
                 }
@@ -408,7 +408,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         let is_other = head.is_some_and(|head| self.bound.contains(head))
             || (matches!(call.through, Through::Nothing)
                 && !forms.members_bare
-                && !call.is_macro());
+                && !call.form.is_macro());
         if is_other {
             return ByName::Nothing;
         }
@@ -548,11 +548,6 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             by_name,
         }
     }
-}
-
-/// A macro is called by a syntax of its own where Rust has one.
-fn can_call(call: &Call, place: &Place) -> bool {
-    !call.is_macro() || place.thing == Thing::Macro
 }
 
 fn are_of_one_type(members: &[(usize, &Place, Option<&str>)]) -> bool {
@@ -1156,6 +1151,7 @@ class Shop {
                 "start App.java:15",
                 "stop App.java:16",
                 "make App.java:17",
+                "Till App.java:19",
                 "ring App.java:20 by name",
                 "1 left out",
                 "hash extern"
@@ -1263,7 +1259,10 @@ fun weigh() {}
     fn an_outer_object_is_of_the_type_it_names() {
         let java = "class Till {\n  Bell run() {\n    return new Bell() {\n      public void ring() { Till.this.ring(); }\n    };\n  }\n  void ring() {}\n}\n";
         let kotlin = "class Till {\n    fun run(): Bell = object : Bell {\n        override fun ring() = this@Till.ring()\n    }\n    fun ring() {}\n}\n";
-        assert_eq!(callees_of_run(&[("Till.java", java)]), ["ring Till.java:7"]);
+        assert_eq!(
+            callees_of_run(&[("Till.java", java)]),
+            ["ring Till.java:7", "Bell extern"]
+        );
         assert_eq!(callees_of_run(&[("Till.kt", kotlin)]), ["ring Till.kt:5"]);
     }
 
@@ -1276,12 +1275,12 @@ fun weigh() {}
             (
                 "App.java",
                 "class App {\n  void run(Shape shape) {\n    shape.draw();\n  }\n  void test() {\n    Shape shape = new Disc();\n    shape.draw();\n  }\n}\nclass Disc extends Shape {\n  void draw() {}\n}\n",
-                ["1 left out", "draw App.java:11 by name"],
+                ["1 left out", "Disc App.java:10, draw App.java:11 by name"],
             ),
             (
                 "App.cs",
                 "class App {\n  void run(IShape shape) {\n    shape.Draw();\n  }\n  void test() {\n    IShape shape = new Disc();\n    shape.Draw();\n  }\n}\nclass Disc : IShape {\n  void Draw() {}\n}\n",
-                ["1 left out", "Draw App.cs:11 by name"],
+                ["1 left out", "Disc App.cs:10, Draw App.cs:11 by name"],
             ),
             (
                 "main.rs",
@@ -1291,7 +1290,7 @@ fun weigh() {}
             (
                 "main.ts",
                 "function run(shape: Shape) {\n  shape.draw();\n}\nfunction test() {\n  const shape = new Disc();\n  shape.draw();\n}\nclass Disc extends Shape {\n  draw() {}\n}\n",
-                ["1 left out", "draw main.ts:9 by name"],
+                ["1 left out", "Disc main.ts:8, draw main.ts:9 by name"],
             ),
             (
                 "main.py",

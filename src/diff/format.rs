@@ -836,9 +836,8 @@ mod tests {
         assert!(out.contains("## image.png (binary, changed)\n"), "{out}");
     }
 
-    // Small budget truncates with "... truncated"
     #[test]
-    fn test_overview_budget() {
+    fn a_budget_too_small_for_a_file_leaves_the_header_and_a_count() {
         let changes = vec![
             make_change("fn_a", ChangeType::Added),
             make_change("fn_b", ChangeType::Edited(Edit::Body)),
@@ -846,7 +845,13 @@ mod tests {
         ];
         let overlay = make_overlay("src/lib.rs", changes);
         let out = format_overview(&[overlay], &[], "HEAD", &[], Some(5));
-        assert!(out.contains("truncated"), "expected truncation:\n{out}");
+        let (header, rest) = out.split_once('\n').unwrap();
+        assert!(header.starts_with("# Diff: HEAD — 1 file; "), "{out}");
+        assert_eq!(
+            rest,
+            "\n... truncated: 1 file and 3 symbols left out (budget: 5). \
+             Raise budget, or narrow with search or scope."
+        );
     }
 
     // Unchanged symbols NOT shown in overview

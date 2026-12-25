@@ -108,20 +108,10 @@ fn stdin_lines() -> io::Result<Receiver<io::Result<String>>> {
 mod tests {
     use super::*;
 
-    // -- prompt extraction byte locks ------------------------------------------
-    //
-    // These tests pin the MCP `instructions` strings to their pre-refactor byte
-    // shapes so the prompts/*.md extraction is provably a no-op. They flag
-    // future drift loudly: any prompt edit must update both the markdown source
-    // and the assertions below.
-
+    /// The sentences of `prompts/mcp-base.md` that agents were seen to need.
+    /// An edit of the prompt that drops one fails here.
     #[test]
-    fn server_instructions_byte_lock() {
-        assert_eq!(
-            SERVER_INSTRUCTIONS.len(),
-            1291,
-            "SERVER_INSTRUCTIONS byte count drifted from baseline"
-        );
+    fn the_instructions_keep_the_rules_agents_need() {
         assert!(
             SERVER_INSTRUCTIONS
                 .starts_with("tilth — code intelligence MCP server. Replaces grep, cat, find, ls")
@@ -144,9 +134,7 @@ mod tests {
             !SERVER_INSTRUCTIONS.contains("pass a file as scope"),
             "a file scope searches that file (#515), so no instruction warns against it"
         );
-        // De-dup (R1) moved per-tool usage into the schemas. Lock that the
-        // native-vs-tilth steering for weaker models stays verbatim, and that the
-        // per-tool parameter manuals are gone from the always-on instructions field.
+        // Weaker models go back to their host's own tools without these.
         assert!(SERVER_INSTRUCTIONS.contains("DO NOT use Grep, Read, or Glob."));
         assert!(
             SERVER_INSTRUCTIONS.contains(
@@ -163,12 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_mode_extra_byte_lock() {
-        assert_eq!(
-            EDIT_MODE_EXTRA.len(),
-            314,
-            "EDIT_MODE_EXTRA byte count drifted from refactor baseline"
-        );
+    fn the_edit_instructions_stand_apart_and_end_on_their_rule() {
         assert!(
             EDIT_MODE_EXTRA.starts_with("\n\ntilth_write replaces the host Edit and Write tools."),
             "EDIT_MODE_EXTRA must keep its leading blank-line separator so format!(\"{{S}}{{E}}\") emits one blank line between sections"
@@ -186,9 +169,6 @@ mod tests {
 
     #[test]
     fn instructions_compose_with_single_blank_line_between_sections() {
-        // Pre-refactor: format!("{S}{E}") relied on EDIT_MODE_EXTRA's leading
-        // "\n\n" to produce one blank line between the base and edit sections.
-        // This asserts the composition still has that shape.
         let combined = format!("{SERVER_INSTRUCTIONS}{EDIT_MODE_EXTRA}");
         assert!(combined.contains(
             "DO NOT re-read files already shown in expanded search results.\n\ntilth_write replaces"

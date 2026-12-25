@@ -247,9 +247,9 @@ pub fn names_definition(query: &str, defined: &str, owner: Option<&str>) -> bool
         && wanted[wanted.len() - shared..] == path[path.len() - shared..]
 }
 
-/// The separators a member call is written with, each before any it ends
-/// with: `::`, `.`, `->`, and the null-safe `?->`, `?.` and `&.`.
-const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", "."];
+/// The separators a call is written through, each before any it ends with:
+/// `::`, `.`, `->`, the null-safe `?->`, `?.` and `&.`, and PHP's `\`.
+const MEMBER_SEPARATORS: &[&str] = &["?->", "->", "::", "?.", "&.", ".", "\\"];
 
 /// The last name a call of `callee` is written through: `Engine` in
 /// `Engine::run()` and `crate::Engine::run()`, `e` in `e.run()`, `$e` in
@@ -275,7 +275,7 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
     // Names and the separators between them, and nothing else.
     let names_alone = written
         .chars()
-        .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&".contains(c));
+        .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&\\".contains(c));
     let head = written.split(|c| !is_word_char(c)).next()?;
     (names_alone && !head.is_empty()).then(|| head.to_string())
 }
@@ -312,13 +312,18 @@ pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Optio
             return Some(token_receiver(before));
         }
         let mut separators = MEMBER_SEPARATORS.iter();
-        let Some(rest) = separators.find_map(|sep| before.strip_suffix(sep)) else {
+        let written = separators.find_map(|sep| Some((*sep, before.strip_suffix(sep)?)));
+        let Some((separator, rest)) = written else {
             let is_infix = holder.child_by_field_name("operator") == Some(callee);
             return (!is_infix).then_some("");
         };
         let rest = rest.trim_end();
         if !rest.is_empty() {
             return Some(own_object(rest).unwrap_or(rest));
+        }
+        // `::run()` and `\run()` start at the root, through nothing.
+        if matches!(separator, "::" | "\\") {
+            return Some(rest);
         }
         holder = holder.parent()?;
     }

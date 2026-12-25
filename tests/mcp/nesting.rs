@@ -12,62 +12,14 @@
     reason = "by design: a test starts the binary, names paths to it and reads what it prints"
 )]
 
-use std::io::Write as _;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 
 use serde_json::{Value, json};
 
+use crate::server::{Run, Server, call, initialize};
+
 /// Deeper than any walk by recursion reached on a thread's stack.
 const LEVELS: usize = 20_000;
-
-/// A server started in `root`, with the messages that ask it for one call
-/// already sent, and its answer still to come.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn ask(root: &Path, tool: &str, arguments: &Value) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tilth"))
-        .args(["--mcp", "--edit"])
-        .env("TILTH_NO_OVERVIEW", "1")
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start tilth");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let initialize = json!({
-        "jsonrpc": "2.0", "id": 0, "method": "initialize",
-        "params": { "capabilities": {} },
-    });
-    let call = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    });
-    write!(stdin, "{initialize}\n{call}\n").expect("write the messages");
-    child
-}
-
-/// The text of the answer `server` gives to its call, or how it ended
-/// without one.
-#[expect(
-    clippy::expect_used,
-    reason = "by design: a test helper, where a panic is the test failure"
-)]
-fn answer(server: Child) -> Result<String, String> {
-    let out = server.wait_with_output().expect("run tilth");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("a JSON-RPC line"))
-        .find(|response| response["id"] == 1)
-        .and_then(|response| {
-            let text = response["result"]["content"][0]["text"].as_str()?;
-            Some(text.to_owned())
-        })
-        .ok_or_else(|| format!("no answer; the server ended with {}", out.status))
-}
 
 /// A file whose text nests: `first`, a line of its own, then some levels of
 /// `open`, `inner`, and as many of `close`.
@@ -180,11 +132,16 @@ fn assert_answers(levels: impl Fn(&Nest) -> usize) {
         // The calls about one file run side by side: each has its server.
         let running: Vec<_> = calls(&root, nest.name, &nest.text(levels(nest)))
             .into_iter()
-            .map(|(tool, arguments)| (ask(&root, tool, &arguments), tool, arguments))
+            .map(|(tool, arguments)| {
+                let messages = [initialize(false), call(1, tool, &arguments)];
+                let server = Server::at(&root).args(&["--edit"]).send(&messages);
+                (server, tool, arguments)
+            })
             .collect();
         for (server, tool, arguments) in running {
-            if let Err(ended) = answer(server) {
-                crashed.push(format!("{tool} {arguments}: {ended}"));
+            match Run::of(server) {
+                Ok(run) => assert!(!run.text(1).is_empty(), "{tool} {arguments}"),
+                Err((ended, _)) => crashed.push(format!("{tool} {arguments}: {ended}")),
             }
         }
     }

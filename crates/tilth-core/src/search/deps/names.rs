@@ -1064,7 +1064,7 @@ mod tests {
                 (
                     "a/OncePerScope.java",
                     "package a;\nimport x.y.Till;\nclass A {\n  Till f(Till a) {\n    return new Till();\n  }\n  Till g() { return null; }\n}\n",
-                    &[(4, "Till", Imports), (7, "Till", Imports)],
+                    &[(5, "Till", Imports), (7, "Till", Imports)],
                 ),
                 (
                     "a/StaticCall.java",

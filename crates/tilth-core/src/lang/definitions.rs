@@ -323,6 +323,8 @@ pub struct Row {
     pub(crate) thing: Thing,
     /// Which nodes of its kind it is for. `None` for all of them.
     when: Option<fn(Node) -> bool>,
+    /// The same, by what the lines of the file say of the node.
+    when_marked: Option<fn(Node, &[&str]) -> bool>,
     naming: Naming,
     differs: &'static [Difference],
 }
@@ -333,6 +335,7 @@ impl Row {
             kind,
             thing,
             when: None,
+            when_marked: None,
             naming: Naming::InField,
             differs: &[],
         }
@@ -344,6 +347,20 @@ impl Row {
             when: Some(holds),
             ..self
         }
+    }
+
+    /// The row for those nodes of its kind that `holds` says, given the lines
+    /// of their file.
+    pub(crate) const fn when_marked(self, holds: fn(Node, &[&str]) -> bool) -> Self {
+        Self {
+            when_marked: Some(holds),
+            ..self
+        }
+    }
+
+    fn is_for(&self, node: Node, lines: &[&str]) -> bool {
+        self.when.is_none_or(|holds| holds(node))
+            && self.when_marked.is_none_or(|holds| holds(node, lines))
     }
 
     /// The row whose names stand in the nodes `name` gives.
@@ -573,7 +590,7 @@ impl Definitions {
     fn row_of(&self, node: Node, lines: &[&str]) -> Option<&'static Row> {
         let key = self.key_of(node, lines);
         let mut rows = self.rows.iter().filter(|row| row.kind == key);
-        rows.find(|row| row.when.is_none_or(|holds| holds(node)))
+        rows.find(|row| row.is_for(node, lines))
     }
 
     /// What `node` defines, and under what names. A definition local to a
@@ -812,7 +829,7 @@ mod tests {
     fn a_row_ranks_with_its_counterparts_in_the_other_languages() {
         let rows = |lang, kind| {
             let rows = spec(lang).defines.rows.iter();
-            rows.filter(move |row| row.kind == kind)
+            rows.filter(move |row| row.kind == kind && row.when_marked.is_none())
         };
         for (weight, kinds) in [
             (

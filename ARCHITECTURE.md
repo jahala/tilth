@@ -546,7 +546,10 @@ binary's `src/search/`. The cross-file queries that return data live in
 members, enclosing scopes and dependency analysis. The walker preamble
 (size gating + bloom filter) is factored into `bloom_walk.rs` so
 all relational paths share it; AST-scope walking is in `scope.rs`; the
-call-expression queries live in `callee_query.rs`.
+call-expression queries live in `callee_query.rs`, and what the form of
+a call says it can mean in `form.rs`: `find!()` calls a macro and no
+method, `new Till()` a type and no function (`CallForms` states each
+language's marks).
 
 Every tree-sitter `Query` tilth matches with (call sites, callees,
 siblings, the Go receiver, import statements) comes from
@@ -813,12 +816,12 @@ length and the count of further hits:
 `MAX_LINE_LEN` both are lower bounds, and each says `at least`. A line with no hit, or
 a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
-### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps/`, `src/blast.rs`)
+### Relational queries (`callers`, `callees.rs`, `siblings.rs`, `deps/`, `src/blast.rs`)
 
 These produce derived views from the same walker + tree-sitter
 machinery:
 
-- **Callers** (`callers.rs`, both crates). `find_callers_batch`
+- **Callers** (`callers/` in the library, `callers.rs` in the program). `find_callers_batch`
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
   symbols (1 to N). `find_callers` (`leads.rs`) is the same walk, and says
   of each site where the imports of its file lead it (see Leads):
@@ -1476,6 +1479,12 @@ So a new language is its own file and the lines that point at it:
   read these rows. Add a source to `tests/definitions/` with a heading for
   each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
   pinned answer shows what the three say of each line.
+- Name what is called in `callee_query`: functions, methods, macros, and
+  the type that a `new` makes a value of. Add a source to
+  `crates/tilth-core/tests/calls/` with a line for each form a call can
+  take; a comment on the line says what it calls, and the test fails on a
+  form that is missed, on a name that only looks called, and on a language
+  without a source.
 - State the import rules in the same file, or in
   `lang/<lang>/imports.rs` where they would bury the table entry.
   `statements` is the query that finds an import statement, the function
@@ -1756,14 +1765,14 @@ repos, tilth's own tree, and the Rust, JavaScript and Python packages
 on one machine) has 742 levels, a match on 733 alternatives; six files
 pass 200. A bound of 500 would cost that one file its tree, and one of
 2,000 would leave the walk that takes the most stack, about 800 bytes a
-level, no room on a thread's 2 MiB. `tests/deep_nesting.rs` runs every
+level, no room on a thread's 2 MiB. `tests/mcp/nesting.rs` runs every
 tool on files at the bound in the release profile, so a walk that comes
 to take more stack fails there. Checking costs about 2% of the parse.
 
 ### `BloomFilterCache` (`tilth-core` `bloom.rs`)
 
 Per-file Bloom filters that answer "does file X contain symbol Y?" in
-constant time. Used by `callers.rs` and `callees.rs` to skip files
+constant time. Used by `callers/mod.rs` and `callees.rs` to skip files
 that can't possibly contain a referenced identifier, before the
 expensive tree-sitter parse. Name extraction is a plain scan, fast
 enough to run on every cache miss without a tree-sitter pass. It reads
@@ -2164,7 +2173,7 @@ rewritten and parsed, with no walk of the tree.
 A call that panics is caught, on its worker or around the write on the
 main loop, and gets the error result "tool panicked during execution";
 the server goes on. That needs panics to unwind, so the release profile
-keeps Rust's default, and `tests/mcp_panic.rs` checks both paths and the
+keeps Rust's default, and `tests/mcp/panic.rs` checks both paths and the
 start-up overview in that profile.
 
 **Tool definitions.** `tool_definitions(edit_mode)` returns the schemas
@@ -2204,11 +2213,8 @@ instructions for hosts that read prompts from disk rather than via
 the MCP `instructions` field. It is regenerated from the same
 `prompts/*.md` files via `scripts/regen-agents-md.sh`, so editing the
 markdown and re-running the script keeps both surfaces in lockstep.
-Two tests in `src/mcp/mod.rs` (`server_instructions_byte_lock`,
-`edit_mode_extra_byte_lock`) check each string's byte length, its first
-and last sentence, a few sentences it must hold, and that it has no
-triple newline. They catch an edit that changes the length or a pinned
-sentence, but not one elsewhere of the same length.
+Tests in `src/mcp/mod.rs` hold each string's first and last sentence and
+the few rules agents were seen to need.
 
 ## Cross-cutting modules
 

@@ -25,7 +25,7 @@ A Cargo workspace of two crates. `crates/tilth-core` is the parsing substrate as
 |---|---|
 | `prompts/` | The MCP server's instructions. `AGENTS.md` is generated from them. |
 | `npm/` | The npm wrapper: its postinstall downloads the binary, `run.js` starts it. |
-| `garden.json` | What tilth is to the tools that install it beside others. `tests/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
+| `garden.json` | What tilth is to the tools that install it beside others. `tests/mcp/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
 | `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the README's examples and the checks below. |
 
 Every module opens with a `//!` heading that says what it is for, and that is the one place it is said. To see them all:
@@ -82,7 +82,7 @@ cargo build --release        # release build of the tilth binary
 cargo test --workspace       # unit tests of both crates + tilth-core's tests/api.rs
 TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned  # pin the new text of answers a change means to change, in tests/answers/
 cargo clippy --workspace --all-targets --features tilth/panic-probe -- -D warnings  # lint (incl. tests and the panic probe)
-cargo test --release --features panic-probe --test mcp_panic --test deep_nesting  # the MCP server survives a panic and the deepest tree a file gets, in the profile that ships
+cargo test --release --features panic-probe --test mcp -- panic:: nesting::  # the MCP server survives a panic and the deepest tree a file gets, in the profile that ships
 cargo fmt --all --check      # format check
 cargo install --path .       # install to ~/.cargo/bin/tilth
 cargo publish --dry-run -p tilth-core  # the library packages on its own
@@ -94,7 +94,7 @@ python3 scripts/check/size.py --base REF  # production and test lines per packag
 python3 scripts/check/read_timing.py --binary TILTH --repos <fixture repos> --pass-ms P --stop-ms S  # cold and warm read times of the 20 largest outlined code files, on one server; run by hand, never in CI
 ```
 
-`tests/answers/` holds the exact text of the tools' answers, one file each: searches, reads, listings, diffs, writes, deps, grok, maps, and what is said of each line of a source in each of 17 languages (`tests/definitions/`). `src/mcp/pinned_tests.rs` compares them on every test run, and fails with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference.
+`tests/answers/` holds the exact text of the tools' answers, one file each: searches, reads, listings, diffs, writes, deps, grok, maps, and what is said of each line of a source in each of 17 languages (`tests/definitions/`). `src/mcp/pinned_tests.rs` compares them on every test run, and fails with the answer's name and the lines that changed. A change meant to change output re-pins them with the command above, so its pull request shows the difference. `crates/tilth-core/tests/calls/` holds a source for each language in which every line that calls says so in a comment.
 
 The toolchain is pinned in `rust-toolchain.toml`. Clippy's lints change between releases, so bumping it is a pull request of its own that re-runs clippy. The file lists no components: a local checkout adds them with `rustup component add clippy rustfmt`. `rust-version` in the root `Cargo.toml` is the oldest Rust both crates build on; a change that needs a newer one raises it in the same pull request, or CI's `rust-version` job fails.
 
@@ -119,7 +119,7 @@ Server instructions sent via MCP protocol live in `prompts/`:
 - `prompts/mcp-base.md` — base instructions for all modes (wired in as `SERVER_INSTRUCTIONS`)
 - `prompts/mcp-edit.md` — appended in edit mode (wired in as `EDIT_MODE_EXTRA`)
 
-`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. The tests `server_instructions_byte_lock` and `edit_mode_extra_byte_lock` in `src/mcp/mod.rs` check each string's byte length, its first and last sentence, a few sentences it must hold, and that it has no triple newline. An edit that changes the length or a pinned sentence fails them; an edit elsewhere of the same length passes. Update them alongside intentional prompt edits.
+`src/mcp/mod.rs` embeds both at compile time via `include_str!`. `AGENTS.md` is the user-facing copy; regenerate it via `./scripts/regen-agents-md.sh` after any change so both surfaces stay in lockstep. Tests in `src/mcp/mod.rs` hold each string's first and last sentence and the few rules agents were seen to need: an edit that means to change one changes its test too.
 
 Changes to MCP instructions must be surgical — no bloat. Haiku is sensitive to:
 
