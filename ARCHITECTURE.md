@@ -1776,7 +1776,7 @@ time back. `src/mcp/session_tests.rs` rewrites a project that way and
 holds every tool that reads to the answer of a fresh server.
 
 The cache reads no file. A read holds its text already; search reads the
-file of each hit it shows, which costs about 2 ms for 100 hits.
+file of each hit it shows, which costs 2 to 6 ms for 100 hits.
 
 An entry stays locked while a part of it is made, so callers that ask for
 one cold file at once share one parse, and what makes the part must not
