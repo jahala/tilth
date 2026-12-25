@@ -62,6 +62,10 @@ crates/tilth-core/src/
 │                    it and it prints as a path Windows takes back.
 │                    normalize_path collapses `.` and `..` by the text
 │                    alone
+├── lines.rs         LineRange: the lines from a first to a last, from 1,
+│                    both included. line_of, lines_of and lines_between
+│                    make one of a node or two points; no other file
+│                    turns a row into a line (tests/structure/lines.rs)
 ├── parser.rs        The one parser: a text and a grammar give a tree,
 │                    bounded by the work it does and the levels of its
 │                    tree (clippy.toml forbids tree_sitter::Parser::new
@@ -318,18 +322,19 @@ mind and nothing else. What two tools share goes below both: wording to
 
 The library's is `LIBRARY`, from the bottom up:
 
-1. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
+1. `lines`: a range of lines, and the step from a tree's rows to lines.
+2. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
    path or a text.
-2. `error`, `source`: what fails, and how a file is read.
-3. `parser`: a grammar and a text give a tree. It knows no language.
-4. `manifests`: what a project's manifests say, which import rules read.
-5. `lang`: what is true of each language, and the table that finds it.
-6. `parsed`: a text with its language and its tree.
-7. `test_structure`, `imports`, `index`: one question each about one file.
-8. `outline`: the entries, the imports and the tests of a file together.
-9. `cache`: the parses and outlines kept between questions.
-10. `search`: the questions asked across files.
-11. `program`: the list of what the binary uses beyond the API.
+3. `error`, `source`: what fails, and how a file is read.
+4. `parser`: a grammar and a text give a tree. It knows no language.
+5. `manifests`: what a project's manifests say, which import rules read.
+6. `lang`: what is true of each language, and the table that finds it.
+7. `parsed`: a text with its language and its tree.
+8. `test_structure`, `imports`, `index`: one question each about one file.
+9. `outline`: the entries, the imports and the tests of a file together.
+10. `cache`: the parses and outlines kept between questions.
+11. `search`: the questions asked across files.
+12. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
