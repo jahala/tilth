@@ -15,7 +15,7 @@ crates/tilth-core/src/
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
     spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
-    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_line, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
     treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
@@ -36,7 +36,7 @@ crates/tilth-core/src/
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
-    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_import_line(), is_external().
+    mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo workspace manifests import resolution reads, each once per value, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().

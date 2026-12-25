@@ -122,15 +122,6 @@ pub fn extract_import_source(text: &str, lang: Option<Lang>) -> String {
     source_in(text.trim().trim_end_matches(';'))
 }
 
-/// Whether `line` opens an import statement of `lang`. It is judged by its
-/// text alone, so a line inside a string or a comment may pass, and a
-/// JavaScript `require` call or a Bash `source` after another command on the
-/// line does not; [`extract_imports`] reads the syntax tree.
-#[must_use]
-pub fn is_import_line(line: &str, lang: Lang) -> bool {
-    (spec(lang).imports.is_line)(line.trim_start())
-}
-
 /// Whether `source`, an import of `lang` read alone, names code outside the
 /// project.
 #[must_use]
@@ -209,10 +200,14 @@ mod tests {
         );
     }
 
-    /// `extract_imports` finds a statement in the tree and `is_import_line`
-    /// by its text: two rules for one fact.
+    /// A file of `lang` that holds `statement` alone.
+    fn file_of(statement: &str, lang: Lang) -> String {
+        let open = if lang == Lang::Php { "<?php\n" } else { "" };
+        format!("{open}{statement}\n")
+    }
+
     #[test]
-    fn a_statement_the_tree_holds_is_an_import_line() {
+    fn every_form_of_an_import_statement_is_read() {
         for (lang, statements) in [
             (
                 Lang::Rust,
@@ -290,14 +285,8 @@ mod tests {
             (Lang::Bash, &["source ./a", ". ./a", "source\t./a"]),
         ] {
             for statement in statements {
-                let shown = format!("{lang:?} {statement}");
-                let content = match lang {
-                    Lang::Php => format!("<?php\n{statement}\n"),
-                    _ => format!("{statement}\n"),
-                };
-                assert!(!sources(&content, lang).is_empty(), "no import: {shown}");
-                assert!(is_import_line(&format!("  {statement}"), lang), "{shown}");
-                assert!(!is_import_line(&format!("x {statement}"), lang), "{shown}");
+                let read = sources(&file_of(statement, lang), lang);
+                assert!(!read.is_empty(), "{lang:?} {statement}");
             }
         }
     }
@@ -321,7 +310,7 @@ mod tests {
     ];
 
     #[test]
-    fn a_statement_that_opens_like_an_import_is_no_import_line() {
+    fn a_statement_that_opens_like_an_import_is_none() {
         for (lang, line) in [
             (Lang::JavaScript, "import(\"a\").then(f);"),
             (Lang::JavaScript, "import.meta.url;"),
@@ -343,8 +332,8 @@ mod tests {
             (Lang::Rust, "pub fn used() {}"),
             (Lang::Swift, "public func imported() {}"),
         ] {
-            assert!(!is_import_line(line, lang), "{lang:?} {line}");
-            assert!(sources(line, lang).is_empty(), "{lang:?} {line}");
+            let read = sources(&file_of(line, lang), lang);
+            assert!(read.is_empty(), "{lang:?} {line}: {read:?}");
         }
     }
 

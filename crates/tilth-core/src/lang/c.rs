@@ -88,7 +88,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_include,
     },
-    is_line: |line| after_include(line).is_some(),
     is_external,
     source_in: source_by_shape,
     resolver: Some(Resolver {

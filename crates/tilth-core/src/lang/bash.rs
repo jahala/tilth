@@ -118,7 +118,6 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_source,
     },
-    is_line: |line| after_source(line).is_some(),
     is_external,
     source_in: sourced_path,
     resolver: Some(Resolver {
@@ -307,35 +306,10 @@ fn spelled_path(argument: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use crate::imports::{extract_import_source, extract_imports, is_import_line};
+    use crate::imports::{extract_import_source, extract_imports};
     use crate::parsed::parse;
     use crate::test_imports::{related, sources, write_tree};
     use crate::types::Lang;
-
-    #[test]
-    fn bash_is_import_line_tab_separated() {
-        // Tab between `source` and path is valid bash and must be detected.
-        assert!(
-            is_import_line("source\t./lib.sh", Lang::Bash),
-            "source<TAB>./lib.sh should be detected as an import line"
-        );
-        // False positives: `sourcefile=1` looks like it starts with `source` but
-        // has no whitespace separator.
-        assert!(
-            !is_import_line("sourcefile=1", Lang::Bash),
-            "sourcefile=1 must not be detected as an import line"
-        );
-        // `./script.sh` is a script execution, not a source directive.
-        assert!(
-            !is_import_line("./script.sh", Lang::Bash),
-            "./script.sh must not be detected as an import line"
-        );
-        // `.bashrc` — dot followed by non-whitespace, not a source directive.
-        assert!(
-            !is_import_line(".bashrc", Lang::Bash),
-            ".bashrc must not be detected as an import line"
-        );
-    }
 
     #[test]
     fn a_script_is_sourced_wherever_a_command_can_stand() {
@@ -376,6 +350,8 @@ mod tests {
             "echo '\nsource ./a.sh\n'\n",
             "# source ./a.sh\n",
             "./a.sh\n",
+            ".bashrc\n",
+            "sourcefile=1\n",
         ] {
             assert!(sources(content, Lang::Bash).is_empty(), "{content:?}");
         }

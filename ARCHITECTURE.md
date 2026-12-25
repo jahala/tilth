@@ -1499,25 +1499,22 @@ So a new language is its own file and the lines that point at it:
   read these rows. Add a source to `tests/definitions/` with a heading for
   each row, and list it in `src/mcp/pinned_tests/definitions.rs`; the
   pinned answer shows what the three say of each line.
-- State the import rules in the same file, or in `lang/<lang>/imports.rs`
-  where they would bury the table entry. `statements` is the query that
-  finds an import statement, the function that reads one into
-  `Reference`s, and the node kinds an outline lists as imports; `is_line`
-  and `is_external` judge a line and a source by their text, and
-  `source_in` finds the module in a statement's text. `is_line` is a second
-  rule for what `statements` finds, so each form of a statement stands in
-  the table in `imports/mod.rs` that asks both; `resolver` finds the
-  files or the package an import names, and says which files an import can
-  name; `module_name` is the name an import gives a file; `package` reads
-  the packages whose names the code at a node can use as they stand, and
+- State the import rules in the same file, or in
+  `lang/<lang>/imports.rs` where they would bury the table entry.
+  `statements` is the query that finds an import statement, the function
+  that reads one into `Reference`s, and the node kinds an outline lists
+  as imports; `is_external` judges a source by its text, and `source_in`
+  finds the module in a statement's text; `resolver` finds the files or
+  the package an import names, and says which files an import can name;
+  `module_name` is the name an import gives a file; `package` reads the
+  packages whose names the code at a node can use as they stand, and
   says where the files that share one are; `names_type` says whether an
   identifier stands where a type's name can, for a language that names
   another file's types without a path to it; `program_wide` is the word
-  before an import that holds for every file;
-  `reexports` says how a file passes on names it takes; `private_names`
-  are those no other build package can name. A part the language lacks is
-  `None`, and `ImportRules::NONE` is a language whose imports tilth does
-  not read.
+  before an import that holds for every file; `reexports` says how a
+  file passes on names it takes; `private_names` are those no other
+  build package can name. A part the language lacks is `None`, and
+  `ImportRules::NONE` is a language whose imports tilth does not read.
 - Add the arm to `lang::table::spec`, and the module to `LANG` in
   `tests/structure/layers.rs`. Every field of a spec must be given, so the
   build fails until each is decided.
