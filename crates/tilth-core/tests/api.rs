@@ -10,7 +10,7 @@ use std::path::Path;
 
 use tilth_core::{
     Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, Dependent,
-    DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry,
+    DepsResult, FileType, Import, Lang, LineRange, Link, LocalDep, ModDecl, Outline, OutlineEntry,
     OutlineKind, Parsed, SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_imports,
     find_callers_batch, is_external, is_test_file, outline_entries, resolve_related_files,
@@ -135,8 +135,9 @@ fn outlines_name_the_function_with_a_plausible_range() {
             .unwrap_or_else(|| panic!("{}: no outline entry named {}", s.file, s.function));
         assert_eq!(entry.kind, OutlineKind::Function, "{}", s.file);
         let def_line = line_of(s.source, s.function);
+        let lines: LineRange = entry.lines();
         assert!(
-            entry.start_line <= def_line && def_line <= entry.end_line,
+            lines.holds(def_line),
             "{}: {} spans {}-{}, definition is on line {def_line}",
             s.file,
             s.function,
@@ -459,6 +460,8 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
     });
     assert_eq!(m.caller, main);
     assert_eq!(m.call_text, "greet();");
+    let main = m.caller_range.unwrap();
+    assert_eq!((main.first(), main.last()), (1, 3));
 }
 
 #[test]

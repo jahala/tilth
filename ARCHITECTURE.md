@@ -62,6 +62,11 @@ crates/tilth-core/src/
 │                    it and it prints as a path Windows takes back.
 │                    normalize_path collapses `.` and `..` by the text
 │                    alone
+├── lines.rs         LineRange: the lines from a first to a last, from 1,
+│                    both included. line_of, lines_of and lines_between
+│                    make one of a node or two points; no other file
+│                    turns a row into a line
+│                    (tests/structure/lines.rs)
 ├── parser.rs        The one parser: a text and a grammar give a tree,
 │                    bounded by the work it does and the levels of its
 │                    tree (clippy.toml forbids tree_sitter::Parser::new
@@ -175,7 +180,14 @@ src/
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
 ├── mcp/             MCP server
-│   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
+│   ├── mod.rs           run(): the loop over stdin; the instructions
+│   ├── message.rs       Request, Response: what goes over the wire
+│   ├── connection.rs    Connection: one client's session, message by
+│   │                    message
+│   ├── roots.rs         The project root a client names, and the one of a
+│   │                    server without
+│   ├── calls.rs         One tool call: its time limit, dispatch_tool, and
+│   │                    the Services every call shares
 │   └── tools/           One tool_* per tool; the schemas
 │                        (definitions.rs); argument reading (args.rs);
 │                        unknown argument names (unknown.rs)
@@ -320,18 +332,19 @@ mind and nothing else. What two tools share goes below both: wording to
 
 The library's is `LIBRARY`, from the bottom up:
 
-1. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
+1. `lines`: a range of lines, and the step from a tree's rows to lines.
+2. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
    path or a text.
-2. `error`, `source`: what fails, and how a file is read.
-3. `parser`: a grammar and a text give a tree. It knows no language.
-4. `manifests`: what a project's manifests say, which import rules read.
-5. `lang`: what is true of each language, and the table that finds it.
-6. `parsed`: a text with its language and its tree.
-7. `test_structure`, `imports`, `index`: one question each about one file.
-8. `outline`: the entries, the imports and the tests of a file together.
-9. `cache`: the parses and outlines kept between questions.
-10. `search`: the questions asked across files.
-11. `program`: the list of what the binary uses beyond the API.
+3. `error`, `source`: what fails, and how a file is read.
+4. `parser`: a grammar and a text give a tree. It knows no language.
+5. `manifests`: what a project's manifests say, which import rules read.
+6. `lang`: what is true of each language, and the table that finds it.
+7. `parsed`: a text with its language and its tree.
+8. `test_structure`, `imports`, `index`: one question each about one file.
+9. `outline`: the entries, the imports and the tests of a file together.
+10. `cache`: the parses and outlines kept between questions.
+11. `search`: the questions asked across files.
+12. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
@@ -376,7 +389,7 @@ the `Cancel` flag that stops the walk). A walk takes them in a
 `tilth_core::Walk`, with the directory it starts from and an optional
 glob, so library users set them the same way. The flag is checked in the
 shared walker alone: its entry filter refuses every entry once the flag
-is set, and `walker`'s `ParallelWalk::run` makes each visitor quit at its
+is set, and `walker`'s `ParallelWalk::collect` makes each visitor quit at its
 next entry, since a parallel walk hands its visitors files it queued
 before the filter could refuse them. The CLI's walks carry a flag nothing
 sets.
@@ -450,7 +463,7 @@ Invoked as `tilth --mcp` (or `tilth --mcp --edit` for edit mode). The
 binary becomes a JSON-RPC server speaking newline-delimited messages
 over stdio. The body is a hand-rolled loop, not a framework.
 
-Startup (`mcp::run`) resolves a project root in priority order:
+Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
 with no `root` argument resolves its relative paths against it, and one
@@ -500,11 +513,9 @@ levels down and at most 10,000 entries, so it never names a directory a
 search would skip.
 
 The request loop in `mcp::run` takes each line from a thread that reads
-stdin, and a `Connection` parses it as JSON and acts on it. The connection
-answers `initialize` and `tools/call` itself, since only it knows whether
-the root is settled, and hands the rest to `handle_request`, which
-recognises `tools/list` and `ping`; anything else returns a JSON-RPC
-`method not found` error. The two methods worth describing in detail:
+stdin, and a `Connection` parses it as JSON and acts on it. It answers
+`initialize`, `tools/call`, `tools/list` and `ping`; anything else returns a
+JSON-RPC `method not found` error. The methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the
@@ -526,8 +537,10 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   answer the host is to show whole (`anthropic/maxResultSizeChars` in its
   `_meta`): without it Claude Code replaces an answer of over 50,000
   characters by a short preview, where the default budget allows 96,000
-  bytes (#537). `tools/call` is the workhorse and goes through
-  `handle_tool_call`.
+  bytes (#537).
+- `tools/call` — the workhorse. `Connection::answer_call` runs it through
+  `calls::call` and opens the result with what changed its root, if
+  anything did.
 
 Tool dispatch is routed by name through `dispatch_tool` to
 `tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
@@ -790,7 +803,15 @@ without the glob, for the sequential map, overview and scope-hint walks;
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep, and the list
 bounds it to its `depth` and runs it in parallel through
-`ParallelWalk::new`. `clippy.toml` forbids
+`ParallelWalk::new`. A parallel walk has one way to give its results:
+`ParallelWalk::collect` builds a visitor per thread, gives it each file,
+and returns what the visitors found, each with its file, in path order. So
+no caller shares a lock between threads to gather the files' results, or
+can forget to sort them. A visitor that breaks ends the walk. What a
+caller walk adds up across files (the top N sites of each lead, the
+openings of a name) is still merged under a lock as they arrive: a call
+site holds its file's text, and only the kept ones may stay in memory.
+`clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
 every walk visits files by the same policy:
 
@@ -833,9 +854,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
    and drops a usage that sits on a definition's line. The walk always
    runs to the end, so the totals are exact and the same query gives
    the same result on every run. Each file is counted in full, by
-   facet, and gives the line of each match; only the first matches in
-   display order are kept whole: each file's are merged into a running
-   top N as it arrives. The order (`rank::sort`) ends on path and line,
+   facet, and gives the line of each match; only its first N in display
+   order are kept whole. The order (`rank::sort`) ends on path and line,
    so it is total, and a match in the overall top N is in its own file's top
    N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
@@ -1384,7 +1404,7 @@ adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it or `read/fit.rs` names a read, another that fails if either takes from
 the read module anything but the answer's types, the fit and outline
-modules and OGATE's rule,
+modules and `outline_saves_enough`,
 and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
 answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
@@ -1427,8 +1447,11 @@ line on (`[start of file]`), cut and closed as any lines are
 
 A small file gets its outline (`FileAnswer::add_outline`) only when the
 read, or the batch, does not fit its budget whole, so a small file that fits
-is never parsed. The decision tree `answer_file` follows, in order (`full_cap` is
-`Some(cap)` for a full read and bounds it at `cap` bytes):
+is never parsed. `answer_file` reads a file in three steps, each a function
+whose type says what it settles and what it leaves: `by_header` (step 5
+below), `by_ends` (step 6) and `read_whole_file` (steps 7 to 9). The whole
+order (`full_cap` is `Some(cap)` for a full read and bounds it at `cap`
+bytes):
 
 1. `metadata` and open errors → typed `Error::NotFound` /
    `PermissionDenied` / `Io` (`Error::from_io`, one mapping
@@ -1473,8 +1496,8 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    into `ends::EndsCollector`, so only the lines shown are held, each
    once. A file with no more lines than the view shows is then held
    whole by that pass, and goes on to step 7 without a second read. A
-   file whose outline OGATE rejects goes on to step 7 too, which reads
-   it whole.
+   file whose outline saves too little (`outline_saves_enough`) goes on to
+   step 7 too, which reads it whole.
 7. **Full mode + oversized.** This guards `--full` on huge files. Caps
    at `Config::full_size_cap` (`TILTH_FULL_SIZE_CAP`, 2 MB by default),
    which reaches `answer_file` as its `full_cap` argument; above
@@ -1491,8 +1514,8 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    or text for anything else, cached in
    `OutlineCache::text_outline` under its line cap. A test file's suites
    and tests are rows among its entries. A code file with neither shows as
-   above. OGATE returns the full view instead when the outline
-   at full detail saves too little. `outline::shown` then shows a code
+   above. The full view shows instead when the outline at full detail
+   saves too little (`outline_saves_enough`). `outline::shown` then shows a code
    outline with docs and signatures while they fit 15% of the file
    (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
    budget by whole entries from the end. Any other outline is cut by
@@ -2429,7 +2452,7 @@ Concrete "if you wanted to change X, edit Y":
   `classify::classify` (place by precedence) → its arm in
   `search::answer` → handler in `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
-  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
+  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::calls::dispatch_tool`
   → `tool_*` function in its own file under `mcp/tools/`, which reads its
   arguments into a `Request` through `tools/args.rs` → a row in the
   `requests()` table of the schema test. If the tool needs cross-call state, take it from

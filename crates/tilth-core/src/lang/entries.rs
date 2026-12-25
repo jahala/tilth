@@ -5,9 +5,9 @@
 use tree_sitter::{Node, Point};
 
 use crate::lang::treesitter::{
-    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, elide_middle, is_comment, last_row,
-    one_line, rows,
+    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, elide_middle, is_comment, one_line, rows,
 };
+use crate::lines::{line_of, lines_of};
 use crate::types::OutlineKind;
 
 /// The signature of the entry of `kind` that `node` is. Only functions and
@@ -177,7 +177,7 @@ pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
             .is_some_and(|before| before.trim().is_empty())
     };
     // `above` ends on the line before `below` starts.
-    let touches = |above: Node, below: Node| last_row(above) + 1 == below.start_position().row;
+    let touches = |above: Node, below: Node| lines_of(above).last() + 1 == line_of(below);
     let mut opening = node;
     let nearest = loop {
         let before = opening.prev_sibling();

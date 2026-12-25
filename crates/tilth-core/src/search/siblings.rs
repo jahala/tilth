@@ -7,6 +7,7 @@ use crate::lang::outline_language;
 use crate::lang::spec::OwnObject;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::lines::{LineRange, line_of};
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::types::{OutlineEntry, OutlineKind};
@@ -19,17 +20,15 @@ pub struct ResolvedSibling {
     pub(crate) kind: OutlineKind,
     /// Its signature, or its name when it has none.
     pub signature: String,
-    /// The 1-based line its definition starts on.
-    pub start_line: u32,
-    /// The 1-based line its definition ends on, inclusive.
-    pub end_line: u32,
+    /// The lines of its definition.
+    pub lines: LineRange,
 }
 
 /// The members of the parent of the definition starting on `line` that the
-/// lines `range` (1-indexed, inclusive) reference, methods first, then by
+/// lines of `range` reference, methods first, then by
 /// name. Empty when the definition has no parent.
 #[must_use]
-pub fn resolve_siblings(parsed: &Parsed, line: u32, range: (u32, u32)) -> Vec<ResolvedSibling> {
+pub fn resolve_siblings(parsed: &Parsed, line: u32, range: LineRange) -> Vec<ResolvedSibling> {
     let entries = outline_entries(parsed);
     let Some(parent) = entries
         .iter()
@@ -42,7 +41,7 @@ pub fn resolve_siblings(parsed: &Parsed, line: u32, range: (u32, u32)) -> Vec<Re
 
 /// The member names accessed through the language's own object within
 /// `range`, sorted and deduplicated.
-fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
+fn references(parsed: &Parsed, range: LineRange) -> Vec<String> {
     let lang = parsed.lang();
     let (Some(grammar), Some(rules)) = (outline_language(lang), &spec(lang).siblings) else {
         return Vec::new();
@@ -81,8 +80,7 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
             }
         }
         for cap in m.captures().iter().filter(|c| c.index == ref_idx) {
-            let line = cap.node.start_position().row as u32 + 1;
-            if (start..=end).contains(&line)
+            if range.holds(line_of(cap.node))
                 && let Ok(text) = cap.node.utf8_text(bytes)
             {
                 names.push(text.to_owned());
@@ -104,8 +102,7 @@ fn resolve(names: &[String], children: &[OutlineEntry]) -> Vec<ResolvedSibling> 
             name: name.clone(),
             kind: child.kind,
             signature: child.signature.clone().unwrap_or_else(|| name.clone()),
-            start_line: child.start_line,
-            end_line: child.end_line,
+            lines: child.lines(),
         })
         .collect();
     resolved.sort_by(|a, b| {
@@ -146,7 +143,7 @@ mod tests {
             .flat_map(|e| std::iter::once(e).chain(&e.children))
             .find(|e| e.name == method)
             .unwrap();
-        resolve_siblings(&parsed, def.start_line, (def.start_line, def.end_line))
+        resolve_siblings(&parsed, def.start_line, def.lines())
             .into_iter()
             .map(|s| s.name)
             .collect()
@@ -175,7 +172,7 @@ mod tests {
     fn go_member_references_go_through_the_receiver() {
         let src = "package p\n\ntype S struct{}\n\nfunc (s *S) Run(o *S) {\n\ts.step()\n\to.halt()\n}\n\nfunc (s *S) step() {}\n\nfunc (s *S) halt() {}\n";
         let parsed = Parsed::new(src.to_owned(), Lang::Go).unwrap();
-        assert_eq!(references(&parsed, (5, 8)), ["step"]);
+        assert_eq!(references(&parsed, LineRange::new(5, 8).unwrap()), ["step"]);
     }
 
     #[test]
@@ -203,8 +200,7 @@ mod tests {
         assert_eq!(resolved[0].name, "helper");
         assert_eq!(resolved[0].kind, OutlineKind::Function);
         assert_eq!(resolved[0].signature, "fn helper(&self)");
-        assert_eq!(resolved[0].start_line, 42);
-        assert_eq!(resolved[0].end_line, 42);
+        assert_eq!(resolved[0].lines, LineRange::one(42));
     }
 
     #[test]

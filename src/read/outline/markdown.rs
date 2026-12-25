@@ -3,6 +3,7 @@
 /// so heading hierarchy + section spans drop out of the AST instead of
 /// requiring a hand-rolled fence-aware ATX scan. Fenced code blocks are
 /// `fenced_code_block` nodes and never produce false-positive headings.
+use tilth_core::program::lines::lines_between;
 use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
 
 pub fn outline(content: &str, max_lines: usize) -> String {
@@ -67,8 +68,7 @@ fn emit_section_heading(section: tree_sitter::Node, lines: &[&str], entries: &mu
         let Some(level) = heading_level(inner) else {
             return;
         };
-        let start_line = (inner.start_position().row + 1) as u32;
-        let end_line = section_end_line(section);
+        let range = lines_between(inner.start_position(), section.end_position());
         let text = heading_text(inner, lines);
         let indent = "  ".repeat((level as usize).saturating_sub(1));
         let hashes = "#".repeat(level as usize);
@@ -78,22 +78,11 @@ fn emit_section_heading(section: tree_sitter::Node, lines: &[&str], entries: &mu
             text
         };
         entries.push(format!(
-            "[{start_line}-{end_line}] {indent}{hashes} {display}"
+            "[{}-{}] {indent}{hashes} {display}",
+            range.first(),
+            range.last()
         ));
         return;
-    }
-}
-
-/// Convert a section node's exclusive end position to a 1-indexed inclusive
-/// line. Tree-sitter end positions point one past the last character — when
-/// the section ends with a newline, end.column is 0 on the row after the
-/// content; otherwise end.row is the row containing the last character.
-fn section_end_line(section: tree_sitter::Node) -> u32 {
-    let end = section.end_position();
-    if end.column == 0 {
-        end.row as u32
-    } else {
-        (end.row + 1) as u32
     }
 }
 

@@ -1,0 +1,45 @@
+{
+  "name": "tilth",
+  "summary": "Answers questions about code from its syntax tree: where a symbol is defined, who calls it, what depends on a file, what changed by function.",
+  "kind": ["capability", "channel"],
+  "version": "0.18.0",
+  "install": {
+    "cargo": "tilth",
+    "npm": "tilth"
+  },
+  "faces": {
+    "cli": "tilth",
+    "skill": "skills/SKILL.md",
+    "mcp": {
+      "tools": 6,
+      "command": "tilth",
+      "args": ["--mcp"]
+    }
+  },
+  "check": null,
+  "context": {
+    "upfront_tokens": 2800
+  },
+  "coverage": {
+    "languages": [
+      "bash",
+      "c",
+      "c++",
+      "c#",
+      "elixir",
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "php",
+      "python",
+      "ruby",
+      "rust",
+      "scala",
+      "swift",
+      "tsx",
+      "typescript"
+    ],
+    "kinds": []
+  }
+}

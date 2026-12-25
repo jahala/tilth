@@ -49,10 +49,11 @@ pub(crate) fn touched_symbols(before: &str, after: &str, lang: Lang) -> Vec<Touc
             ChangeType::Renamed { old_name, .. } => old_name,
             _ => continue,
         };
-        let Some((line, _)) = change.old_span else {
+        let Some(before) = change.spans.before() else {
             continue;
         };
         if !touched.iter().any(|t| t.name == name) {
+            let line = before.first();
             touched.push(TouchedSymbol { name, line });
         }
     }

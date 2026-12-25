@@ -14,7 +14,7 @@ use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
 use crate::types::{ViewMode, estimate_tokens};
 use tilth_core::program::shown;
-use tilth_core::{OutlineEntry, Unit};
+use tilth_core::{LineRange, OutlineEntry, Unit};
 
 /// How many of a file's local imports the "Related:" hint names, in
 /// import order.
@@ -357,9 +357,10 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
         | Body::Unoutlined(whole) => whole_or_start(head, whole),
         Body::Large { outline, whole } => {
             let outline = outline_view(head, outline);
-            // OGATE, only when the full view fits the budget, though: cut to
-            // fit, it would show the first lines and hide everything after
-            // them, where the outline names them all.
+            // An outline that saves too little gives way to the full view, but
+            // only where that fits the budget: cut to fit, it would show the
+            // first lines and hide everything after them, where the outline
+            // names them all.
             let saves = outline_saves_enough(outline.outline.text(), estimate_tokens(head.bytes));
             match whole {
                 Some(whole) if !saves => whole_or_outline(head, whole, outline),
@@ -449,7 +450,7 @@ pub(super) fn full_skipped_head(head: &Head, cap: u64) -> String {
 
 /// The header of a section read of `blocks`, sized by the lines they hold.
 fn section_header(head: &Head, blocks: &[Block]) -> String {
-    let ranges: Vec<(usize, usize)> = blocks.iter().map(|b| (b.start, b.end)).collect();
+    let ranges: Vec<LineRange> = blocks.iter().map(|b| b.lines).collect();
     let bytes = blocks.iter().map(|b| b.text.len() as u64).sum();
     format::section_header(&head.path, bytes, &ranges, head.lines as usize) + head.warning()
 }
@@ -457,7 +458,7 @@ fn section_header(head: &Head, blocks: &[Block]) -> String {
 /// The lines of `block`, each under its number, or its hash anchor where
 /// `anchors` is set.
 fn lines(block: &Block, anchors: bool) -> String {
-    let start = block.start as u32;
+    let start = block.lines.first();
     if anchors {
         format::hashlines(&block.text, start)
     } else {
@@ -469,17 +470,26 @@ fn lines(block: &Block, anchors: bool) -> String {
 /// each block is preceded by a `─── lines X-Y ───` delimiter.
 fn ranges(head: &Head, blocks: &[Block], anchors: bool) -> Text<'static> {
     let header = section_header(head, blocks);
-    let numbers = |block: &Block| (block.start as u32..=block.end as u32).collect();
+    let numbers = |block: &Block| block.lines.numbers().collect();
     if let [block] = blocks {
         let text = lines(block, anchors).into();
-        let end = block.end as u32;
-        return Text::of(header, Holds::Line, text, numbers(block), end);
+        return Text::of(
+            header,
+            Holds::Line,
+            text,
+            numbers(block),
+            block.lines.last(),
+        );
     }
     let blocks = blocks.iter().map(|block| Lines {
-        heading: format!("\n\n─── lines {}-{} ───\n", block.start, block.end),
+        heading: format!(
+            "\n\n─── lines {}-{} ───\n",
+            block.lines.first(),
+            block.lines.last()
+        ),
         text: lines(block, anchors).into(),
         numbers: numbers(block),
-        end: block.end as u32,
+        end: block.lines.last(),
     });
     Text {
         head: header,
@@ -553,8 +563,8 @@ mod tests {
     use tilth_core::program::lang::outline_language;
 
     /// What the printer may take from the read module: the answer's types,
-    /// the fit and outline modules, and the pure rule OGATE shares with the
-    /// answer. Anything else of `super` may read.
+    /// the fit and outline modules, and the pure rule of when an outline saves
+    /// enough, which the answer asks too. Anything else of `super` may read.
     const FROM_READ: [&str; 12] = [
         "Batch",
         "Block",

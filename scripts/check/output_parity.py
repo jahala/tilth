@@ -35,7 +35,8 @@ repo before and after and fails if anything changed.
 
 Usage:
   python3 scripts/check/output_parity.py --base OLD_TILTH --new NEW_TILTH \
-      --repos benchmark/fixtures/repos [--work DIR] [--runs 3] [--compare-only]
+      --repos benchmark/fixtures/repos [--work DIR] [--runs 3] [--jobs 6]
+      [--compare-only]
 
 Prints a markdown report on stdout. Exits 1 on any mismatch, 2 on a setup
 error.
@@ -51,6 +52,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import Executor, ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import NoReturn
 
@@ -319,16 +323,29 @@ def run_mcp(binary: str, repo: Path, requests: list[tuple[str, dict]], extra: di
     return out
 
 
-def collect(binary: str, repos: Path, dest: Path) -> None:
-    for name in REPOS:
+def collect(binary: str, repos: Path, dest: Path, pool: Executor) -> None:
+    """Each command and each MCP session is a process of its own, so `pool` runs
+    them side by side; the calls of one session keep their order. The two that
+    print the overview run alone: it stops at a deadline, which a busy machine
+    reaches."""
+    def answers(name: str, *, overview: bool) -> list[Callable[[], dict[str, bytes]]]:
         repo = repos / name
-        root = str(repo.resolve())
-        s = SAMPLES[name]
+        return [
+            partial(lambda case, args: {case: run_cli(binary, repo, args)}, case, args)
+            for case, args in cli_cases(name, SAMPLES[name])
+            if (case == "cli-overview") == overview
+        ] + [
+            partial(run_mcp, binary, repo, requests, extra)
+            for case, requests, extra in mcp_sessions(str(repo.resolve()), repo, SAMPLES[name])
+            if (case == "mcp-initialize") == overview
+        ]
+
+    alone = {name: [ask() for ask in answers(name, overview=True)] for name in REPOS}
+    running = {name: [pool.submit(ask) for ask in answers(name, overview=False)] for name in REPOS}
+    for name in REPOS:
         results: dict[str, bytes] = {}
-        for case, args in cli_cases(name, s):
-            results[case] = run_cli(binary, repo, args)
-        for _session, requests, extra in mcp_sessions(root, repo, s):
-            results.update(run_mcp(binary, repo, requests, extra))
+        for answer in alone[name] + [ran.result() for ran in running[name]]:
+            results.update(answer)
         out = dest / name
         out.mkdir(parents=True, exist_ok=True)
         (out / "results.json").write_text(json.dumps({k: v.decode("utf-8", "replace") for k, v in results.items()}))
@@ -434,6 +451,7 @@ def main() -> int:
     ap.add_argument("--repos", required=True, help="directory holding the fixture repos")
     ap.add_argument("--work", help="scratch directory (default: a new one under /tmp, kept for inspection)")
     ap.add_argument("--runs", type=int, default=3, help="runs per binary (default 3)")
+    ap.add_argument("--jobs", type=int, default=6, help="processes at once (default 6)")
     ap.add_argument("--compare-only", action="store_true", help="compare an existing --work directory")
     a = ap.parse_args()
 
@@ -448,9 +466,10 @@ def main() -> int:
             if not os.access(b, os.X_OK):
                 die(f"{b} is not an executable")
         before = {name: git_status(repos / name) for name in REPOS}
-        for i in range(1, a.runs + 1):
-            for label, binary in ((f"base{i}", a.base), (f"new{i}", a.new)):
-                collect(str(Path(binary).resolve()), repos, work / label)
+        with ThreadPoolExecutor(a.jobs) as pool:
+            for i in range(1, a.runs + 1):
+                for label, binary in ((f"base{i}", a.base), (f"new{i}", a.new)):
+                    collect(str(Path(binary).resolve()), repos, work / label, pool)
         after = {name: git_status(repos / name) for name in REPOS}
         if before != after:
             die("a run changed a fixture repo's git status")

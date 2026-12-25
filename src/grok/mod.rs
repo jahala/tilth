@@ -19,8 +19,8 @@ use tilth_core::program::spec::OutlineWords;
 use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
-    BloomFilterCache, Caller, CallerMatch, FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk,
-    WalkConfig, detect_file_type, is_test_file, outline_entries,
+    BloomFilterCache, Caller, CallerMatch, FileType, Lang, LineRange, OutlineEntry, OutlineKind,
+    Parsed, Walk, WalkConfig, detect_file_type, is_test_file, outline_entries,
 };
 
 use crate::config::Config;
@@ -82,8 +82,7 @@ pub(crate) fn answer(
 pub(crate) struct ResolvedTarget {
     pub name: String,
     pub path: PathBuf,
-    pub start_line: u32,
-    pub end_line: u32,
+    pub lines: LineRange,
     pub kind: OutlineKind,
     pub signature: Option<String>,
     pub doc: Option<String>,
@@ -237,9 +236,7 @@ fn unread_side_at(path: &Path, parsed: &Parsed, line: u32) -> Option<UnreadSide>
     let line = decorated_definition_line(&other, line).unwrap_or(line);
     let entries = outline_entries(&other);
     let entry = find_entry_at_line(&entries, line)?;
-    let at = sides
-        .iter()
-        .position(|side| side.contains(&entry.start_line))?;
+    let at = sides.iter().position(|side| side.holds(entry.start_line))?;
     Some(UnreadSide {
         path: path.to_path_buf(),
         lines: sides.swap_remove(at),
@@ -292,7 +289,7 @@ fn read_code_file(path: &Path, cap: u64) -> Result<(String, Lang), Error> {
 /// `query` is what the user asked for, which a refusal names.
 fn enrich_from_outline(
     path: PathBuf,
-    (start_line, end_line): (u32, u32),
+    range: LineRange,
     name: String,
     query: &str,
     other_def_count: usize,
@@ -313,8 +310,8 @@ fn enrich_from_outline(
     // outline entry starts on its own first line, below them.
     let start_line = parsed
         .as_ref()
-        .and_then(|parsed| decorated_definition_line(parsed, start_line))
-        .unwrap_or(start_line);
+        .and_then(|parsed| decorated_definition_line(parsed, range.first()))
+        .unwrap_or_else(|| range.first());
     // A one-line class and its first method start on the same line; the
     // name tells them apart.
     let entry = find_named_at(&entries, start_line, &name)
@@ -324,8 +321,7 @@ fn enrich_from_outline(
         None => ResolvedTarget {
             name,
             path,
-            start_line,
-            end_line,
+            lines: LineRange::one(start_line).joined(LineRange::one(range.last())),
             kind: OutlineKind::Function,
             signature: None,
             doc: None,
@@ -352,8 +348,7 @@ fn target_from_entry(
     ResolvedTarget {
         name: name.to_owned(),
         path,
-        start_line: entry.start_line,
-        end_line: entry.end_line,
+        lines: entry.lines(),
         kind: entry.kind,
         signature: entry.signature.clone(),
         doc: entry.doc.clone(),
@@ -366,7 +361,7 @@ fn target_from_entry(
 fn find_entry_at_line(entries: &[OutlineEntry], line: u32) -> Option<&OutlineEntry> {
     let mut best: Option<&OutlineEntry> = None;
     for e in entries {
-        if line >= e.start_line && line <= e.end_line {
+        if e.lines().holds(line) {
             if let Some(deeper) = find_entry_at_line(&e.children, line) {
                 return Some(deeper);
             }
@@ -405,7 +400,7 @@ fn find_by_start_line(entries: &[OutlineEntry], line: u32) -> Option<&OutlineEnt
 /// Maximum body line count for the wrapper to qualify for thin-wrapper
 /// auto-expansion. Bodies at or below this count are considered delegating
 /// wrappers rather than substantive implementations.
-const WRAPPER_MAX_BODY_LINES: usize = 10;
+const WRAPPER_MAX_BODY_LINES: u32 = 10;
 
 /// Read a thin-wrapper's single delegate callee for inline expansion.
 ///
@@ -483,8 +478,7 @@ impl GrokCaps {
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingEntry {
     pub name: String,
-    pub start_line: u32,
-    pub end_line: u32,
+    pub lines: LineRange,
     /// Its signature, or else the word its language has for its kind.
     pub label: String,
 }
@@ -510,11 +504,10 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    /// Lines `start..=end` (from 1) of `content`, at most `cap` of them. Holds
-    /// none for a range that names no lines.
-    fn slice(content: &str, start: u32, end: u32, cap: usize) -> Self {
-        let before = start.checked_sub(1).map_or(usize::MAX, |n| n as usize);
-        let all: Vec<&str> = content.lines().take(end as usize).skip(before).collect();
+    /// The lines of `range` in `content`, at most `cap` of them.
+    fn slice(content: &str, range: LineRange, cap: usize) -> Self {
+        let text: Vec<&str> = content.lines().collect();
+        let all = range.of(&text);
         let (head, tail) = if all.len() <= cap {
             (all.len(), 0)
         } else {
@@ -633,12 +626,7 @@ fn gather(
     });
 
     let delegate_body = delegate_body(&target, &content, &callees, caps.max_body_lines);
-    let body = Body::slice(
-        &content,
-        target.start_line,
-        target.end_line,
-        caps.max_body_lines,
-    );
+    let body = Body::slice(&content, target.lines, caps.max_body_lines);
 
     let total_callees_internal = callees.internal.len();
     let total_callees_external = callees.external.len();
@@ -697,8 +685,7 @@ fn callees_of(
     parsed: &Parsed,
     bloom: &BloomFilterCache,
 ) -> Callees {
-    let lines = (target.start_line, target.end_line);
-    let found = resolve_callees(&target.path, parsed, lines, bloom);
+    let found = resolve_callees(&target.path, parsed, target.lines, bloom);
     let mut internal = found.resolved;
     internal.retain(|callee| !is_self_definition(callee, canonical_target, target));
     Callees {
@@ -721,10 +708,8 @@ fn delegate_body(
     let [callee] = callees.internal.as_slice() else {
         return None;
     };
-    // Lines count from 1; 0 stands for a target that has none.
-    let lines = target.end_line.saturating_sub(target.start_line) as usize + 1;
     let has_others = !callees.external.is_empty() || callees.by_name_only > 0;
-    if target.start_line == 0 || lines > WRAPPER_MAX_BODY_LINES || has_others {
+    if target.lines.count() > WRAPPER_MAX_BODY_LINES || has_others {
         return None;
     }
     let content = read_delegate_content(
@@ -733,7 +718,7 @@ fn delegate_body(
         content,
         tilth_core::program::source::MAX_FILE_SIZE,
     )?;
-    let body = Body::slice(&content, callee.start_line, callee.end_line, max_body_lines);
+    let body = Body::slice(&content, callee.lines, max_body_lines);
     Some((callee.clone(), body))
 }
 
@@ -769,7 +754,7 @@ fn find_calls(
     caps: GrokCaps,
 ) -> Result<(Calls, Vec<PathBuf>), Error> {
     let holder = parsed.and_then(|parsed| {
-        scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
+        scope::definition_holder_at(parsed, &target.path, target.lines.first(), &target.name)
     });
     let sought = Sought {
         names: &HashSet::from([target.name.clone()]),
@@ -870,7 +855,7 @@ fn is_self_definition(
     canonical_target: &Path,
     target: &ResolvedTarget,
 ) -> bool {
-    callee.file == canonical_target && callee.start_line == target.start_line
+    callee.file == canonical_target && callee.lines.first() == target.lines.first()
 }
 
 /// Is this caller match a recursive call from inside the target's own body?
@@ -886,8 +871,7 @@ fn is_recursive_call_site(
     // The walker's paths keep the scope's spelling, which is the target's
     // own path when the scope sits behind a symlink.
     (m.path == canonical_target || m.path == target.path)
-        && m.line >= target.start_line
-        && m.line <= target.end_line
+        && target.lines.holds(m.line)
         && matches!(&m.caller, Caller::Definition(path) if path.name == target.name)
 }
 
@@ -904,7 +888,7 @@ fn collect_siblings(
     let parent = entries.iter().find(|e| {
         e.children
             .iter()
-            .any(|c| c.start_line == target.start_line && c.defines(&target.name))
+            .any(|c| c.start_line == target.lines.first() && c.defines(&target.name))
     });
 
     let candidates = parent.map_or(entries, |p| p.children.as_slice());
@@ -912,7 +896,7 @@ fn collect_siblings(
     let mut siblings: Vec<&OutlineEntry> = candidates
         .iter()
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
-        .filter(|e| !(e.start_line == target.start_line && e.defines(&target.name)))
+        .filter(|e| !(e.start_line == target.lines.first() && e.defines(&target.name)))
         .collect();
     siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
 
@@ -921,8 +905,7 @@ fn collect_siblings(
         .into_iter()
         .map(|e| SiblingEntry {
             name: e.name.clone(),
-            start_line: e.start_line,
-            end_line: e.end_line,
+            lines: e.lines(),
             label: label(e),
         })
         .collect()
@@ -1087,7 +1070,7 @@ mod tests {
             ("this", 5),
         ] {
             let target = grok_target(tmp.path(), name).unwrap();
-            assert_eq!((target.name.as_str(), target.start_line), (name, line));
+            assert_eq!((target.name.as_str(), target.lines.first()), (name, line));
         }
     }
 
@@ -1104,7 +1087,7 @@ mod tests {
             ("a.js:2", "left", 2, "a, b"),
         ] {
             let target = grok_target(tmp.path(), asked).unwrap();
-            assert_eq!((target.name.as_str(), target.start_line), (name, line));
+            assert_eq!((target.name.as_str(), target.lines.first()), (name, line));
             let parsed = Parsed::new(source.to_string(), Lang::JavaScript).unwrap();
             let entries = outline_entries(&parsed);
             let siblings = collect_siblings(&entries, &target, &spec(Lang::JavaScript).words);
@@ -1190,7 +1173,7 @@ mod tests {
             assert_eq!(
                 (
                     target.path.file_name().unwrap().to_str().unwrap(),
-                    target.start_line,
+                    target.lines.first(),
                     target.name.as_str()
                 ),
                 (file, line, name),
@@ -1234,7 +1217,7 @@ mod tests {
             assert_eq!(
                 (
                     target.path.file_name().unwrap().to_str().unwrap(),
-                    target.start_line
+                    target.lines.first()
                 ),
                 (file, line),
                 "{spec}"
@@ -1392,7 +1375,7 @@ mod tests {
         write_fixture(tmp.path(), "m.rs", UNREAD_THEIRS_FIXTURE);
         for (target, line) in [("shared", 1), ("ours", 4), ("m.rs:1", 1), ("m.rs:5", 4)] {
             let found = grok_target(tmp.path(), target).unwrap();
-            assert_eq!(found.start_line, line, "{target}");
+            assert_eq!(found.lines.first(), line, "{target}");
             assert!(found.unread_sides.is_empty(), "{target}");
         }
         let error = grok_target(tmp.path(), "m.rs:2").unwrap_err();
@@ -1820,7 +1803,7 @@ mod tests {
             resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
         assert_eq!(target.name, "alpha");
         assert_eq!(target.kind, OutlineKind::Function);
-        assert_eq!(target.start_line, 1);
+        assert_eq!(target.lines.first(), 1);
         assert_eq!(target.other_def_count, 0);
         assert!(
             content.contains("fn alpha"),
@@ -1982,8 +1965,7 @@ mod tests {
         ResolvedTarget {
             name: name.to_string(),
             path: PathBuf::from(path),
-            start_line: start,
-            end_line: end,
+            lines: LineRange::new(start, end).unwrap(),
             kind: OutlineKind::Function,
             signature: None,
             doc: None,
@@ -2330,6 +2312,10 @@ pub fn target() {
 
     // -- Body --------------------------------------------------------------
 
+    fn lines(first: u32, last: u32) -> LineRange {
+        LineRange::new(first, last).unwrap()
+    }
+
     /// The lines of `body`, joined, how many stand before the ones the cap
     /// left out, and how many it left out.
     fn held(body: &Body) -> (String, usize, usize) {
@@ -2340,28 +2326,28 @@ pub fn target() {
     fn a_body_under_the_cap_is_whole() {
         let content = "fn foo() {\n    let x = 1;\n    x + 1\n}\n";
         let whole = content.trim_end().to_owned();
-        assert_eq!(held(&Body::slice(content, 1, 4, 60)), (whole, 4, 0));
+        assert_eq!(held(&Body::slice(content, lines(1, 4), 60)), (whole, 4, 0));
     }
 
     #[test]
     fn a_body_over_the_cap_holds_its_first_two_thirds_and_last_third() {
-        let lines: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
-        let ends = [&lines[..6], &lines[27..]].concat().join("\n");
-        let body = Body::slice(&lines.join("\n"), 1, 30, 9);
+        let text: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        let ends = [&text[..6], &text[27..]].concat().join("\n");
+        let body = Body::slice(&text.join("\n"), lines(1, 30), 9);
         assert_eq!(held(&body), (ends, 6, 21));
     }
 
     #[test]
     fn a_body_of_no_lines_or_no_cap_holds_none() {
-        for (start, end, cap) in [(0, 5, 60), (5, 3, 60), (1, 3, 0)] {
-            let body = Body::slice("a\nb\nc", start, end, cap);
+        for (lines, cap) in [(lines(4, 9), 60), (lines(1, 3), 0)] {
+            let body = Body::slice("a\nb\nc", lines, cap);
             assert_eq!(body.lines, Vec::<String>::new());
         }
     }
 
     #[test]
     fn a_body_ends_where_the_file_does() {
-        let body = Body::slice("a\nb\nc", 1, 10, 60);
+        let body = Body::slice("a\nb\nc", lines(1, 10), 60);
         assert_eq!(held(&body), ("a\nb\nc".to_owned(), 3, 0));
     }
 
@@ -3054,9 +3040,10 @@ impl OutlineCache {
             // get_or_parse is the 10th line of the fixture (new() occupies lines 6-8);
             // assert the exact line so a wrong resolution to `new` or a stub would fail.
             assert_eq!(
-                target.start_line, 10,
+                target.lines.first(),
+                10,
                 "`{spec}` resolved to line {} — expected get_or_parse at line 10",
-                target.start_line
+                target.lines.first()
             );
             assert_eq!(
                 target.other_def_count, 0,
@@ -3084,7 +3071,7 @@ impl OutlineCache {
         )
         .expect("grok max_depth");
         assert_eq!(result.target.name, "max_depth");
-        assert_eq!((result.target.start_line, result.target.end_line), (3, 3));
+        assert_eq!(result.target.lines, LineRange::one(3));
     }
 
     /// Go package-level `type` and grouped `const` declarations resolve by
@@ -3113,11 +3100,7 @@ impl OutlineCache {
             .unwrap_or_else(|e| panic!("grok {name} failed: {e}"));
             assert_eq!(result.target.name, name);
             assert_eq!(result.target.kind, kind, "{name} kind");
-            assert_eq!(
-                (result.target.start_line, result.target.end_line),
-                (line, line),
-                "{name} range"
-            );
+            assert_eq!(result.target.lines, LineRange::one(line), "{name} range");
             let sibling_names: Vec<&str> =
                 result.siblings.iter().map(|s| s.name.as_str()).collect();
             assert!(

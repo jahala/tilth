@@ -1,12 +1,12 @@
-//! Every lint exception says how long it stays.
+//! Every lint exception has a design reason.
 //!
-//! An exception is an `#[expect(lint, reason = "...")]`. A temporary one names
-//! the issue that removes it, as in `reason = "split by responsibility in
-//! #315"`. A permanent one starts its reason with `by design: `. This test
-//! parses every Rust file of both crates and fails on any other reason. It
-//! reads `#[expect]` and `#[cfg_attr(..., expect(...))]` alike. `syn` sees a
-//! macro's body only as tokens, so an attribute written inside a
-//! `macro_rules!` body, or in any other macro's input, is not checked.
+//! An exception is an `#[expect(lint, reason = "...")]` whose reason starts
+//! with `by design: `. None waits for later work: code that breaks a lint for
+//! no such reason is fixed. This test parses every Rust file of both crates
+//! and fails on any other reason. It reads `#[expect]` and
+//! `#[cfg_attr(..., expect(...))]` alike. `syn` sees a macro's body only as
+//! tokens, so an attribute written inside a `macro_rules!` body, or in any
+//! other macro's input, is not checked.
 
 #![expect(
     clippy::disallowed_methods,
@@ -25,7 +25,7 @@ const PACKAGES: &[&str] = &[".", "crates/tilth-core"];
 /// The directories Cargo builds a package's targets from.
 const TARGET_DIRS: &[&str] = &["src", "tests", "benches", "examples"];
 
-const PERMANENT: &str = "by design: ";
+const BY_DESIGN: &str = "by design: ";
 
 /// The reason of every `#[expect]` in a file, `None` where it has none or
 /// the attribute does not parse.
@@ -74,24 +74,12 @@ impl Visit<'_> for Expects {
     }
 }
 
-/// A reason is valid when it says the exception is permanent or names an
-/// issue: a `#` and digits that stand as a word of their own, so `#315` and
-/// `(#315)` count and `C#1` does not.
-fn is_valid(reason: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    reason.starts_with(PERMANENT)
-        || reason.match_indices('#').any(|(at, _)| {
-            let before = reason[..at].chars().next_back();
-            let after = &reason[at + 1..];
-            let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            digits > 0
-                && !before.is_some_and(is_word)
-                && !after[digits..].chars().next().is_some_and(is_word)
-        })
+fn is_by_design(reason: &str) -> bool {
+    reason.starts_with(BY_DESIGN)
 }
 
 #[test]
-fn every_expect_reason_names_an_issue_or_is_by_design() {
+fn every_expect_reason_is_by_design() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for package in PACKAGES {
@@ -115,7 +103,7 @@ fn every_expect_reason_names_an_issue_or_is_by_design() {
         for reason in expects.reasons {
             checked += 1;
             match reason {
-                Some(reason) if is_valid(&reason) => {}
+                Some(reason) if is_by_design(&reason) => {}
                 Some(reason) => wrong.push(format!("{shown}: {reason:?}")),
                 None => wrong.push(format!("{shown}: an #[expect] with no readable reason")),
             }
@@ -128,18 +116,16 @@ fn every_expect_reason_names_an_issue_or_is_by_design() {
     );
     assert!(
         wrong.is_empty(),
-        "a temporary exception's reason names its tracking issue (#123); a permanent \
-         one starts with {PERMANENT:?}. These do neither:\n{}",
+        "an exception's reason starts with {BY_DESIGN:?}; code with no such reason \
+         is fixed instead. These do not:\n{}",
         wrong.join("\n")
     );
 }
 
 #[test]
-fn an_issue_reference_is_a_hash_and_digits_standing_alone() {
-    for reason in ["split in #315", "(#315)", "see #12.", "#7", "by design: x"] {
-        assert!(is_valid(reason), "{reason:?} must count");
-    }
-    for reason in ["see C#1", "#1a", "item_#2", "a # 3", "#", "no issue"] {
-        assert!(!is_valid(reason), "{reason:?} must not count");
+fn a_reason_that_names_an_issue_is_not_by_design() {
+    assert!(is_by_design("by design: x"));
+    for reason in ["split in #315", "(#315)", "see #12.", "#7", "no issue"] {
+        assert!(!is_by_design(reason), "{reason:?} must not count");
     }
 }

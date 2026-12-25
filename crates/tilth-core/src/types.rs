@@ -1,6 +1,8 @@
 //! The type alphabet shared by every layer: languages, file types, outline
 //! entries and test entries.
 
+use crate::lines::LineRange;
+
 /// Programming language, carried through the type system so downstream
 /// code never re-detects. Adding a language means adding an arm here
 /// and the compiler tells you everywhere else.
@@ -107,6 +109,12 @@ pub struct OutlineEntry {
 }
 
 impl OutlineEntry {
+    /// The lines from its `start_line` to its `end_line`.
+    #[must_use]
+    pub fn lines(&self) -> LineRange {
+        LineRange::one(self.start_line).joined(LineRange::one(self.end_line))
+    }
+
     /// Each name it defines.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         let name = self.binds.is_empty().then_some(&self.name);
@@ -177,6 +185,14 @@ pub struct TestEntry {
     pub end_line: u32,
     /// Nesting depth: 0 at the top level, one more per enclosing suite.
     pub depth: u8,
+}
+
+impl TestEntry {
+    /// The lines from its `start_line` to its `end_line`.
+    #[must_use]
+    pub fn lines(&self) -> LineRange {
+        LineRange::one(self.start_line).joined(LineRange::one(self.end_line))
+    }
 }
 
 /// UTF-8 safe string truncation. Never panics on multi-byte characters.

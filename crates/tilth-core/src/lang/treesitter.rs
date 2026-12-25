@@ -20,17 +20,17 @@ pub const WRAPPER_KINDS: &[&str] = &[
 /// annotation or a TypeScript class decorator is inside its declaration.)
 pub(crate) const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
 
-/// The first row of the decorators or attributes beside definition `node`
+/// Where the decorators or attributes beside definition `node` start
 /// (the decorators of a Python `decorated_definition`, a TypeScript
 /// member's, a Rust item's attributes), with comments between them. `None`
 /// when no decorator sits right before it.
 #[must_use]
-pub fn decorators_start(node: tree_sitter::Node) -> Option<usize> {
+pub fn decorators_start(node: tree_sitter::Node) -> Option<tree_sitter::Point> {
     let mut first = None;
     let mut prev = node.prev_named_sibling();
     while let Some(sibling) = prev {
         if DECORATOR_KINDS.contains(&sibling.kind()) {
-            first = Some(sibling.start_position().row);
+            first = Some(sibling.start_position());
         } else if !sibling.kind().contains("comment") {
             break;
         }
@@ -446,7 +446,7 @@ pub(crate) fn rows<'a>(
     end: tree_sitter::Point,
     lines: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
-    let rows = lines.iter().enumerate().take(end.row + 1).skip(start.row);
+    let rows = (start.row..=end.row).filter_map(|row| Some((row, lines.get(row)?)));
     rows.map(move |(row, line)| {
         let from = if row == start.row { start.column } else { 0 };
         let to = if row == end.row {
@@ -547,18 +547,6 @@ pub(crate) fn elide_middle(text: String) -> String {
     )
 }
 
-/// The last row `node` holds text on. A Rust line comment and a C `#define`
-/// end after their newline, at column 0 of the next row.
-#[must_use]
-pub fn last_row(node: tree_sitter::Node) -> usize {
-    let end = node.end_position();
-    if end.column == 0 && end.row > node.start_position().row {
-        end.row - 1
-    } else {
-        end.row
-    }
-}
-
 /// Returns a node's text from pre-split source lines.
 ///
 /// For a single-line node, returns its exact slice. For a multi-line node,
@@ -655,6 +643,7 @@ pub(crate) fn compiled_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lines::line_of;
 
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
@@ -822,7 +811,7 @@ mod tests {
             stack.extend(node.children(&mut cursor));
         }
         assignments.sort_by_key(tree_sitter::Node::start_byte);
-        let verdicts: Vec<(usize, String, bool)> = assignments
+        let verdicts: Vec<(u32, String, bool)> = assignments
             .iter()
             .map(|&a| {
                 let name = binds(a).expect("a plain name");
@@ -833,7 +822,7 @@ mod tests {
                     |n| binds(n).is_some_and(|bound| bound == name),
                     |n| n.kind() == "class_definition",
                 );
-                (a.start_position().row + 1, name, rebound)
+                (line_of(a), name, rebound)
             })
             .collect();
         let expect = |row, name: &str, rebound| (row, name.to_string(), rebound);

@@ -102,11 +102,11 @@ pub fn find(text: &str) -> Vec<Conflict> {
     let mut found = Vec::new();
     let mut unclosed: Option<Unclosed> = None;
     let mut next = LineStart { byte: 0, row: 0 };
-    for content in text.split_inclusive('\n') {
+    for (row, content) in text.split_inclusive('\n').enumerate() {
         let line = next;
         next = LineStart {
             byte: line.byte + content.len(),
-            row: line.row + 1,
+            row: row + 1,
         };
         let Some((marker, length)) = marker(content) else {
             continue;
@@ -211,6 +211,7 @@ mod tests {
 
     use super::{UNREAD_THEIRS_FIXTURE, find};
     use crate::lang::outline_language;
+    use crate::lines::{LineRange, line_of, lines_between};
     use crate::outline::{Outline, heading_level, outline_entries, parse_markdown};
     use crate::parsed::{Parsed, parse};
     use crate::types::{Lang, OutlineEntry};
@@ -240,11 +241,11 @@ mod tests {
     }
 
     /// The first and last line of each conflict in `text`, and its sides.
-    fn conflicts(text: &str) -> Vec<(usize, usize, &str, &str)> {
+    fn conflicts(text: &str) -> Vec<(u32, u32, &str, &str)> {
         let conflicts = find(text).into_iter().map(|c| {
-            let rows = (c.whole.start_point.row + 1, c.whole.end_point.row);
+            let whole = lines_between(c.whole.start_point, c.whole.end_point);
             let side = |r: tree_sitter::Range| &text[r.start_byte..r.end_byte];
-            (rows.0, rows.1, side(c.ours), side(c.theirs))
+            (whole.first(), whole.last(), side(c.ours), side(c.theirs))
         });
         conflicts.collect()
     }
@@ -401,16 +402,21 @@ def three():
                      >>>>>>> topic\n});\n";
         let import = "<<<<<<< HEAD\n=======\nuse std::fmt;\n>>>>>>> topic\n";
         for (name, lang, text, side) in [
-            ("a.rs", Lang::Rust, UNREAD_THEIRS_FIXTURE, Some(7..=8)),
-            ("a.go", Lang::Go, read_as_theirs, Some(5..=8)),
-            ("a.test.js", Lang::JavaScript, cases, Some(5..=6)),
+            (
+                "a.rs",
+                Lang::Rust,
+                UNREAD_THEIRS_FIXTURE,
+                LineRange::new(7, 8),
+            ),
+            ("a.go", Lang::Go, read_as_theirs, LineRange::new(5, 8)),
+            ("a.test.js", Lang::JavaScript, cases, LineRange::new(5, 6)),
             ("a.js", Lang::JavaScript, cases, None),
             ("a.rs", Lang::Rust, RUST, None),
             (
                 "a.rs",
                 Lang::Rust,
                 &format!("{UNREAD_THEIRS_FIXTURE}{import}"),
-                Some(7..=8),
+                LineRange::new(7, 8),
             ),
         ] {
             let outline = Outline::of(&parse(text, lang), Path::new(name));
@@ -478,7 +484,7 @@ def three():
         let mut nodes = vec![tree.root_node()];
         while let Some(node) = nodes.pop() {
             if let Some(level) = heading_level(node) {
-                headings.push((node.start_position().row + 1, level));
+                headings.push((line_of(node), level));
             }
             nodes.extend(node.children(&mut node.walk()));
         }

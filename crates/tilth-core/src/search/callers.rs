@@ -4,15 +4,18 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
+use ignore::DirEntry;
 use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
 use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
 use crate::search::scope::Caller;
 use crate::search::walk::Walk;
@@ -38,8 +41,8 @@ pub struct CallerMatch {
     /// `json.API.Marshal()`, the called name in a bare call. `None` when an
     /// expression starts it (`make().run()`).
     pub head: Option<String>,
-    /// Line range of the calling function (for expand).
-    pub caller_range: Option<(u32, u32)>,
+    /// The lines of the calling function. `None` at the top level.
+    pub caller_range: Option<LineRange>,
     /// Code may call the caller in turn: it is a function or a type, or a
     /// variable that holds the function this call is in. False at the top
     /// level and for a variable whose value makes the call.
@@ -208,94 +211,71 @@ where
     T: Send,
     F: Fn(&Path, &Parsed, &HashSet<String>) -> Option<T> + Sync,
 {
-    let found: Mutex<Vec<(PathBuf, T)>> = Mutex::new(Vec::new());
-    let skipped_large: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-    let walker = super::walk::walker(walk)?;
-
-    walker.run(|| {
-        let found = &found;
-        let skipped_large = &skipped_large;
-        let live = &live;
-        let visit = &visit;
-        let per_file = &per_file;
-
-        Box::new(move |entry| {
+    let files = super::walk::walker(walk)?.collect(|| {
+        |path: &Path| {
             let live = live();
             if live.is_empty() {
-                return ignore::WalkState::Quit;
+                return ControlFlow::Break(None);
             }
-
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
-
-            let path = entry.path();
             visit(path);
-
-            let words: Vec<&str> = live.iter().map(String::as_str).collect();
-            if oversized_code_holding(path, &words) {
-                skipped_large
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(path.to_path_buf());
-                return ignore::WalkState::Continue;
-            }
-
-            // Read + size-gate + bloom prefilter in one shared step.
-            let Some((content, _mtime)) = super::bloom_walk::read_with_bloom_check(
-                path,
-                live.iter(),
-                bloom,
-                crate::source::MAX_FILE_SIZE,
-            ) else {
-                return ignore::WalkState::Continue;
-            };
-
-            // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
-            // eliminates bloom false positives before tree-sitter parses.
-            if !live
-                .iter()
-                .any(|t| memchr::memmem::find(content.as_bytes(), t.as_bytes()).is_some())
-            {
-                return ignore::WalkState::Continue;
-            }
-
-            // Only process files with tree-sitter grammars
-            let file_type = detect_file_type_with_content(path, &content);
-            let FileType::Code(lang) = file_type else {
-                return ignore::WalkState::Continue;
-            };
-
-            let Some(parsed) = Parsed::new(content, lang) else {
-                return ignore::WalkState::Continue;
-            };
-
-            if let Some(kept) = per_file(path, &parsed, &live) {
-                found
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((path.to_path_buf(), kept));
-            }
-
-            ignore::WalkState::Continue
-        })
+            ControlFlow::Continue(read_naming(path, &live, bloom, &per_file))
+        }
     });
+    Ok(split_scans(files))
+}
 
-    let mut found = found
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    found.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let mut skipped_large = skipped_large
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    skipped_large.sort();
-    let per_file = found.into_iter().map(|(_, kept)| kept).collect();
-    Ok((per_file, skipped_large))
+/// What a walk that reads the code files with a word in them makes of one.
+pub(super) enum Scan<T> {
+    Read(T),
+    /// Over `MAX_FILE_SIZE`, so not read, and a word is in its text.
+    TooLarge,
+}
+
+/// What was read of `files`, and the paths of those too large to read, both
+/// in the order given.
+pub(super) fn split_scans<T>(files: Vec<(DirEntry, Scan<T>)>) -> (Vec<T>, Vec<PathBuf>) {
+    let (mut read, mut too_large) = (Vec::new(), Vec::new());
+    for (file, scan) in files {
+        match scan {
+            Scan::Read(found) => read.push(found),
+            Scan::TooLarge => too_large.push(file.into_path()),
+        }
+    }
+    (read, too_large)
+}
+
+/// What `per_file` gives of the file at `path`, when it is code whose text
+/// holds one of `words`.
+fn read_naming<T>(
+    path: &Path,
+    words: &HashSet<String>,
+    bloom: &crate::index::bloom::BloomFilterCache,
+    per_file: impl Fn(&Path, &Parsed, &HashSet<String>) -> Option<T>,
+) -> Option<Scan<T>> {
+    let any_of: Vec<&str> = words.iter().map(String::as_str).collect();
+    if oversized_code_holding(path, &any_of) {
+        return Some(Scan::TooLarge);
+    }
+
+    // Read + size-gate + bloom prefilter in one shared step.
+    let (content, _mtime) =
+        super::bloom_walk::read_with_bloom_check(path, words, bloom, crate::source::MAX_FILE_SIZE)?;
+
+    // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
+    // eliminates bloom false positives before tree-sitter parses.
+    if !words
+        .iter()
+        .any(|word| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some())
+    {
+        return None;
+    }
+
+    // Only process files with tree-sitter grammars
+    let FileType::Code(lang) = detect_file_type_with_content(path, &content) else {
+        return None;
+    };
+    let parsed = Parsed::new(content, lang)?;
+    per_file(path, &parsed, words).map(Scan::Read)
 }
 
 /// The (name, owner) pair of each owned function or type of one of `names`
@@ -422,7 +402,7 @@ pub(super) fn call_sites_at<'t>(
             let matched_target = text.to_string();
 
             // Found a call site! Now walk up to find the calling function
-            let line = cap.node.start_position().row as u32 + 1;
+            let line = line_of(cap.node);
 
             // Get the call text (the whole call expression, not just the
             // callee). When the parent spans lines no single line is the
@@ -475,19 +455,16 @@ fn find_enclosing_function(
     node: tree_sitter::Node,
     lines: &[&str],
     lang: crate::types::Lang,
-) -> (Caller, Option<(u32, u32)>, bool) {
+) -> (Caller, Option<LineRange>, bool) {
     match super::scope::walk_to_enclosing_definition(node, lines, lang) {
         Some((definition, thing, path)) => {
-            let range = (
-                definition.start_position().row as u32 + 1,
-                definition.end_position().row as u32 + 1,
-            );
             let holds_function = || {
                 std::iter::successors(node.parent(), tree_sitter::Node::parent)
                     .take_while(|around| *around != definition)
                     .any(|around| FUNCTION_KINDS.contains(&around.kind()))
             };
             let is_callable = !thing.is_binding() || holds_function();
+            let range = lines_of(definition);
             (Caller::Definition(path), Some(range), is_callable)
         }
         None => (Caller::TopLevel, None, false),

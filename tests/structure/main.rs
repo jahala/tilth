@@ -7,5 +7,6 @@
 
 mod languages;
 mod layers;
+mod lines;
 mod program;
 mod source;

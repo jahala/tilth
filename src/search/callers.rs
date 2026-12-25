@@ -3,9 +3,9 @@
 //! caller and the second hop. `print::callers` writes it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::answer::{
     CallSites, CallerBody, CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site,
@@ -18,7 +18,7 @@ use crate::search::{Query, ShownBody, print};
 use crate::types::FileMatches;
 use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope;
-use tilth_core::{BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
+use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, SymbolPath, Walk};
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -160,45 +160,30 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     let Ok(walker) = tilth_core::program::walk::walker(walk) else {
         return false;
     };
-    let needle = target.as_bytes();
-    let seen = AtomicBool::new(false);
-
-    walker.run(|| {
-        let seen = &seen;
+    let seen = walker.collect(|| {
         // One finder per walker thread, its buffers reused for every file.
-        let mut finder = tilth_core::program::source::StreamFinder::new(needle);
-        Box::new(move |entry| {
-            if seen.load(Ordering::Relaxed) {
-                return ignore::WalkState::Quit;
-            }
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
+        let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
+        move |path: &Path| {
             // Streamed through the finder's buffer, so a multi-gigabyte file
             // costs one chunk of memory, and the scan stops at the first
             // match. The open never blocks, so a pipe swapped in for the
             // file after the walk listed it reads as empty. A file that
-            // cannot be read counts as not naming the target, as before.
-            let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(entry.path())
-            else {
-                return ignore::WalkState::Continue;
-            };
-            if file
-                .reader()
-                .and_then(|reader| finder.contains(reader))
-                .unwrap_or(false)
-            {
-                seen.store(true, Ordering::Relaxed);
-                return ignore::WalkState::Quit;
+            // cannot be read counts as not naming the target.
+            let is_seen = tilth_core::program::source::OpenFile::open(path)
+                .ok()
+                .flatten()
+                .is_some_and(|mut file| {
+                    let found = file.reader().and_then(|reader| finder.contains(reader));
+                    found.unwrap_or(false)
+                });
+            if is_seen {
+                ControlFlow::Break(Some(()))
+            } else {
+                ControlFlow::Continue(None)
             }
-            ignore::WalkState::Continue
-        })
+        }
     });
-
-    seen.load(Ordering::Relaxed)
+    !seen.is_empty()
 }
 
 /// The call sites of each of `targets`, ranked, `query.expand` of each with
@@ -319,7 +304,7 @@ fn bodies(
 ) -> Vec<Option<CallerBody>> {
     let body = |call: &CallerMatch| {
         let range = call.caller_range.filter(|_| left > 0)?;
-        if !shown.insert((call.path.clone(), range.0)) {
+        if !shown.insert((call.path.clone(), range.first())) {
             return Some(CallerBody::Above(range));
         }
         left -= 1;
@@ -328,20 +313,15 @@ fn bodies(
     calls.iter().map(body).collect()
 }
 
-/// The lines `start` to `end` of the file `call` is in, from the text the
-/// walk read.
-fn fence(call: &CallerMatch, (start, end): (u32, u32)) -> Fence {
-    let lines = call
-        .content
-        .lines()
-        .zip(1..)
-        .take(end as usize)
-        .skip(start.saturating_sub(1) as usize)
-        .map(|(text, n)| FenceLine::Code(n, text.to_string()))
-        .collect();
+/// The lines of `range` in the file `call` is in, from the text the walk
+/// read.
+fn fence(call: &CallerMatch, range: LineRange) -> Fence {
+    let from = range.first() as usize - 1;
+    let lines = range.numbers().zip(call.content.lines().skip(from));
+    let lines = lines.map(|(n, text)| FenceLine::Code(n, text.to_owned()));
     Fence {
-        range: (start, end),
-        lines,
+        range,
+        lines: lines.collect(),
     }
 }
 

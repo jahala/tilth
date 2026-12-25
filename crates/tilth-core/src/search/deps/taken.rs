@@ -18,7 +18,8 @@ use crate::lang::detect_file_type_with_content;
 use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
-use crate::lang::treesitter::{FUNCTION_KINDS, has_child, last_row};
+use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -129,8 +130,8 @@ pub(crate) struct Defined {
 pub(crate) struct Place {
     /// Which of the files it is.
     pub(crate) file: usize,
-    /// The first and the last line of the definition, 1-based.
-    pub(crate) lines: (u32, u32),
+    /// The lines of the definition.
+    pub(crate) lines: LineRange,
     pub(crate) thing: Thing,
     /// The outline lists it, as it does no field that only holds data.
     pub(crate) is_outlined: bool,
@@ -370,8 +371,7 @@ impl<'t> User<'t> {
         };
         let lines = self.parsed.lines();
         let exports = self.references.iter().filter(|reference| {
-            let (start, end) = reference.lines();
-            let statement = lines[start as usize - 1..end as usize].join("\n");
+            let statement = reference.lines().of(&lines).join("\n");
             let binds_none = reference
                 .import()
                 .is_some_and(|import| import.bindings.is_empty());
@@ -473,7 +473,7 @@ pub(crate) fn passed_on(
         let holder = around.last().map(String::as_str);
         let mut places = user.own().places(name).iter();
         if let Some(place) = places.find(|place| place.is_held_by(holder)) {
-            return Some((file.clone(), place.lines.0));
+            return Some((file.clone(), place.lines.first()));
         }
         for taken in user.uses(manifests).local {
             let mut on = taken.bindings.iter();
@@ -566,11 +566,9 @@ impl Defined {
                                     .extended_type
                                     .and_then(|read| read(child, parsed.text()))
                                     .and_then(|name| parts(name).pop());
-                                let first = child.start_position().row as u32 + 1;
-                                let lines = (first, last_row(child) as u32 + 1);
                                 let place = Place {
                                     file,
-                                    lines,
+                                    lines: lines_of(child),
                                     thing,
                                     is_outlined,
                                     held,
@@ -614,8 +612,8 @@ impl Defined {
     /// What the function around the 1-based `line` is reached through.
     pub(crate) fn holder_around(&self, line: u32) -> Option<&str> {
         let places = self.names.values().flatten();
-        let around = places.filter(|place| (place.lines.0..=place.lines.1).contains(&line));
-        let nearest = around.max_by_key(|place| place.lines.0);
+        let around = places.filter(|place| place.lines.holds(line));
+        let nearest = around.max_by_key(|place| place.lines.first());
         nearest.and_then(|place| place.held.by())
     }
 
@@ -643,7 +641,7 @@ impl Defined {
 /// Where each path of names starts that `parsed` writes outside its imports,
 /// but for the variables its functions declare.
 fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, Vec<Word<'t>>> {
-    let mut imports: Vec<(u32, u32)> = references.iter().map(Reference::lines).collect();
+    let mut imports: Vec<LineRange> = references.iter().map(Reference::lines).collect();
     imports.sort_unstable();
     let text = parsed.text();
     let mut found = Vec::new();
@@ -655,9 +653,9 @@ fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, V
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor);
         nodes.extend(children.map(|child| (child, function)));
-        let line = node.start_position().row as u32 + 1;
-        let import = imports.partition_point(|&(first, _)| first <= line);
-        let in_import = import > 0 && imports[import - 1].1 >= line;
+        let line = line_of(node);
+        let import = imports.partition_point(|import| import.first() <= line);
+        let in_import = import > 0 && imports[import - 1].holds(line);
         if in_import || !is_name(node) {
             continue;
         }

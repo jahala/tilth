@@ -37,6 +37,9 @@ pub mod imports {
 pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }
+pub mod lines {
+    pub use crate::lines::{line_of, lines_between, lines_of};
+}
 pub mod manifests {
     pub use crate::manifests::{cargo_members, npm_members};
 }
@@ -76,7 +79,7 @@ pub mod table {
 pub mod treesitter {
     pub use crate::lang::treesitter::{
         PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
-        extract_implemented_interfaces, is_body_of, is_or_body_of, last_row, rebinds,
+        extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
     };
 }
 pub mod types {

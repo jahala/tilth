@@ -3,6 +3,7 @@
 
 use tree_sitter::Node;
 
+use crate::lines::lines_of;
 use crate::types::{TestEntry, TestKind};
 
 /// The suites and cases of a language whose tests are calls that name them:
@@ -30,12 +31,13 @@ fn push_tests(node: Node, text: &str, depth: u8, entries: &mut Vec<TestEntry>) {
         if kind == TestKind::Suite {
             depth_inside = depth.saturating_add(1);
         }
+        let lines = lines_of(node);
         entries.push(TestEntry {
             name,
             callee: callee.to_owned(),
             kind,
-            start_line: node.start_position().row as u32 + 1,
-            end_line: node.end_position().row as u32 + 1,
+            start_line: lines.first(),
+            end_line: lines.last(),
             depth,
         });
     }
@@ -101,14 +103,17 @@ fn child_of<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::lines::LineRange;
     use crate::parsed::parse;
     use crate::test_structure::test_entries;
     use crate::types::{Lang, TestKind};
 
     /// The title, the kind, the lines and the depth of each test in `source`.
-    fn tests(source: &str, lang: Lang) -> Vec<(String, TestKind, (u32, u32), u8)> {
-        let entries = test_entries(&parse(source, lang)).into_iter();
-        let places = entries.map(|e| (e.name, e.kind, (e.start_line, e.end_line), e.depth));
+    fn tests(source: &str, lang: Lang) -> Vec<(String, TestKind, LineRange, u8)> {
+        let entries = test_entries(&parse(source, lang));
+        let places = entries
+            .iter()
+            .map(|e| (e.name.clone(), e.kind, e.lines(), e.depth));
         places.collect()
     }
 
@@ -135,13 +140,11 @@ mod tests {
             (Lang::Elixir, elixir, 1),
             (Lang::Php, php, 2),
         ] {
-            let suite = ("till".to_owned(), TestKind::Suite, (first, first + 4), 0);
-            let case = (
-                "opens".to_owned(),
-                TestKind::Case,
-                (first + 1, first + 3),
-                1,
-            );
+            let lines = |first, last| LineRange::new(first, last).unwrap();
+            let suite = lines(first, first + 4);
+            let suite = ("till".to_owned(), TestKind::Suite, suite, 0);
+            let case = lines(first + 1, first + 3);
+            let case = ("opens".to_owned(), TestKind::Case, case, 1);
             let expected = [suite, case];
             assert_eq!(tests(source, lang), expected, "{lang:?}");
         }
@@ -152,7 +155,8 @@ mod tests {
     #[test]
     fn a_ruby_suite_is_named_by_its_class() {
         let source = "RSpec.describe Shop::Till do\n  it { is_expected.to be_open }\nend\n";
-        let expected = [("Shop::Till".to_owned(), TestKind::Suite, (1, 3), 0)];
+        let lines = LineRange::new(1, 3).unwrap();
+        let expected = [("Shop::Till".to_owned(), TestKind::Suite, lines, 0)];
         assert_eq!(tests(source, Lang::Ruby), expected);
     }
 

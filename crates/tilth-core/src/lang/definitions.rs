@@ -6,6 +6,7 @@
 use tree_sitter::Node;
 
 use crate::lang::treesitter::{bound_parts, extract_definition_name, in_function, name_text};
+use crate::lines::line_of;
 use crate::types::OutlineKind;
 
 /// The thing a definition is.
@@ -356,7 +357,7 @@ impl Row {
                     let text = name_text(part, lines);
                     is_name(part, &text).then(|| Name {
                         text,
-                        row: part.start_position().row,
+                        line: line_of(part),
                     })
                 });
                 return names.collect();
@@ -364,7 +365,7 @@ impl Row {
         };
         let name = read(node, lines).map(|text| Name {
             text,
-            row: name_row(node),
+            line: name_line(node),
         });
         name.into_iter().collect()
     }
@@ -390,20 +391,18 @@ impl Row {
 pub struct Name {
     /// The name.
     pub text: String,
-    /// The row it stands on: below the first row of its definition when
+    /// The line it stands on: below the first line of its definition when
     /// decorators or annotations open that (`@Injectable()` above `class
     /// Service`), or other names do.
-    pub row: usize,
+    pub line: u32,
 }
 
-/// The row of the name of `node`, or its first row when no field holds one.
-fn name_row(node: Node) -> usize {
-    ["name", "identifier", "declarator"]
+/// The line of the name of `node`, or its first line when no field holds one.
+fn name_line(node: Node) -> u32 {
+    let name = ["name", "identifier", "declarator"]
         .iter()
-        .find_map(|field| node.child_by_field_name(field))
-        .unwrap_or(node)
-        .start_position()
-        .row
+        .find_map(|field| node.child_by_field_name(field));
+    line_of(name.unwrap_or(node))
 }
 
 /// What a node defines, to the reader that asked.
@@ -546,8 +545,8 @@ impl Definitions {
         let in_field = matches!(row.naming, Naming::InField);
         let first = names.next().or_else(|| {
             let text = in_field.then(unnamed).flatten()?;
-            let row = node.start_position().row;
-            Some(Name { text, row })
+            let line = line_of(node);
+            Some(Name { text, line })
         })?;
         Some(Definition {
             first,

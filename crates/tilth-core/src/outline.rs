@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::imports::extract_imports;
@@ -9,9 +8,10 @@ use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    NodeTextMode, PASS_THROUGH_KINDS, elide_middle, is_or_body_of, is_type_reference, last_row,
+    NodeTextMode, PASS_THROUGH_KINDS, elide_middle, is_or_body_of, is_type_reference,
     node_text_simple, rows,
 };
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
 use crate::test_structure::test_entries;
 use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
@@ -229,9 +229,8 @@ fn wrapper_entry(
     if node.kind() != "export_statement" {
         return inner;
     }
-    let start_line = node.start_position().row as u32 + 1;
     let covering = inner.map(|inner| OutlineEntry {
-        start_line,
+        start_line: line_of(node),
         ..inner
     });
     covering.or_else(|| {
@@ -251,12 +250,13 @@ fn entry_of(
     lang: Lang,
 ) -> OutlineEntry {
     let rules = &spec(lang).entries;
+    let covered = lines_of(node);
     OutlineEntry {
         kind,
         name,
         binds: Vec::new(),
-        start_line: node.start_position().row as u32 + 1,
-        end_line: last_row(node) as u32 + 1,
+        start_line: covered.first(),
+        end_line: covered.last(),
         signature: (rules.signature)(node, kind, rules.bodies, lines),
         children: Vec::new(),
         doc: (rules.doc)(node, lines),
@@ -357,8 +357,7 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
         .named_children(&mut cursor)
         .find(|c| c.kind() == "export_clause")?;
 
-    let start_line = node.start_position().row as u32 + 1;
-    let end_line = node.end_position().row as u32 + 1;
+    let covered = lines_of(node);
     let signature = statement_on_one_line(node, lines);
     let doc = doc_comment(node, lines);
 
@@ -383,8 +382,8 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
             kind: OutlineKind::Export,
             name,
             binds: Vec::new(),
-            start_line,
-            end_line,
+            start_line: covered.first(),
+            end_line: covered.last(),
             signature: Some(signature.clone()),
             children: Vec::new(),
             doc: doc.clone(),
@@ -428,7 +427,7 @@ pub struct Outline {
     pub tests: Vec<TestEntry>,
     /// The lines of each side of a merge conflict that the parse left out and
     /// that holds more definitions, suites or cases.
-    pub unread_sides: Vec<RangeInclusive<u32>>,
+    pub unread_sides: Vec<LineRange>,
 }
 
 impl Outline {
@@ -450,8 +449,8 @@ impl Outline {
             .unread_sides()
             .map_or_else(Vec::new, |(other, sides)| {
                 let (entries, tests) = (outline_entries(&other), tests(&other));
-                let holds_more = |side: &RangeInclusive<u32>| {
-                    defines_in(side, &entries) || tests.iter().any(|t| side.contains(&t.start_line))
+                let holds_more = |side: &LineRange| {
+                    defines_in(*side, &entries) || tests.iter().any(|t| side.holds(t.start_line))
                 };
                 sides.into_iter().filter(holds_more).collect()
             });
@@ -467,9 +466,9 @@ impl Outline {
 
 /// Whether one of `entries` or of their members is a definition that starts
 /// on `lines`.
-fn defines_in(lines: &RangeInclusive<u32>, entries: &[OutlineEntry]) -> bool {
+fn defines_in(lines: LineRange, entries: &[OutlineEntry]) -> bool {
     entries.iter().any(|entry| {
-        let starts_there = lines.contains(&entry.start_line);
+        let starts_there = lines.holds(entry.start_line);
         (entry.kind != OutlineKind::Import && starts_there) || defines_in(lines, &entry.children)
     })
 }
@@ -732,7 +731,7 @@ main() {
         let callees = resolve_callees(
             std::path::Path::new("main.sh"),
             &parse(BASH_FIXTURE, Lang::Bash),
-            (main.start_line, main.end_line),
+            main.lines(),
             &crate::index::bloom::BloomFilterCache::new(),
         );
         let resolved = callees.resolved.into_iter().map(|callee| callee.name);

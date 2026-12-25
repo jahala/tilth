@@ -97,7 +97,8 @@ impl Page<'_> {
         let _ = writeln!(
             out,
             "# grok: {} [{path}:{}]",
-            target.name, target.start_line
+            target.name,
+            target.lines.first()
         );
         if let Some(note) = skipped {
             let _ = writeln!(out, "\n> {note}");
@@ -126,7 +127,7 @@ impl Page<'_> {
         }
         if let Some((callee, body)) = &self.answer.delegate_body {
             let path = rel(&callee.file, self.scope());
-            let _ = writeln!(out, "\n## delegate body — {path}:{}", callee.start_line);
+            let _ = writeln!(out, "\n## delegate body — {path}:{}", callee.lines.first());
             self.body(out, body, Step::DelegateLine);
         }
     }
@@ -171,14 +172,14 @@ impl Page<'_> {
                 let mut row = format!(
                     "{:<20} [{}-{}]   {}",
                     callee.name,
-                    callee.start_line,
-                    callee.end_line,
+                    callee.lines.first(),
+                    callee.lines.last(),
                     callee.signature.as_deref().unwrap_or("")
                 );
                 if callee.by_name {
                     let _ = write!(row, " {BY_NAME}");
                 }
-                (callee.file.as_path(), callee.start_line, row)
+                (callee.file.as_path(), callee.lines.first(), row)
             }),
         );
         for name in &answer.callees_external[..shown - internal] {
@@ -230,7 +231,10 @@ impl Page<'_> {
             let _ = writeln!(
                 out,
                 "{:<24} [{}-{}]   {}",
-                sibling.name, sibling.start_line, sibling.end_line, sibling.label
+                sibling.name,
+                sibling.lines.first(),
+                sibling.lines.last(),
+                sibling.label
             );
         }
         self.and_more(out, Step::Sibling);
@@ -302,7 +306,8 @@ impl Page<'_> {
             let _ = write!(
                 how,
                 ", or read L{}-{} of {path}",
-                target.start_line, target.end_line
+                target.lines.first(),
+                target.lines.last()
             );
         }
         how.push('.');
@@ -326,6 +331,8 @@ fn kinds(count: impl Fn(Step) -> usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::LineRange;
+
     use crate::grok::SiblingEntry;
     use crate::grok::fit::{
         steps,
@@ -338,7 +345,11 @@ mod tests {
     fn a_long_body_line_shows_its_start() {
         let long = format!("let s = \"{}\";", "x".repeat(1000));
         let mut answer = bare();
-        answer.body = Body::slice(&format!("fn f() {{\n{long}\n}}"), 1, 3, 60);
+        answer.body = Body::slice(
+            &format!("fn f() {{\n{long}\n}}"),
+            LineRange::new(1, 3).unwrap(),
+            60,
+        );
         let out = print(&answer, &request(u64::MAX));
         let start = &long[..window::LINE_WIDTH];
         let body = format!("\n## body\nfn f() {{\n{start}… [1011 chars]\n}}\n");
@@ -358,8 +369,7 @@ mod tests {
         let mut answer = bare();
         answer.siblings = vec![SiblingEntry {
             name: "peer".into(),
-            start_line: 5,
-            end_line: 8,
+            lines: LineRange::new(5, 8).unwrap(),
             label: "fn".into(),
         }];
         answer.total_siblings = 17;

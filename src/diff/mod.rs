@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tilth_core::program::source::OpenFile;
 use tilth_core::program::{canonical, shown};
-use tilth_core::{OutlineKind, Walk, WalkConfig};
+use tilth_core::{LineRange, OutlineKind, Walk, WalkConfig};
 
 use rayon::prelude::*;
 
@@ -131,9 +131,8 @@ pub enum ViewLine {
 /// The lines left out at one place of a view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gap {
-    /// The first and last of them in the new file; `None` when they are all
-    /// removed.
-    pub lines: Option<Span>,
+    /// Where they are in the new file; `None` when they are all removed.
+    pub lines: Option<LineRange>,
     pub unchanged: u32,
     /// The changed ones, each a line of a smaller symbol.
     pub changed: u32,
@@ -144,7 +143,7 @@ pub struct DiffSymbol {
     pub identity: SymbolIdentity,
     /// As [`OutlineEntry::binds`].
     pub binds: Vec<String>,
-    pub span: Span,
+    pub span: LineRange,
     pub signature: Option<String>,
     /// The enclosing types and modules as shown, such as
     /// `<Foo as fmt::Display>`. Empty at top level.
@@ -164,8 +163,38 @@ pub struct SymbolIdentity {
     pub name: String,
 }
 
-/// First and last line of a symbol, 1-based and inclusive.
-pub type Span = (u32, u32);
+/// What the old file, the new file or both have of one symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Versions<T> {
+    Old(T),
+    New(T),
+    /// The old one, then the new one.
+    Both(T, T),
+}
+
+impl<T: Copy> Versions<T> {
+    pub(crate) fn before(self) -> Option<T> {
+        match self {
+            Self::Old(old) | Self::Both(old, _) => Some(old),
+            Self::New(_) => None,
+        }
+    }
+
+    pub(crate) fn after(self) -> Option<T> {
+        match self {
+            Self::New(new) | Self::Both(_, new) => Some(new),
+            Self::Old(_) => None,
+        }
+    }
+
+    fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
+        match self {
+            Self::Old(old) => Versions::Old(f(old)),
+            Self::New(new) => Versions::New(f(new)),
+            Self::Both(old, new) => Versions::Both(f(old), f(new)),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct SymbolChange {
@@ -179,8 +208,7 @@ pub struct SymbolChange {
     pub match_confidence: MatchConfidence,
     /// Where the symbol was in the old file and is in the new one, which are
     /// two files for a move.
-    pub old_span: Option<Span>,
-    pub new_span: Option<Span>,
+    pub spans: Versions<LineRange>,
     pub old_sig: Option<String>,
     pub new_sig: Option<String>,
     /// The patch lines inside this symbol and inside no smaller changed one,
@@ -220,9 +248,11 @@ impl SymbolChange {
     /// The span to show, in the file that shows the change: the new one, or
     /// the old one for a symbol that is gone from there.
     #[must_use]
-    pub fn span(&self) -> Span {
-        let new_span = self.new_span.filter(|_| !self.change.moved_away());
-        new_span.or(self.old_span).unwrap_or((0, 0))
+    pub fn span(&self) -> LineRange {
+        match self.spans {
+            Versions::Both(old, _) if self.change.moved_away() => old,
+            Versions::Old(shown) | Versions::New(shown) | Versions::Both(_, shown) => shown,
+        }
     }
 }
 
@@ -3058,10 +3088,10 @@ diff --git a/src/main.rs b/src/main.rs
             assert_eq!(file.path, whole.path);
             let symbols = file.changed_symbols().map(|c| {
                 let name = format!("{} of {}", c.qualified_name(), file.path.display());
-                (name, [c.old_span, c.new_span], &c.lines)
+                (name, [c.spans.before(), c.spans.after()], &c.lines)
             });
             let outside = file.path.display().to_string();
-            let everywhere = [Some((0, u32::MAX)); 2];
+            let everywhere = [LineRange::new(1, u32::MAX); 2];
             for (name, spans, view) in symbols.chain([(outside, everywhere, &file.other_lines)]) {
                 for line in view {
                     if let ViewLine::Gap(gap) = line {
@@ -3082,11 +3112,11 @@ diff --git a/src/main.rs b/src/main.rs
     /// what is shown of the symbol with `spans` in the old and the new file.
     fn assert_accounts_for_each_line(
         name: &str,
-        spans: [Option<Span>; 2],
+        spans: [Option<LineRange>; 2],
         view: &[ViewLine],
         whole: &[DiffLine],
     ) {
-        let holds = |span: Option<Span>, n: u32| span.is_some_and(|(a, b)| a <= n && n <= b);
+        let holds = |span: Option<LineRange>, n: u32| span.is_some_and(|span| span.holds(n));
         let shown = |line: &DiffLine| {
             view.iter().position(
                 |v| matches!(v, ViewLine::Line(l) if (l.kind, l.line) == (line.kind, line.line)),
@@ -3124,7 +3154,7 @@ diff --git a/src/main.rs b/src/main.rs
                     "{name}: {view:#?}"
                 );
                 let named = gaps.iter().filter_map(|g| g.lines);
-                let named: Vec<u32> = named.flat_map(|(first, last)| first..=last).collect();
+                let named: Vec<u32> = named.flat_map(LineRange::numbers).collect();
                 let in_new = missed.iter().filter(|l| l.kind != DiffLineKind::Removed);
                 let in_new: Vec<u32> = in_new.map(|l| l.line).collect();
                 assert_eq!(named, in_new, "{name}: {view:#?}");

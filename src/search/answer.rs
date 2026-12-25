@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grep_regex::RegexMatcher;
-use tilth_core::Caller;
 use tilth_core::program::callees::ResolvedCalleeNode;
 use tilth_core::program::siblings::ResolvedSibling;
+use tilth_core::{Caller, LineRange};
 
 use super::Door;
 use crate::types::{FacetKind, FileMatches, Hit, SearchResult};
@@ -238,7 +238,7 @@ pub(super) enum Body {
 /// lines. `range` is what the opening line names.
 #[derive(Clone)]
 pub(super) struct Fence {
-    pub range: (u32, u32),
+    pub range: LineRange,
     pub lines: Vec<FenceLine>,
 }
 
@@ -369,7 +369,7 @@ pub(super) struct Site {
 pub(super) enum CallerBody {
     Source(Fence),
     /// The function at this range is shown higher up in the answer.
-    Above((u32, u32)),
+    Above(LineRange),
 }
 
 /// The second hop: the functions that call the target's callers.

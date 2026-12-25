@@ -1,9 +1,10 @@
 //! The one parser: a text and a grammar give a tree, within bounds.
 
 use std::cell::Cell;
-use std::ops::{ControlFlow, RangeInclusive};
+use std::ops::ControlFlow;
 
 use crate::conflict::{self, Side, Sides};
+use crate::lines::{LineRange, lines_between};
 
 /// The most text the lexer is handed at once. A grammar's scanner can read
 /// through the whole text within one parse operation, so each chunk read
@@ -117,7 +118,7 @@ pub fn unread_sides(
     grammar: &tree_sitter::Language,
     text: &str,
     read: &tree_sitter::Tree,
-) -> Option<(tree_sitter::Tree, Vec<RangeInclusive<u32>>)> {
+) -> Option<(tree_sitter::Tree, Vec<LineRange>)> {
     let ranges = read.included_ranges();
     // A text read as written is one range.
     if ranges.len() == 1 {
@@ -133,7 +134,7 @@ pub fn unread_sides(
     let lines = conflicts.iter().map(|conflict| conflict.side(side));
     let lines = lines
         .filter(|side| side.start_byte < side.end_byte)
-        .map(|side| side.start_point.row as u32 + 1..=side.end_point.row as u32);
+        .map(|side| lines_between(side.start_point, side.end_point));
     Some((tree, lines.collect()))
 }
 
