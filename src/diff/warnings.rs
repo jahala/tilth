@@ -9,6 +9,7 @@ use tilth_core::program::canonical;
 use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
 use super::change::{Edit, FileOverlay};
+use crate::scope::Wide;
 use crate::types::Skipped;
 
 #[derive(Debug)]
@@ -32,6 +33,8 @@ pub(crate) enum Warning {
     },
     /// Untracked files past [`super::untracked::CAP`], neither read nor shown.
     UntrackedLeftOut(usize),
+    /// Callers were not looked for: the scope's repository is too wide.
+    BlastNotCounted(Wide),
 }
 
 /// Warn when the same symbol has its signature changed in several files.
@@ -72,12 +75,12 @@ struct Calls {
 }
 
 /// Find callers of signature-changed symbols under `scope` and return
-/// warnings. `scope` is the caller's root, or the cwd without one, and
+/// warnings. `scope` is what [`checkout`](super::scope::checkout) says, and
 /// `repo` the folder the paths of `overlays` are relative to.
 pub(super) fn compute_blast(
     overlays: &[FileOverlay],
     repo: &Path,
-    scope: &Path,
+    scope: Result<PathBuf, Wide>,
     walk: WalkConfig,
 ) -> Vec<Warning> {
     // The files that define each, or `None` when one of them is gone: no
@@ -104,6 +107,10 @@ pub(super) fn compute_blast(
     if files_of.is_empty() {
         return Vec::new();
     }
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(wide) => return vec![Warning::BlastNotCounted(wide)],
+    };
     let names: HashSet<String> = files_of.keys().cloned().collect();
     let files_of = files_of.into_iter();
     let defined_in = files_of
@@ -126,7 +133,7 @@ pub(super) fn compute_blast(
         before: None,
     };
     let bloom = BloomFilterCache::new();
-    let found = find_callers(sought, Walk::new(scope, walk), &bloom, |sites, _| {
+    let found = find_callers(sought, Walk::new(&scope, walk), &bloom, |sites, _| {
         let mut counts: HashMap<(String, Lead), usize> = HashMap::new();
         for (name, lead, _) in sites {
             *counts.entry((name, lead)).or_default() += 1;
@@ -154,7 +161,7 @@ pub(super) fn compute_blast(
     let skipped = (!skipped.is_empty()).then(|| Warning::BlastSkipped {
         skipped,
         names: names.into_iter().collect(),
-        under: scope.to_path_buf(),
+        under: scope,
     });
     calls
         .into_iter()

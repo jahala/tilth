@@ -5,22 +5,38 @@ use std::path::Path;
 
 use tilth_core::program::source::read_source;
 use tilth_core::{
-    FileType, Outline, OutlineKind, Parsed, detect_file_type, detect_file_type_with_content,
+    FileType, LineRange, Outline, OutlineKind, Parsed, detect_file_type,
+    detect_file_type_with_content,
 };
 
-/// The names the file at `path` defines; none when it is no code file or
+/// What a map says that a file defines.
+#[derive(Clone, Default)]
+pub(super) struct Defines {
+    pub(super) names: Vec<String>,
+    /// The lines of each side of a merge conflict that defines more and was
+    /// not read.
+    pub(super) unread_sides: Vec<LineRange>,
+}
+
+/// What the file at `path` defines; nothing when it is no code file or
 /// cannot be read, since one such file is no reason to draw no map.
-pub(super) fn read(path: &Path) -> Vec<String> {
+pub(super) fn read(path: &Path) -> Defines {
     let FileType::Code(_) = detect_file_type(path) else {
-        return Vec::new();
+        return Defines::default();
     };
     let Ok(Some(content)) = read_source(path) else {
-        return Vec::new();
+        return Defines::default();
     };
     let FileType::Code(lang) = detect_file_type_with_content(path, &content) else {
-        return Vec::new();
+        return Defines::default();
     };
-    Parsed::new(content, lang).map_or_else(Vec::new, |parsed| names(&Outline::of(&parsed, path)))
+    Parsed::new(content, lang).map_or_else(Defines::default, |parsed| {
+        let outline = Outline::of(&parsed, path);
+        Defines {
+            names: names(&outline),
+            unread_sides: outline.unread_sides,
+        }
+    })
 }
 
 /// The names of a code file: every entry of its outline, members after their
@@ -58,7 +74,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(file);
         std::fs::write(&path, source).unwrap();
-        read(&path).join(", ")
+        read(&path).names.join(", ")
     }
 
     /// One small file per language with a grammar, and the name of each

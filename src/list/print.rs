@@ -9,7 +9,7 @@ use std::ops::Range;
 use super::fit::{Count, LeftOut};
 use super::{File, Files, Folder, Level, MAX_FILES, Tree};
 use crate::fit::{counted, left_out};
-use crate::format::{self, fmt_tokens, noun, rel};
+use crate::format::{self, fmt_tokens, noun, rel, span, unread_sides_note};
 use crate::types::estimate_tokens;
 use tilth_core::program::shown;
 
@@ -42,7 +42,8 @@ fn folder_line(out: &mut String, folder: &Folder) {
     );
 }
 
-/// A file's line: its name, its size, and in a map the names it defines.
+/// A file's line: its name, its size, and in a map the names it defines and
+/// where a merge conflict holds more.
 fn file_line(out: &mut String, file: &File) {
     let _ = write!(
         out,
@@ -50,8 +51,13 @@ fn file_line(out: &mut String, file: &File) {
         shown::path(&file.name),
         tokens_label(file.bytes)
     );
-    if !file.defines.is_empty() {
-        let _ = write!(out, "   {}", names(&file.defines));
+    let defines = &file.defines;
+    if !defines.names.is_empty() {
+        let _ = write!(out, "   {}", names(&defines.names));
+    }
+    let unread = defines.unread_sides.iter().map(|lines| span(*lines));
+    if let Some(note) = unread_sides_note(unread, "more names") {
+        let _ = write!(out, "   ({note})");
     }
     out.push('\n');
 }

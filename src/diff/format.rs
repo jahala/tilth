@@ -664,6 +664,10 @@ fn warning_line(warning: &Warning) -> String {
             let notes = unread_calls_notes(skipped, names.iter().map(String::as_str), under);
             format!("blast: {}", notes.collect::<Vec<_>>().join(". "))
         }
+        Warning::BlastNotCounted(wide) => format!(
+            "blast: callers not counted: the scope's repository is {wide}, which is searched \
+             only when a call starts from it"
+        ),
         Warning::UntrackedLeftOut(n) => format!(
             "{n} more untracked {} not shown; narrow with scope",
             noun(*n, "file", "files")

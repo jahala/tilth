@@ -210,7 +210,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     // Git prints paths from the top of the repository, so every git command
     // and working-tree read runs there, even from a subdirectory.
     let (callers_root, toplevel) = match from {
-        Source::Files(..) | Source::Patch(_) => (base.clone(), None),
+        Source::Files(..) | Source::Patch(_) => (Ok(base.clone()), None),
         _ => {
             let (callers_root, top) = checkout(base, scope)?;
             (callers_root, Some(top))
@@ -254,7 +254,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
         // Callers are counted under the caller's root, which may sit below
         // the repository top that git commands run in, or under the
         // scope's repository when the scope lies outside the root's.
-        warnings.extend(compute_blast(&files, repo, &callers_root, walk));
+        warnings.extend(compute_blast(&files, repo, callers_root, walk));
     }
 
     // Git writes conflict markers only into files it tracks.

@@ -1619,27 +1619,28 @@ end
 
     /// A Go file reaches the functions of the other files of its directory
     /// without an import. The package is not built from its tests, nor from
-    /// a file of another kind.
+    /// a file of another kind or one the go tool ignores.
     #[test]
     fn go_callees_are_found_in_the_files_the_package_is_built_from() {
         let tmp = tempfile::tempdir().unwrap();
         let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
-        let source = "package p\n\nfunc run() {\n\tbuilt()\n\ttested()\n\tnoted()\n}\n";
+        let source = "package p\n\nfunc run() {\n\tbuilt()\n\ttested()\n\tnoted()\n\tidle()\n}\n";
         write("a.go", source);
         write("b.go", "package p\n\nfunc built() {}\n");
         write("b_test.go", "package p\n\nfunc tested() {}\n");
         write("b.txt", "package p\n\nfunc noted() {}\n");
+        write("_b.go", "package p\n\nfunc idle() {}\n");
         let parsed = parse(source, Lang::Go);
         let bloom = BloomFilterCache::new();
         let found = resolve_callees(
             &tmp.path().join("a.go"),
             &parsed,
-            LineRange::new(1, 7).unwrap(),
+            LineRange::new(1, 8).unwrap(),
             &bloom,
         );
         let built: Vec<&str> = found.resolved.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(built, ["built"]);
-        assert_eq!(found.unresolved, ["noted", "tested"]);
+        assert_eq!(found.unresolved, ["idle", "noted", "tested"]);
     }
 
     #[test]

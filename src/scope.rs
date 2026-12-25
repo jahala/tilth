@@ -449,9 +449,12 @@ pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, ScopeErr
 /// where a `package.json` lies in the home folder.
 pub(crate) fn package_of(file: &Path) -> Option<&Path> {
     let package = tilth_core::program::lang::package_root(file)?;
-    let is_wide = canonical::path(package)
-        .is_ok_and(|package| Wide::of(&package, home().as_deref()).is_some());
-    (!is_wide).then_some(package)
+    wide(package).is_none().then_some(package)
+}
+
+/// What makes `dir`, a folder found and not named, too wide to look through.
+pub(crate) fn wide(dir: &Path) -> Option<Wide> {
+    Wide::of(&canonical::path(dir).ok()?, home().as_deref())
 }
 
 /// Is `dir` inside a checkout: at or below a directory that holds `.git`
