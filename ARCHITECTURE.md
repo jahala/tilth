@@ -198,9 +198,15 @@ src/
 ├── fit.rs           What every fit shares: fits, the left-out line, prefix,
 │                    longest, fair_share
 ├── budget.rs        DEFAULT_BUDGET, and the map's cut by position: apply
-├── overview.rs      Project fingerprint that opens an MCP session
 ├── map.rs           tilth --map: structural tree of the codebase
 ├── install.rs       Writes MCP server entries into 23 host configs
+│
+├── overview/        The project fingerprint that opens an MCP session
+│   ├── mod.rs           fingerprint(): its lines, one function each, and
+│   │                    the deadline they share
+│   ├── sample.rs        The walks: how many source files, and a sample of
+│   │                    the top that says where they are
+│   └── manifest.rs      What the project's manifest says of it
 │
 ├── write/           File writes (`tilth_write`)
 │   ├── mod.rs           Request; write() does every read and write into a
@@ -2359,7 +2365,7 @@ carry the door's own refusals) and what the fuzz targets call.
 Three modules sit outside the search/read flow but are still
 user-facing.
 
-- **`overview.rs`** — `fingerprint(root, walk, deadline)` names `root` in
+- **`overview/`** — `fingerprint(root, walk, deadline)` names `root` in
   its first line, and counts source files
   with the shared walker, up to 10,000 walk entries (a count cut short
   reads "N+ source files"), and takes the primary language from that
