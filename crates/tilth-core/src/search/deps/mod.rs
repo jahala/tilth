@@ -222,14 +222,13 @@ pub fn analyze_deps(
     // and the target do: through a symlinked scope (any path under `/tmp`
     // on macOS) they would never compare equal. Every path returned is
     // canonical.
-    let path = &canonical::path(path).map_err(|e| TilthError::IoError {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    let scope = &canonical::path(scope).map_err(|e| TilthError::IoError {
-        path: scope.to_path_buf(),
-        source: e,
-    })?;
+    let resolved = |path: &Path| {
+        canonical::path(path).map_err(|source| TilthError::IoError {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    let (path, scope) = (&resolved(path)?, &resolved(scope)?);
     let walk = Walk::new(scope, config);
     // Every resolution of this call reads `go.mod` and `Cargo.toml` through
     // this one value, so each is found and read once.
