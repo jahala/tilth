@@ -135,9 +135,11 @@ pub mod __fuzz {
     }
 }
 
+pub use search::Kind;
+
 use crate::error::{Error, QueryFault};
-use classify::{classify, Classified};
-use search::{Find, Names, Query};
+use classify::{classify, declared, Classified};
+use search::{Find, Query};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::Walk;
 
@@ -148,8 +150,9 @@ const LIST_EXPAND: usize = 2;
 /// The CLI's flags that shape one query's answer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags<'a> {
-    /// `--callers`: the query names the targets whose call sites to find.
-    pub callers: bool,
+    /// `--kind`, or `--callers`: what to search for. `None` leaves it to the
+    /// query's shape.
+    pub kind: Option<Kind>,
     /// `--section`: the part of a file to read.
     pub section: Option<&'a str>,
     /// Read a file whole, up to this many bytes, instead of its smart view:
@@ -164,18 +167,17 @@ pub struct Flags<'a> {
     pub budget: Option<u64>,
 }
 
-/// Answer one CLI query: classify it, then read the file, list the glob's
-/// files, or search.
+/// Answer one CLI query: search for the declared kind, or classify the query,
+/// then read the file, list the glob's files, or search.
 pub fn run(
     query: &str,
     walk: Walk<'_>,
     flags: Flags<'_>,
     cache: &OutlineCache,
 ) -> Result<String, Error> {
-    let classified = if flags.callers {
-        Classified::Search(Find::Callers(Names::parse(query)?))
-    } else {
-        classify(query, walk.scope)?
+    let classified = match flags.kind {
+        Some(kind) => Classified::Search(declared(query, kind)?),
+        None => classify(query, walk.scope)?,
     };
     match classified {
         Classified::Read(path) => {
@@ -436,7 +438,7 @@ mod tests {
         let cache = OutlineCache::new();
         let several = run("alpha,beta", walk(), Flags::default(), &cache).expect("several names");
         let callers = Flags {
-            callers: true,
+            kind: Some(Kind::Callers),
             ..Flags::default()
         };
         let callers = run("alpha", walk(), callers, &cache).expect("callers");

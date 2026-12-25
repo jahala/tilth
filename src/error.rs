@@ -81,6 +81,16 @@ pub enum QueryFault {
     NoName,
     #[error("a search takes at most {most} names, got {given}")]
     TooManyNames { most: usize, given: usize },
+    #[error(
+        "read as /pattern/flags, `{unknown}` is no flag: the flags are {}",
+        known.chars().map(String::from).collect::<Vec<_>>().join(", ")
+    )]
+    UnknownFlag { unknown: char, known: &'static str },
+    #[error(
+        "a query written /pattern/ is a regex, while --kind symbol, --kind callers \
+         and --callers look for a name"
+    )]
+    PatternForName,
     #[error("not a code file — grok needs source code")]
     NotCode,
     #[error("file too large for grok ({bytes}B > {cap}B cap) — use tilth_search \"<symbol>\" for matches in this file")]
@@ -172,6 +182,8 @@ impl QueryFault {
             Self::Syntax(_)
             | Self::NoName
             | Self::TooManyNames { .. }
+            | Self::UnknownFlag { .. }
+            | Self::PatternForName
             | Self::NotCode
             | Self::TooLarge { .. }
             | Self::Binary => Exit::Refused,

@@ -421,6 +421,9 @@ fn committed_project() -> tempfile::TempDir {
             .current_dir(dir.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // A log prints a commit's age: of an old one, in whole days.
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
             .status()
             .expect("run git");
         assert!(done.success(), "git {args:?}");
@@ -605,6 +608,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "main --budget many",
         "main --expand 2",
         "main --callers --deps",
+        "main --kind text",
         "--map --full",
         "--completions nosuch",
         "grok",
@@ -713,6 +717,8 @@ fn a_missing_file_or_folder_is_one_fault_in_every_command() {
         let lines = [
             path.to_owned(),
             format!("{path} --json"),
+            format!("{path} --full"),
+            format!("{path} --expand"),
             format!("{path} --section 1"),
             format!("{path} --deps"),
             format!("grok {path}:1"),
@@ -902,4 +908,220 @@ fn an_mcp_server_that_cannot_answer_exits_1() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.starts_with("mcp error: "), "{stderr}");
+}
+
+/// The answer to `args`, which must end with exit 0.
+fn answer(args: &[&str], cwd: &Path) -> String {
+    let (code, stdout, stderr) = run(args, cwd);
+    assert_eq!(code, Some(0), "{args:?}: {stderr}");
+    stdout
+}
+
+#[test]
+fn a_declared_kind_is_searched_whatever_the_query_looks_like() {
+    let dir = project();
+    let text = "use demo::shared_helper;\n// see src/main.rs, /api/users/ and shared_helpers\n";
+    std::fs::write(dir.path().join("src/notes.rs"), text).unwrap();
+    for (query, kind, matches) in [
+        // A word that has a definition, as part of a longer one.
+        ("shared_helper", "content", "10 of 406 matches"),
+        // A file, read without the flag.
+        ("src/main.rs", "content", "4 matches"),
+        ("/api/users/", "content", "1 match"),
+        ("/api/users/", "regex", "1 match"),
+        ("shared_helper,main", "content", "0 matches"),
+        // A glob without the flag.
+        ("handler_[0-9]", "regex", "10 of 400 matches"),
+        ("main", "symbol", "7 matches (1 definition, 6 usages)"),
+    ] {
+        let out = answer(&[query, "--kind", kind], dir.path());
+        let header = out.lines().next().unwrap_or_default();
+        let count = header.rsplit_once(" — ").unwrap().1;
+        assert!(count.starts_with(matches), "{query} as {kind}: {header}");
+    }
+}
+
+#[test]
+fn one_search_has_one_answer_however_it_is_asked_for() {
+    let dir = project();
+    for (one, other) in [
+        (
+            &["shared_helper", "--callers"][..],
+            &["shared_helper", "--kind", "callers"][..],
+        ),
+        (
+            &["/shared_hel+per/"],
+            &["shared_hel+per", "--kind", "regex"],
+        ),
+        (
+            &["/shared_hel+per/"],
+            &["/shared_hel+per/", "--kind", "regex"],
+        ),
+        (&["/main/"], &["/main/", "--kind", "regex"]),
+        (&["/SHARED/i"], &["/SHARED/i", "--kind", "regex"]),
+        (&["shared_helper"], &["shared_helper", "--kind", "symbol"]),
+    ] {
+        let (one, other) = (answer(one, dir.path()), answer(other, dir.path()));
+        assert_eq!(one, other);
+    }
+}
+
+#[test]
+fn flags_that_contradict_each_other_are_refused_by_name() {
+    let dir = project();
+    for (args, named) in [
+        (
+            &["main", "--kind", "symbol", "--callers"][..],
+            ["--kind", "--callers"],
+        ),
+        (
+            &["src/lib.rs", "--kind", "content", "--deps"],
+            ["--kind", "--deps"],
+        ),
+        (&["--kind", "regex", "--map"], ["--kind", "--map"]),
+        (&["--kind", "regex", "--mcp"], ["--kind", "--mcp"]),
+        (
+            &["src/lib.rs", "--kind", "content", "--section", "1"],
+            ["--kind", "--section"],
+        ),
+        (
+            &["/main/", "--kind", "symbol"],
+            ["/pattern/", "--kind symbol"],
+        ),
+        (
+            &["/main/i", "--kind", "callers"],
+            ["/pattern/", "--kind callers"],
+        ),
+        (&["/ma.*n/", "--callers"], ["/pattern/", "--callers"]),
+        (&["main", "--edit"], ["--edit", "--mcp"]),
+        (&["main", "--callers", "--edit"], ["--edit", "--mcp"]),
+        (&["--edit"], ["--edit", "--mcp"]),
+    ] {
+        let (code, stdout, stderr) = run(args, dir.path());
+        assert_eq!((code, stdout.as_str()), (Some(3), ""), "{args:?}: {stderr}");
+        for name in named {
+            assert!(stderr.contains(name), "{args:?}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn an_unknown_regex_flag_is_refused_with_the_ones_that_exist() {
+    let dir = project();
+    let fault = |query, flag| {
+        format!(
+            "invalid query \"{query}\": read as /pattern/flags, `{flag}` is no flag: \
+             the flags are i, m, s, x, U\n"
+        )
+    };
+    for (query, flag) in [
+        ("/main/q", 'q'),
+        ("/ma.*n/g", 'g'),
+        ("/(main|lib)/gi", 'g'),
+        ("/user id/g", 'g'),
+        (r"/src\/main/g", 'g'),
+    ] {
+        for args in [&[query][..], &[query, "--kind", "regex"]] {
+            let (code, stdout, stderr) = run(args, dir.path());
+            assert_eq!(
+                (code, stdout.as_str(), stderr),
+                (Some(3), "", fault(query, flag)),
+                "{args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn help_says_how_a_regex_is_written_what_a_pipe_changes_and_how_expand_takes_its_value() {
+    let help = answer(&["--help"], Path::new("."));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for says in [
+        "A regex is written /pattern/, or /pattern/flags with flags among i, m, s, x and U",
+        "Piped output prints a large file whole, where a terminal prints its outline",
+        "The value needs the equals sign: --expand=5",
+    ] {
+        assert!(help.contains(says), "--help lacks {says:?}:\n{help}");
+    }
+}
+
+#[test]
+fn a_command_wraps_its_answer_in_json_as_a_query_does() {
+    let dir = committed_project();
+    for (args, query) in [
+        (&["shared_helper"][..], "shared_helper"),
+        (&["grok", "shared_helper"], "shared_helper"),
+        (&["diff"], "uncommitted"),
+        (&["diff", "HEAD~1"], "HEAD~1"),
+        (&["diff", "--log", "HEAD~1..HEAD"], "HEAD~1..HEAD"),
+        (
+            &["diff", "--a", "src/lib.rs", "--b", "src/main.rs"],
+            "src/lib.rs vs src/main.rs",
+        ),
+        (&["diff", "--patch", "change.patch"], "patch: change.patch"),
+    ] {
+        let text = answer(args, dir.path());
+        let json = answer(&[args, &["--json"]].concat(), dir.path());
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let expected = serde_json::json!({ "query": query, "output": text.trim_end() });
+        let output = json["output"].as_str().unwrap().trim_end();
+        let got = serde_json::json!({ "query": json["query"], "output": output });
+        assert_eq!(got, expected, "{args:?}");
+    }
+}
+
+#[test]
+fn a_file_name_that_no_file_has_is_said_to_be_missing_and_searched() {
+    let dir = project();
+    std::fs::create_dir(dir.path().join("src/in")).unwrap();
+    for file in ["src/deep.rs", "src/in/deep.rs"] {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    let line = |name: &str, similar: &str| {
+        format!("— 0 matches\n\n> No file has the path `{name}`, so its text was searched.{similar}\n\n(")
+    };
+    for (name, similar) in [
+        ("nosuchfile.go", ""),
+        (".zzqqrc.json", ""),
+        ("404.md", ""),
+        ("Makefile", ""),
+        (
+            "deep.rs",
+            " Files of that name: src/deep.rs, src/in/deep.rs",
+        ),
+        ("Crago.toml", " A file has a similar name: Cargo.toml"),
+    ] {
+        for args in [&[name][..], &[name, "--full"]] {
+            let out = answer(args, dir.path());
+            assert!(out.contains(&line(name, similar)), "{args:?}: {out}");
+        }
+    }
+    for args in [
+        // Text and a number, not a file's name.
+        &["zzqq.run()"][..],
+        &["9.75"],
+        &["zzqq"],
+        // A search was asked for, and no file.
+        &["nosuchfile.go", "--kind", "content"],
+        &["nosuchfile.go", "--kind", "symbol"],
+    ] {
+        let out = answer(args, dir.path());
+        assert!(out.contains("— 0 matches\n\n("), "{args:?}: {out}");
+    }
+    // Something was found, the second inside a longer word.
+    std::fs::write(dir.path().join("src/see.rs"), "// see nosuchfile.go\n").unwrap();
+    for name in ["nosuchfile.go", "file.go"] {
+        let out = answer(&[name], dir.path());
+        assert!(out.contains("— 1 match"), "{out}");
+        assert!(!out.contains("No file"), "{out}");
+    }
+    // A member of another type has a file's name too.
+    std::fs::write(
+        dir.path().join("src/reply.rs"),
+        "struct Reply;\nimpl Reply {\n    fn json(&self) {}\n}\n",
+    )
+    .unwrap();
+    let out = answer(&["Store.json"], dir.path());
+    assert!(out.contains("No file has the path `Store.json`"), "{out}");
+    assert!(out.contains("No `json` is defined in `Store`"), "{out}");
 }

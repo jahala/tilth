@@ -388,11 +388,12 @@ wide to look through unasked with another, `ScopeError::WideServerRoot`.
 ### CLI (`src/main.rs`)
 
 A clap `derive`-style parser (`Cli` struct) accepts a free-form `query`
-plus flags. `--callers`, `--deps` and `--map` pick a mode and exclude
-each other; `--callers` and `--deps` also refuse `--edit`, and `--map`
-refuses `--expand`, `--section` and `--full`. The other flags combine
-(`--full --expand=0` is one combination). Four subcommands sit
-alongside the free-form path:
+plus flags. `--kind`, `--callers`, `--deps`, `--map` and `--mcp` pick a
+mode (clap's group `mode`) and exclude each other; `--edit` needs
+`--mcp`, since only the server writes files, `--kind` refuses
+`--section`, and `--map` refuses `--expand`, `--section` and `--full`.
+The other flags combine (`--full --expand=0` is one combination). Four
+subcommands sit alongside the free-form path:
 
 - `tilth install <host>` — delegates to `install::run`.
 - `tilth diff [<source>]` — bypasses `lib.rs` entirely: it builds a
@@ -409,13 +410,15 @@ builds a `deps::Request`, as `tilth_deps` does, and calls `deps::deps`
 (answer, then print). The output is printed
 verbatim to stdout. `--json` wraps that same text in a JSON object,
 `{"query": ..., "output": ...}`; it carries no structured fields, and
-`--map` ignores it.
+`--map` ignores it. `grok` and `diff` take it too: a diff's `query` is what
+it compared, as the first line of its answer names it (`Ask::label`).
 
 `main` parses the arguments and hands them to `run`, which calls one
-function per command or mode. Each returns its text or a `Failure`, and
-`run` names where the text goes, as an `Output`: through the pager, to
-stdout as it is, or nowhere. Then `print` writes it, and `main` alone
-reports a failure and returns the exit code. `Failure` holds the error
+function per command or mode. What comes back is a `Failure`, or an
+`Output`, which says where the text goes: through the pager, to stdout as
+it is, or nowhere. `Output::answer` is the one place that wraps in JSON.
+Then `print` writes it, and `main` alone reports a failure and returns the
+exit code. `Failure` holds the error
 of the part that failed, as a type (see [Errors](#errors)), and gives
 the words for stderr (its `Display`) and the code (`Failure::exit`).
 
@@ -564,8 +567,8 @@ the codebase.
 ```
    CLI: lib::run(query, walk, Flags)        MCP: tool_search(args)
                     │                                │
-   --callers? Find::Callers               kind → Find::Symbol / Text /
-   else classify(query) → Classified             Regex / Callers
+   --kind, --callers? declared(query)     Kind::find(query) → Find::Symbol
+   else classify(query) → Classified             / Text / Regex / Callers
         │             │           │                  │
       Read          Glob       Search(Find)          │
         │             │           │                  │
@@ -586,8 +589,14 @@ budget given, both pass `DEFAULT_BUDGET` for the whole answer. The MCP door
 takes the tokens of its scope fallback note off the budget, since the
 note prints above the answer.
 
+`Kind` holds the four kinds and the names both doors take for them, and
+`Kind::find` makes the `Find` of one. On the command line a declared kind
+overrides every guess from the query's shape, with one rule of its own
+(`classify::declared`): a regex may stand between slashes, as it does
+without a kind, and a search for a name refuses a query written so.
+
 `Find::Guess` is a CLI query of no declared kind, which MCP never
-builds. With `expand` 0, `answer` searches it by a cascade:
+builds. `answer` searches it by a cascade:
 
 - **Word** (`Guess::Word`, a lowercase identifier): a symbol search; if
   it found definitions, accept; otherwise a text search; otherwise any
@@ -603,9 +612,14 @@ builds. With `expand` 0, `answer` searches it by a cascade:
   (`a.*b|b.*a` for two words; full OR for 3+). Ranking's
   `multi_word_boost` then does the relevance lifting.
 
-With `expand` above 0 the cascade is skipped: a phrase is a text
-search, a word or a path a symbol search, since the inline source
-already makes the definitions-vs-content distinction moot.
+- **File** (`Guess::File`, a file's name that names no file:
+  `nosuch.go`, `Makefile`): any symbol hit, else a text search. When both
+  find nothing, the answer says that no file has the path, and which
+  files below the scope have the name.
+
+With `expand` above 0 a word is a symbol search and a phrase a text
+search, since the inline source already makes the
+definitions-vs-content distinction moot.
 
 A comma list of names follows one rule, `search::Names::parse`, in both
 doors and for both symbol and callers searches: the pieces are trimmed,
@@ -616,20 +630,21 @@ list. The CLI must tell a list from text, so `classify` takes a query
 as a list only when it has two or more pieces and each is a symbol name
 (per `search::shape::is_symbol_name`: an identifier or a `::` path of them).
 This gate prevents collisions with regex (`/foo,bar/`) and brace globs
-(`*.{rs,ts}`). `--callers` always reads its query as a list. A text
-search never splits its query. Each name's own header shows that a query
+(`*.{rs,ts}`). `--callers` and `--kind symbol` always read their query as
+a list. A text search never splits its query. Each name's own header shows that a query
 was read as a list; `/TODO, FIXME/` searches for the text.
 
 A text or one-name search that finds nothing tries the query's other
 reading (`other_reading`): as a pattern when it holds a sign of one
 (`search::shape::has_pattern_sign`: `^use `, `a|b`, `\w`), or as a list when it
-is names with commas between them, which only MCP's `content` still
+is names with commas between them, which only a declared `content` still
 holds. That is one more text search over the same walk, so it keeps the
 call's scope, glob and `Cancel`. When it finds something, the answer says
 in one line how the query was read, how to ask for the other reading in
 the words of the caller's `Door`, and how many matches that has; when it
-finds nothing, the answer is a bare `0 matches`. The signs are few because
-a query pays for the second search whenever it holds one.
+finds nothing, the answer is a bare `0 matches`, or, for a guess of a
+file, the line that no file has that path (`OtherReading::File`). The
+signs are few because a query pays for the second search whenever it holds one.
 
 A search's answer is data before it is text: `enrich` reads what the
 hits show (scopes, bodies, callees, siblings, Markdown sections, the
@@ -700,7 +715,8 @@ ladder that returns a `Classified`: a file to `Read`, a `Glob`, or a
    before glob detection because `[`, `{`, `*` overlap. The metachar
    guard means `/src/` isn't misclassified as regex when it's actually
    a path, and an existing path whose last part spells flags (`/tmp/s`)
-   stays a path.
+   stays a path. An unknown flag is refused (`/week/q`, `/a|b/gi`). Where
+   the letters may as well end a path (`/usr/bin`), it is one.
 2. **Glob** — contains `*`, `?`, `{`, or `[` and no spaces. The
    no-spaces guard distinguishes real globs from content like
    `import { X }`. A query in this shape that also uses syntax no file
@@ -715,7 +731,9 @@ ladder that returns a `Classified`: a file to `Read`, a `Glob`, or a
 5. **Pure numeric** — all ASCII digits → text search (HTTP codes,
    error numbers).
 6. **Bare filename** — has an extension or is a known
-   extensionless-name (README, Makefile, etc.); check the filesystem.
+   extensionless-name (README, Makefile, etc.); check the filesystem. One
+   that names no file is a `Guess::File` when its type is one tilth knows
+   (`is_file_name`), so `Auth.validate` goes on as a symbol.
 7. **Identifier vs concept** — starts with letter/underscore/$/@, no
    whitespace. `looks_like_exact_symbol` (case + length heuristics)
    splits a symbol search from a `Guess::Word`.

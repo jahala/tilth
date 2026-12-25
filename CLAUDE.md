@@ -114,7 +114,7 @@ src/
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
   search/
-    mod.rs             Query, Find, Door and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
+    mod.rs             Query, Kind, Find, Door and answer(): the one search entry both doors call. Symbol, text, regex, callers, and the CLI's guess cascade.
     symbol.rs          AST-based symbol search (definitions first, then usages).
     content.rs         Literal text / regex search via ripgrep internals.
     callers.rs         Caller search up to its answer: ranks tilth_core's call sites, reads each expanded caller's source and the 2nd hop into Callers.

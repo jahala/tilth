@@ -18,7 +18,7 @@ use super::answer::{
 use super::callers::{called_name, matched_by_name_note};
 use super::symbol::word_pattern;
 use super::{format_token_count, other_owners_note, unsearched_note, window, Door};
-use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
+use crate::format::{self, capped_list, names_phrase, noun, rel, skipped_files_note, FILES_SHOWN};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
 
 /// What a search calls its hits, and a caller search its own, singular and
@@ -58,7 +58,7 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
         out.push_str(&unsearched);
     }
     if let Some(other) = part.other_reading {
-        other_reading(out, other);
+        other_reading(out, other, &facts.scope);
     }
     if let Some(overview) = &part.overview {
         file_overview(out, overview, &facts.scope);
@@ -88,25 +88,53 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
     }
 }
 
-/// The line on another way to read the query: how it was read, how to ask for
-/// the other in the words of the caller's door, and what that finds.
-fn other_reading(out: &mut String, other: &OtherReading) {
-    let pattern = &other.pattern;
-    let (read, meant) = match other.reading {
+/// The line on another way to read the query: that it names no file, or how it
+/// was read, how to ask for the other in the words of the caller's door, and
+/// what that finds.
+fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
+    let (reading, pattern, matches, door) = match other {
+        OtherReading::File {
+            path,
+            named,
+            similar,
+        } => {
+            let _ = write!(
+                out,
+                "\n\n> No file has the path `{path}`, so its text was searched."
+            );
+            if !named.is_empty() {
+                let files = capped_list(named.iter().map(|file| rel(file, scope)), FILES_SHOWN);
+                let _ = write!(out, " Files of that name: {files}");
+            }
+            if let Some(file) = similar {
+                let _ = write!(out, " A file has a similar name: {file}");
+            }
+            return;
+        }
+        OtherReading::Regex {
+            reading,
+            pattern,
+            matches,
+            door,
+        } => (reading, pattern, *matches, door),
+    };
+    let (read, meant) = match reading {
         Reading::Pattern => ("literal text", "a pattern"),
         Reading::List => ("one text, comma included", "a list"),
     };
-    let ask = match (other.door, other.reading) {
-        (Door::Cli, _) => format!("`/{pattern}/`"),
-        (Door::Mcp, Reading::Pattern) => "`kind: \"regex\"`".to_owned(),
-        (Door::Mcp, Reading::List) => format!("`kind: \"regex\"` with query `{pattern}`"),
-    };
+    let mut ask = match door {
+        Door::Cli => "`--kind regex`",
+        Door::Mcp => "`kind: \"regex\"`",
+    }
+    .to_owned();
+    if let Reading::List = reading {
+        let _ = write!(ask, " with query `{pattern}`");
+    }
     let (one, many) = MATCHES;
     let _ = write!(
         out,
-        "\n\n> Read as {read}. {ask} reads it as {meant}: {} {}.",
-        other.matches,
-        noun(other.matches, one, many)
+        "\n\n> Read as {read}. {ask} reads it as {meant}: {matches} {}.",
+        noun(matches, one, many)
     );
 }
 

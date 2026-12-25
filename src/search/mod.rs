@@ -28,6 +28,7 @@ use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
 use answer::{OtherReading, Reading};
 use tilth_core::program::cache::OutlineCache;
+use tilth_core::program::walk::walk_builder;
 use tilth_core::{BloomFilterCache, Walk};
 
 /// A definition whose body a response shows: its file and the first line of
@@ -159,6 +160,36 @@ pub(crate) enum Door {
     Mcp,
 }
 
+/// What a search is asked to look for, in the words of both doors: the MCP
+/// tool's `kind` and the command line's `--kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Symbol,
+    Content,
+    Regex,
+    Callers,
+}
+
+impl Kind {
+    /// Every kind, by its name.
+    pub const NAMED: [(&'static str, Self); 4] = [
+        ("symbol", Self::Symbol),
+        ("content", Self::Content),
+        ("regex", Self::Regex),
+        ("callers", Self::Callers),
+    ];
+
+    /// `query` as this kind reads it.
+    pub(crate) fn find(self, query: &str) -> Result<Find<'_>, Error> {
+        Ok(match self {
+            Self::Symbol => Find::Symbol(Names::parse(query)?),
+            Self::Content => Find::Text(query),
+            Self::Regex => Find::Regex(query.into()),
+            Self::Callers => Find::Callers(Names::parse(query)?),
+        })
+    }
+}
+
 /// What a search looks for.
 #[derive(Debug)]
 pub(crate) enum Find<'a> {
@@ -181,6 +212,8 @@ pub(crate) enum Guess<'a> {
     Phrase(&'a str),
     /// A path that names no file: any symbol hit, else text, else not found.
     Path(&'a str),
+    /// A file's name that names no file: any symbol hit, else text.
+    File(&'a str),
 }
 
 /// The answer to `query`, as both doors print it.
@@ -193,23 +226,16 @@ pub(crate) fn answer(
         walk,
         context,
         full,
-        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
     match &query.find {
-        Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
+        Find::Guess(guess) => guessed(guess, query, cache, bloom),
         Find::Symbol(names) => match names[..] {
             [name] => show(&symbol::search(name, walk, context, full)?),
             _ => several_symbols(names, query, cache, bloom),
         },
-        // A guess that shows source is searched as what it most likely is.
-        Find::Text(text) | Find::Guess(Guess::Phrase(text)) => {
-            show(&content::search(text, walk, false, context, full)?)
-        }
-        Find::Guess(Guess::Word(name) | Guess::Path(name)) => {
-            show(&symbol::search(name, walk, context, full)?)
-        }
+        Find::Text(text) => show(&content::search(text, walk, false, context, full)?),
         Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
         Find::Callers(names) => {
             let answer = callers::answer(names, query, bloom)?;
@@ -218,8 +244,9 @@ pub(crate) fn answer(
     }
 }
 
-/// The CLI's cascade for a guess that shows no source: each stage searches
-/// only when the one before found nothing it takes.
+/// The CLI's cascade for a guess: each stage searches only when the one
+/// before found nothing it takes. A word or a phrase that shows source is
+/// searched as what it most likely is.
 fn guessed(
     guess: &Guess<'_>,
     query: &Query<'_>,
@@ -230,6 +257,7 @@ fn guessed(
         walk,
         context,
         full,
+        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
@@ -243,6 +271,25 @@ fn guessed(
         })
     };
     match *guess {
+        Guess::File(name) => {
+            let symbols = shape::is_symbol_name(name)
+                .then(|| symbol::search(name, walk, context, full))
+                .transpose()?;
+            if let Some(symbols) = symbols.as_ref().filter(|s| s.total_found > 0) {
+                return show(symbols);
+            }
+            let text = content::search(name, walk, false, context, full)?;
+            // `Store.json` may be a member of another type, which only the
+            // symbol search says.
+            match &symbols {
+                Some(symbols) if text.total_found == 0 => show(symbols),
+                _ => show(&text),
+            }
+        }
+        Guess::Word(word) if expand > 0 => show(&symbol::search(word, walk, context, full)?),
+        Guess::Phrase(phrase) if expand > 0 => {
+            show(&content::search(phrase, walk, false, context, full)?)
+        }
         Guess::Word(word) => {
             let symbols = symbol::search(word, walk, context, full)?;
             if symbols.definitions > 0 || !symbols.skipped.unread_sides.is_empty() {
@@ -265,7 +312,8 @@ fn guessed(
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
             let other = other_reading(&text, query);
-            if text.total_found > 0 || !text.past_line_bound.is_empty() || other.is_some() {
+            let as_regex = matches!(other, Some(OtherReading::Regex { .. }));
+            if text.total_found > 0 || !text.past_line_bound.is_empty() || as_regex {
                 return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
             let missing = walk.scope.join(path);
@@ -314,11 +362,49 @@ fn guessed(
     }
 }
 
-/// Another way to read a query that `found` nothing, when a search for it over
-/// the same walk finds something: a text or name with a sign of a pattern as
-/// that pattern, and a text that lists names as any of them.
+/// Another way to read a query that `found` nothing: as a regex that finds
+/// something, else as the path of a file that is not there.
 fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
-    if found.total_found > 0 || matches!(query.find, Find::Regex(_)) {
+    if found.total_found > 0 {
+        return None;
+    }
+    as_regex(found, query).or_else(|| match query.find {
+        Find::Guess(Guess::Path(path) | Guess::File(path)) => {
+            let missing = query.walk.scope.join(path);
+            let named = files_named_as(&missing, query.walk);
+            let similar = named.is_empty().then(|| suggest_similar(&missing));
+            Some(OtherReading::File {
+                path: path.to_owned(),
+                named,
+                similar: similar.flatten(),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// The files `walk` visits that have the name of the one at `path`, in path
+/// order.
+fn files_named_as(path: &Path, walk: Walk<'_>) -> Vec<PathBuf> {
+    // The search already ran this walk, so its glob is valid.
+    let Ok(builder) = walk_builder(walk) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = builder
+        .build()
+        .flatten()
+        .map(ignore::DirEntry::into_path)
+        .filter(|file| file.file_name() == path.file_name() && file.is_file())
+        .collect();
+    files.sort_unstable();
+    files
+}
+
+/// The regex a query that found nothing may have meant, when a search for it
+/// over the same walk finds something: a text or name with a sign of a pattern
+/// as that pattern, and a text that lists names as any of them.
+fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
+    if let Find::Regex(_) = query.find {
         return None;
     }
     let text = found.query.as_str();
@@ -334,7 +420,7 @@ fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading
     let matches = content::search(&pattern, query.walk, true, None, false)
         .ok()?
         .total_found;
-    (matches > 0).then_some(OtherReading {
+    (matches > 0).then_some(OtherReading::Regex {
         reading,
         pattern,
         matches,
@@ -868,7 +954,7 @@ mod tests {
         std::fs::write(tmp.path().join("calls.rs"), code).unwrap();
         let run = |budget| {
             let flags = crate::Flags {
-                callers: true,
+                kind: Some(Kind::Callers),
                 expand: Some(100),
                 full: true,
                 budget,
@@ -1801,8 +1887,17 @@ mod tests {
 
     /// What the CLI answers `query` in `dir`, with no flags.
     fn cli(query: &str, dir: &Path) -> Result<String, Error> {
+        asked(None, query, dir)
+    }
+
+    /// What the CLI answers `query` in `dir`, with no flag but `--kind`.
+    fn asked(kind: Option<Kind>, query: &str, dir: &Path) -> Result<String, Error> {
         let walk = Walk::new(dir, WalkConfig::default());
-        crate::run(query, walk, crate::Flags::default(), &OutlineCache::new())
+        let flags = crate::Flags {
+            kind,
+            ..crate::Flags::default()
+        };
+        crate::run(query, walk, flags, &OutlineCache::new())
     }
 
     /// The caller search of `names` in `dir`.
@@ -2170,7 +2265,8 @@ mod tests {
     }
 
     /// Every way the CLI reads a query as text or a name says how to ask for
-    /// the pattern, when the pattern finds something.
+    /// the pattern, when the pattern finds something, and so does a declared
+    /// kind.
     #[test]
     fn an_empty_cli_answer_names_the_pattern_that_finds_something() {
         let dir = folder(&[("m.rs", "use a/b;\nfn probe() {}\nfn other() {}\n")]);
@@ -2182,12 +2278,14 @@ mod tests {
             ("absent|a/b", "1 match"),
         ] {
             let note = format!(
-                "0 matches\n\n> Read as literal text. `/{query}/` reads it as a pattern: {matches}."
+                "0 matches\n\n> Read as literal text. `--kind regex` reads it as a pattern: {matches}."
             );
-            let out = cli(query, dir.path()).unwrap();
-            assert!(out.contains(&note), "{out}");
-            let asked = cli(&format!("/{query}/"), dir.path()).unwrap();
-            assert!(asked.contains(&format!("— {matches}\n")), "{asked}");
+            for kind in [None, Some(Kind::Content), Some(Kind::Symbol)] {
+                let out = asked(kind, query, dir.path()).unwrap();
+                assert!(out.contains(&note), "{kind:?}: {out}");
+            }
+            let found = asked(Some(Kind::Regex), query, dir.path()).unwrap();
+            assert!(found.contains(&format!("— {matches}\n")), "{found}");
         }
         let nothing = cli("^absent ", dir.path()).unwrap();
         assert!(nothing.contains("0 matches\n\n("), "{nothing}");
@@ -2212,12 +2310,7 @@ mod tests {
             let names: Vec<_> = headers.map(|h| h.split('"').nth(1).unwrap()).collect();
             assert_eq!(names, read, "{out}");
         }
-        let walk = Walk::new(dir.path(), WalkConfig::default());
-        let flags = crate::Flags {
-            callers: true,
-            ..crate::Flags::default()
-        };
-        let out = crate::run("call, res", walk, flags, &OutlineCache::new()).unwrap();
+        let out = asked(Some(Kind::Callers), "call, res", dir.path()).unwrap();
         assert_eq!(out.matches("# Callers of ").count(), 2, "{out}");
     }
 
