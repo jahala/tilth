@@ -8,7 +8,6 @@ use crate::fit::counted;
 use crate::format::{names_phrase, noun, rel, skipped_files_note, span};
 use crate::types::{Skip, estimate_tokens};
 use tilth_core::LineRange;
-use tilth_core::program::shown;
 
 use super::answer::{Answer, CommitSummary, Function, Nothing};
 use super::change::{
@@ -300,7 +299,7 @@ fn format_function_detail(
     on_disk: bool,
     budget: Option<u64>,
 ) -> String {
-    let path = shown::path(&overlay.path);
+    let path = shown_path(&overlay.path);
     let mut sections = Vec::new();
     let (head, how) = match function {
         Function::NotFound(fn_name) => {
@@ -1071,6 +1070,19 @@ mod tests {
                 "{label}: {out}"
             );
             assert_eq!(out.contains("with tilth_read"), reads, "{label}: {out}");
+        }
+    }
+
+    #[test]
+    fn every_view_of_a_file_heads_its_answer_with_the_same_path() {
+        let change = make_change("run", ChangeType::Edited(Edit::Body));
+        let overlay = make_overlay("./new/a.rs", vec![change]);
+        for view in [
+            format_file_detail(&overlay, &[], None),
+            function_detail(&overlay, "run", None),
+            function_detail(&overlay, "gone", None),
+        ] {
+            assert!(view.starts_with("# Diff: new/a.rs "), "{view}");
         }
     }
 
