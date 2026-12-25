@@ -1,9 +1,9 @@
 //! The one parser: a text and a grammar give a tree, within bounds.
 
 use std::cell::Cell;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, RangeInclusive};
 
-use crate::conflict::{self, Sides};
+use crate::conflict::{self, Side, Sides};
 
 /// The most text the lexer is handed at once. A grammar's scanner can read
 /// through the whole text within one parse operation, so each chunk read
@@ -91,7 +91,11 @@ pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::
     let mut best = read(&[]);
     if !matches!(best, Some((0, _))) {
         let conflicts = conflict::find(text);
-        for sides in [Sides::Both, Sides::Ours, Sides::Theirs] {
+        for sides in [
+            Sides::Both,
+            Sides::One(Side::Ours),
+            Sides::One(Side::Theirs),
+        ] {
             if conflicts.is_empty() || matches!(best, Some((0, _))) {
                 break;
             }
@@ -103,6 +107,34 @@ pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::
         }
     }
     best.map(|(_, tree)| tree)
+}
+
+/// What `read`, the [`tree`] of `text`, left out of its merge conflicts: the
+/// tree of the text with the other side of each, and the lines of those
+/// sides. `None` where it left no side out.
+#[must_use]
+pub fn unread_sides(
+    grammar: &tree_sitter::Language,
+    text: &str,
+    read: &tree_sitter::Tree,
+) -> Option<(tree_sitter::Tree, Vec<RangeInclusive<u32>>)> {
+    let ranges = read.included_ranges();
+    // A text read as written is one range.
+    if ranges.len() == 1 {
+        return None;
+    }
+    let conflicts = conflict::find(text);
+    let side = conflict::left_out(&conflicts, &ranges)?;
+    let tree = tree_of(
+        grammar,
+        text,
+        &conflict::code_ranges(&conflicts, Sides::One(side)),
+    )?;
+    let lines = conflicts.iter().map(|conflict| conflict.side(side));
+    let lines = lines
+        .filter(|side| side.start_byte < side.end_byte)
+        .map(|side| side.start_point.row as u32 + 1..=side.end_point.row as u32);
+    Some((tree, lines.collect()))
 }
 
 /// `text` parsed with `grammar` without its conflict markers, as [`tree`]

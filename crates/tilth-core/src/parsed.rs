@@ -1,5 +1,7 @@
+use std::ops::RangeInclusive;
+
 use crate::lang::outline_language;
-use crate::parser::tree;
+use crate::parser::{tree, unread_sides};
 use crate::types::Lang;
 
 /// A text and its syntax tree. The tree is always of this text: the fields
@@ -35,6 +37,17 @@ impl Parsed {
     #[must_use]
     pub fn lang(&self) -> Lang {
         self.lang
+    }
+
+    /// The text parsed with the side of each merge conflict that this parse
+    /// left out in place of the one it read, and the lines of those sides.
+    /// `None` where it left no side out.
+    #[must_use]
+    pub fn unread_sides(&self) -> Option<(Self, Vec<RangeInclusive<u32>>)> {
+        let grammar = outline_language(self.lang)?;
+        let (tree, lines) = unread_sides(&grammar, &self.text, &self.tree)?;
+        let (text, lang) = (self.text.clone(), self.lang);
+        Some((Self { text, lang, tree }, lines))
     }
 
     /// The lines of the text, by the rows of the tree. A line the parse left

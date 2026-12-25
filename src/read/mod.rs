@@ -1151,6 +1151,7 @@ pub(crate) mod tests {
     use super::*;
     use print::empty_view;
     use std::fmt::Write as _;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::program::table::spec;
     use tilth_core::Lang;
 
@@ -2932,6 +2933,34 @@ pub(crate) mod tests {
             &OutlineCache::new(),
         )
         .unwrap()
+    }
+
+    /// An outline and a signature view of a file with a merge conflict say
+    /// which side of it they leave out, where that side has more to list.
+    #[test]
+    fn an_outline_names_the_unread_side_of_a_conflict_that_holds_more() {
+        let views = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("m.rs");
+            std::fs::write(&path, text).unwrap();
+            let cache = OutlineCache::new();
+            let outline = read_whole(&path, View::Auto { anchors: false }, Some(1), &cache);
+            let signature = read_whole(&path, View::Signature, None, &cache);
+            [
+                (outline.unwrap(), "[outline]"),
+                (signature.unwrap(), "[signature]"),
+            ]
+        };
+        let note = "1 side of a merge conflict holds more entries and was not read: lines 7-8";
+        for (out, mode) in views(UNREAD_THEIRS_FIXTURE) {
+            assert!(out.contains(&format!("{mode}\n\n> {note}\n")), "{out}");
+        }
+        let body_alone =
+            "fn a() {\n<<<<<<< HEAD\n    if x {\n=======\n    while y {\n>>>>>>> topic\n    }\n}\n";
+        for (out, mode) in views(body_alone) {
+            assert!(out.contains(mode), "{out}");
+            assert!(!out.contains("conflict"), "{out}");
+        }
     }
 
     /// A Python file of one class with `methods` methods, each with a long
