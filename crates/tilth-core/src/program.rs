@@ -67,9 +67,9 @@ pub mod siblings {
 }
 pub mod source {
     pub use crate::source::{
-        BINARY_WINDOW, LineBlocks, MAX_FILE_SIZE, MAX_LINE_LEN, OpenFile, STREAM_CHUNK,
-        StreamFinder, file_holds, file_mentions, into_text, is_binary, max_file_size_label, read,
-        read_chunks, read_source, read_to_string, strip_bom, strip_bom_bytes,
+        BINARY_WINDOW, LineBlocks, MAX_FILE_SIZE, MAX_LINE_LEN, OpenFile, STREAM_CHUNK, file_holds,
+        file_mentions, into_text, is_binary, max_file_size_label, read, read_chunks, read_source,
+        read_to_string, strip_bom, strip_bom_bytes,
     };
 }
 pub mod spec {

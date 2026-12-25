@@ -1,33 +1,24 @@
 //! Per-request wall-clock timeout wrapper for synchronous tool calls.
 //!
-//! Rust has no sync-world equivalent of Java's `Future.get(timeout, unit)`, so
-//! we spawn a fresh thread per call, wait on a `crossbeam_channel` bounded(1)
-//! with `select! { default(timeout) => ... }`, and detach the worker on timeout.
-//!
-//! Because Rust cannot forcibly cancel a running thread, a timed-out worker
-//! keeps running until its `FnOnce` completes. The timeout sets the
-//! [`Cancel`] the work was handed, so its walks stop at their next entry;
-//! work that is not a walk runs to its end. A bounded counter
-//! ([`ThreadTracker`]) tracks how many detached workers are still in flight and
-//! refuses new work at [`MAX_ABANDONED_THREADS`] to prevent unbounded thread
-//! accumulation on pathologically slow operations.
-//!
-//! [`ThreadCoord`] is a `RUNNING` → (`TIMED_OUT` | `FINISHED`) CAS state
-//! machine that guarantees the tracker is incremented and decremented exactly
-//! once per spawn even when the worker's channel send races the main
-//! thread's deadline.
+//! Each call runs on a fresh thread, and the caller waits for its outcome or
+//! for the limit, whichever comes first. A thread cannot be stopped from
+//! outside, so one past its limit is abandoned: it keeps running until its
+//! work returns. The timeout sets the [`Cancel`] the work was handed, so its
+//! walks stop at their next entry; work that is not a walk runs to its end.
+//! A [`ThreadTracker`] counts the abandoned threads still running, and new
+//! work is refused at [`MAX_ABANDONED_THREADS`], so that slow operations do
+//! not pile up threads without bound.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{RecvError, bounded, select};
 use tilth_core::Cancel;
 
 /// Warn-once threshold: print a single stderr line the first time the
-/// abandoned-thread count crosses this value. The deadline arm checks
-/// `if n == ABANDONED_THREAD_WARN { ... }` — deliberately `==`, not `>=`, so
-/// the operator gets one signal at the threshold rather than a flood as each
+/// abandoned-thread count crosses this value. [`Call::wait`] checks for
+/// `==`, deliberately not `>=`, so the operator gets one signal at the threshold rather than a flood as each
 /// subsequent timeout piles on. The hard cap at [`MAX_ABANDONED_THREADS`]
 /// stops accepting work entirely, so silence past this point is bounded.
 const ABANDONED_THREAD_WARN: usize = 3;
@@ -37,7 +28,8 @@ pub(crate) const MAX_ABANDONED_THREADS: usize = 8;
 
 /// Live count of threads that timed out and are still running in the background.
 /// Owned by `Services`, so tests instantiate their own instance rather than
-/// serializing on a global.
+/// serializing on a global. The count guards no other memory, so its
+/// operations are `Relaxed`.
 pub(crate) struct ThreadTracker {
     count: AtomicUsize,
 }
@@ -49,127 +41,105 @@ impl ThreadTracker {
         }
     }
 
-    /// `Acquire` here pairs with the `AcqRel` RMWs in `record_timeout` and
-    /// `record_finish_after_timeout`. `Relaxed` would suffice for the counter
-    /// value alone (atomic RMWs are atomic at any ordering); we pay the cheap
-    /// upgrade so the pairing is canonical and the next reader doesn't have
-    /// to re-derive that the value is consistent with the rest of the spawn
-    /// state machine.
     pub(crate) fn is_at_cap(&self) -> bool {
-        self.count.load(Ordering::Acquire) >= MAX_ABANDONED_THREADS
+        self.count.load(Ordering::Relaxed) >= MAX_ABANDONED_THREADS
     }
 
-    /// `AcqRel` is the canonical pessimistic ordering for an RMW that's read
-    /// from another thread: documents intent better than `Release` alone, and
-    /// guarantees the RMW sees any prior `Release` write to this atomic before
-    /// computing its new value. The cost is negligible on x86 and one extra
-    /// barrier on weakly-ordered architectures.
+    /// Count a thread as abandoned, and say how many are.
     fn record_timeout(&self) -> usize {
-        self.count.fetch_add(1, Ordering::AcqRel) + 1
+        self.count.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn record_finish_after_timeout(&self) {
-        self.count.fetch_sub(1, Ordering::AcqRel);
+        self.count.fetch_sub(1, Ordering::Relaxed);
     }
 
     #[cfg(test)]
     pub(crate) fn current(&self) -> usize {
-        self.count.load(Ordering::Acquire)
+        self.count.load(Ordering::Relaxed)
     }
 
     /// Pre-load the counter to the hard cap so callers can assert the
     /// `is_at_cap()` branch without launching real timeouts.
     #[cfg(test)]
     pub(crate) fn saturate(&self) {
-        self.count.store(MAX_ABANDONED_THREADS, Ordering::Release);
+        self.count.store(MAX_ABANDONED_THREADS, Ordering::Relaxed);
     }
 }
 
-/// Per-request coordination between the main thread and the worker thread.
-/// Exactly one of `claim_timeout` / `claim_finish` wins, so the tracker count
-/// is updated at most once per spawn even when a worker's send and the main
-/// thread's `select!` deadline race.
-struct ThreadCoord {
-    state: AtomicU8,
-    /// Handed to the work, and set when the main thread claims the timeout,
-    /// so the work's walks stop and the thread ends.
+/// One call, between the thread that waits for it and the thread that works.
+/// One lock decides whether the work ended or was abandoned, so an outcome
+/// that is there is never dropped, and a thread is counted as abandoned
+/// before it can count itself ended.
+struct Call<R> {
+    slot: Mutex<Slot<R>>,
+    ended: Condvar,
+    /// Handed to the work, and set when the call is abandoned, so the work's
+    /// walks stop and the thread ends.
     cancel: Cancel,
-    /// Set to `true` after the main thread has incremented the tracker. The
-    /// worker thread, if it lost the CAS to `TIMED_OUT`, must wait for this
-    /// flag before decrementing — otherwise it could race ahead of the
-    /// increment and underflow the counter.
-    timeout_acked: AtomicBool,
 }
 
-impl ThreadCoord {
-    const RUNNING: u8 = 0;
-    const TIMED_OUT: u8 = 1;
-    const FINISHED: u8 = 2;
+struct Slot<R> {
+    /// What the work came to, once it has ended.
+    outcome: Option<Result<R, SpawnFailure>>,
+    /// The caller stopped waiting.
+    abandoned: bool,
+}
 
+impl<R> Call<R> {
     fn new() -> Self {
         Self {
-            state: AtomicU8::new(Self::RUNNING),
+            slot: Mutex::new(Slot {
+                outcome: None,
+                abandoned: false,
+            }),
+            ended: Condvar::new(),
             cancel: Cancel::default(),
-            timeout_acked: AtomicBool::new(false),
         }
     }
 
-    /// Main-thread side. Returns true if we transitioned `RUNNING` → `TIMED_OUT`;
-    /// the caller must then increment the tracker and call `ack_timeout`.
-    /// False means the worker already reached `FINISHED` — no counter change.
-    fn claim_timeout(&self) -> bool {
-        self.state
-            .compare_exchange(
-                Self::RUNNING,
-                Self::TIMED_OUT,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok()
+    fn slot(&self) -> MutexGuard<'_, Slot<R>> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Worker-thread side. Returns true if we transitioned `RUNNING` → `FINISHED`;
-    /// no counter change needed. False means the main thread already flipped
-    /// to `TIMED_OUT` and will increment — the caller must wait for
-    /// `timeout_acked` and then decrement to undo it.
-    fn claim_finish(&self) -> bool {
-        self.state
-            .compare_exchange(
-                Self::RUNNING,
-                Self::FINISHED,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-    }
-
-    fn ack_timeout(&self) {
-        self.timeout_acked.store(true, Ordering::Release);
-    }
-
-    /// Spin until the main thread signals the tracker increment is visible.
-    /// The main thread runs only a single counter update between `claim_timeout`
-    /// and `ack_timeout`, so this loop terminates promptly in practice.
-    ///
-    /// `spin_loop()` is a CPU pipeline hint, not a scheduler yield — on a
-    /// single-CPU container where the worker was scheduled before the main
-    /// thread, a pure spin would burn the worker's full quantum (~10ms) before
-    /// the main thread gets a turn to set the flag. The trailing `yield_now()`
-    /// surrenders the rest of the quantum so the ack becomes visible in tens
-    /// of microseconds instead.
-    fn wait_for_timeout_ack(&self) {
-        while !self.timeout_acked.load(Ordering::Acquire) {
-            std::hint::spin_loop();
-            std::thread::yield_now();
+    /// The working thread's side: hand over what the work came to. An
+    /// abandoned one is dropped, and its thread leaves the count.
+    fn end(&self, outcome: Result<R, SpawnFailure>, tracker: &ThreadTracker) {
+        let mut slot = self.slot();
+        if slot.abandoned {
+            tracker.record_finish_after_timeout();
+        } else {
+            slot.outcome = Some(outcome);
+            self.ended.notify_one();
         }
+    }
+
+    /// The caller's side: what the work came to, waiting up to `timeout` for
+    /// it. Work that has not ended by then is abandoned.
+    fn wait(&self, timeout: Duration, tracker: &ThreadTracker) -> Result<R, SpawnFailure> {
+        let (mut slot, _) = self
+            .ended
+            .wait_timeout_while(self.slot(), timeout, |slot| slot.outcome.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(outcome) = slot.outcome.take() {
+            return outcome;
+        }
+        slot.abandoned = true;
+        let abandoned = tracker.record_timeout();
+        drop(slot);
+        self.cancel.set();
+        if abandoned == ABANDONED_THREAD_WARN {
+            crate::diag::emit(format_args!(
+                "tilth: warning: {abandoned} abandoned threads still running. \
+                 Consider reducing scope or increasing TILTH_TIMEOUT."
+            ));
+        }
+        Err(SpawnFailure::Timeout)
     }
 }
 
-/// Reasons a `spawn_with_timeout` call did not return a value. Marked
-/// `#[non_exhaustive]` so a future failure mode (e.g. OS-level thread spawn
-/// failure) can be added without churning every call site.
+/// Reasons a `spawn_with_timeout` call did not return a value.
 #[derive(Debug, PartialEq)]
-#[non_exhaustive]
 pub(crate) enum SpawnFailure {
     Timeout,
     Panic,
@@ -189,61 +159,15 @@ where
     F: FnOnce(&Cancel) -> R + Send + 'static,
     R: Send + 'static,
 {
-    let (tx, rx) = bounded::<R>(1);
-    let coord = Arc::new(ThreadCoord::new());
-    let coord_worker = Arc::clone(&coord);
-    let tracker_worker = Arc::clone(tracker);
-
-    let handle = std::thread::spawn(move || {
-        // catch_unwind ensures claim_finish / record_finish_after_timeout run
-        // even if work() panics after the main thread has already timed out.
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&coord_worker.cancel)));
-        if let Ok(val) = result {
-            // The send fails only when the caller stopped waiting after its
-            // timeout; the result is then unwanted and is dropped with it.
-            let _ = tx.send(val);
-        }
-        // tx is dropped here on panic, so main thread gets RecvError.
-        if !coord_worker.claim_finish() {
-            // Main thread already claimed the timeout. It will increment the
-            // tracker before signalling `timeout_acked`; wait for that signal
-            // before decrementing so we cannot underflow the counter.
-            coord_worker.wait_for_timeout_ack();
-            tracker_worker.record_finish_after_timeout();
-        }
+    let call = Arc::new(Call::new());
+    let (worker, count) = (Arc::clone(&call), Arc::clone(tracker));
+    std::thread::spawn(move || {
+        // Caught, so that a panic too is an outcome, and an abandoned thread
+        // leaves the count however its work ends.
+        let outcome = catch_unwind(AssertUnwindSafe(|| work(&worker.cancel)));
+        worker.end(outcome.map_err(|_| SpawnFailure::Panic), &count);
     });
-
-    select! {
-        recv(rx) -> msg => match msg {
-            Ok(result) => {
-                // The worker has delivered its result and only has its own
-                // bookkeeping left. Joining just waits for that; it catches
-                // its own panics, so the join has no error to report.
-                let _ = handle.join();
-                Ok(result)
-            }
-            Err(RecvError) => Err(SpawnFailure::Panic),
-        },
-        default(timeout) => {
-            // Claim the timeout before touching the tracker so a concurrent
-            // `is_at_cap()` cannot observe an inflated count that we then roll
-            // back. If the worker already won the CAS, we leave the tracker
-            // alone entirely.
-            if coord.claim_timeout() {
-                coord.cancel.set();
-                let n = tracker.record_timeout();
-                coord.ack_timeout();
-                if n == ABANDONED_THREAD_WARN {
-                    crate::diag::emit(format_args!(
-                        "tilth: warning: {n} abandoned threads still running. \
-                         Consider reducing scope or increasing TILTH_TIMEOUT."
-                    ));
-                }
-            }
-            Err(SpawnFailure::Timeout)
-        }
-    }
+    call.wait(timeout, tracker)
 }
 
 /// A call's time limit, counted from when the call started. Work run
@@ -292,7 +216,9 @@ pub(crate) mod tests {
     use std::ops::ControlFlow;
     use std::path::Path;
 
-    use crossbeam_channel::{Receiver, Sender, unbounded};
+    use std::sync::atomic::AtomicBool;
+
+    use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
     use tilth_core::program::walk::walker;
     use tilth_core::{Walk, WalkConfig};
 
@@ -368,28 +294,58 @@ pub(crate) mod tests {
         wait_for_no_abandoned(&tracker);
     }
 
-    /// Drives the real CAS path: a short-timeout `spawn_with_timeout` call
-    /// races against a worker that sleeps past the deadline. The main thread
-    /// must win the CAS (increment), and the worker must observe the lost CAS
-    /// when it eventually exits (decrement). Ends with the counter back at zero.
+    /// A thread is counted from its timeout until its work returns, a panic
+    /// included.
     #[test]
-    fn abandoned_counter_roundtrips_through_cas() {
+    fn an_abandoned_thread_is_counted_until_its_work_returns() {
         let tracker = Arc::new(ThreadTracker::new());
-        assert_eq!(tracker.current(), 0);
-
-        let result: Result<(), SpawnFailure> =
-            spawn_with_timeout(&tracker, Duration::from_millis(20), |_| {
-                std::thread::sleep(Duration::from_millis(200));
-            });
-
-        assert_eq!(result, Err(SpawnFailure::Timeout));
-        assert_eq!(tracker.current(), 1, "timeout must increment tracker");
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while tracker.current() > 0 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
+        for panics in [false, true] {
+            let (go, go_rx) = bounded::<()>(0);
+            let result: Result<(), SpawnFailure> =
+                spawn_with_timeout(&tracker, Duration::from_millis(1), move |_| {
+                    let _ = go_rx.recv();
+                    assert!(!panics, "boom");
+                });
+            assert_eq!(result, Err(SpawnFailure::Timeout));
+            assert_eq!(tracker.current(), 1);
+            go.send(()).unwrap();
+            wait_for_no_abandoned(&tracker);
         }
-        assert_eq!(tracker.current(), 0, "worker exit must decrement tracker");
+    }
+
+    /// Work can end between the moment its limit runs out and the moment the
+    /// caller looks. Its answer is there, so the caller gets it, and its
+    /// thread was never abandoned.
+    #[test]
+    fn work_that_ended_gives_its_answer_with_no_time_left() {
+        let tracker = ThreadTracker::new();
+        let call = Call::new();
+        call.end(Ok(42), &tracker);
+        assert_eq!(call.wait(Duration::ZERO, &tracker), Ok(42));
+        assert!(!call.cancel.is_set());
+        assert_eq!(tracker.current(), 0);
+    }
+
+    /// The same race as it happens: work that ends about when its limit runs
+    /// out was either stopped, or gives its answer.
+    #[test]
+    fn work_that_ends_at_its_limit_is_stopped_or_gives_its_answer() {
+        const LIMIT: Duration = Duration::from_micros(100);
+        let tracker = Arc::new(ThreadTracker::new());
+        for turn in 0..2_000 {
+            let work = LIMIT + Duration::from_nanos(turn % 400 * 100);
+            let (tx, rx) = bounded(1);
+            let started = Instant::now();
+            let answer = spawn_with_timeout(&tracker, LIMIT, move |cancel| {
+                let _ = tx.send(cancel.clone());
+                while started.elapsed() < work {
+                    std::hint::spin_loop();
+                }
+            });
+            let stopped = rx.recv_timeout(HANG).unwrap().is_set();
+            assert_eq!(answer.is_err(), stopped, "{answer:?}, stopped: {stopped}");
+        }
+        wait_for_no_abandoned(&tracker);
     }
 
     #[test]

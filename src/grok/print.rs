@@ -107,7 +107,8 @@ impl Page<'_> {
         if others > 0 {
             let _ = writeln!(
                 out,
-                "\n> ambiguous: {others} other {} this name — re-run with --scope to narrow",
+                "\n> ambiguous: {others} other {} this name; \
+                 set the target to `path:line` or `Type.name` for one of them",
                 noun(others, "definition matches", "definitions match"),
             );
         }

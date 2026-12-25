@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use tilth_core::program::callees::ResolvedCallee;
-use tilth_core::{Caller, CallerMatch, LineRange, OutlineKind, SymbolPath, UnreadSide};
+use tilth_core::{Caller, CallerMatch, LineRange, SymbolPath, UnreadSide};
 
 use crate::types::{Capped, Skipped};
 
@@ -56,7 +56,6 @@ pub(crate) struct ResolvedTarget {
     pub name: String,
     pub path: PathBuf,
     pub lines: LineRange,
-    pub kind: OutlineKind,
     pub signature: Option<String>,
     pub doc: Option<String>,
     /// Count of *other* matching definitions when resolving by name.

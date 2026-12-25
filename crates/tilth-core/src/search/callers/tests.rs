@@ -763,6 +763,61 @@ fn a_call_site_names_the_owner_it_is_written_through() {
     }
 }
 
+/// What names the object or the type the code is in is each language's own:
+/// PHP's `$this` and `static`, the name a Go method gives its receiver.
+#[test]
+fn a_call_on_the_object_the_code_is_in_names_its_type() {
+    let own = Some("Engine");
+    for (file, source, want) in [
+        (
+            "m.php",
+            "<?php\nclass Engine {\n function go($o) {\n  $this->run();\n  $this?->run();\n  \
+             static::run();\n  self::run();\n  parent::run();\n  $o->run();\n }\n}\n",
+            &[own, own, own, own, Some("parent"), Some("$o")][..],
+        ),
+        (
+            "m.go",
+            "package m\nfunc (t *Engine) Go(o *Engine) {\n t.run()\n o.run()\n \
+             f := func() { t.run() }\n}\nfunc free(t *Engine) { t.run() }\n",
+            &[own, Some("o"), own, Some("t")],
+        ),
+        (
+            "m.ex",
+            "defmodule Engine do\n def go(), do: __MODULE__.run()\nend\n",
+            &[own],
+        ),
+        (
+            "m.js",
+            "class Engine {\n go(self) {\n  this.run();\n  self.run();\n }\n}\n",
+            &[own, Some("self")],
+        ),
+    ] {
+        let sites = sites(file, source, "run", CallerMatch::named_owner);
+        let named: Vec<_> = sites.iter().map(|(_, owner)| owner.as_deref()).collect();
+        assert_eq!(named, want, "{file}");
+    }
+}
+
+/// Rust's `self::` and `super::` name a module, by where the call is.
+#[test]
+fn a_call_through_the_module_around_it_names_that_module() {
+    let till = "fn go() { self::run(); super::run(); }\n\
+                impl Engine { fn go() { self::run(); Self::run(); } }\n\
+                mod tests {\n fn a() { super::run(); }\n fn b() { assert!(super::run()); }\n \
+                fn c() { self::run(); }\n mod inner { fn d() { super::run(); super::super::run(); } }\n}\n";
+    let named = |file: &str| -> Vec<Option<String>> {
+        let sites = sites(file, till, "run", CallerMatch::named_owner);
+        sites.into_iter().map(|(_, owner)| owner).collect()
+    };
+    let want = |file: &'static str| {
+        [
+            file, "super", file, "Engine", file, file, "tests", "tests", file,
+        ]
+        .map(|name| Some(name.to_owned()))
+    };
+    assert_eq!(named("till.rs"), want("till"));
+}
+
 /// A name that starts at the root is written through what follows that, never
 /// through the code before it.
 #[test]

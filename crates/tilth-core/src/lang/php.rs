@@ -88,6 +88,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[],
     call_forms: CallForms {
+        own: &["$this", "self", "static"],
         bases: Bases::Typed(&["base_clause", "class_interface_clause"]),
         type_mark: Some("new"),
         ..CallForms::PLAIN

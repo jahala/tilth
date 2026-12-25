@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::spec::{LangSpec, ModuleAround, OwnObject};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
     DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, first_line, node_text_simple,
@@ -207,9 +208,12 @@ fn is_member_name(s: &str) -> bool {
     is_word(s)
 }
 
-/// Qualifiers that name the type or instance a call is written in, not a
-/// type by its name: `Self::new`, `self.run`, `this.handle`, `cls.build`.
-const SELF_QUALIFIERS: &[&str] = &["Self", "self", "this", "cls"];
+/// Whether `word` names, in some language, the object or the type the code is
+/// in: `Self::new`, `self.run`, `this.handle`, `cls.build`.
+fn names_own(word: &str) -> bool {
+    let mut languages = Lang::ALL.iter();
+    languages.any(|lang| spec(*lang).call_forms.own.contains(&word))
+}
 
 /// The segments of a qualified name, at every `::`, `.` and `\`:
 /// `crate::m::A::run` gives `crate`, `m`, `A`, `run`. A name
@@ -231,15 +235,14 @@ fn segments(name: &str) -> Vec<&str> {
 /// when the two agree on every segment they both have, counted from the
 /// end, so `Accounts.get_user` and `crate::m::A::run` name `A`'s `run`.
 /// A bare query takes any owner. A qualified query needs an owner to
-/// compare. A qualifier from `SELF_QUALIFIERS` stands for whatever type
-/// holds the name, so it matches any owner, and never a definition with
-/// none.
+/// compare. A qualifier such as `self` stands for whatever type holds the
+/// name, so it matches any owner, and never a definition with none.
 #[must_use]
 pub fn names_definition(query: &str, defined: &str, owner: Option<&str>) -> bool {
     let wanted = segments(query);
     let mut path: Vec<&str> = owner.map(segments).unwrap_or_default();
     path.extend(segments(defined));
-    if wanted.len() == 2 && SELF_QUALIFIERS.contains(&wanted[0]) {
+    if wanted.len() == 2 && names_own(wanted[0]) {
         return owner.is_some() && path.last() == wanted.last();
     }
     let shared = wanted.len().min(path.len());
@@ -333,7 +336,7 @@ pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Optio
 /// parentheses, as itself or as another type: `((IFile)this)`, `(self as Shape)`.
 fn own_object(receiver: &str) -> Option<&str> {
     let inner = receiver.strip_prefix('(')?.strip_suffix(')')?.trim();
-    let is_own = |word: &&str| SELF_QUALIFIERS.contains(word);
+    let is_own = |word: &&str| names_own(word);
     let first = inner.split(|c| !is_word_char(c)).next().filter(is_own);
     let is_as = |after: &str| {
         let mut words = after.split(|c: char| !is_word_char(c));
@@ -370,40 +373,58 @@ fn token_receiver(tokens: &str) -> &str {
     }
 }
 
-/// Whether `receiver`, what the call of `callee` is written through, is the
-/// object or the type the call is in: `self`, `$this`, or the name that the Go
-/// method around the call gives its receiver.
-pub(super) fn is_own(receiver: &str, callee: tree_sitter::Node, content: &str) -> bool {
-    let word = receiver.strip_prefix('$').unwrap_or(receiver);
-    if SELF_QUALIFIERS.contains(&word) || matches!(word, "static" | "__MODULE__") {
-        return true;
+/// Whether `receiver`, what the call of `callee` in `parsed` is written
+/// through, is the object or the type the call is in: `self`, `$this`, or the
+/// name that the Go method around the call gives its receiver.
+pub(super) fn is_own(receiver: &str, callee: tree_sitter::Node, parsed: &Parsed) -> bool {
+    let LangSpec {
+        call_forms,
+        siblings,
+        ..
+    } = spec(parsed.lang());
+    let text = parsed.text();
+    if call_forms.own.contains(&receiver) {
+        let around = call_forms.around;
+        return around.is_none_or(|module| module(receiver, callee, text).is_none());
     }
-    let method = std::iter::successors(callee.parent(), tree_sitter::Node::parent)
-        .find(|around| around.kind() == "method_declaration");
-    let own = method
-        .and_then(receiver_parameter)
-        .and_then(|parameter| parameter.child_by_field_name("name"));
-    own.is_some_and(|name| &content[name.byte_range()] == receiver)
+    let Some(OwnObject::Receiver(name)) = siblings.as_ref().map(|rules| &rules.own) else {
+        return false;
+    };
+    let own = std::iter::successors(callee.parent(), tree_sitter::Node::parent).find_map(name);
+    own.is_some_and(|name| &text[name.byte_range()] == receiver)
 }
 
-/// The owner a call's own syntax names for the definition it calls: its
-/// `qualifier` (see `call_qualifier`), or, when that is `self`, `Self`,
-/// `this` or `cls`, the last segment of the owner of its `caller`.
-#[must_use]
-pub(crate) fn named_owner<'a>(qualifier: Option<&'a str>, caller: &'a Caller) -> Option<&'a str> {
-    let qualifier = qualifier?;
-    if !SELF_QUALIFIERS.contains(&qualifier) {
-        return Some(qualifier);
+/// The owner that the syntax of the call of `callee`, in the file at `path`,
+/// names for the definition it calls, by its last name: the type of `caller`,
+/// the definition around the call, where that is called on its own object; the
+/// module that Rust's `super::` leads to in the file; else the last name the
+/// call is written through.
+pub(super) fn named_owner(
+    callee: tree_sitter::Node,
+    path: &Path,
+    parsed: &Parsed,
+    caller: &Caller,
+) -> Option<String> {
+    let text = parsed.text();
+    let receiver = receiver(callee, text)?;
+    if is_own(receiver, callee, parsed) {
+        let Caller::Definition(caller) = caller else {
+            return None;
+        };
+        let owner = caller.owner.as_deref()?;
+        return Some(split_qualified(owner).1.to_owned());
     }
-    match caller {
-        Caller::Definition(path) => path.owner.as_deref().map(|owner| split_qualified(owner).1),
-        Caller::TopLevel => None,
+    let around = spec(parsed.lang()).call_forms.around;
+    match around.and_then(|module| module(receiver, callee, text)) {
+        Some(ModuleAround::File(name)) => name(path),
+        Some(ModuleAround::Inline(name)) => Some(name.to_owned()),
+        Some(ModuleAround::Outside) | None => call_qualifier(callee, text),
     }
 }
 
 /// Whether a call found by the name of `owner`'s definition may call
 /// another definition of that name: its syntax does not name `owner`
-/// (`named`, see `named_owner`). `e.run()` and `Other::run()` may;
+/// (`named`, see `CallerMatch::named_owner`). `e.run()` and `Other::run()` may;
 /// `Engine::run()` and, inside `Engine`'s methods, `self.run()` call
 /// `Engine`'s. The owner is compared by its last segment (`Order` for
 /// `Shop.Order`), the one a call names. With no owner (`None`) there is
@@ -429,10 +450,11 @@ pub enum Holder {
 impl Holder {
     /// Whether a call found by the definition's name may call another
     /// definition of that name, given the owner its syntax names (`named`,
-    /// see [`named_owner`]). A member is judged by [`matched_by_name`]. A
-    /// top-level definition is called by its bare name or through its
-    /// module; a call through anything else (`errors.New()`, `o.New()`)
-    /// names another definition, or this one by an alias syntax cannot see.
+    /// see `CallerMatch::named_owner`). A member is judged by
+    /// [`matched_by_name`]. A top-level definition is called by its bare name
+    /// or through its module; a call through anything else (`errors.New()`,
+    /// `o.New()`) names another definition, or this one by an alias syntax
+    /// cannot see.
     #[must_use]
     pub fn matched_by_name(&self, named: Option<&str>) -> bool {
         match self {

@@ -8,7 +8,7 @@ use tree_sitter::Node;
 use crate::lang::import_rules::{
     Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
     Resolver, Statements, Target, compact, join_path, last_name, module_by_directory,
-    module_by_stem, source_by_shape, spelled_exactly, text, unquote,
+    source_by_shape, spelled_exactly, text, unquote,
 };
 use crate::lang::treesitter::has_child;
 use crate::lines::line_of;
@@ -534,13 +534,16 @@ fn try_module(base: &Path) -> Option<PathBuf> {
 /// The name an import gives `file`'s module: the library's for a library's
 /// root file, and the directory's for a `mod.rs`.
 fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
-    manifests.rust_library_name(file).or_else(|| {
-        if file.file_name().is_some_and(|name| name == "mod.rs") {
-            module_by_directory(file)
-        } else {
-            module_by_stem(file, manifests)
-        }
-    })
+    let library = manifests.rust_library_name(file);
+    library.or_else(|| file_module(file))
+}
+
+/// The name of the module `file` is, by its path.
+pub(super) fn file_module(file: &Path) -> Option<String> {
+    if file.file_name().is_some_and(|name| name == "mod.rs") {
+        return module_by_directory(file);
+    }
+    file.file_stem()?.to_str().map(str::to_owned)
 }
 
 /// The names a file gives only to items short of `pub`, which no other crate

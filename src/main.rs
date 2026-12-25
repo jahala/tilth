@@ -48,9 +48,10 @@ struct Cli {
     /// outline.
     query: Option<String>,
 
-    /// Directory to search within or resolve relative paths against.
-    #[arg(long, default_value = ".")]
-    scope: PathBuf,
+    /// Directory to search within or resolve relative paths against: the
+    /// current one when not given, or with --mcp the project the client names.
+    #[arg(long)]
+    scope: Option<PathBuf>,
 
     /// Respect .gitignore, .ignore, and Git exclude files while walking.
     #[arg(long)]
@@ -264,6 +265,13 @@ fn exit_codes() -> String {
         let _ = write!(table, "\n  {}  {}", exit as u8, exit.meaning());
     }
     table
+}
+
+impl Cli {
+    /// Where a query looks.
+    fn scope(&self) -> &Path {
+        self.scope.as_deref().unwrap_or_else(|| Path::new("."))
+    }
 }
 
 /// The command line. A command reads only the arguments after it, so one
@@ -567,21 +575,21 @@ fn diff(
 
 /// Serve MCP, JSON-RPC on stdio, until the client leaves.
 fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(), Failure> {
-    // Pass --scope to MCP if it's not the default ".". A scope that is
-    // not a directory stops the launch: the server used to ignore it
-    // and serve the directory it happened to start in.
-    let scope = if cli.scope.as_os_str() == "." {
-        None
-    } else {
-        let role = "the server serves a project directory";
-        Some(cli_dir(&cli.scope, role, config.walk).map_err(Failure::Scope)?)
-    };
+    // A scope that is not a directory stops the launch: the server used to
+    // ignore it and serve the directory it happened to start in.
+    let role = "the server serves a project directory";
+    let scope = cli
+        .scope
+        .as_deref()
+        .map(|scope| cli_dir(scope, role, config.walk))
+        .transpose()
+        .map_err(Failure::Scope)?;
     tilth::mcp::run(config, cli.edit, scope, launch_dir).map_err(Failure::Mcp)
 }
 
 fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
     let scope =
-        cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Scope)?;
+        cli_dir(cli.scope(), "--map draws a directory's tree", walk).map_err(Failure::Scope)?;
     let walk = Walk {
         glob: cli.glob.as_deref(),
         ..Walk::new(&scope, walk)
@@ -597,7 +605,7 @@ fn deps(
     launch_dir: io::Result<PathBuf>,
 ) -> Result<String, Failure> {
     let scope = cli_dir(
-        &cli.scope,
+        cli.scope(),
         "--deps analyzes the file named by the query, and scope is the directory \
          it looks for that file's dependents in",
         walk,
@@ -630,23 +638,20 @@ fn deps(
 
 /// The answer to `query`: a file, a list of files or a search.
 fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
-    let scope = scope::cli(&cli.scope, config.walk).map_err(Failure::Scope)?;
+    let scope = scope::cli(cli.scope(), config.walk).map_err(Failure::Scope)?;
     let walk = scope
         .walk(cli.glob.as_deref(), config.walk)
         .map_err(Failure::Scope)?;
 
-    // When piped (not a TTY), force full output — scripts expect raw content.
-    // This promotion exists for FilePath queries (return full file instead of
-    // outline) and is harmless for Glob (which ignores `full`). Search queries
-    // also receive `full=true` here but stay outline-only — they do not auto-
-    // expand on piping. See the `cli.full` guard on the expand override below.
-    let full = cli.full || !stdout_is_terminal();
+    // Scripts expect a file's raw content, so a pipe gets it whole, as
+    // `--full` does. Of the queries only a file read asks this.
+    let whole_file = cli.full || !stdout_is_terminal();
 
-    // Explicit `--full` on a search query means expand every match. Guarded on
-    // `cli.full` (NOT the piped-derived `full` above) so that subprocess /
-    // pipeline callers (Claude Code's Bash tool, CI scripts, `tilth foo | rg`)
-    // still receive the concise outline they want. They opt into expand-all by
-    // adding `--full` themselves. Explicit `--expand=N` still wins, 0 included.
+    // `--full` on a search also shows the source of its matches. That goes by
+    // the flag as typed and not by the pipe, so that subprocess / pipeline
+    // callers (Claude Code's Bash tool, CI scripts, `tilth foo | rg`) still
+    // receive the concise outline they want. Explicit `--expand=N` still
+    // wins, 0 included.
     // We over-apply to all query types: `tilth::run` reads `expand` only for
     // a search, so a read or a glob ignores it.
     let expand = compute_expand(cli.expand, cli.full);
@@ -658,7 +663,7 @@ fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
             cli.kind
         },
         section: cli.section.as_deref(),
-        full_cap: full.then_some(config.full_size_cap),
+        full_cap: whole_file.then_some(config.full_size_cap),
         expand,
         full: cli.full,
         budget: cli.budget,
@@ -795,16 +800,14 @@ fn configure_thread_pools(threads: Option<NonZeroUsize>) {
 /// - Bare `--full` with no `--expand` → `FULL_EXPAND_CAP` (50).
 /// - Neither flag → `None`: each search keeps its own default.
 ///
-/// Critically, `cli_full` is the *parsed* `--full` flag, NOT the piped-derived
-/// `full = cli.full || !stdout_is_terminal()` in `answer`. Subprocess / pipeline callers
+/// Critically, `cli_full` is the *parsed* `--full` flag, NOT the `whole_file` of
+/// `answer`, which a pipe sets too. Subprocess / pipeline callers
 /// (Claude Code's Bash tool, CI scripts, `tilth foo | rg`) must keep the
 /// concise outline by default; expand-all is opt-in via explicit `--full`.
 fn compute_expand(cli_expand: Option<usize>, cli_full: bool) -> Option<usize> {
-    /// `--budget` already bounds output, but `expand=usize::MAX` makes tilth
-    /// compute the expanded source for every match before truncating —
-    /// wasted parsing + rendering on pathological queries. 50 is well above
-    /// any practical "show me everything that matters" case (`MAX_MATCHES` is
-    /// 10 for symbol search anyway).
+    /// `--full` lists up to 100 matches, and the source of each one shown is
+    /// read and parsed before `--budget` cuts the answer. The first half,
+    /// best first, bounds that work; an explicit `--expand=N` goes past it.
     const FULL_EXPAND_CAP: usize = 50;
     match (cli_expand, cli_full) {
         (Some(n), _) => Some(n),

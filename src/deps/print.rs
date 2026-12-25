@@ -158,9 +158,14 @@ impl<'a> Page<'a> {
         let mut head = fallback.map(ToString::to_string).unwrap_or_default();
         let _ = write!(
             head,
-            "# Deps: {target} — {} local, {} external, {total} {}",
+            "# Deps: {target} — {} local, {} {}, {total} {}",
             result.uses_local.len(),
             result.uses_external.len(),
+            if result.looks_up_imports() {
+                "external"
+            } else {
+                noun(result.uses_external.len(), "import", "imports")
+            },
             noun(total, "dependent", "dependents"),
         );
         if !by_name.is_empty() {
@@ -248,7 +253,11 @@ impl<'a> Page<'a> {
                 count(kept, Step::LocalSymbols),
             ),
             &section(
-                "## Uses (external)",
+                if self.result.looks_up_imports() {
+                    "## Uses (external)"
+                } else {
+                    "## Imports (not looked up)"
+                },
                 &self.result.uses_external[..count(kept, Step::External)],
             ),
             &section("## Used by", dependents.iter().map(|row| &row.text)),
@@ -319,6 +328,10 @@ impl<'a> Page<'a> {
             Step::Dependent,
             Step::Test,
         ];
+        let nouns = |step| match step {
+            Step::External if !self.result.looks_up_imports() => ("import", "imports"),
+            _ => nouns(step),
+        };
         let what = counted(kinds.map(|step| (count(left, step), nouns(step))));
         left_out(
             &what,

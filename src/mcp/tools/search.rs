@@ -67,7 +67,8 @@ pub(in crate::mcp) fn tool_search(
         .context
         .map(|context| anchor_path(context, root, "context"))
         .transpose()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .map(|context| scope.as_walked(&context));
     let walk = scope
         .walk(request.glob, config)
         .map_err(|e| e.to_string())?;

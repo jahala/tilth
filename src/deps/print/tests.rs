@@ -87,6 +87,22 @@ fn twenty_dependents() -> DepsResult {
     }
 }
 
+/// `com.shop.till.Till` may stand beside the file that imports it: Java says
+/// where no package is, and tilth looks for none.
+#[test]
+fn an_import_that_is_not_looked_up_is_not_called_external() {
+    let mut result = twenty_dependents();
+    result.target = PathBuf::from("/r/App.java");
+    result.uses_external = vec!["com.shop.till.Till".to_owned()];
+    let out = print(&answered(result, false), None, u64::MAX);
+    assert!(out.contains("0 local, 1 import, 20 dependents"), "{out}");
+    assert!(!out.contains("external"), "{out}");
+    assert!(
+        out.contains("## Imports (not looked up)\ncom.shop.till.Till\n"),
+        "{out}"
+    );
+}
+
 /// A dependent that imports the target without calling it had no line,
 /// and the old note claimed a barrel file for any file with many names.
 #[test]

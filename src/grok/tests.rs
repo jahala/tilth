@@ -44,6 +44,39 @@ pub(super) fn write_fixture(dir: &Path, rel: &str, body: &str) -> PathBuf {
     path
 }
 
+/// The note on an ambiguous name says how to ask for one definition, and
+/// each way does, also where one file holds them all and no scope could.
+#[test]
+fn the_note_on_an_ambiguous_name_says_how_to_name_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_fixture(
+        tmp.path(),
+        "runs.rs",
+        "struct A;\nimpl A {\n    fn go() {}\n}\nstruct B;\nimpl B {\n    fn go() {}\n}\n",
+    );
+    let grok = |target: &str| {
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let bloom = BloomFilterCache::default();
+        let answer = gather(
+            target,
+            walk,
+            &bloom,
+            GrokCaps::default(),
+            &Config::default(),
+        );
+        whole(&answer.unwrap(), tmp.path())
+    };
+    let note = "\n> ambiguous: 1 other definition matches this name; \
+                set the target to `path:line` or `Type.name` for one of them\n";
+    let bare = grok("go");
+    assert!(bare.contains(note), "{bare}");
+    for (target, line) in [("runs.rs:7", 7), ("B.go", 7), ("A.go", 3)] {
+        let one = grok(target);
+        assert!(!one.contains("ambiguous"), "{one}");
+        assert!(one.contains(&format!("[runs.rs:{line}]")), "{one}");
+    }
+}
+
 /// A recursive method call is the method calling itself, not a caller,
 /// though its label carries the owner (`Walker.walk`).
 #[test]
@@ -391,7 +424,6 @@ fn target_in_file(name: &str, start: u32, end: u32, path: &str) -> ResolvedTarge
         name: name.to_string(),
         path: PathBuf::from(path),
         lines: LineRange::new(start, end).unwrap(),
-        kind: OutlineKind::Function,
         signature: None,
         doc: None,
         other_def_count: 0,
@@ -544,7 +576,6 @@ fn test_calls_target() {
     .unwrap();
 
     assert_eq!(result.target.name, "target_fn");
-    assert_eq!(result.target.kind, OutlineKind::Function);
 
     let callee_names: Vec<&str> = result
         .callees_internal
@@ -1544,7 +1575,7 @@ fn grok_resolves_a_field_to_its_own_lines() {
 }
 
 /// Go package-level `type` and grouped `const` declarations resolve by
-/// name, each to its own spec's line, kind and siblings.
+/// name, each to its own spec's line and siblings.
 #[test]
 fn grok_resolves_go_type_and_grouped_const() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1555,10 +1586,7 @@ fn grok_resolves_go_type_and_grouped_const() {
     );
 
     let bloom = BloomFilterCache::default();
-    for (name, kind, line) in [
-        ("Server", OutlineKind::Struct, 9),
-        ("StatusActive", OutlineKind::Constant, 4),
-    ] {
+    for (name, line) in [("Server", 9), ("StatusActive", 4)] {
         let result = gather(
             name,
             Walk::new(tmp.path(), WalkConfig::default()),
@@ -1568,7 +1596,6 @@ fn grok_resolves_go_type_and_grouped_const() {
         )
         .unwrap_or_else(|e| panic!("grok {name} failed: {e}"));
         assert_eq!(result.target.name, name);
-        assert_eq!(result.target.kind, kind, "{name} kind");
         assert_eq!(result.target.lines, LineRange::one(line), "{name} range");
         let sibling_names: Vec<&str> = result
             .siblings

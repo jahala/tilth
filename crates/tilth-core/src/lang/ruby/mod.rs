@@ -222,6 +222,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     calls_into: &[],
     call_forms: CallForms {
+        own: &["self"],
         members_bare: true,
         bases: Bases::Untyped(&["superclass"]),
         ..CallForms::PLAIN

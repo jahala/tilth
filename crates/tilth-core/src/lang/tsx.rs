@@ -24,6 +24,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[Lang::JavaScript, Lang::TypeScript],
     call_forms: CallForms {
+        own: &["this"],
         bases: Bases::Typed(&["class_heritage"]),
         ..CallForms::PLAIN
     },

@@ -136,6 +136,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[],
     call_forms: CallForms {
+        own: &["this"],
         members_bare: true,
         extended_type: Some(extended_type),
         bases: Bases::Typed(&["base_list"]),

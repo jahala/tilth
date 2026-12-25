@@ -127,9 +127,8 @@ memchr = { workspace = true }
 # Parallelism
 rayon = "1"
 
-# Channel with select! for the timeout wrapper (sibling of crossbeam-deque/-utils
-# already pulled in transitively by rayon; gives the closer-to-Java-Future
-# ergonomics that std::sync::mpsc::recv_timeout cannot express on multiple arms).
+# The channel the MCP server reads its input lines from: it waits for the next
+# one until a deadline, which stable std::sync::mpsc cannot (`recv_deadline`).
 crossbeam-channel = "0.5"
 
 # Structured data parsing

@@ -49,10 +49,10 @@ RIGHT                                       RIGHT 70                    -       
 };                                          -                           -                               -
 
 // declaration
-static struct bill {                        bill 100                    -                               Struct bill
+static struct bill {                        bill 100                    variable bills                  Variable bills, Struct bill
 int total;                                  total 70                    struct bill                     -
-} bills[1];                                 -                           struct bill                     -
-enum { UP } way;                            UP 70                       -                               Enum unnamed enum
+} bills[1];                                 bills 40                    struct bill                     -
+enum { UP } way;                            UP 70, way 40               variable way                    Variable way, Enum unnamed enum
 
 // type_definition
 typedef int coin, *coins_of;                coin 100, coins_of 100      type coin                       TypeAlias coin, coins_of
@@ -61,3 +61,17 @@ typedef int coin, *coins_of;                coin 100, coins_of 100      type coi
 enum coin {                                 coin 100                    enum coin                       Enum coin
 PENNY, DIME = 2                             DIME 70, PENNY 70           enum coin                       -
 };                                          -                           enum coin                       -
+
+// declaration
+static int opened = 0, *last;               last 40, opened 40          variable opened                 Variable opened, last
+extern int elsewhere;                       -                           -                               -
+extern int here = 1;                        here 40                     variable here                   Variable here
+int shut(void);                             -                           -                               -
+static const struct purse purses[] = {      purses 40                   variable purses                 Variable purses
+{ .coins = 1 },                             -                           variable purses                 -
+};                                          -                           variable purses                 -
+int (*on_ring)(int) = 0;                    on_ring 40                  variable on_ring                Variable on_ring
+DEFINE_LOCK(till);                          -                           -                               -
+#ifdef DEBUG                                -                           -                               -
+int traced;                                 traced 40                   variable traced                 Variable traced
+#endif                                      -                           -                               -

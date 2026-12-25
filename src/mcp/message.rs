@@ -43,7 +43,7 @@ impl Response {
         Self::new(id, Outcome::Result(result))
     }
 
-    /// The answer to a line that is no JSON.
+    /// The answer to a line that is no JSON, or no UTF-8.
     pub(super) fn unreadable(error: &serde_json::Error) -> Self {
         let message = format!("parse error: {error}");
         let code = -32700;

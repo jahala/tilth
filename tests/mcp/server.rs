@@ -205,26 +205,36 @@ pub struct Live {
 }
 
 impl Live {
-    #[expect(
-        clippy::expect_used,
-        reason = "by design: a test helper, where a panic is the test failure"
-    )]
     pub fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").expect("write a message");
+        self.send_line(message.to_string().as_bytes());
     }
 
-    /// The next line the server writes whose `id` is `id`. The limit only
-    /// catches a server that hangs.
+    /// Send `line` as it is, a message or not.
     #[expect(
         clippy::expect_used,
         reason = "by design: a test helper, where a panic is the test failure"
     )]
+    pub fn send_line(&mut self, line: &[u8]) {
+        self.stdin.write_all(line).expect("write a line");
+        self.stdin.write_all(b"\n").expect("end the line");
+    }
+
+    /// The next line the server writes. The limit only catches a server that
+    /// hangs.
+    #[expect(
+        clippy::expect_used,
+        reason = "by design: a test helper, where a panic is the test failure"
+    )]
+    pub fn next_line(&self) -> Value {
+        self.lines
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the server answers")
+    }
+
+    /// The next line the server writes whose `id` is `id`.
     pub fn next(&self, id: &Value) -> Value {
         loop {
-            let line = self
-                .lines
-                .recv_timeout(Duration::from_secs(120))
-                .expect("the server answers");
+            let line = self.next_line();
             if &line["id"] == id {
                 return line;
             }

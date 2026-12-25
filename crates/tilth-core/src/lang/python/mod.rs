@@ -109,6 +109,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[],
     call_forms: CallForms {
+        own: &["self", "cls"],
         bases: Bases::Untyped(&["argument_list"]),
         ..CallForms::PLAIN
     },

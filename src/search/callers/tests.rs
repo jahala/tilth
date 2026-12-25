@@ -26,6 +26,23 @@ fn callers_of(query: &str, walk: Walk<'_>, expand: usize, full: bool) -> String 
     crate::search::answer(&query, &OutlineCache::new(), &BloomFilterCache::new()).unwrap()
 }
 
+/// A name is seen where it stands as a word of its own. Inside a longer one
+/// it is a likely typo, and the ways to reach a symbol would mislead.
+#[test]
+fn a_name_inside_longer_ones_alone_is_not_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "fn running() {}\nfn rerun() {}\nfn go() {}\n",
+    )
+    .unwrap();
+    let walk = Walk::new(dir.path(), WalkConfig::default());
+    let absent = callers_of("run", walk, 0, false);
+    assert!(absent.contains("Check the spelling"), "{absent}");
+    let seen = callers_of("go", walk, 0, false);
+    assert!(seen.contains("\"go\" appears in the codebase"), "{seen}");
+}
+
 /// The answer holds what it shows as data: each site, the source of its
 /// caller when it expands, the second hop's rows and totals, and for a
 /// name with no call site, whether it appears at all.
@@ -316,13 +333,13 @@ fn call_text_falls_back_to_the_callee_line_across_languages() {
     );
 }
 
-/// Regression test: when there are more than `MAX_MATCHES` (10) hop-1 call
+/// Regression test: when there are more than `MAX_MATCHES` hop-1 call
 /// sites but still <= `IMPACT_FANOUT_THRESHOLD` unique callers, the footer
 /// "N functions affected across 2 hops" must use the pre-truncation unique
 /// count, not the post-truncation count.
 ///
 /// Setup: 8 unique functions, each calling `target_fn` twice = 16 call
-/// sites. Truncation to `MAX_MATCHES=10` only keeps the first ~5 functions,
+/// sites. Truncation to `MAX_MATCHES` only keeps the first ~5 functions,
 /// dropping functions 6-8. The old code rebuilt the hop-1 set from
 /// `sorted_callers` AFTER truncation and undercounted. The fix uses
 /// `all_caller_names` (pre-truncation) which always holds 8.
@@ -468,7 +485,7 @@ fn a_qualified_target_finds_the_calls_of_its_name() {
     std::fs::write(
         dir.path().join("engine.go"),
         "package gin\n\ntype Engine struct{}\n\nfunc (e *Engine) handle() {}\n\n\
-         func (e *Engine) ServeHTTP() {\n\te.handle()\n}\n",
+         func (e *Engine) ServeHTTP(o *Engine) {\n\to.handle()\n}\n",
     )
     .unwrap();
     let bare = callers_of(

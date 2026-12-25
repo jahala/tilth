@@ -14,19 +14,16 @@ use super::answer::{
 use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
-use crate::search::{Query, ShownBody, print};
+use crate::search::{Query, ShownBody, match_cap, print};
 use crate::types::{Capped, FileMatches, Skipped};
 use tilth_core::program::callers::{Callable, Lead, Sought, find_callers};
 use tilth_core::program::scope;
 use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, Walk};
 
-const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
 const IMPACT_FANOUT_THRESHOLD: usize = 10;
 /// Max 2nd-hop results to display.
 const IMPACT_MAX_RESULTS: usize = 15;
-/// Match-count cap when `--full` is set. Mirrors the symbol/content search caps.
-const FULL_MAX_MATCHES: usize = 100;
 
 /// One target's call sites over the whole walk.
 #[derive(Default)]
@@ -153,27 +150,16 @@ fn collect_sites(
     Ok((by_target, skipped))
 }
 
-/// Scan the files `walk` visits for the literal `target` byte sequence.
-/// Used to distinguish "typo, doesn't exist" from "real symbol with no
-/// direct callers" (indirect dispatch, dead code, framework registration, …)
-/// when the caller walk returned zero matches.
+/// Whether a file `walk` visits mentions `target`. It tells a typo from a
+/// real symbol with no direct callers (indirect dispatch, dead code,
+/// framework registration, …) when the caller walk found none.
 fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     let Ok(walker) = tilth_core::program::walk::walker(walk) else {
         return false;
     };
     let seen = walker.collect(|| {
-        // One finder per walker thread, its buffers reused for every file.
-        let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
-        move |path: &Path| {
-            // Read in chunks: the file can be of any size.
-            let is_seen = tilth_core::program::source::OpenFile::open(path)
-                .ok()
-                .flatten()
-                .is_some_and(|mut file| {
-                    let found = file.reader().and_then(|reader| finder.contains(reader));
-                    found.unwrap_or(false)
-                });
-            if is_seen {
+        |path: &Path| {
+            if tilth_core::program::source::file_mentions(path, &[target]) {
                 ControlFlow::Break(Some(()))
             } else {
                 ControlFlow::Continue(None)
@@ -199,7 +185,7 @@ pub(super) fn answer<'a>(
         expand,
         ..
     } = *query;
-    let keep = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let keep = match_cap(full);
     let names: HashSet<String> = targets.iter().map(|t| called_name(t).to_string()).collect();
     let (by_target, skipped) = collect_sites(&names, walk, bloom, context, keep)?;
     let mut shown = HashSet::new();

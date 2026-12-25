@@ -330,72 +330,9 @@ pub fn read_chunks(
     }
 }
 
-/// Finds one fixed byte string in streamed inputs. It keeps its buffers
-/// between inputs, so a walk that checks thousands of files makes one of
-/// these per thread instead of allocating per file.
-pub struct StreamFinder {
-    finder: memchr::memmem::Finder<'static>,
-    buf: Vec<u8>,
-    /// The last `needle.len() - 1` bytes seen, where a match that continues
-    /// into the next chunk can start.
-    tail: Vec<u8>,
-    /// `tail` followed by the start of the next chunk: the only bytes a match
-    /// spanning two chunks can occupy.
-    seam: Vec<u8>,
-}
-
-impl StreamFinder {
-    /// A finder for `needle`.
-    #[must_use]
-    pub fn new(needle: &[u8]) -> Self {
-        Self {
-            finder: memchr::memmem::Finder::new(needle).into_owned(),
-            buf: vec![0; STREAM_CHUNK],
-            tail: Vec::new(),
-            seam: Vec::new(),
-        }
-    }
-
-    /// Whether `reader` holds the needle anywhere. It stops at the first
-    /// match, and a match split across two reads is still found. An empty
-    /// needle is in every input.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reader's I/O error.
-    pub fn contains(&mut self, reader: impl Read) -> io::Result<bool> {
-        let overlap = self.finder.needle().len().saturating_sub(1);
-        if self.finder.needle().is_empty() {
-            return Ok(true);
-        }
-        let Self {
-            finder,
-            buf,
-            tail,
-            seam,
-        } = self;
-        tail.clear();
-        let mut found = false;
-        read_chunks(reader, buf, |chunk| {
-            seam.clear();
-            seam.extend_from_slice(tail);
-            seam.extend_from_slice(&chunk[..chunk.len().min(overlap)]);
-            if finder.find(seam).is_some() || finder.find(chunk).is_some() {
-                found = true;
-                return ControlFlow::Break(());
-            }
-            tail.extend_from_slice(&chunk[chunk.len().saturating_sub(overlap)..]);
-            let excess = tail.len().saturating_sub(overlap);
-            tail.drain(..excess);
-            ControlFlow::Continue(())
-        })?;
-        Ok(found)
-    }
-}
-
 /// Streams a file's text in blocks of whole lines, so a text search reads
 /// a file of any size in bounded memory. It keeps its buffers between
-/// inputs, as [`StreamFinder`] does, so a walk makes one per thread.
+/// inputs, so a walk makes one per thread.
 ///
 /// The text follows the rule of [`into_text`]: binary input has none, and a
 /// sequence that is not UTF-8 reads as U+FFFD. A block ends after a newline,
@@ -550,7 +487,8 @@ pub(crate) fn mentions(text: &[u8], word: &str) -> bool {
 
 /// Does the file at `path` mention one of `words`, as `mentions` reads
 /// it? It is how search, callers, grok and deps tell whether a file they
-/// skip for size holds what they look for, and it streams the file
+/// skip for size holds what they look for, and how a caller search with no
+/// call tells a typo from a name in use. It streams the file
 /// through [`file_holds`], so a file of any size costs a few chunks of
 /// memory.
 #[must_use]
@@ -972,39 +910,5 @@ mod tests {
             })
             .unwrap();
         assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn a_finder_finds_a_needle_split_across_reads() {
-        use crate::test_readers::OneByte;
-        let mut finder = StreamFinder::new(b"needle");
-        assert!(finder.contains(OneByte(b"xx needle yy")).unwrap());
-        assert!(!finder.contains(OneByte(b"xx needl e yy")).unwrap());
-
-        let mut big = vec![b'a'; STREAM_CHUNK * 3];
-        let at = STREAM_CHUNK * 2 - 3;
-        big[at..at + 6].copy_from_slice(b"needle");
-        assert!(finder.contains(&big[..]).unwrap());
-        assert!(!finder.contains(&big[..at]).unwrap());
-        assert!(StreamFinder::new(b"").contains(&b""[..]).unwrap());
-    }
-
-    #[test]
-    fn a_finder_stops_at_the_first_match() {
-        // Reading past the match would hit the error, so a true answer
-        // proves the scan stopped there.
-        let reader = crate::test_readers::ThenFail::new(b"needle");
-        assert!(StreamFinder::new(b"needle").contains(reader).unwrap());
-    }
-
-    #[test]
-    fn a_reused_finder_starts_each_input_fresh() {
-        // The tail of one input must never join the head of the next: a file
-        // ending in "nee" and one starting with "dle" do not make "needle".
-        let mut finder = StreamFinder::new(b"needle");
-        assert!(!finder.contains(&b"xx nee"[..]).unwrap());
-        assert!(!finder.contains(&b"dle xx"[..]).unwrap());
-        assert!(finder.contains(&b"a needle"[..]).unwrap());
-        assert!(!finder.contains(&b"none"[..]).unwrap());
     }
 }
