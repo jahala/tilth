@@ -2565,9 +2565,11 @@ user-facing.
   reads "N+ source files"), and takes the primary language from that
   count. It parses the project manifest (`Cargo.toml`,
   `package.json`, `go.mod`, `pyproject.toml`), which lists the members
-  of a Cargo or npm workspace (`cargo_members` and `npm_members` in the
-  library's `manifests.rs`). A second walk of the top two directory
-  levels, of the project and of each member (`Units`), feeds the `dirs`
+  of a Cargo, npm or pnpm workspace (`cargo_members`, `npm_members` and
+  `pnpm_members` in the library's `manifests.rs`). A `**` in their
+  patterns is any number of directories, and Cargo's members take in the
+  packages below the workspace that another depends on by a `path`. A
+  second walk of the top two directory levels, of the project and of each member (`Units`), feeds the `dirs`
   and `tests` lines; `dirs` shows a member as one directory. A manifest
   that is not valid in its format shows as `manifest: <file>, unreadable`, is not a cut, and
   leaves every other line as it is. A field of another shape than the

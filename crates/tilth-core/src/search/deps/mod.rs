@@ -2063,6 +2063,42 @@ mod tests {
         }
     }
 
+    /// Cargo makes a member of every package below the workspace that another
+    /// takes from a directory, unless the workspace excludes it.
+    #[test]
+    fn a_path_dependency_is_a_member_of_the_workspace() {
+        let files = [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\n[dependencies]\ntill = { path = \"parts/till\" }\n[workspace]\nexclude = [\"parts/apart\"]\n[workspace.dependencies]\ntax = { path = \"parts/deep/tax\" }\n",
+            ),
+            (
+                "src/main.rs",
+                "use {apart::off, tax::vat, till::ring};\nfn main() {\n    ring();\n    vat();\n    off();\n}\n",
+            ),
+            (
+                "parts/till/Cargo.toml",
+                "[package]\nname = \"till\"\n[target.'cfg(unix)'.dependencies]\ntax.workspace = true\napart = { path = \"../apart\" }\n",
+            ),
+            ("parts/till/src/lib.rs", "pub fn ring() {}\n"),
+            ("parts/deep/tax/Cargo.toml", "[package]\nname = \"tax\"\n"),
+            ("parts/deep/tax/src/lib.rs", "pub fn vat() {}\n"),
+            ("parts/apart/Cargo.toml", "[package]\nname = \"apart\"\n"),
+            ("parts/apart/src/lib.rs", "pub fn off() {}\n"),
+        ];
+        for (target, line, name, link) in [
+            ("parts/till/src/lib.rs", 3, "ring", Link::Imports),
+            ("parts/deep/tax/src/lib.rs", 4, "vat", Link::Imports),
+            ("parts/apart/src/lib.rs", 5, "off", Link::ByName),
+        ] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("src/main.rs", line, name, link)]),
+                "{target}"
+            );
+        }
+    }
+
     /// A crate's root is where its manifest says, not only in a `src`.
     #[test]
     fn a_file_of_a_crate_rooted_elsewhere_has_its_importers() {

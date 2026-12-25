@@ -2,9 +2,9 @@
 //! `go.mod`, the `Cargo.toml` files of a Cargo workspace, and the gemspecs
 //! and `Gemfile` of Ruby gems. Import resolution reads them to tell an import
 //! of the project's own code from an import of another project's. A
-//! workspace's list of members, Cargo's or npm's, is read here too.
+//! workspace's list of members, Cargo's, npm's or pnpm's, is read here too.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +12,8 @@ use std::sync::Arc;
 use dashmap::DashMap;
 
 use crate::canonical::normalize_path;
+use crate::data::{DataEntry, DataFormat, DataKey, DataOutline, unquoted};
+use crate::search::walk::SKIP_DIRS;
 
 const CARGO_MANIFEST: &str = "Cargo.toml";
 const NPM_MANIFEST: &str = "package.json";
@@ -220,29 +222,77 @@ fn read_workspace(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
     let Some(manifest) = read_manifest(dir) else {
         return ControlFlow::Continue(());
     };
-    let Some(members) = cargo_members(dir, &manifest) else {
+    let Some(members) = cargo_packages(dir, &manifest) else {
         return ControlFlow::Continue(());
     };
     let mut libraries: Vec<RustLibrary> = members
         .iter()
-        .filter_map(|member| library(member, &read_manifest(member)?))
+        .filter_map(|(dir, manifest)| library(dir, manifest))
         .collect();
     libraries.extend(library(dir, &manifest));
     ControlFlow::Break(Some(libraries.into()))
 }
 
-/// The directories of the packages `manifest`, the `Cargo.toml` in `dir`,
-/// lists as its workspace's members. `None` without a `[workspace]` table.
+/// The directories of the packages that are members of the workspace
+/// `manifest`, the `Cargo.toml` in `dir`, roots, but for the one in `dir`.
+/// `None` without a `[workspace]` table.
 #[must_use]
 pub fn cargo_members(dir: &Path, manifest: &toml::Table) -> Option<Vec<PathBuf>> {
+    let packages = cargo_packages(dir, manifest)?.into_iter();
+    Some(packages.map(|(dir, _)| dir).collect())
+}
+
+/// The members [`cargo_members`] gives, each with its manifest: those the
+/// table lists, and by Cargo's rule each package below `root` that one of them
+/// or the root takes from a directory.
+fn cargo_packages(root: &Path, manifest: &toml::Table) -> Option<Vec<(PathBuf, toml::Table)>> {
     let workspace = manifest.get("workspace")?.as_table()?;
+    let root = &normalize_path(root);
     let excluded: Vec<PathBuf> = strings(workspace, "exclude")
-        .map(|path| normalize_path(&dir.join(path)))
+        .map(|path| normalize_path(&root.join(path)))
         .collect();
-    let listed = strings(workspace, "members")
-        .flat_map(|pattern| members(dir, pattern, CARGO_MANIFEST, &excluded))
+    let taken_by = |dir: &Path, manifest: &toml::Table| -> Vec<PathBuf> {
+        let dirs = dependencies(manifest).filter_map(|(name, dependency)| {
+            let (dir, dependency) = if dependency.get("workspace").is_some() {
+                (&**root, workspace.get("dependencies")?.get(name)?)
+            } else {
+                (dir, dependency)
+            };
+            let path = dependency.get("path")?.as_str()?;
+            Some(normalize_path(&dir.join(path)))
+        });
+        dirs.filter(|dir| dir.starts_with(root))
+            .filter(|dir| !excluded.iter().any(|ex| dir.starts_with(ex)))
+            .filter(|dir| dir.join(CARGO_MANIFEST).is_file())
+            .collect()
+    };
+    let mut found: VecDeque<PathBuf> = strings(workspace, "members")
+        .flat_map(|pattern| members(root, pattern, CARGO_MANIFEST, &excluded))
+        .chain(taken_by(root, manifest))
         .collect();
-    Some(listed)
+    let mut known = HashSet::from([root.clone()]);
+    let mut packages = Vec::new();
+    while let Some(dir) = found.pop_front() {
+        if known.insert(dir.clone()) {
+            let manifest = read_manifest(&dir).unwrap_or_default();
+            found.extend(taken_by(&dir, &manifest));
+            packages.push((dir, manifest));
+        }
+    }
+    Some(packages)
+}
+
+/// The directories of the packages that the `pnpm-workspace.yaml` in `dir`
+/// lists, as [`npm_members`] reads its patterns. `None` without that file.
+#[must_use]
+pub fn pnpm_members(dir: &Path) -> Option<Vec<PathBuf>> {
+    let manifest = crate::source::read_source(&dir.join("pnpm-workspace.yaml")).ok()??;
+    let outline = DataOutline::of(&manifest, DataFormat::Yaml)?;
+    let is_list = |entry: &&DataEntry| entry.key == DataKey::Name("packages".to_owned());
+    let list = outline.entries.iter().find(is_list);
+    let items = list.into_iter().flat_map(|list| &list.entries);
+    let patterns = items.filter_map(|item| Some(unquoted(item.value.as_deref()?)));
+    Some(npm_members(dir, &patterns.collect::<Vec<_>>()))
 }
 
 /// The directories of the packages that `patterns`, the `workspaces` of the
@@ -303,19 +353,9 @@ fn read_dependencies(dir: &Path) -> ControlFlow<Option<Arc<HashSet<String>>>> {
         )
     });
     let shared = shared.flatten();
-    let targets = manifest.get("target").and_then(toml::Value::as_table);
-    let targets = targets.into_iter().flat_map(toml::Table::values);
-    let packages = std::iter::once(&manifest).chain(targets.filter_map(toml::Value::as_table));
-    let dependencies = packages.flat_map(|package| {
-        let kinds = ["dependencies", "dev-dependencies", "build-dependencies"];
-        kinds
-            .into_iter()
-            .filter_map(|kind| package.get(kind)?.as_table())
-            .flatten()
-    });
     let has = |dependency: &toml::Value, key| dependency.get(key).is_some();
     let (mut outside, mut inside) = (HashSet::new(), HashSet::new());
-    for (name, dependency) in dependencies {
+    for (name, dependency) in dependencies(&manifest) {
         let is_outside = if has(dependency, "workspace") {
             let shared = shared.as_ref().and_then(|shared| shared.get(name));
             shared.is_some_and(|dependency| !has(dependency, "path"))
@@ -331,6 +371,21 @@ fn read_dependencies(dir: &Path) -> ControlFlow<Option<Arc<HashSet<String>>>> {
     }
     outside.retain(|name| !inside.contains(name));
     ControlFlow::Break(Some(Arc::new(outside)))
+}
+
+/// The dependencies of the package `manifest` describes, of every kind and for
+/// every platform, each with the name its code has for it.
+fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml::Value)> {
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    let targets = targets.into_iter().flat_map(toml::Table::values);
+    let packages = std::iter::once(manifest).chain(targets.filter_map(toml::Value::as_table));
+    packages.flat_map(|package| {
+        let kinds = ["dependencies", "dev-dependencies", "build-dependencies"];
+        kinds
+            .into_iter()
+            .filter_map(|kind| package.get(kind)?.as_table())
+            .flatten()
+    })
 }
 
 /// `dir/Cargo.toml`, parsed. `None` when there is none or it is no TOML.
@@ -354,7 +409,8 @@ fn strings<'a>(table: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a st
 
 /// The package directories a workspace at `root` lists as members by
 /// `pattern`: the directory it names, or each directory its glob matches
-/// that lies in none of `excluded`, when it holds a `manifest`.
+/// that lies in none of `excluded`, when it holds a `manifest`. The package at
+/// `root` is in its workspace without being listed.
 fn members(root: &Path, pattern: &str, manifest: &str, excluded: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
     let mut globbed = false;
@@ -363,6 +419,11 @@ fn members(root: &Path, pattern: &str, manifest: &str, excluded: &[PathBuf]) -> 
             dirs = dirs.iter().map(|dir| dir.join(component)).collect();
             continue;
         };
+        if part == "**" {
+            globbed = true;
+            dirs = dirs.into_iter().flat_map(with_subdirectories).collect();
+            continue;
+        }
         let Some(glob) = part
             .to_str()
             .filter(|part| part.contains(['*', '?', '[']))
@@ -382,9 +443,25 @@ fn members(root: &Path, pattern: &str, manifest: &str, excluded: &[PathBuf]) -> 
     // Only a member a glob found is excluded: one listed by name is meant.
     dirs.into_iter()
         .map(|dir| normalize_path(&dir))
+        .filter(|dir| *dir != normalize_path(root))
         .filter(|dir| !globbed || !excluded.iter().any(|ex| dir.starts_with(ex)))
         .filter(|dir| dir.join(manifest).is_file())
         .collect()
+}
+
+/// `dir` and every directory below it that a walk visits, by no symbolic link.
+fn with_subdirectories(dir: PathBuf) -> Vec<PathBuf> {
+    let is_visited = |dir: &Path| {
+        let name = dir.file_name().and_then(|name| name.to_str());
+        !dir.is_symlink() && dir.is_dir() && name.is_none_or(|name| !SKIP_DIRS.contains(&name))
+    };
+    let mut found = vec![dir];
+    let mut at = 0;
+    while let Some(dir) = found.get(at) {
+        found.extend(entries(dir, is_visited));
+        at += 1;
+    }
+    found
 }
 
 /// The directories in `dir`, sorted.
