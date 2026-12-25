@@ -106,7 +106,8 @@ crates/tilth-core/src/
 │                    (is_binary);
 │                    read_source: reads a file's text for parsing or
 │                    search without its byte-order mark; MAX_FILE_SIZE,
-│                    the one size limit every parse shares; LineBlocks,
+│                    the one size limit every parse shares; SKIP_DIRS,
+│                    the directories no walk enters; LineBlocks,
 │                    the streamed text that text and regex search read
 ├── shown.rs         shown::path, the one way a path becomes text: prints
 │                    `/` between components on every platform, and quotes
@@ -115,9 +116,9 @@ crates/tilth-core/src/
 │                    The binary's renderers and every error share it
 │
 ├── search/          Cross-file queries
-│   ├── walk.rs          Walker and ignore policy (WalkConfig, SKIP_DIRS,
-│   │                    .tilthignore, gitignore switch, glob filter,
-│   │                    the Cancel flag that stops a walk)
+│   ├── walk.rs          Walker and ignore policy (WalkConfig, .tilthignore,
+│   │                    gitignore switch, glob filter, the Cancel flag
+│   │                    that stops a walk)
 │   ├── callers.rs       find_callers_batch: call sites of N symbols in one walk
 │   ├── callees.rs       Tie the calls inside a definition to what they
 │   │                    can mean
@@ -402,15 +403,15 @@ The library's is `LIBRARY`, from the bottom up:
    rules about a path or a text.
 3. `error`, `source`: what fails, and how a file is read.
 4. `parser`: a grammar and a text give a tree. It knows no language.
-5. `manifests`: what a project's manifests say, which import rules read;
-   `data`: the keys and items of a data file. It knows no language either.
-6. `lang`: what is true of each language, and the table that finds it.
-7. `parsed`: a text with its language and its tree.
-8. `test_structure`, `imports`, `index`: one question each about one file.
-9. `outline`: the entries, the imports and the tests of a file together.
-10. `cache`: the parses and outlines kept between questions.
-11. `search`: the questions asked across files.
-12. `program`: the list of what the binary uses beyond the API.
+5. `data`: the keys and items of a data file. It knows no language either.
+6. `manifests`: what a project's manifests say, which import rules read.
+7. `lang`: what is true of each language, and the table that finds it.
+8. `parsed`: a text with its language and its tree.
+9. `test_structure`, `imports`, `index`: one question each about one file.
+10. `outline`: the entries, the imports and the tests of a file together.
+11. `cache`: the parses and outlines kept between questions.
+12. `search`: the questions asked across files.
+13. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
@@ -899,7 +900,7 @@ site holds its file's text, and only the kept ones may stay in memory.
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
 every walk visits files by the same policy:
 
-- **Always-skipped directories** (`SKIP_DIRS`): build artifacts,
+- **Always-skipped directories** (`source::SKIP_DIRS`): build artifacts,
   dependency caches, VCS internals — `.git`, `node_modules`, `target`,
   `dist`, `build`, `__pycache__`, `vendor`, `.next`, `.venv`,
   `site-packages`, `.mypy_cache`, etc. ~30 entries.
@@ -1281,7 +1282,8 @@ machinery:
   calls. A file that imports the target is searched for all its names, and
   any other for at most `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
-  interface or a header only declares, then by length; the rest are named
+  interface or a header only declares, and those last that a type in a
+  namespace holds, then by length; the rest are named
   in the result. Where uses of types are read, the types come before all.
   To find the importers (`deps/importers.rs`), a walk resolves the imports of
   every file whose text names the file's module, or the file up to its
@@ -1314,7 +1316,8 @@ machinery:
   import of `m` like an ES `import`, unless the file declares a
   function `require` in a scope around it. A specifier naming a
   JavaScript file that is not there names its TypeScript source, by the
-  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`). A
+  compiler's rule (`./types.js` is `types.ts`, `.mjs` is `.mts`), and in a
+  TypeScript file it does so where both are there. A
   declaration file is found last, and beside a JavaScript file of the same
   name the import names both: the program runs one, the compiler reads the
   other. A Ruby `require`, `load` or `autoload` resolves on the load path
@@ -1330,7 +1333,11 @@ machinery:
   imports resolve by the module tree: a bodiless `mod foo;` imports
   `foo.rs` or `foo/mod.rs` (or its `#[path]` file), beside a crate root
   or `mod.rs` and under `x/` for any other `x.rs`, and `self::` and
-  `super::` start from the same directories. A path that starts with
+  `super::` start from the same directories. A crate root is a file Cargo
+  finds by its name or that the package's `Cargo.toml` names (`[lib]`,
+  `[[bin]]`, `[[test]]`, `[[example]]` and `[[bench]]` `path`), and
+  `crate::` starts beside the nearest one above the file, or at the nearest
+  `src/`. A path that starts with
   the name of a library of the Cargo workspace (each member's `[lib]`
   name, else its package name with `-` as `_`; a package no workspace
   claims is its own) resolves into that library's module tree, and to
@@ -1436,7 +1443,10 @@ machinery:
   lists every dependent found by name, since real ones are among
   them. The header counts the dependents found by a name alone; the
   note that explains them shows only with that count and stays with it
-  under any budget. For a target without a grammar and without an
+  under any budget. A row is under "Used by (tests)" where its file is a
+  test file, or its call or import sits in test code inside the file
+  (`Call::in_test`, `ImportLine::in_test`), so one file can have rows in
+  both sections. For a target without a grammar and without an
   importer, a note says that only imports were searched. The
   external-dep stdlib heuristic (`is_stdlib`) is per-language;
   module-path validation (`is_valid_module_path`) avoids treating
@@ -2037,7 +2047,9 @@ parse. A symbol search keeps the sides that define the name in
 `Outline` holds the sides with more definitions, suites or cases. All
 three say it in the same words (``> 1 side of a merge conflict holds a
 definition of `run` and was not read: a.rs:7-8``). A side that only uses
-the name gets no note: its line is in the search's answer already.
+the name gets no note: its line is in the search's answer already. A
+file's imports are those of both sides (`imports::statements`), as either
+can be the one that stays.
 
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
@@ -2602,11 +2614,13 @@ user-facing.
   reads "N+ source files"), and takes the primary language from that
   count. It parses the project manifest (`Cargo.toml`,
   `package.json`, `go.mod`, `pyproject.toml`), which lists the members
-  of a Cargo or npm workspace (`cargo_members` and `npm_members` in the
-  library's `manifests.rs`). A second walk of the top two directory
-  levels, of the project and of each member (`Units`), feeds the `dirs`
-  and `tests` lines; `dirs` shows a member as one directory. A manifest
-  that is not valid in its format shows as `manifest: <file>, unreadable`, is not a cut, and
+  of a Cargo, npm or pnpm workspace (`cargo_members`, `npm_members` and
+  `pnpm_members` in the library's `manifests.rs`). A `**` in their
+  patterns is any number of directories, and Cargo's members take in the
+  packages below the workspace that another depends on by a `path`. A
+  second walk of the top two directory levels, of the project and of each
+  member (`Units`), feeds the `dirs` and `tests` lines; `dirs` shows a member
+  as one directory. A manifest that is not valid in its format shows as `manifest: <file>, unreadable`, is not a cut, and
   leaves every other line as it is. A field of another shape than the
   overview uses (a workspace member's `version.workspace = true`) is
   left out, and the rest is read. It reads `git` context

@@ -47,7 +47,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }
     },
     around: Some(Around {
-        holds: |file| {
+        holds: |file, _| {
             file.parent()
                 .filter(|_| is_init(file))
                 .map(Path::to_path_buf)
@@ -59,8 +59,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: Some(ReExports {
         // A name an import binds is the module's as one it defines is.
-        passes_imports: |_| true,
-        may_pass_all: |_, text| text.contains("import *"),
+        passes_imports: |_, _| true,
+        may_pass_all: |_, text, _| text.contains("import *"),
         exported: |_, _| Vec::new(),
     }),
     private_names: None,

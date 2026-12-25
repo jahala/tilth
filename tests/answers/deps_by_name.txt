@@ -1,7 +1,10 @@
-# Deps: core/router.rs — 0 local, 0 external, 1 dependent, 1 of them by name only
+# Deps: pkg_00/use_000.rs — 1 local, 0 external, 1 dependent, 1 of them by name only
 > By name: the file uses a name the target defines, but no import of the target binds it or the name it is reached through, so it may be another definition of the name.
+
+## Uses (local)
+core/context.rs                Context, new
 
 ## Used by
 core/engine.rs:11              Engine.run           → route (by name)
 
-[~84 tokens]
+[~100 tokens]

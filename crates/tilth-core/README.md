@@ -34,7 +34,7 @@ breaks a `match` that names every case, and comes with a version that says so.
 | `is_test_file(&Path, &Path) -> bool` | Whether a file is a test file by its path, as each language's test tooling finds tests: by name (Go `*_test.go`, Python `test_*.py`, JavaScript and TypeScript `*.test.*`, Ruby `*_spec.rb`, Elixir `*_test.exs`, Bash `*.bats`, and more) or by a test directory such as `tests/`, `src/test/`, `__tests__/` or Kotlin's `src/commonTest/` below the scope the file was found under. |
 | `test_entries(&Parsed) -> Vec<TestEntry>` | The `describe`/`context`/`it`/`test`/`specify` calls and the Bats cases of a file as data, with lines and depth. |
 | `TestEntry`, `TestKind` | One suite or case. |
-| `extract_imports(&Parsed) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named, and a JavaScript or TypeScript `require("m")` call gives one. |
+| `extract_imports(&Parsed) -> Vec<Import>` | Every module a file imports, one `Import` per module: a Go import block, a Rust `use` group and Python's `import os, json` each give one per module named, and a JavaScript or TypeScript `require("m")` call gives one. Both sides of a merge conflict are read. |
 | `Import` | One module: its `source`, the `line` that names it, its statement's `start_line` and `end_line`, and its `bindings`, the names it binds in the file. |
 | `Binding` | One name an import binds: `Source` for the module itself or the item a path ends in, `Member` for a name taken from the module (Python's `from m import a as b`), `Glob` for every public name of it. |
 | `rust_mod_declarations(&Parsed) -> Vec<ModDecl>` | Every Rust `mod name;` in a file: the modules whose code is in a file of their own. `extract_imports` gives the `use` statements. |
@@ -50,7 +50,7 @@ breaks a `match` that names every case, and comes with a version that says so.
 | `Walk` | Where and how one walk runs: its directory (`scope`), an optional `file` in it to visit alone, an optional `glob` that narrows the files it visits (`*.rs`, or `!*.md` to leave some out), and its `WalkConfig`. `Walk::new(scope, config)` visits every file. |
 | `WalkConfig` | How a walk runs: its worker `threads` (`None` lets the walker choose), whether `.gitignore`, `.ignore` and Git exclude rules apply, and the `Cancel` that stops it. `WalkConfig::default()` uses half the cores, between 2 and 6, ignores gitignore-style files, and is never stopped. |
 | `Cancel` | A flag that stops every walk that carries it once it is `set()`. Clones share the flag. |
-| `DepsResult`, `LocalDep`, `Dependent`, `Call`, `Link` | The shape of a dependency report. |
+| `DepsResult`, `LocalDep`, `Dependent`, `ImportLine`, `Call`, `Link` | The shape of a dependency report. |
 | `TilthError` | The crate's error type: `InvalidQuery`, a `Walk` whose glob does not parse, or `IoError`, a file it cannot read, with the `path` and the system's error as `source`. It is `std::error::Error + Send + Sync`. |
 
 `tests/api.rs` uses each item from outside the crate, and fails when this table

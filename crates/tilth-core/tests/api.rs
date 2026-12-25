@@ -10,11 +10,12 @@ use std::path::Path;
 
 use tilth_core::{
     Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, DataEntry,
-    DataFormat, DataKey, DataOutline, Dependent, DepsResult, FileType, Import, Lang, LineRange,
-    Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath, TestEntry,
-    TestKind, TilthError, Unit, UnreadSide, Walk, WalkConfig, analyze_deps, detect_file_type,
-    detect_file_type_with_content, extract_imports, find_callers_batch, is_external, is_test_file,
-    outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
+    DataFormat, DataKey, DataOutline, Dependent, DepsResult, FileType, Import, ImportLine, Lang,
+    LineRange, Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath,
+    TestEntry, TestKind, TilthError, Unit, UnreadSide, Walk, WalkConfig, analyze_deps,
+    detect_file_type, detect_file_type_with_content, extract_imports, find_callers_batch,
+    is_external, is_test_file, outline_entries, resolve_related_files, resolve_units,
+    rust_mod_declarations, test_entries,
 };
 
 struct Sample {
@@ -522,10 +523,16 @@ fn dependency_analysis_runs_on_a_file_in_scope() {
             name: "greet".to_string(),
             line: 4,
             link: Link::Imports,
+            in_test: false,
         }],
         "the import binds greet"
     );
     assert_eq!(used_by[0].link(), Link::Imports);
+    let import = ImportLine {
+        line: 1,
+        in_test: false,
+    };
+    assert_eq!(used_by[0].import_lines, [import]);
     let uses: &Vec<LocalDep> = &result.uses_local;
     assert!(uses.is_empty(), "a.rs imports nothing: {uses:?}");
 }
