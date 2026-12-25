@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::references;
 use crate::canonical::normalize_path;
-use crate::lang::import_rules::{Binding, Import, Reference, Target};
+use crate::lang::import_rules::{Binding, Reference, Target};
 use crate::lang::table::spec;
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
@@ -66,25 +66,6 @@ pub(crate) struct Taken {
     pub(crate) files: Vec<PathBuf>,
     /// The names it binds, by what they stand for in those files.
     pub(crate) bindings: Vec<Binding>,
-}
-
-impl Taken {
-    /// What `import` takes from the unit by a path that starts at a name this
-    /// binds to its module: Rust's `use shop::Till` after `mod shop`.
-    pub(crate) fn takes_through(&self, import: &Import) -> Option<Binding> {
-        let bound = self.bindings.iter().filter_map(|binding| match binding {
-            Binding::Source { name } => Some(name),
-            _ => None,
-        });
-        let mut paths =
-            bound.filter_map(|name| import.source.strip_prefix(name)?.strip_prefix("::"));
-        let path = paths.next()?;
-        Some(match (import.bindings.first()?, path.split_once("::")) {
-            (Binding::Source { name }, None) => Binding::member(name, path),
-            (binding, None) => binding.clone(),
-            (_, Some((first, _))) => Binding::member(first, first),
-        })
-    }
 }
 
 /// `items` without repeats, each where it first appears.

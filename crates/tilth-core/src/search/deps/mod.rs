@@ -3485,6 +3485,64 @@ mod tests {
         );
     }
 
+    /// A path that starts at a module of the file's own leads to its file, and
+    /// to the file of a module inside it.
+    #[test]
+    fn a_use_through_a_child_module_binds_its_names() {
+        let files = [
+            (
+                "src/lib.rs",
+                "use till::ring;\nmod till;\nuse till::drawer::open;\nuse other::weigh;\nfn run() {\n    ring();\n    open();\n    weigh();\n}\n",
+            ),
+            (
+                "src/till/mod.rs",
+                "pub mod drawer;\npub fn ring() {}\npub fn open() {}\npub fn weigh() {}\n",
+            ),
+            ("src/till/drawer.rs", "pub fn open() {}\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "src/till/mod.rs"),
+            owned(&[
+                ("src/lib.rs", 6, "ring", Link::Imports),
+                ("src/lib.rs", 7, "open", Link::ByName),
+                ("src/lib.rs", 8, "weigh", Link::ByName),
+            ])
+        );
+        assert_eq!(
+            calls_of(&files, "src/till/drawer.rs"),
+            owned(&[("src/lib.rs", 7, "open", Link::Imports)])
+        );
+    }
+
+    /// A `#[path]` says which file the module is, wherever that lies, and each
+    /// platform can have its own.
+    #[test]
+    fn a_use_through_a_module_with_a_path_binds_its_names() {
+        let files = [
+            (
+                "src/lib.rs",
+                "#[cfg(unix)]\n#[path = \"unix.rs\"]\nmod sys;\n#[cfg(windows)]\n#[path = \"windows.rs\"]\nmod sys;\nuse sys::open;\nmod inner {\n    fn run() {\n        open();\n    }\n}\nfn run() {\n    open();\n}\n",
+            ),
+            ("src/unix.rs", "pub fn open() {}\n"),
+            ("src/windows.rs", "pub fn open() {}\n"),
+            ("src/sys.rs", "pub fn open() {}\n"),
+        ];
+        for (module, link) in [
+            ("src/unix.rs", Link::Imports),
+            ("src/windows.rs", Link::Imports),
+            ("src/sys.rs", Link::ByName),
+        ] {
+            assert_eq!(
+                calls_of(&files, module),
+                owned(&[
+                    ("src/lib.rs", 10, "open", link),
+                    ("src/lib.rs", 14, "open", link),
+                ]),
+                "{module}"
+            );
+        }
+    }
+
     /// A call among a macro's tokens is bare unless a path stands right
     /// before it, and then that path's first name is the one an import binds.
     #[test]
