@@ -32,7 +32,8 @@ pub(crate) fn atomic_write_bytes_if_unchanged(
 /// directory, preserve the original file's permissions (if it exists), then
 /// rename into place. A crash mid-write leaves the original intact, and a
 /// concurrent reader sees the whole old file or the whole new one: the inode
-/// is replaced, never truncated.
+/// is replaced, never truncated. Windows does not replace it in one step, and
+/// may refuse a reader that opens it meanwhile ("not found", "access denied").
 ///
 /// The temp name is qualified with the process ID and a process-wide counter
 /// so concurrent or batched writes in the same directory can't collide.
