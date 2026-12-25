@@ -3,12 +3,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{Deadline, OutOfTime};
-use tilth_core::program::lang::test_convention;
+use crate::folders::Holds;
+use tilth_core::program::lang::{test_convention, test_dir};
 use tilth_core::program::table::spec;
 use tilth_core::program::walk::{base_walk_builder, narrow};
 use tilth_core::{FileType, Lang, WalkConfig, detect_file_type};
@@ -16,33 +16,6 @@ use tilth_core::{FileType, Lang, WalkConfig, detect_file_type};
 /// The depth of the deepest file the `dirs` and `tests` lines look at, below
 /// the root or the workspace member it is in: one two directories down.
 const SAMPLE_DEPTH: usize = 3;
-/// Folders of any depth whose code is no part of what the project is: its
-/// tests, docs, examples and tooling. The `dirs` line leaves them out.
-const NOT_SOURCE: &[&str] = &[
-    "test",
-    "tests",
-    "__tests__",
-    "spec",
-    "specs",
-    "doc",
-    "docs",
-    "docs_src",
-    "documentation",
-    "example",
-    "examples",
-    "sample",
-    "samples",
-    "script",
-    "scripts",
-    "tools",
-    "fixtures",
-    "benchmark",
-    "benchmarks",
-    "bench",
-    ".github",
-    ".vscode",
-];
-
 /// Source files per language, from a walk of the whole tree that may stop
 /// at its cap or its deadline.
 pub(super) struct SourceCount {
@@ -120,8 +93,8 @@ pub(super) struct Sample {
     modules: HashMap<String, Module>,
     /// The code files found.
     pub(super) code_files: Vec<PathBuf>,
-    /// The names of the directories found.
-    pub(super) dir_names: BTreeSet<OsString>,
+    /// The directories found, by their paths below the root.
+    pub(super) dirs: BTreeSet<PathBuf>,
     /// The test conventions of the code files found.
     pub(super) test_conventions: BTreeSet<&'static str>,
 }
@@ -137,7 +110,8 @@ struct Module {
 
 impl Sample {
     /// The directories the `dirs` line lists, most files first: the
-    /// workspace's members, and the others with two or more files of `lang`.
+    /// workspace's members, and the others with two or more files of `lang`,
+    /// but for those whose name says they hold no code of the project's own.
     pub(super) fn dirs<'a>(&'a self, lang: Option<Lang>) -> Vec<String> {
         let listed = |(name, module): (&'a String, &Module)| {
             let files = *module.by_lang.get(&lang?)?;
@@ -153,8 +127,10 @@ impl Sample {
                 .collect();
         }
         dirs.retain(|(name, _)| {
-            let name = name.to_lowercase();
-            !name.split('/').any(|part| NOT_SOURCE.contains(&part))
+            let mut folders = Path::new(name).ancestors();
+            !folders.any(|dir| {
+                test_dir(dir, lang).is_some() || dir.file_name().and_then(Holds::below).is_some()
+            })
         });
         dirs.sort_by_key(|&(name, files)| (Reverse(files), name));
         dirs.into_iter().map(|(name, _)| name.to_owned()).collect()
@@ -256,7 +232,8 @@ pub(super) fn sample_files(
             if entry.depth() == 0 {
                 continue;
             }
-            sample.dir_names.insert(entry.file_name().to_os_string());
+            let below = entry.path().strip_prefix(root);
+            sample.dirs.extend(below.map(Path::to_path_buf));
         } else if ft.is_file() {
             let path = entry.path();
             let FileType::Code(lang) = detect_file_type(path) else {

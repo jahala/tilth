@@ -3027,7 +3027,7 @@ pub(crate) mod tests {
                 "    [207-408]    test: it(\"opens 1\")",
             ]
         );
-        assert_eq!(rows[23], "  [4047-4048]  fn helper");
+        assert_eq!(rows[23], "  [4047-4048]  def helper");
         assert!(outline.contains("section: \"5-206\""), "{outline}");
 
         let signature = read_whole(&path, View::Signature, None, &cache).unwrap();

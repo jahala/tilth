@@ -55,11 +55,8 @@ pub(crate) fn build_diff_symbols(content: &str, lang: Lang) -> Vec<DiffSymbol> {
         return Vec::new();
     };
     let lines: Vec<&str> = content.lines().collect();
-    let mut entries = walk_top_level(tree.root_node(), &lines, lang);
+    let entries = walk_top_level(tree.root_node(), &lines, lang);
     let nodes = DeclarationNodes::of(tree.root_node());
-    if lang == Lang::Rust {
-        name_trait_impls(&mut entries, &nodes, content.as_bytes());
-    }
     let mut out = Vec::new();
     build_symbols_recursive(&entries, &lines, lang, &Parent::default(), &mut out);
     apply_headers(&mut out, &nodes, content.as_bytes(), lang);
@@ -76,29 +73,48 @@ struct Parent {
 }
 
 impl Parent {
-    /// The parent of the children of the entry named `name` inside this one.
+    /// The parent of the children of `entry`, called `name`, inside this one.
     /// Each name is joined as it is, never split again, since a name such
     /// as `impl fmt::Display for Foo` holds a `::` of its own.
-    fn child(&self, name: &str) -> Self {
+    fn child(&self, entry: &OutlineEntry, name: &str) -> Self {
         Self {
             path: qualified(&self.path, name),
-            display: qualified(&self.display, &display_segment(name)),
+            display: qualified(&self.display, &display_segment(entry)),
         }
     }
 }
 
-/// How an enclosing entry reads in a qualified name: a Rust `impl Foo` block
-/// by its type, so a method reads `Foo::method`, and a trait impl in Rust's
+/// What a change to `entry` is called: its name, and an `impl` by its header,
+/// `impl From<A> for Foo`.
+fn symbol_name(entry: &OutlineEntry) -> String {
+    let name = &entry.name;
+    match (entry.kind, &entry.implements) {
+        (OutlineKind::Impl, Some(implemented)) => format!("impl {implemented} for {name}"),
+        (OutlineKind::Impl, None) => format!("impl {name}"),
+        _ => name.clone(),
+    }
+}
+
+/// The kind a symbol keeps when an edit changes only its keyword, a `const` to
+/// a `let` or a `class` to an `actor`: such a symbol changed, and is no new one.
+fn kept_kind(kind: OutlineKind) -> OutlineKind {
+    match kind {
+        OutlineKind::Constant | OutlineKind::Static => OutlineKind::Variable,
+        OutlineKind::Union => OutlineKind::Struct,
+        OutlineKind::Actor => OutlineKind::Class,
+        OutlineKind::Trait | OutlineKind::Protocol => OutlineKind::Interface,
+        kind => kind,
+    }
+}
+
+/// How an enclosing entry reads in a qualified name: an `impl Foo` by its
+/// type, so a method reads `Foo::method`, and one of a trait in Rust's
 /// qualified form, `<Foo as From<A>>::from`.
-fn display_segment(name: &str) -> String {
-    name.strip_prefix("impl ").map_or_else(
-        || name.to_string(),
-        |header| {
-            header.split_once(" for ").map_or_else(
-                || header.to_string(),
-                |(trait_name, ty)| format!("<{ty} as {trait_name}>"),
-            )
-        },
+fn display_segment(entry: &OutlineEntry) -> String {
+    let name = &entry.name;
+    entry.implements.as_ref().map_or_else(
+        || name.clone(),
+        |implemented| format!("<{name} as {implemented}>"),
     )
 }
 
@@ -110,14 +126,15 @@ fn build_symbols_recursive(
     out: &mut Vec<DiffSymbol>,
 ) {
     for entry in entries {
+        let name = symbol_name(entry);
         let source = entry.lines().of(lines).join("\n");
         let content_hash = hash_string(&source);
-        let structural_hash = compute_structural_hash(&source, &entry.name, lang);
+        let structural_hash = compute_structural_hash(&source, &name, lang);
 
         let identity = SymbolIdentity {
-            kind: entry.kind,
+            kind: kept_kind(entry.kind),
             parent_path: parent.path.clone(),
-            name: entry.name.clone(),
+            name: name.clone(),
         };
 
         out.push(DiffSymbol {
@@ -134,7 +151,7 @@ fn build_symbols_recursive(
 
         // Recurse into children, with this entry as their parent.
         if !entry.children.is_empty() {
-            let child_parent = parent.child(&entry.name);
+            let child_parent = parent.child(entry, &name);
             build_symbols_recursive(&entry.children, lines, lang, &child_parent, out);
         }
     }
@@ -165,32 +182,23 @@ fn text_signature_key(signature: Option<&str>) -> u64 {
     hash_string(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The function and Rust impl nodes of one tree, by the line each ends on,
-/// so a symbol finds its node without scanning every node.
+/// The function nodes of one tree, by the line each ends on, so a symbol
+/// finds its node without scanning every node.
 struct DeclarationNodes<'t> {
     functions: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
-    impls: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
 }
 
 impl<'t> DeclarationNodes<'t> {
     fn of(root: tree_sitter::Node<'t>) -> Self {
         let mut nodes = Self {
             functions: HashMap::new(),
-            impls: HashMap::new(),
         };
         let mut cursor = root.walk();
         loop {
             let node = cursor.node();
-            let by_end = if FUNCTION_NODE_KINDS.contains(&node.kind()) {
-                Some(&mut nodes.functions)
-            } else if node.kind() == "impl_item" {
-                Some(&mut nodes.impls)
-            } else {
-                None
-            };
-            if let Some(map) = by_end {
-                let lines = lines_of(node);
-                map.entry(lines.last()).or_default().push(node);
+            if FUNCTION_NODE_KINDS.contains(&node.kind()) {
+                let last = lines_of(node).last();
+                nodes.functions.entry(last).or_default().push(node);
             }
             if cursor.goto_first_child() || cursor.goto_next_sibling() {
                 continue;
@@ -206,37 +214,16 @@ impl<'t> DeclarationNodes<'t> {
         }
     }
 
-    /// The outermost node of `by_end` for the span of an outline entry. It
-    /// runs from an `export` keyword or an attribute to the end of the
-    /// declaration, so the node ends on the last line and starts within it.
-    fn for_span(
-        by_end: &HashMap<u32, Vec<tree_sitter::Node<'t>>>,
-        span: LineRange,
-    ) -> Option<tree_sitter::Node<'t>> {
-        by_end
+    /// The outermost function for the span of an outline entry. It runs from
+    /// an `export` keyword or an attribute to the end of the declaration, so
+    /// the node ends on the last line and starts within it.
+    fn for_span(&self, span: LineRange) -> Option<tree_sitter::Node<'t>> {
+        self.functions
             .get(&span.last())?
             .iter()
             .filter(|n| span.holds(line_of(**n)))
             .min_by_key(|n| line_of(**n))
             .copied()
-    }
-}
-
-/// Name each Rust impl of a trait by its trait and type, `impl From<A> for
-/// Foo`, where the outline names it by its type alone.
-fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, source: &[u8]) {
-    for entry in entries {
-        if entry.kind == OutlineKind::Module && entry.name.starts_with("impl ") {
-            let node = DeclarationNodes::for_span(&nodes.impls, entry.lines());
-            let named = node.and_then(|node| {
-                let text = |field| node.child_by_field_name(field)?.utf8_text(source).ok();
-                Some(format!("impl {} for {}", text("trait")?, text("type")?))
-            });
-            if let Some(name) = named {
-                entry.name = name;
-            }
-        }
-        name_trait_impls(&mut entry.children, nodes, source);
     }
 }
 
@@ -248,7 +235,7 @@ fn apply_headers(symbols: &mut [DiffSymbol], nodes: &DeclarationNodes, source: &
         if symbol.identity.kind != OutlineKind::Function || symbol.signature.is_none() {
             continue;
         }
-        let node = DeclarationNodes::for_span(&nodes.functions, symbol.span);
+        let node = nodes.for_span(symbol.span);
         if let Some(header) = node.and_then(|n| Header::of(n, source, lang)) {
             symbol.signature = Some(header.display);
             symbol.signature_key = header.key;

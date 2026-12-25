@@ -378,6 +378,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn another_keyword_keeps_a_symbol_the_one_it_was() {
+        for (lang, old, new) in [
+            (Lang::JavaScript, "const total = 1;\n", "let total = 1;\n"),
+            (
+                Lang::Rust,
+                "const LIMIT: u8 = 1;\n",
+                "static LIMIT: u8 = 1;\n",
+            ),
+            (
+                Lang::C,
+                "struct word { int a; };\n",
+                "union word { int a; };\n",
+            ),
+            (Lang::Swift, "class Till {}\n", "actor Till {}\n"),
+            (
+                Lang::Php,
+                "<?php\ninterface Till {}\n",
+                "<?php\ntrait Till {}\n",
+            ),
+        ] {
+            let changes = changes_for(lang, old, new);
+            assert_eq!(changes.len(), 1, "{lang:?}: {changes:#?}");
+            assert!(matches!(changes[0].spans, Versions::Both(..)), "{lang:?}");
+        }
+    }
+
+    #[test]
     fn identity_match_body_changed() {
         let old = vec![make_sym(
             OutlineKind::Function,
