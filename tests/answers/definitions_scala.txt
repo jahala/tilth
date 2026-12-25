@@ -36,13 +36,13 @@ def turned() =                              turned 100                  function
 
 // val_declaration
 trait Page {                                Page 100                    trait Page                      Interface Page
-val width: Int                              -                           trait Page                      -
-val left, right: Int                        -                           trait Page                      -
+val width: Int                              width 70                    property Page.width             ImmutableVariable width
+val left, right: Int                        left 70, right 70           property Page.left              ImmutableVariable left, right
 }                                           -                           trait Page                      -
 
 // var_declaration
 trait Sheet {                               Sheet 100                   trait Sheet                     Interface Sheet
-var height: Int                             -                           trait Sheet                     -
+var height: Int                             height 70                   property Sheet.height           Variable height
 }                                           -                           trait Sheet                     -
 
 // val_definition

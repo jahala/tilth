@@ -22,7 +22,7 @@ use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
-use crate::search::scope::{definition_owner, is_word_char};
+use crate::search::scope::{definition_owner, is_word_char, object_set};
 use crate::source::MAX_FILE_SIZE;
 use crate::types::FileType;
 
@@ -555,10 +555,10 @@ impl Defined {
                                 let last = owner.and_then(|name| parts(&name).pop());
                                 let thing = definition.thing();
                                 let is_outlined = definition.outlined().is_some();
-                                let held = if is_member {
+                                let held = if child.kind() == "assignment_expression" {
+                                    Held::Object(object_set(child, &lines))
+                                } else if is_member {
                                     Held::Type(last)
-                                } else if child.kind() == "assignment_expression" {
-                                    Held::Object(object_set(child, parsed.text()))
                                 } else {
                                     Held::Alone(last)
                                 };
@@ -639,17 +639,6 @@ impl Defined {
     fn has(&self, name: &str) -> bool {
         self.names.contains_key(name)
     }
-}
-
-/// The last name of the object that `assignment` sets a member of: `res` of
-/// `res.send = function () {}`, `View` of `View.prototype.render = ...`.
-fn object_set(assignment: Node, text: &str) -> Option<String> {
-    let object = assignment
-        .child_by_field_name("left")?
-        .child_by_field_name("object")?;
-    let mut names = parts(&text[object.byte_range()]);
-    names.pop_if(|name| name == "prototype");
-    names.pop()
 }
 
 /// Where each path of names starts that `parsed` writes outside its imports,

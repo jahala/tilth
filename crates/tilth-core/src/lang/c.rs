@@ -38,6 +38,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 /// The entry rules of C and C++.
 pub(crate) const ENTRIES: EntryRules = EntryRules {
+    // `struct bill { ... } bills[1];` defines a type as well as a variable.
+    groups: &["declaration"],
     signature,
     ..EntryRules::COMMON
 };

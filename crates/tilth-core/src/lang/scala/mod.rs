@@ -11,6 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
+use crate::lang::treesitter::name_fields;
 use crate::types::OutlineKind;
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -379,6 +380,13 @@ const DEFINES: Definitions = Definitions::by_kind(&[
         .differs(&[Difference::OutlinedAs(OutlineKind::ImmutableVariable)]),
     Row::new("var_definition", Thing::Property)
         .binding(bound, binds)
+        .differs(&[Difference::OutlinedAs(OutlineKind::Variable)]),
+    // Those a trait leaves to what extends it: `val left, right: Int`.
+    Row::new("val_declaration", Thing::Property)
+        .binding(name_fields, |_, _| true)
+        .differs(&[Difference::OutlinedAs(OutlineKind::ImmutableVariable)]),
+    Row::new("var_declaration", Thing::Property)
+        .binding(name_fields, |_, _| true)
         .differs(&[Difference::OutlinedAs(OutlineKind::Variable)]),
 ]);
 

@@ -55,6 +55,10 @@ pub(crate) const FUNCTION_KINDS: &[&str] = &[
     "secondary_constructor",
     "init_declaration",
     "deinit_declaration",
+    "destructor_declaration",
+    "operator_declaration",
+    "conversion_operator_declaration",
+    "subscript_declaration",
     "arrow_function",
     "function_expression",
     "function",
@@ -210,6 +214,15 @@ pub(crate) fn declarators(node: tree_sitter::Node) -> Vec<tree_sitter::Node> {
     let mut cursor = node.walk();
     let declarators = node.children_by_field_name("declarator", &mut cursor);
     declarators.map(declared_name).collect()
+}
+
+/// The nodes in the `name` fields of `node`, which can be several: `a` and `b`
+/// in Go's `var a, b int`, the pattern of each value of Swift's `let a = 1, b =
+/// 2`.
+pub(crate) fn name_fields(node: tree_sitter::Node) -> Vec<tree_sitter::Node> {
+    let mut cursor = node.walk();
+    let names = node.children_by_field_name("name", &mut cursor);
+    names.filter(tree_sitter::Node::is_named).collect()
 }
 
 /// The nodes that bind names in `target`, a name or a pattern: `target`

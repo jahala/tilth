@@ -43,7 +43,7 @@ object Books {                              Books 90                    object B
 // companion_object
 class Bank {                                Bank 100                    class Bank                      Class Bank
 companion object Vault {                    Vault 90                    object Bank.Vault               Module Vault
-fun close() {}                              close 100                   function Vault.close            -
+fun close() {}                              close 100                   function Vault.close            Function close
 }                                           -                           object Bank.Vault               -
 }                                           -                           class Bank                      -
 
@@ -69,16 +69,16 @@ val ceiling = 1                             ceiling 70                  property
 
 // secondary_constructor
 class Drawer(val size: Int) {               Drawer 100                  class Drawer                    Class Drawer
-constructor() : this(1) {                   -                           class Drawer                    -
-work()                                      -                           class Drawer                    -
-}                                           -                           class Drawer                    -
+constructor() : this(1) {                   constructor 100             function Drawer.constructor     Function constructor
+work()                                      -                           function Drawer.constructor     -
+}                                           -                           function Drawer.constructor     -
 }                                           -                           class Drawer                    -
 
 // companion_object
 class Shelf {                               Shelf 100                   class Shelf                     Class Shelf
 companion object {                          -                           class Shelf                     -
-val width = 1                               width 70                    property Shelf.width            -
-fun make() {}                               make 100                    function Shelf.make             -
+val width = 1                               width 70                    property Shelf.width            Property width
+fun make() {}                               make 100                    function Shelf.make             Function make
 }                                           -                           class Shelf                     -
 }                                           -                           class Shelf                     -
 

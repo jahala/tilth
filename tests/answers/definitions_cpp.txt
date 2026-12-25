@@ -72,7 +72,7 @@ int prototype(int a);                       -                           -       
 int global = 1;                             -                           -                               -
 
 // declaration
-struct Bill {                               Bill 100                    struct Bill                     -
+struct Bill {                               Bill 100                    struct Bill                     Struct Bill
 struct Deep {                               Deep 100                    struct Bill.Deep                -
 };                                          -                           struct Bill.Deep                -
 } bill;                                     -                           struct Bill                     -

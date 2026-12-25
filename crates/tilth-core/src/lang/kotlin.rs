@@ -21,6 +21,7 @@ const CALLEE_QUERY: &str = concat!(
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Signature).when(is_bodiless),
     Row::new("function_declaration", Thing::Function),
+    Row::new("secondary_constructor", Thing::Function).named(|_, _| Some("constructor".to_owned())),
     Row::new("class_declaration", Thing::Interface).when(|node| has_child(node, "interface")),
     Row::new("class_declaration", Thing::Enum).when(is_enum),
     Row::new("class_declaration", Thing::Class),
@@ -76,7 +77,15 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     manifests: &[],
     defines: DEFINES,
     entries: EntryRules {
-        bodies: &["function_body", "getter", "setter"],
+        // The members of a companion are the class's own.
+        groups: &["companion_object", "class_body"],
+        bodies: &[
+            "function_body",
+            "getter",
+            "setter",
+            "constructor_delegation_call",
+            "block",
+        ],
         ..EntryRules::COMMON
     },
     imports: IMPORTS,

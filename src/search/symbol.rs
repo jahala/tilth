@@ -2325,6 +2325,19 @@ impl S {
             rs,
             &[("TOP", &[1]), ("LOCAL", &[]), ("ASSOC", &[7])],
         );
+
+        let cs = "class Money {
+  ~Money() { int gone = 1; }
+  public static Money operator +(Money a, Money b) { int sum = 1; return a; }
+  public static implicit operator int(Money m) { int whole = 1; return 1; }
+}
+";
+        let locals: &[(&str, &[u32])] = &[("gone", &[]), ("sum", &[]), ("whole", &[])];
+        assert_definitions("Money.cs", cs, locals);
+
+        let swift =
+            "struct Shelf {\n  subscript(at: Int) -> Int { let slot = at; return slot }\n}\n";
+        assert_definitions("a.swift", swift, &[("subscript", &[2]), ("slot", &[])]);
     }
 
     #[test]

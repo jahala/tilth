@@ -258,8 +258,8 @@ pub(crate) enum OwnObject {
 
 /// How a language's definitions read as the entries of an outline.
 pub(crate) struct EntryRules {
-    /// The node kinds that hold definitions and are none: Go's
-    /// `const ( ... )`.
+    /// The node kinds whose definitions are listed beside them: Go's `const (
+    /// ... )`, Kotlin's `companion object`.
     pub(crate) groups: &'static [&'static str],
     /// Whether the node of a definition is an entry.
     pub(crate) is_entry: fn(Node) -> bool,

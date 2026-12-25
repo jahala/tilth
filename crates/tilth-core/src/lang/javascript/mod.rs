@@ -36,9 +36,10 @@ pub(crate) const WORDS: OutlineWords = OutlineWords {
     ..OutlineWords::COMMON
 };
 
-/// The entry rules of JavaScript: an assignment is in a statement of its own.
+/// The entry rules of JavaScript: an assignment is in a statement of its own,
+/// or in another, `req.get = req.header = function () {}`.
 const ENTRIES: EntryRules = EntryRules {
-    groups: &["expression_statement"],
+    groups: &["expression_statement", "assignment_expression"],
     ..EntryRules::COMMON
 };
 

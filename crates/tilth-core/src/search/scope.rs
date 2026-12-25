@@ -11,7 +11,7 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, node_text_simple,
+    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, first_line, node_text_simple,
 };
 use crate::parsed::Parsed;
 use crate::types::Lang;
@@ -109,12 +109,16 @@ pub(super) fn definition<'t>(
 /// The name of the type or module that owns definition `node`, if any: the
 /// nearest enclosing one (a Rust `impl` by its type), a Go method's receiver
 /// type, the class a C++ member defined outside it names (`int B::run()`),
+/// the object a JavaScript function is set on (`res.send = function () {}`),
 /// or a definition whose row says it owns what it holds. This is the owner a
 /// qualified name such as `B::run` or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
-    if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {
-        return Some(owner);
+    let named = receiver_type(node, lines)
+        .or_else(|| declarator_scope(node, lines))
+        .or_else(|| set_on(node, lines));
+    if named.is_some() {
+        return named;
     }
     std::iter::successors(node.parent(), tree_sitter::Node::parent)
         .find_map(|around| owner_name(around, lines, lang))
@@ -519,6 +523,28 @@ fn receiver_parameter(method: tree_sitter::Node) -> Option<tree_sitter::Node> {
     receiver
         .named_children(&mut cursor)
         .find(|c| c.kind() == "parameter_declaration")
+}
+
+/// The object that `node`, an assignment or the value of one, sets a member
+/// of. What `exports` holds is the module's own, and what `this` does is of the
+/// type around it.
+fn set_on(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let assignment = std::iter::successors(Some(node), tree_sitter::Node::parent)
+        .take(2)
+        .find(|around| around.kind() == "assignment_expression")?;
+    object_set(assignment, lines).filter(|object| object != "exports" && object != "this")
+}
+
+/// The last name of the object that `assignment` sets a member of: `res` of
+/// `res.send = function () {}`, `View` of `View.prototype.render = ...`.
+pub(super) fn object_set(assignment: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let object = assignment
+        .child_by_field_name("left")?
+        .child_by_field_name("object")?;
+    let object = first_line(object, lines);
+    let object = object.strip_suffix(".prototype").unwrap_or(object);
+    let (_, name) = split_qualified(object);
+    is_word(name).then(|| name.to_owned())
 }
 
 /// The class a C or C++ function definition names in its declarator, as
@@ -1040,6 +1066,34 @@ mod tests {
                 2,
                 "run",
                 Some("E"),
+            ),
+            (
+                "res.send = function () {};\n",
+                Lang::JavaScript,
+                1,
+                "send",
+                Some("res"),
+            ),
+            (
+                "app.View.prototype.draw = function draw() {};\n",
+                Lang::JavaScript,
+                1,
+                "draw",
+                Some("View"),
+            ),
+            (
+                "module.exports.close = () => {};\n",
+                Lang::JavaScript,
+                1,
+                "close",
+                None,
+            ),
+            (
+                "class Till {\n  constructor() {\n    this.ring = () => {};\n  }\n}\n",
+                Lang::JavaScript,
+                3,
+                "ring",
+                Some("Till"),
             ),
         ] {
             let parsed = parse(source, lang);

@@ -11,7 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     TestRules,
 };
-use crate::lang::treesitter::is_bodiless;
+use crate::lang::treesitter::{is_bodiless, name_fields};
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -56,16 +56,28 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
     Row::new("typealias_declaration", Thing::Type),
-    Row::new("property_declaration", Thing::Property)
-        .binding(patterns, |part, _| part.kind() == "simple_identifier"),
+    Row::new("associatedtype_declaration", Thing::Type),
+    // One declares what `shelf[at]` does, and has no name but its keyword.
+    Row::new("subscript_declaration", Thing::Signature)
+        .when(in_protocol)
+        .named(|_, _| Some("subscript".to_owned())),
+    Row::new("subscript_declaration", Thing::Function).named(|_, _| Some("subscript".to_owned())),
+    // `case cash, card(number: Int)`.
+    Row::new("enum_entry", Thing::Field).binding(name_fields, is_name),
+    Row::new("property_declaration", Thing::Property).binding(name_fields, is_name),
     Row::new("protocol_property_declaration", Thing::Property),
 ]);
 
-/// The pattern each value of `let width = 1, height = 2` is bound to.
-fn patterns(property: Node) -> Vec<Node> {
-    let mut cursor = property.walk();
-    let patterns = property.children_by_field_name("name", &mut cursor);
-    patterns.filter(|name| name.kind() == "pattern").collect()
+/// Whether a target is a name. The grammar puts the type a `subscript` or a
+/// case gives in a `name` field too.
+fn is_name(part: Node, _: &str) -> bool {
+    part.kind() == "simple_identifier"
+}
+
+/// Whether member `node` is one a protocol asks for.
+fn in_protocol(node: Node) -> bool {
+    node.parent()
+        .is_some_and(|body| body.kind() == "protocol_body")
 }
 
 /// Whether `node` is declared with `keyword`. The grammar gives a class, a

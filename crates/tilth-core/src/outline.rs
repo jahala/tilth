@@ -128,10 +128,10 @@ impl Entries {
     }
 }
 
-/// Push the outline entry for `node`, a child of `parent`. A pass-through
-/// wrapper (`#ifdef`, `extern "C" { ... }`, `template <...>`) or a group of the
-/// language (Go's `const ( ... )`) has no entry of its own: the entries of what
-/// it holds take its place.
+/// Push the outline entry for `node`, a child of `parent`, if it has one. The
+/// entries of what a pass-through wrapper (`#ifdef`, `extern "C" { ... }`,
+/// `template <...>`) or a group of the language (Go's `const ( ... )`) holds
+/// follow, beside it.
 fn push_entries(
     node: tree_sitter::Node,
     parent: tree_sitter::Node,
@@ -140,6 +140,9 @@ fn push_entries(
     depth: usize,
     out: &mut Entries,
 ) {
+    if let Some(entry) = node_to_entry(node, lines, lang, depth) {
+        out.push(node, entry);
+    }
     if spec(lang).entries.groups.contains(&node.kind())
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
     {
@@ -147,8 +150,6 @@ fn push_entries(
         for child in node.children(&mut cursor) {
             push_entries(child, node, lines, lang, depth, out);
         }
-    } else if let Some(entry) = node_to_entry(node, lines, lang, depth) {
-        out.push(node, entry);
     }
 }
 

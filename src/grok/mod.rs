@@ -1073,6 +1073,24 @@ mod tests {
         }
     }
 
+    /// An operator, a destructor and an indexer have names no word search
+    /// matches.
+    #[test]
+    fn grok_finds_a_member_named_by_a_keyword_or_a_sign() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "class Money {\n  ~Money() {}\n  public static Money operator +(Money a, Money b) => a;\n  public static implicit operator int(Money m) => 1;\n  public int this[int at] => 1;\n}\n";
+        write_fixture(tmp.path(), "Money.cs", source);
+        for (name, line) in [
+            ("~Money", 2),
+            ("operator +", 3),
+            ("operator int", 4),
+            ("this", 5),
+        ] {
+            let target = grok_target(tmp.path(), name).unwrap();
+            assert_eq!((target.name.as_str(), target.start_line), (name, line));
+        }
+    }
+
     /// A name declared beside others, or in a pattern, is the target, and the
     /// declaration it shares with them is no sibling of it.
     #[test]
@@ -1151,6 +1169,11 @@ mod tests {
             "render.go",
             "package render\n\nfunc (r JSON) Render() error { return nil }\n\nfunc (r XML) Render() error { return nil }\n",
         );
+        write_fixture(
+            tmp.path(),
+            "response.js",
+            "req.get = function () {};\nres.get = res.header = function () {};\nView.prototype.draw = () => {};\n",
+        );
         for (spec, file, line, name) in [
             ("B::run", "m.rs", 7, "run"),
             ("B.run", "m.rs", 7, "run"),
@@ -1159,6 +1182,9 @@ mod tests {
             ("Target.foo", "q.ts", 1, "foo"),
             ("Cache.get", "store.py", 6, "get"),
             ("XML.Render", "render.go", 5, "Render"),
+            ("res.get", "response.js", 2, "get"),
+            ("res.header", "response.js", 2, "header"),
+            ("View.draw", "response.js", 3, "draw"),
         ] {
             let target = grok_target(tmp.path(), spec).unwrap();
             assert_eq!(

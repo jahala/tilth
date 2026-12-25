@@ -12,7 +12,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{compiled_query, has_child, is_bodiless};
+use crate::lang::treesitter::{compiled_query, has_child, is_bodiless, name_fields};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -113,13 +113,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 /// A spec or a field, which can bind several names. The blank `_` binds none.
 const fn spec_of(kind: &'static str, thing: Thing) -> Row {
-    Row::new(kind, thing).binding(names, |_, name| name != "_")
-}
-
-fn names(spec: Node) -> Vec<Node> {
-    let mut cursor = spec.walk();
-    let names = spec.children_by_field_name("name", &mut cursor);
-    names.filter(Node::is_named).collect()
+    Row::new(kind, thing).binding(name_fields, |_, name| name != "_")
 }
 
 /// Whether a `type` spec defines a type of `kind`.

@@ -37,7 +37,13 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
 /// The entry rules of TypeScript. A `namespace` and an assignment are each in
 /// a statement of their own, and a `declare` stands before what it declares.
 pub(crate) const ENTRIES: EntryRules = EntryRules {
-    groups: &["ambient_declaration", "expression_statement"],
+    // `declare global` holds its members in a block.
+    groups: &[
+        "ambient_declaration",
+        "statement_block",
+        "expression_statement",
+        "assignment_expression",
+    ],
     ..EntryRules::COMMON
 };
 

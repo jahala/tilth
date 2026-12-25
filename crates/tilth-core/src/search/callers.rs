@@ -1710,8 +1710,8 @@ mod tests {
         assert_eq!(
             caller_labels("lib.js", js, "target"),
             labels(&[
-                (2, "send"),
-                (5, "handle"),
+                (2, "res.send"),
+                (5, "app.handle"),
                 (8, "cb"),
                 (9, "outer"),
                 (11, "load"),

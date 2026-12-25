@@ -78,32 +78,32 @@ Work();                                     -                           function
 using System;                               -                           -                               Import using System;
 
 // delegate_declaration
-delegate void Sent(int amount);             -                           -                               -
+delegate void Sent(int amount);             Sent 100                    type Sent                       TypeAlias Sent
 
 // destructor_declaration
 class Till {                                Till 100                    class Till                      Class Till
-~Till() {                                   -                           class Till                      -
-Work();                                     -                           class Till                      -
-}                                           -                           class Till                      -
+~Till() {                                   -                           function Till.~Till             Function ~Till
+Work();                                     -                           function Till.~Till             -
+}                                           -                           function Till.~Till             -
 }                                           -                           class Till                      -
 
 // operator_declaration
 class Money {                               Money 100                   class Money                     Class Money
-public static Money operator +(Money a, Money b) {-                           class Money                     -
-return a;                                   -                           class Money                     -
-}                                           -                           class Money                     -
+public static Money operator +(Money a, Money b) {-                           function Money.operator +       Function operator +
+return a;                                   -                           function Money.operator +       -
+}                                           -                           function Money.operator +       -
 }                                           -                           class Money                     -
 
 // conversion_operator_declaration
 class Coins {                               Coins 100                   class Coins                     Class Coins
-public static implicit operator int(Coins coins) => 1;-                           class Coins                     -
+public static implicit operator int(Coins coins) => 1;-                           function Coins.operator int     Function operator int
 }                                           -                           class Coins                     -
 
 // indexer_declaration
 class Shelf {                               Shelf 100                   class Shelf                     Class Shelf
-public int this[int at] {                   -                           class Shelf                     -
-get { return 1; }                           -                           class Shelf                     -
-}                                           -                           class Shelf                     -
+public int this[int at] {                   this 70                     property Shelf.this             Property this
+get { return 1; }                           -                           property Shelf.this             -
+}                                           -                           property Shelf.this             -
 }                                           -                           class Shelf                     -
 
 // tuple_pattern

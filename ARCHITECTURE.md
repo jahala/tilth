@@ -848,7 +848,7 @@ The biggest production-only file in the subsystem. Three layers stacked:
      under what name, comes from the language's table,
      `spec(lang).defines` (see "What a node defines" below). It holds
      what a language declares without code of its own too: a field of a
-     class or struct, a property or constant a type declares, a C++
+     class or struct, a case of a Swift enum, a property or constant a type declares, a C++
      member function declared in its class, a Python or Ruby name
      bound by assignment at module or class level, and a JavaScript
      member set to a function. A declaration defines each name it
@@ -1647,6 +1647,8 @@ the body that implements it, whether a Rust trait, a Java interface or an
 Elixir function head declares it. A row whose name is not where
 `extract_definition_name` looks has a name reader of its own
 (`Row::named`), which also says when a node of its kind defines nothing. A
+member without a name goes by its keyword: `subscript` in Swift, `constructor`
+in Kotlin, `this` and `operator +` in C#. A
 declaration that can bind several names gives its targets, the names and
 patterns it declares, and says which part of one is a name (`Row::binding`):
 Go's `_` binds nothing, and nor does Python's `self.x = 1` or the `None` in
@@ -1678,7 +1680,8 @@ a fact of the language: the name is another row's to define. A Rust `impl`
 adds to a type defined elsewhere, a shell's `export X=1` holds the assignment
 that defines `X`, and a JavaScript function value is found by the declaration
 that binds it, or by the assignment that sets it: `res.send = function () {}`
-defines `send`, and `module.exports = function () {}` defines no name.
+defines `send`, which `res` owns, and `module.exports = function () {}` defines
+no name. What `exports` or `this` holds has the owner around it.
 
 A constructor of Java, C# or C++ has its type's name. It is a
 `Thing::Constructor`, a function that ranks below the type, so a call in it
@@ -1690,9 +1693,10 @@ The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
 to be searched by, and is an entry all the same. A declaration is one entry,
 named by its targets as written (`a, b`, `{ a, at: b }`), and `binds` holds the
 names in them, so `OutlineEntry::defines` finds it by each. What else an entry says is
-the outline's, or the language's where languages differ (`EntryRules`): a
-Go group is a list of entries, as is the statement around an assignment
-or a TypeScript `namespace`, and an Elixir `@doc` is a doc comment. Python and
+the outline's, or the language's where languages differ (`EntryRules`): what a
+Go group holds is listed beside it, as is what a Kotlin `companion object`, a C
+declaration of a variable (`struct bill { ... } bills[1];`) or the statement
+around an assignment or a TypeScript `namespace` does, and an Elixir `@doc` is a doc comment. Python and
 Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds, or in Elixir and Ruby the words it
 starts with, stand in the language's `ImportRules`, since the query there also

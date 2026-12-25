@@ -49,10 +49,10 @@ RIGHT                                       -                           -       
 };                                          -                           -                               -
 
 // declaration
-static struct bill {                        bill 100                    -                               -
+static struct bill {                        bill 100                    -                               Struct bill
 int total;                                  total 70                    struct bill                     -
 } bills[1];                                 -                           struct bill                     -
-enum { UP } way;                            -                           -                               -
+enum { UP } way;                            -                           -                               Enum unnamed enum
 
 // type_definition
 typedef int coin, *coins_of;                coin 100, coins_of 100      type coin                       TypeAlias coin, coins_of

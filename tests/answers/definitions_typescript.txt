@@ -116,21 +116,21 @@ work();                                     -                           function
 
 // assignment_expression
 shelf.stock =                               stock 100                   -                               Function stock
-function () {                               -                           function stock                  -
-work();                                     -                           function stock                  -
-};                                          -                           function stock                  -
+function () {                               -                           function shelf.stock            -
+work();                                     -                           function shelf.stock            -
+};                                          -                           function shelf.stock            -
 
 // assignment_expression
-shelf.first = shelf.head =                  first 100, head 100         -                               Function first
-function first() {                          -                           function first                  -
-work();                                     -                           function first                  -
-};                                          -                           function first                  -
+shelf.first = shelf.head =                  first 100, head 100         -                               Function first, Function head
+function first() {                          -                           function shelf.first            -
+work();                                     -                           function shelf.first            -
+};                                          -                           function shelf.first            -
 
 // assignment_expression
 module.exports =                            -                           -                               -
-function () {                               -                           function exports                -
-work();                                     -                           function exports                -
-};                                          -                           function exports                -
+function () {                               -                           function module.exports         -
+work();                                     -                           function module.exports         -
+};                                          -                           function module.exports         -
 
 // assignment_expression
 shelf.size = 1;                             -                           -                               -
@@ -187,10 +187,10 @@ export const { drawer, floor: ceiling } = pair;ceiling 40, drawer 40       expor
 
 // statement_block
 declare global {                            -                           -                               -
-interface Window {                          Window 100                  interface Window                -
-till: number;                               till 70                     property Window.till            -
+interface Window {                          Window 100                  interface Window                Interface Window
+till: number;                               till 70                     property Window.till            Property till
 }                                           -                           interface Window                -
-function ring(): void;                      ring 50                     function ring                   -
+function ring(): void;                      ring 50                     function ring                   Function ring, bodiless
 }                                           -                           -                               -
 
 // module

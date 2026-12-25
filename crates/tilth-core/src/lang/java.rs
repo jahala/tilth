@@ -24,6 +24,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
+    Row::new("compact_constructor_declaration", Thing::Constructor),
+    // `String value();` in an annotation.
+    Row::new("annotation_type_element_declaration", Thing::Signature),
     Row::new("class_declaration", Thing::Class),
     Row::new("record_declaration", Thing::Class),
     Row::new("annotation_type_declaration", Thing::Interface),

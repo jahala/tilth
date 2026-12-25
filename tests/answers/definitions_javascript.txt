@@ -65,21 +65,21 @@ work();                                     -                           function
 
 // assignment_expression
 shelf.stock =                               stock 100                   -                               Function stock
-function () {                               -                           function stock                  -
-work();                                     -                           function stock                  -
-};                                          -                           function stock                  -
+function () {                               -                           function shelf.stock            -
+work();                                     -                           function shelf.stock            -
+};                                          -                           function shelf.stock            -
 
 // assignment_expression
-shelf.first = shelf.head =                  first 100, head 100         -                               Function first
-function first() {                          -                           function first                  -
-work();                                     -                           function first                  -
-};                                          -                           function first                  -
+shelf.first = shelf.head =                  first 100, head 100         -                               Function first, Function head
+function first() {                          -                           function shelf.first            -
+work();                                     -                           function shelf.first            -
+};                                          -                           function shelf.first            -
 
 // assignment_expression
 module.exports =                            -                           -                               -
-function () {                               -                           function exports                -
-work();                                     -                           function exports                -
-};                                          -                           function exports                -
+function () {                               -                           function module.exports         -
+work();                                     -                           function module.exports         -
+};                                          -                           function module.exports         -
 
 // assignment_expression
 shelf.size = 1;                             -                           -                               -
@@ -142,5 +142,5 @@ const [head, [deep = 1]] = pair, tail = 1;  deep 40, head 40, tail 40   variable
 
 // assignment_expression
 Shelf.prototype.sort = (rows) => {          sort 100                    -                               Function sort
-work();                                     -                           function sort                   -
-};                                          -                           function sort                   -
+work();                                     -                           function Shelf.sort             -
+};                                          -                           function Shelf.sort             -

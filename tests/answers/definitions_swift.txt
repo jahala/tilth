@@ -20,7 +20,7 @@ struct Purse {                              Purse 100                   struct P
 
 // class_declaration
 enum Side {                                 Side 100                    enum Side                       Enum Side
-case left                                   -                           enum Side                       -
+case left                                   left 70                     enum Side                       -
 func turned() {                             turned 100                  function Side.turned            Function turned
 }                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
@@ -99,25 +99,25 @@ import Shop                                 -                           -       
 
 // associatedtype_declaration
 protocol Shelf {                            Shelf 100                   protocol Shelf                  Interface Shelf
-associatedtype Item: Equatable              -                           protocol Shelf                  -
+associatedtype Item: Equatable              Item 100                    type Shelf.Item                 TypeAlias Item
 }                                           -                           protocol Shelf                  -
 
 // subscript_declaration
 struct Drawer {                             Drawer 100                  struct Drawer                   Struct Drawer
-subscript(at: Int) -> Int {                 -                           struct Drawer                   -
-work()                                      -                           struct Drawer                   -
-}                                           -                           struct Drawer                   -
+subscript(at: Int) -> Int {                 subscript 100               function Drawer.subscript       Function subscript
+work()                                      -                           function Drawer.subscript       -
+}                                           -                           function Drawer.subscript       -
 }                                           -                           struct Drawer                   -
 
 // subscript_declaration
 protocol Indexed {                          Indexed 100                 protocol Indexed                Interface Indexed
-subscript(at: Int) -> Int { get }           -                           protocol Indexed                -
+subscript(at: Int) -> Int { get }           subscript 50                function Indexed.subscript      Function subscript, bodiless
 }                                           -                           protocol Indexed                -
 
 // enum_entry
 enum Payment {                              Payment 100                 enum Payment                    Enum Payment
-case cash, card(number: Int)                -                           enum Payment                    -
-case none = 1                               -                           enum Payment                    -
+case cash, card(number: Int)                card 70, cash 70            enum Payment                    -
+case none = 1                               none 70                     enum Payment                    -
 }                                           -                           enum Payment                    -
 
 // property_declaration
