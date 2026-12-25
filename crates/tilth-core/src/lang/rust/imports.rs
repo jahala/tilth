@@ -48,7 +48,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     reexports: Some(ReExports {
         // The modules in a file see what it imports for itself.
         passes_imports: has_modules,
-        may_pass_all: |file, text| {
+        may_pass_all: |file, text, manifests| {
             let mut globs = text.match_indices("::*").map(|(at, _)| &text[..at]);
             let is_passed_on = |before: &str| {
                 let before = before
@@ -56,7 +56,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
                     .map(|(before, _)| before.trim_end());
                 before.is_some_and(|before| before.ends_with("pub") || before.ends_with(')'))
             };
-            globs.any(|before| is_passed_on(before) || has_modules(file))
+            globs.any(|before| is_passed_on(before) || has_modules(file, manifests))
         },
         exported: |_, _| Vec::new(),
     }),
@@ -65,8 +65,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
 };
 
 /// Whether the module of `file` can hold others in files of their own.
-fn has_modules(file: &Path) -> bool {
-    module_dir(file).is_some_and(|dir| dir.is_dir())
+fn has_modules(file: &Path, manifests: &Manifests) -> bool {
+    module_dir(file, manifests).is_some_and(|dir| dir.is_dir())
 }
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it
@@ -255,7 +255,7 @@ fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<T
             } else {
                 let declared = modules.iter();
                 declared
-                    .filter_map(|module| declared_file(file, module, &import.source))
+                    .filter_map(|module| declared_file(file, module, &import.source, manifests))
                     .collect()
             };
             let named = found.into_iter().flat_map(|(found, item)| {
@@ -266,7 +266,10 @@ fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<T
             });
             named.collect()
         }
-        Reference::Mod(decl) => vec![(mod_file(file, decl)?, Binding::source(&decl.name))],
+        Reference::Mod(decl) => vec![(
+            mod_file(file, decl, manifests)?,
+            Binding::source(&decl.name),
+        )],
     }))
 }
 
@@ -296,7 +299,7 @@ fn bound_in_file(import: &Import, item: &str) -> Vec<Binding> {
 /// a statement inside the inline modules `within`, and the rest of the path
 /// after the file's module. `self` is the module the statement sits in, whose
 /// child modules live in its `module_scope`, and each `super` is one
-/// directory up. `crate::` paths start at the nearest `src/`. Where the path
+/// directory up. `crate::` paths start at the `crate_dir`. Where the path
 /// goes on with an item of the module it starts at, that module's file is
 /// named, unless it is `file`. Any other path names another crate: one of the
 /// project's own libraries (see `library_file`), or another project's.
@@ -307,35 +310,36 @@ fn use_file<'s>(
     manifests: &Manifests,
 ) -> Option<(PathBuf, &'s str)> {
     if let Some(rest) = source.strip_prefix("crate::") {
-        let children = find_src_ancestor(file.parent()?)?;
-        let of_root = || (!is_crate_root(file)).then(|| module_of(children, file))?;
+        let children = crate_dir(file, manifests)?;
+        let is_root = is_crate_root(file, manifests);
+        let of_root = || (!is_root).then(|| module_of(children, file, manifests))?;
         return try_path(children, rest).or_else(|| Some((of_root()?, rest)));
     }
     if !(source.starts_with("self::") || source.starts_with("super::")) {
         return library_file(file, source, manifests);
     }
-    let mut base = module_scope(file, within)?;
+    let mut base = module_scope(file, within, manifests)?;
     let mut rest = source.strip_prefix("self::").unwrap_or(source);
     while let Some(after) = rest.strip_prefix("super::") {
         base = base.parent()?.to_path_buf();
         rest = after;
     }
-    try_path(&base, rest).or_else(|| Some((module_of(&base, file)?, rest)))
+    try_path(&base, rest).or_else(|| Some((module_of(&base, file, manifests)?, rest)))
 }
 
 /// The file of the module whose child modules are in `children`, where `file`
 /// is of one of them. `None` where the module is `file`, or of a crate that
 /// has its own root nearer to `file`.
-fn module_of(children: &Path, file: &Path) -> Option<PathBuf> {
-    let is_root = |dir: &Path| crate_roots(dir).next().is_some();
+fn module_of(children: &Path, file: &Path, manifests: &Manifests) -> Option<PathBuf> {
+    let is_root = |dir: &Path| !crate_roots(dir, manifests).is_empty();
     let mut between = file.ancestors().skip(1).take_while(|dir| *dir != children);
-    if module_dir(file)? == children || between.any(is_root) {
+    if module_dir(file, manifests)? == children || between.any(is_root) {
         return None;
     }
-    let mut roots: Vec<PathBuf> = crate_roots(children).collect();
+    let mut roots = crate_roots(children, manifests);
     if roots.len() > 1 {
-        // Of a package's library and its program, the one that declares the
-        // module `file` is of.
+        // Of a package's library and its programs, the one that declares
+        // the module `file` is of.
         let top = file.strip_prefix(children).ok()?.components().next()?;
         let top = Path::new(top.as_os_str()).file_stem()?.to_str()?;
         let declaration = format!("mod {top}");
@@ -345,10 +349,25 @@ fn module_of(children: &Path, file: &Path) -> Option<PathBuf> {
     roots.into_iter().next().or_else(|| try_module(children))
 }
 
-/// The root file of the library in `dir`, and that of the program.
-fn crate_roots(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    let roots = ["lib.rs", "main.rs"].map(|name| dir.join(name));
-    roots.into_iter().filter(|root| root.is_file())
+/// The crate roots in `dir`: the library's and the program's by Cargo's names
+/// for them, then those the package's manifest names.
+fn crate_roots(dir: &Path, manifests: &Manifests) -> Vec<PathBuf> {
+    let mut roots = ["lib.rs", "main.rs"].map(|name| dir.join(name)).to_vec();
+    for root in manifests.rust_roots(dir).iter() {
+        if root.parent() == Some(dir) && !roots.contains(root) {
+            roots.push(root.clone());
+        }
+    }
+    roots.retain(|root| root.is_file());
+    roots
+}
+
+/// The directory of the root of the crate `file` is of: the nearest above it
+/// that holds a crate root or is a `src`.
+fn crate_dir<'f>(file: &'f Path, manifests: &Manifests) -> Option<&'f Path> {
+    file.ancestors().skip(1).find(|dir| {
+        dir.file_name().is_some_and(|name| name == "src") || !crate_roots(dir, manifests).is_empty()
+    })
 }
 
 /// Whose crate the path `source` starts at in `file`: one that comes with
@@ -391,10 +410,15 @@ fn library_file<'s>(
 
 /// The file `source` names from `file`, where it starts at the module that
 /// `file` declares by `module`.
-fn declared_file<'s>(file: &Path, module: &ModDecl, source: &'s str) -> Option<(PathBuf, &'s str)> {
+fn declared_file<'s>(
+    file: &Path,
+    module: &ModDecl,
+    source: &'s str,
+    manifests: &Manifests,
+) -> Option<(PathBuf, &'s str)> {
     let (_, rest) = source.split_once("::")?;
-    let module = mod_file(file, module)?;
-    let children = module_dir(&module)?;
+    let module = mod_file(file, module, manifests)?;
+    let children = module_dir(&module, manifests)?;
     Some(file_inside(module, &children, rest))
 }
 
@@ -409,8 +433,8 @@ fn file_inside<'s>(module: PathBuf, children: &Path, rest: &'s str) -> (PathBuf,
 /// `name/mod.rs` in the declaring module's `module_scope`. A `#[path]`
 /// names its file relative to the declaring file's directory, or, inside
 /// inline modules, relative to theirs.
-fn mod_file(file: &Path, decl: &ModDecl) -> Option<PathBuf> {
-    let scope = module_scope(file, &decl.within)?;
+fn mod_file(file: &Path, decl: &ModDecl, manifests: &Manifests) -> Option<PathBuf> {
+    let scope = module_scope(file, &decl.within, manifests)?;
     match &decl.path_attr {
         Some(path) => {
             let base = if decl.within.is_empty() {
@@ -428,34 +452,36 @@ fn mod_file(file: &Path, decl: &ModDecl) -> Option<PathBuf> {
 /// The directory holding the files of the child modules of the module
 /// that the inline modules `within` (outermost first) make inside `file`:
 /// `file`'s `module_dir`, one level down for each inline module.
-fn module_scope(file: &Path, within: &[String]) -> Option<PathBuf> {
+fn module_scope(file: &Path, within: &[String], manifests: &Manifests) -> Option<PathBuf> {
     Some(
         within
             .iter()
-            .fold(module_dir(file)?, |dir, module| dir.join(module)),
+            .fold(module_dir(file, manifests)?, |dir, module| dir.join(module)),
     )
 }
 
 /// The directory holding the files of the modules `file` declares: a
 /// crate root's or a `mod.rs`'s own directory, and for any other `x.rs`
 /// the directory `x/` beside it.
-fn module_dir(file: &Path) -> Option<PathBuf> {
+fn module_dir(file: &Path, manifests: &Manifests) -> Option<PathBuf> {
     let dir = file.parent()?;
-    if file.file_name().is_some_and(|name| name == "mod.rs") || is_crate_root(file) {
+    if file.file_name().is_some_and(|name| name == "mod.rs") || is_crate_root(file, manifests) {
         Some(dir.to_path_buf())
     } else {
         Some(dir.join(file.file_stem()?))
     }
 }
 
-/// Whether `file` is a crate root by Cargo's conventions: a `main.rs` or
-/// `lib.rs`, a package's `build.rs`, or a file directly in a package's
-/// `src/bin`, `tests`, `examples` or `benches`.
-fn is_crate_root(file: &Path) -> bool {
+/// Whether `file` is a crate root: by the manifest of its package, or by
+/// Cargo's conventions, as a `main.rs` or `lib.rs`, a package's `build.rs`,
+/// or a file directly in a package's `src/bin`, `tests`, `examples` or
+/// `benches`.
+fn is_crate_root(file: &Path, manifests: &Manifests) -> bool {
     let (Some(name), Some(dir)) = (file.file_name(), file.parent()) else {
         return false;
     };
-    if name == "main.rs" || name == "lib.rs" {
+    let is_named = || manifests.rust_roots(dir).iter().any(|root| root == file);
+    if name == "main.rs" || name == "lib.rs" || is_named() {
         return true;
     }
     let package = if name == "build.rs" {
@@ -503,16 +529,6 @@ fn try_module(base: &Path) -> Option<PathBuf> {
         return Some(mod_rs);
     }
     None
-}
-
-fn find_src_ancestor(start: &Path) -> Option<&Path> {
-    let mut current = start;
-    loop {
-        if current.file_name().and_then(|n| n.to_str()) == Some("src") {
-            return Some(current);
-        }
-        current = current.parent()?;
-    }
 }
 
 /// The name an import gives `file`'s module: the library's for a library's
@@ -585,6 +601,53 @@ mod tests {
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, related, sources, whole, write_tree};
     use crate::types::Lang;
+
+    /// A crate starts at the root its manifest names, or that Cargo finds by
+    /// name, in whatever directory.
+    #[test]
+    fn a_crate_path_starts_beside_the_crates_root() {
+        const PACKAGE: &str = "[package]\nname = \"shop\"\n";
+        for (targets, file, content, named) in [
+            // By its name, and by the manifest.
+            (
+                "[[bin]]\nname = \"shop\"\npath = \"parts/core/main.rs\"\n",
+                "parts/core/flags/bash.rs",
+                "use crate::flags::Flag;\nuse crate::Till;\n",
+                &["parts/core/flags/mod.rs", "parts/core/main.rs"][..],
+            ),
+            (
+                "[lib]\npath = \"code/shop.rs\"\n",
+                "code/flags/bash.rs",
+                "use crate::flags::Flag;\nuse crate::Till;\n",
+                &["code/flags/mod.rs", "code/shop.rs"],
+            ),
+            (
+                "[[test]]\nname = \"all\"\npath = \"checks/all.rs\"\n",
+                "checks/all.rs",
+                "mod till;\nuse crate::till::open;\n",
+                &["checks/till.rs"],
+            ),
+            // The nearest root is the crate's.
+            (
+                "[[bin]]\nname = \"cli\"\npath = \"src/cli/main.rs\"\n",
+                "src/cli/flags.rs",
+                "use crate::args::Args;\n",
+                &["src/cli/args.rs"],
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let manifest = format!("{PACKAGE}\n{targets}");
+            write_tree(tmp.path(), &[("Cargo.toml", &manifest)]);
+            for other in ["src/lib.rs", "src/args.rs", "src/cli/main.rs"]
+                .iter()
+                .chain(named)
+            {
+                write_tree(tmp.path(), &[(other, "")]);
+            }
+            write_tree(tmp.path(), &[(file, content)]);
+            assert_eq!(related(tmp.path(), file), named, "{targets}");
+        }
+    }
 
     #[test]
     fn rust_use_trees_expand_to_leaf_paths() {

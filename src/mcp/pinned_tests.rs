@@ -149,7 +149,7 @@ fn pins() -> Vec<Pin> {
             json!({"path": "core/engine.rs", "sections": ["1-3", "8-10"]}),
         ),
         read("refused", json!({"path": "core/contxt.rs"})),
-        deps("by_name", json!({"path": "core/router.rs"})),
+        deps("by_name", json!({"path": "pkg_00/use_000.rs"})),
         deps("capped", json!({"path": "core/context.rs"})),
         grok("struct", json!({"target": "Engine"})),
         grok("function", json!({"target": "use_0_0"})),

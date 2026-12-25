@@ -59,7 +59,7 @@ pub struct DepsResult {
     /// Every file that calls one of the target's symbols, uses one of its
     /// types or imports it: those an import or the package ties, then those
     /// only a name does, by their `other_definers`. Among equals the target's
-    /// directory comes first, then non-tests before tests, then the path.
+    /// directory comes first, then test code after the rest, then the path.
     pub used_by: Vec<Dependent>,
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
@@ -110,12 +110,13 @@ pub struct Dependent {
     pub path: PathBuf,
     /// Its calls of the target's names and uses of its types, sorted.
     pub calls: Vec<Call>,
-    /// Whether it is a test file, by its path.
+    /// Whether it is a test file, by its path. A file that is none can hold
+    /// test code: see `Call::in_test`.
     pub is_test: bool,
-    /// The first lines of this file's import statements that name the
-    /// target, a thing it defines or `via`, or that give a name in the file
-    /// the target's meaning. Empty when none does.
-    pub import_lines: Vec<u32>,
+    /// This file's import statements that name the target, a thing it
+    /// defines or `via`, or that give a name in the file the target's
+    /// meaning, sorted. Empty when none does.
+    pub import_lines: Vec<ImportLine>,
     /// The file this one imports the target through: a file that
     /// re-exports it (`index.ts`, `__init__.py`, `export … from`). `None`
     /// when the file imports the target itself, or does not import it.
@@ -147,6 +148,33 @@ impl Dependent {
         let of_calls = self.calls.iter().map(|call| call.link);
         of_calls.fold(of_file, Link::min)
     }
+
+    /// Whether test code alone ties it to the target.
+    fn is_all_tests(&self) -> bool {
+        self.is_test
+            || self.calls.iter().all(|call| call.in_test)
+                && self.import_lines.iter().all(|import| import.in_test)
+    }
+}
+
+/// An import statement of a dependent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ImportLine {
+    /// Its first line, 1-based.
+    pub line: u32,
+    /// It sits in test code inside the file, as `Call::in_test` says.
+    pub in_test: bool,
+}
+
+impl ImportLine {
+    /// One outside test code, as every import is in a language that keeps its
+    /// tests in files of their own.
+    const fn outside_tests(line: u32) -> Self {
+        Self {
+            line,
+            in_test: false,
+        }
+    }
 }
 
 /// One call of a target's name in a dependent, or a use of one of its types
@@ -162,6 +190,9 @@ pub struct Call {
     pub line: u32,
     /// What ties it to the target.
     pub link: Link,
+    /// It sits in test code inside a file that need not be a test file, as
+    /// `CallerMatch::in_test` says.
+    pub in_test: bool,
 }
 
 /// How a dependent, or one call in it, is tied to the target.
@@ -191,14 +222,13 @@ pub fn analyze_deps(
     // and the target do: through a symlinked scope (any path under `/tmp`
     // on macOS) they would never compare equal. Every path returned is
     // canonical.
-    let path = &canonical::path(path).map_err(|e| TilthError::IoError {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    let scope = &canonical::path(scope).map_err(|e| TilthError::IoError {
-        path: scope.to_path_buf(),
-        source: e,
-    })?;
+    let resolved = |path: &Path| {
+        canonical::path(path).map_err(|source| TilthError::IoError {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    let (path, scope) = (&resolved(path)?, &resolved(scope)?);
     let walk = Walk::new(scope, config);
     // Every resolution of this call reads `go.mod` and `Cargo.toml` through
     // this one value, so each is found and read once.
@@ -238,8 +268,12 @@ pub fn analyze_deps(
     )?;
     let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
     let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
-    let declared = [declared_only(&entries), prototypes.into_iter().collect()];
-    let (searched, unsearched) = choose_names(names, &direct, &types, &declared);
+    let weaker = [
+        declared_only(&entries),
+        prototypes.into_iter().collect(),
+        held_by_members(&entries),
+    ];
+    let (searched, unsearched) = choose_names(names, &direct, &types, &weaker);
 
     let (uses_local, uses_external) = parsed
         .as_ref()
@@ -346,6 +380,17 @@ fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
     let bodied: HashSet<&str> = bodied.iter().flat_map(|entry| entry.names()).collect();
     let declared = declared.iter().flat_map(|entry| entry.names());
     declared.filter(|name| !bodied.contains(name)).collect()
+}
+
+/// The names that only what the members of `entries` hold has: a method of a
+/// class in a namespace.
+fn held_by_members(entries: &[OutlineEntry]) -> HashSet<&str> {
+    let members = entries.iter().flat_map(|entry| &entry.children);
+    let nearer = entries.iter().chain(members);
+    let nearer: HashSet<&str> = nearer.flat_map(OutlineEntry::names).collect();
+    let names = with_members(entries).into_iter();
+    let names = names.flat_map(OutlineEntry::names);
+    names.filter(|name| !nearer.contains(name)).collect()
 }
 
 /// The names of the target that calls are looked for of.
@@ -474,6 +519,7 @@ impl<'a> Target<'a> {
                 }
                 let call = Call {
                     link,
+                    in_test: m.in_test,
                     caller: m.caller,
                     name,
                     line: m.line,
@@ -482,9 +528,10 @@ impl<'a> Target<'a> {
                 (is_looked_for && meaning != Some(Meaning::Another)).then_some((call, meaning))
             });
         let uses = reading.uses.into_iter();
+        let import_lines = reading.import_lines.into_iter();
         let mut found = Found {
             dependent: Dependent {
-                import_lines: reading.import_lines,
+                import_lines: import_lines.map(ImportLine::outside_tests).collect(),
                 same_package: reading.same_package,
                 ..Dependent::new(path.to_path_buf(), scope)
             },
@@ -565,7 +612,8 @@ impl Found<'_> {
             let holding = holding.get(&nearer.word);
             let mut packages = nearer.packages.iter();
             if holding.is_none_or(|holding| !packages.any(|package| holding.contains(package))) {
-                dependent.import_lines.extend(nearer.import_line);
+                let import = nearer.import_line.map(ImportLine::outside_tests);
+                dependent.import_lines.extend(import);
                 dependent.calls.extend(calls);
             }
         }
@@ -675,7 +723,7 @@ fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent>
     let rank = |d: &Dependent| {
         let by_name = (d.link() == Link::ByName).then_some(d.other_definers);
         let is_elsewhere = d.path.parent() != target.parent();
-        (by_name, is_elsewhere, d.is_test)
+        (by_name, is_elsewhere, d.is_all_tests())
     };
     used_by.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)));
     used_by
@@ -699,7 +747,7 @@ fn exported_names<'a>(
     lang: Lang,
 ) -> Vec<&'a str> {
     let mut names = declared.to_vec();
-    for entry in entries {
+    for entry in with_members(entries) {
         match entry.kind {
             OutlineKind::Import => {}
             // A clause specifier is a name other files import from here,
@@ -711,7 +759,7 @@ fn exported_names<'a>(
                     names.push(&entry.name);
                 }
             }
-            _ => collect_symbol_names(entry, &mut names),
+            _ => names.extend(entry.names()),
         }
     }
     let names = names.into_iter().filter_map(|name| spelled(name, lang));
@@ -826,20 +874,20 @@ fn first_name<'t>(callee: Node, parsed: &'t Parsed) -> Option<Node<'t>> {
 /// The names to search for call sites, and the ones left out: all of
 /// them up to `MAX_EXPORTED_SYMBOLS`; past it, the `types` that files use
 /// without an import that names this one, then the names the most
-/// `importers` name in their import statements, then the names defined
-/// with a body before those only `declared` without one, in its order, then
-/// the longest.
+/// `importers` name in their import statements, then the names in none of the
+/// `weaker` sets before those of the first, and so on, then the longest.
 /// Ranked by how many files mention a name, in the whole tree or in the
 /// importers' text, the generic names won: `new`, `default` and `build`
 /// took ripgrep's searcher from 14 dependents to 68, nearly all of them
 /// false. An import statement names what a file takes from this one. A
 /// call of an interface method by name may run any implementation, so it
-/// is weaker evidence of a dependent than a call of a function.
+/// is weaker evidence of a dependent than a call of a function. What a class
+/// in a namespace holds is weaker than the class and the functions beside it.
 fn choose_names(
     names: Vec<String>,
     importers: &[Importer],
     types: &HashSet<&str>,
-    declared: &[HashSet<&str>],
+    weaker: &[HashSet<&str>],
 ) -> (Vec<String>, Vec<String>) {
     if names.len() <= MAX_EXPORTED_SYMBOLS {
         return (names, Vec::new());
@@ -852,9 +900,9 @@ fn choose_names(
                 .filter(|i| mentions(i.statements.as_bytes(), &name))
                 .count();
             let is_type = types.contains(name.as_str());
-            // `None`, a name with a body, comes first.
-            let declared = declared.iter().position(|names| names.contains(&*name));
-            (is_type, imported_by, declared, name)
+            // `None`, a name in no set, comes first.
+            let weaker = weaker.iter().position(|names| names.contains(&*name));
+            (is_type, imported_by, weaker, name)
         })
         .collect();
     ranked.sort_by(|a, b| {
@@ -873,15 +921,13 @@ fn choose_names(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// Collect symbol names from an outline entry and its children.
-fn collect_symbol_names<'a>(entry: &'a OutlineEntry, out: &mut Vec<&'a str>) {
-    out.extend(entry.names());
-    for child in &entry.children {
-        // Include public methods of classes/structs/impls
-        if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
-            out.extend(child.names());
-        }
-    }
+/// `entries` and all they hold, each before what it holds. The outline lists the
+/// members of a type in a module, as of one in a file, and none of a type in
+/// another.
+fn with_members<'a>(entries: &'a [OutlineEntry]) -> Vec<&'a OutlineEntry> {
+    let members =
+        |entry: &'a OutlineEntry| std::iter::once(entry).chain(with_members(&entry.children));
+    entries.iter().flat_map(members).collect()
 }
 
 /// What a use in another file spells of `name`, which an entry has in `lang`:
@@ -1780,7 +1826,7 @@ mod tests {
     /// use of it is spelled with, once, or for nothing.
     #[test]
     fn a_name_is_exported_as_the_word_that_spells_it() {
-        let cases: [(Lang, &str, &[&str]); 5] = [
+        let cases: [(Lang, &str, &[&str]); 8] = [
             (
                 Lang::Cpp,
                 "template <typename T> struct Shelf {};\ntemplate <> struct Shelf<int> {};\ntemplate <> struct Shelf<a::Book> {};\nstruct Till {\n  ~Till() {}\n  bool operator==(int o) { return o; }\n  auto operator<=>(int o) { return o; }\n  operator bool() { return true; }\n};\n",
@@ -1801,6 +1847,23 @@ mod tests {
                 Lang::Kotlin,
                 "fun `opens at nine`() {}\nfun open() {}\n",
                 &["`opens at nine`", "open"],
+            ),
+            // The members of a type in a block of its namespace.
+            (
+                Lang::CSharp,
+                "namespace Shop {\n  class Till {\n    void Open() {}\n  }\n}\n",
+                &["Open", "Shop", "Till"],
+            ),
+            (
+                Lang::Ruby,
+                "module Shop\n  class Till\n    def open\n    end\n  end\nend\n",
+                &["Shop", "Till", "open"],
+            ),
+            // Rust's outline has no entry for a variant, in a module or not.
+            (
+                Lang::Rust,
+                "mod shop {\n    pub enum Fault {\n        Read { path: u8 },\n    }\n}\n",
+                &["Fault", "shop"],
             ),
         ];
         for (lang, source, names) in cases {
@@ -1879,6 +1942,111 @@ mod tests {
         );
     }
 
+    /// Ruby writes a call that takes no argument as the name alone.
+    #[test]
+    fn a_bare_ruby_call_among_arguments_is_tied_by_the_require() {
+        let files = [
+            ("till.rb", "def brew(n = 1)\nend\n"),
+            (
+                "app.rb",
+                "require_relative 'till'\nputs brew 1\nfoo(brew)\nfoo 1, brew\n",
+            ),
+        ];
+        let expected = [2, 3, 4].map(|line| ("app.rb", line, "brew", Link::Imports));
+        assert_eq!(calls_of(&files, "till.rb"), owned(&expected));
+    }
+
+    /// Past the cap, what a class in a namespace holds takes no place from the
+    /// functions beside the class.
+    #[test]
+    fn past_the_cap_the_members_of_a_nested_type_come_last() {
+        let mut target = String::from("namespace shop {\nint open() { return 1; }\nclass Till {\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS {
+            let _ = writeln!(target, "  int a_longer_name_{i:02}() {{ return 1; }}");
+        }
+        target.push_str("};\n}\n");
+        let files = [
+            ("till.cc", target.as_str()),
+            ("app.cc", "int run() { return open(); }\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "till.cc"),
+            owned(&[("app.cc", 1, "open", Link::ByName)])
+        );
+    }
+
+    /// The parse has one side of a merge conflict, and either may be kept.
+    #[test]
+    fn an_import_on_either_side_of_a_merge_conflict_ties() {
+        let files = [
+            ("a.ts", "export function alpha() {}\n"),
+            ("b.ts", "export function alpha() {}\n"),
+            (
+                "app.ts",
+                "<<<<<<< ours\nimport { alpha } from \"./a\";\nfunction f() {\n=======\nimport { alpha } from \"./b\";\nfunction g() {\n>>>>>>> theirs\n  alpha();\n}\n",
+            ),
+        ];
+        for target in ["a.ts", "b.ts"] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("app.ts", 8, "alpha", Link::Imports)]),
+                "{target}"
+            );
+        }
+    }
+
+    /// A Rust file holds its own tests, so what they call and import says
+    /// nothing of the code beside them.
+    #[test]
+    fn a_call_and_an_import_in_test_code_say_so() {
+        type InTests = Vec<(u32, bool)>;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        for (rel, content) in [
+            ("src/lib.rs", "mod both;\nmod checked;\nmod till;\n"),
+            ("src/till.rs", "pub fn open() {}\n"),
+            (
+                "src/both.rs",
+                "use crate::till::open;\nfn run() { open(); }\n#[cfg(test)]\nmod tests {\n    fn t() { super::open(); }\n}\n",
+            ),
+            (
+                "src/checked.rs",
+                "#[cfg(test)]\nuse crate::till;\n#[cfg(test)]\nmod tests {\n    use crate::till::open;\n    fn t() { open(); }\n}\n",
+            ),
+        ] {
+            write(&root, rel, content);
+        }
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let till = root.join("src/till.rs");
+        let result = analyze_deps(&till, &root, &bloom, WalkConfig::default()).unwrap();
+        let found: Vec<(String, InTests, InTests)> = result
+            .used_by
+            .iter()
+            .map(|d| {
+                let imports = d.import_lines.iter().map(|i| (i.line, i.in_test));
+                let calls = d.calls.iter().map(|call| (call.line, call.in_test));
+                let file = crate::test_paths::relative(&d.path, &root);
+                (file, imports.collect(), calls.collect())
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "src/both.rs".to_owned(),
+                    vec![(1, false)],
+                    vec![(2, false), (5, true)]
+                ),
+                ("src/lib.rs".to_owned(), vec![(3, false)], vec![]),
+                (
+                    "src/checked.rs".to_owned(),
+                    vec![(2, true), (5, true)],
+                    vec![(6, true)]
+                ),
+            ]
+        );
+    }
+
     /// An import of the module around a file spells no name of it.
     #[test]
     fn an_import_of_the_module_around_is_found_without_its_name() {
@@ -1934,6 +2102,66 @@ mod tests {
                 .map(|(file, _)| (*file, 3, "open_it", Link::Imports))
                 .collect();
             assert_eq!(calls_of(files, target), owned(&expected), "{target}");
+        }
+    }
+
+    /// Cargo makes a member of every package below the workspace that another
+    /// takes from a directory, unless the workspace excludes it.
+    #[test]
+    fn a_path_dependency_is_a_member_of_the_workspace() {
+        let files = [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\n[dependencies]\ntill = { path = \"parts/till\" }\n[workspace]\nexclude = [\"parts/apart\"]\n[workspace.dependencies]\ntax = { path = \"parts/deep/tax\" }\n",
+            ),
+            (
+                "src/main.rs",
+                "use {apart::off, tax::vat, till::ring};\nfn main() {\n    ring();\n    vat();\n    off();\n}\n",
+            ),
+            (
+                "parts/till/Cargo.toml",
+                "[package]\nname = \"till\"\n[target.'cfg(unix)'.dependencies]\ntax.workspace = true\napart = { path = \"../apart\" }\n",
+            ),
+            ("parts/till/src/lib.rs", "pub fn ring() {}\n"),
+            ("parts/deep/tax/Cargo.toml", "[package]\nname = \"tax\"\n"),
+            ("parts/deep/tax/src/lib.rs", "pub fn vat() {}\n"),
+            ("parts/apart/Cargo.toml", "[package]\nname = \"apart\"\n"),
+            ("parts/apart/src/lib.rs", "pub fn off() {}\n"),
+        ];
+        for (target, line, name, link) in [
+            ("parts/till/src/lib.rs", 3, "ring", Link::Imports),
+            ("parts/deep/tax/src/lib.rs", 4, "vat", Link::Imports),
+            ("parts/apart/src/lib.rs", 5, "off", Link::ByName),
+        ] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("src/main.rs", line, name, link)]),
+                "{target}"
+            );
+        }
+    }
+
+    /// A crate's root is where its manifest says, not only in a `src`.
+    #[test]
+    fn a_file_of_a_crate_rooted_elsewhere_has_its_importers() {
+        let files = [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"shop\"\n\n[lib]\npath = \"code/shop.rs\"\n",
+            ),
+            ("code/shop.rs", "mod till;\nmod tax;\npub fn open() {}\n"),
+            ("code/till.rs", "pub fn ring() {}\n"),
+            (
+                "code/tax/vat.rs",
+                "use crate::open;\nuse crate::till::ring;\nfn f() { open(); ring(); }\n",
+            ),
+        ];
+        for (target, name) in [("code/shop.rs", "open"), ("code/till.rs", "ring")] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("code/tax/vat.rs", 3, name, Link::Imports)]),
+                "{target}"
+            );
         }
     }
 
@@ -2002,12 +2230,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let found: Vec<(PathBuf, &[u32], Link)> = result
+        let found: Vec<(PathBuf, Vec<u32>, Link)> = result
             .used_by
             .iter()
-            .map(|d| (d.path.clone(), d.import_lines.as_slice(), d.link()))
+            .map(|d| (d.path.clone(), import_lines(d), d.link()))
             .collect();
-        assert_eq!(found, [(root.join("A.java"), &[2][..], Link::Imports)]);
+        assert_eq!(found, [(root.join("A.java"), vec![2], Link::Imports)]);
     }
 
     #[test]
@@ -2199,12 +2427,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let used_by: Vec<(&Path, &[u32])> = foo
+        let used_by: Vec<(&Path, Vec<u32>)> = foo
             .used_by
             .iter()
-            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .map(|d| (d.path.as_path(), import_lines(d)))
             .collect();
-        assert_eq!(used_by, [(root.join("src/main.rs").as_path(), &[1][..])]);
+        assert_eq!(used_by, [(root.join("src/main.rs").as_path(), vec![1])]);
     }
 
     /// A Node module imports its neighbours with `require` (#440). Matching
@@ -2243,12 +2471,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let used_by: Vec<(&Path, &[u32])> = ledger
+        let used_by: Vec<(&Path, Vec<u32>)> = ledger
             .used_by
             .iter()
-            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .map(|d| (d.path.as_path(), import_lines(d)))
             .collect();
-        assert_eq!(used_by, [(root.join("app.js").as_path(), &[1][..])]);
+        assert_eq!(used_by, [(root.join("app.js").as_path(), vec![1])]);
     }
 
     /// `module.exports = require("./b")` makes a file's exports those of
@@ -2986,7 +3214,7 @@ mod tests {
             [
                 "esm.mts",
                 "lib/index.ts",
-                "plain.js",
+                "plain.ts",
                 "types.ts",
                 "view.tsx"
             ]
@@ -3233,6 +3461,12 @@ mod tests {
             .collect();
         calls.sort();
         calls
+    }
+
+    /// The lines of the imports of the target in `dependent`.
+    fn import_lines(dependent: &Dependent) -> Vec<u32> {
+        let imports = dependent.import_lines.iter();
+        imports.map(|import| import.line).collect()
     }
 
     fn owned(expected: &[(&str, u32, &str, Link)]) -> Vec<(String, u32, String, Link)> {

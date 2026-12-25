@@ -282,15 +282,17 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
 
 /// What a call of `callee` is written through, up to its last separator:
 /// `crate::Engine` in `crate::Engine::run()`, `make().x` in
-/// `make().x.run()`. Empty for a bare call; `None` when no separator comes
-/// before the called name.
+/// `make().x.run()`. Empty for a bare call; `None` for an infix one
+/// (`a max b`), which is of what stands before it.
 ///
 /// In every grammar tilth parses, the node that holds the called name
 /// starts with what the call is written through and a separator. Where it
 /// starts at the separator (Swift's `navigation_suffix`), the node above
-/// it holds the rest. A Rust macro's token tree holds every token before
-/// the call, so there [`token_receiver`] reads them. A name with its type
-/// arguments (`Run<int>`) is one of its own in C# and C++.
+/// it holds the rest. A bare name can be a call in Ruby, and what holds it
+/// is then the code around it: `puts(open)`. A Rust macro's token tree
+/// holds every token before the call, so there [`token_receiver`] reads
+/// them. A name with its type arguments (`Run<int>`) is one of its own in C#
+/// and C++.
 pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
     let mut holder = callee.parent()?;
     if matches!(
@@ -309,10 +311,12 @@ pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Optio
         if holder.kind() == "token_tree" {
             return Some(token_receiver(before));
         }
-        let rest = MEMBER_SEPARATORS
-            .iter()
-            .find_map(|sep| before.strip_suffix(sep))?
-            .trim_end();
+        let mut separators = MEMBER_SEPARATORS.iter();
+        let Some(rest) = separators.find_map(|sep| before.strip_suffix(sep)) else {
+            let is_infix = holder.child_by_field_name("operator") == Some(callee);
+            return (!is_infix).then_some("");
+        };
+        let rest = rest.trim_end();
         if !rest.is_empty() {
             return Some(own_object(rest).unwrap_or(rest));
         }
@@ -1166,6 +1170,24 @@ mod tests {
                 holder,
                 "{name} in {path}"
             );
+        }
+    }
+
+    /// A name can be a call with no node of its own to hold it, and be written
+    /// through the code before it only where it is an operator.
+    #[test]
+    fn a_bare_name_among_other_code_is_written_through_nothing() {
+        for (source, lang, written_through) in [
+            ("foo(brew)\n", Lang::Ruby, Some("")),
+            ("foo 1, brew\n", Lang::Ruby, Some("")),
+            ("x = 1 + brew\n", Lang::Ruby, Some("")),
+            ("foo(1, till.brew)\n", Lang::Ruby, Some("till")),
+            ("object A { till brew 1 }\n", Lang::Scala, None),
+        ] {
+            let parsed = parse(source, lang);
+            let at = source.find("brew").unwrap();
+            let name = parsed.root().descendant_for_byte_range(at, at + 1).unwrap();
+            assert_eq!(receiver(name, source), written_through, "{source}");
         }
     }
 }
