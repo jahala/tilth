@@ -1167,6 +1167,46 @@ fn a_path_dependency_is_a_member_of_the_workspace() {
     }
 }
 
+/// The file of a module called by a word of the language's own has no `r#`,
+/// which the paths to it have: in an import and in the code, for the module
+/// and for one around it, in a file or inline.
+#[test]
+fn a_module_with_a_raw_name_is_found_by_its_paths() {
+    let files = [
+        (
+            "src/lib.rs",
+            "pub mod r#type;\nmod user;\nmod r#in {\n    mod deep;\n}\n",
+        ),
+        ("src/type.rs", "pub mod r#async;\npub fn kind() {}\n"),
+        ("src/type/async.rs", "pub fn wait() {}\n"),
+        ("src/in/deep.rs", "pub fn dig() {}\n"),
+        (
+            "src/user.rs",
+            "use crate::r#type::r#async::wait;\n\nfn f() {\n    crate::r#type::kind();\n    wait();\n    crate::r#in::deep::dig();\n}\n",
+        ),
+    ];
+    for (target, line, name) in [
+        ("src/type.rs", 4, "kind"),
+        ("src/type/async.rs", 5, "wait"),
+        ("src/in/deep.rs", 6, "dig"),
+    ] {
+        assert_eq!(
+            calls_of(&files, target),
+            owned(&[("src/user.rs", line, name, Link::Imports)]),
+            "{target}"
+        );
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    let uses = |file| uses_of(tmp.path(), file).0;
+    let in_order = ["src/in/deep.rs", "src/type/async.rs", "src/type.rs"];
+    assert_eq!(uses("src/user.rs"), in_order);
+    let declared = ["src/in/deep.rs", "src/type.rs", "src/user.rs"];
+    assert_eq!(uses("src/lib.rs"), declared);
+}
+
 /// A package that the workspace above leaves out has its own library, and
 /// those it takes from a directory, as a member has the ones left out. It has
 /// no other library of the workspace.
