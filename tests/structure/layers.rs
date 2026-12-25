@@ -1,7 +1,7 @@
 //! Modules use only the modules below them.
 //!
 //! `PROGRAM` is the order of the program's modules, `LIBRARY` that of
-//! `tilth-core`'s, and `LANG` and `SEARCH` those of two of its folders. The
+//! `tilth-core`'s, and `DIFF`, `LANG` and `SEARCH` those of a folder each. The
 //! test reads the production code of every module each crate declares and
 //! fails on a path that does not go down an order, and on a module the order
 //! does not name. `main.rs` is a crate of its own above the program's
@@ -37,6 +37,28 @@ const PROGRAM: Order = &[
     &["grok", "blast", "classify"],
     &["write"],
     &["mcp"],
+    &[ROOT],
+];
+
+/// What changed, then how it is told, then how it is found, so the telling
+/// cannot depend on the finding.
+const DIFF: Order = &[
+    // Each uses nothing of the diff.
+    &["error", "parse", "fit"],
+    // Where the two texts are read, and the lines a patch leaves out.
+    &["sides", "gaps"],
+    // What is said of a file and of its symbols.
+    &["change"],
+    &["conflicts", "warnings"],
+    &["answer"],
+    &["scope", "format"],
+    // Which symbol became which, in a file and then between files.
+    &["symbols"],
+    &["matching"],
+    &["overlay"],
+    &["untracked", "moves"],
+    // A whole diff for each commit.
+    &["log"],
     &[ROOT],
 ];
 
@@ -111,7 +133,7 @@ type Folder = (&'static [&'static str], Order);
 
 /// Each crate, by its root file, and its folders with an order.
 const CRATES: &[(&str, &[Folder])] = &[
-    ("src/lib.rs", &[(&[], PROGRAM)]),
+    ("src/lib.rs", &[(&[], PROGRAM), (&["diff"], DIFF)]),
     (
         "crates/tilth-core/src/lib.rs",
         &[(&[], LIBRARY), (&["lang"], LANG), (&["search"], SEARCH)],

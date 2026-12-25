@@ -318,17 +318,28 @@ src/
 │                        holds that)
 │
 └── diff/            Structural diff
-    ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
-    │                    diff() is answer() then format::print()
+    ├── mod.rs           Request, Ask; answer() reads into an Answer; diff() is
+    │                    answer() then format::print()
     ├── error.rs         DiffError: why a diff has no answer; Unread: why a
     │                    file of one shows no symbols
+    ├── sides.rs         Source, the two sides it compares, the patch git makes
+    │                    of them, and what each side holds of a file
     ├── parse.rs         Parse unified diff text → FileDiff structs
-    ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
-    │                    (changed symbols with confidence scores);
-    │                    cross-file move detection
-    ├── matching.rs      Symbol identity matching across before/after
     ├── gaps.rs          What a view leaves out between two of its lines:
     │                    shown if short, else counted
+    ├── change.rs        What changed, as data: FileOverlay, SymbolChange
+    ├── symbols.rs       The symbols of one side of a file, and the hashes that
+    │                    say when two are the same
+    ├── matching.rs      Which symbol of the old side became which of the new
+    ├── overlay.rs       FileDiff + its two sides → the FileOverlay of one file
+    ├── untracked.rs     The files git does not track, as added ones
+    ├── moves.rs         Symbols that went from one file to another
+    ├── scope.rs         Which files and which function a scope names
+    ├── warnings.rs      A signature changed in several files; the callers of
+    │                    each that changed
+    ├── conflicts.rs     The merge conflicts in a file
+    ├── log.rs           A diff for each commit of a range
+    ├── answer.rs        The answer as data
     ├── format.rs        Answer → human-readable output; reads nothing (a
     │                    test in it holds that)
     └── fit.rs           Cuts that output to a budget: the order its items
@@ -348,6 +359,13 @@ So a tool can be read, tested and changed with what lies below it in
 mind and nothing else. What two tools share goes below both: wording to
 `format`, a cut to `fit`. What needs two tools goes above both, as
 `blast` does with `diff` and `search`.
+
+One of its folders has an order of its own, `diff` (`DIFF`). The two sides,
+the patch and `change`, which says what became of a file and its symbols,
+come first. What tells of the changes (`warnings`, `answer`, `scope`,
+`format`) stands on `change` and below what finds them (`symbols`,
+`matching`, `overlay`, `moves`), so no wording can depend on how a change
+was found. `log`, a diff for each commit, is above them all.
 
 The library's is `LIBRARY`, from the bottom up:
 
@@ -2063,8 +2081,8 @@ again after deleting the repository it came from, and another fails if
    `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
    file is an error, never "No changes."
 5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
-   outlines them and matches their symbols (`matching::match_symbols`:
-   identity, then structural hash, then fuzzy similarity). Members are
+   outlines them (`symbols`) and matches their symbols (`matching`: by
+   identity, then by the same text, then by a similar one). Members are
    qualified by their type (`A::run`), so same-named methods stay apart.
    A function's signature is its whole header from the syntax tree, which
    ends where the outline's does (`outline::header_end`). It is compared by
@@ -2095,7 +2113,7 @@ again after deleting the repository it came from, and another fails if
    read limit (`MAX_FILE_SIZE`) is named and not read. A staged diff and a
    range of revisions have none: neither side holds a file git does not
    track.
-7. **`overlay::cross_file_matching`** detects symbols moved between
+7. **`moves::cross_file_matching`** detects symbols moved between
    files, untracked ones included. A deleted and an added symbol of one
    name and kind are a move when their bodies are the same (by structural
    hash), and a move with a change when they are alike by the rule and the
@@ -2105,25 +2123,25 @@ again after deleting the repository it came from, and another fails if
    well are ambiguous (`[?→]`). An import or an export never moves. Until
    this step a file is an `Unlinked`, which holds the bodies, so an answer
    cannot be made before moves are matched.
-8. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
+8. **Scope** (`scope::ScopeSpec`) — a `--scope` resolves against the base to a
    path from the repository top. A changed file at that path (or at its
    old side's path, as after a rename) gives the file detail; a
    directory gives the overview of the changed files under it; a
    trailing part of a path (`main.rs`) must name one changed file. An existing path with
    no changes says so; anything else is an error. A patch or a file pair
    has no repository top, so an absolute scope there is refused.
-9. **`overlay::signature_warnings`** flags a signature changed in several
+9. **`warnings::signature_warnings`** flags a signature changed in several
    files (`Warning::SignatureInMany`), where a symbol that moved counts in
    the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
 10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
     matching a substring, if `--search` was passed.
-11. **Blast radius** (`compute_blast`) — for each symbol whose signature
+11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved or not, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
     search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
-    `overlay::detect_conflicts` reads each tracked file the answer keeps
+    `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
     neither side.
@@ -2157,10 +2175,10 @@ again after deleting the repository it came from, and another fails if
     own, chosen while answering. The conflicts print last
     (`format::conflict_sections`).
 
-Matching walks hash maps, so `match_symbols` sorts its result by file
+Matching walks hash maps, so `Matching::in_file_order` sorts its result by file
 position; the same diff prints the same bytes every run.
 
-`log` is a separate pipeline for `Ask::Log` (`--log
+`log::log` is a separate pipeline for `Ask::Log` (`--log
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
