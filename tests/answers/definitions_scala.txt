@@ -9,17 +9,17 @@ class Ledger {                              Ledger 100                  class Le
 }                                           -                           class Ledger                    -
 
 // object_definition
-object Books {                              Books 90                    object Books                    Module Books
+object Books {                              Books 90                    object Books                    Object Books
 def open() =                                open 100                    function Books.open             Function open
 1                                           -                           function Books.open             -
 }                                           -                           object Books                    -
 
 // trait_definition
-trait Report {                              Report 100                  trait Report                    Interface Report
+trait Report {                              Report 100                  trait Report                    Trait Report
 }                                           -                           trait Report                    -
 
 // function_declaration
-trait Audit {                               Audit 100                   trait Audit                     Interface Audit
+trait Audit {                               Audit 100                   trait Audit                     Trait Audit
 def check(                                  check 50                    function Audit.check            Function check, bodiless
 ): Unit                                     -                           function Audit.check            -
 }                                           -                           trait Audit                     -
@@ -35,13 +35,13 @@ def turned() =                              turned 100                  function
 }                                           -                           enum Side                       -
 
 // val_declaration
-trait Page {                                Page 100                    trait Page                      Interface Page
+trait Page {                                Page 100                    trait Page                      Trait Page
 val width: Int                              width 70                    property Page.width             ImmutableVariable width
 val left, right: Int                        left 70, right 70           property Page.left              ImmutableVariable left, right
 }                                           -                           trait Page                      -
 
 // var_declaration
-trait Sheet {                               Sheet 100                   trait Sheet                     Interface Sheet
+trait Sheet {                               Sheet 100                   trait Sheet                     Trait Sheet
 var height: Int                             height 70                   property Sheet.height           Variable height
 }                                           -                           trait Sheet                     -
 

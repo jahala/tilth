@@ -27,6 +27,7 @@ pub enum Thing {
     /// A class whose methods run one at a time: Swift's `actor`.
     Actor,
     Struct,
+    Union,
     Enum,
     Interface,
     Trait,
@@ -68,6 +69,7 @@ impl Thing {
             Self::Class => "class",
             Self::Actor => "actor",
             Self::Struct => "struct",
+            Self::Union => "union",
             Self::Enum => "enum",
             Self::Interface => "interface",
             Self::Trait => "trait",
@@ -94,6 +96,7 @@ impl Thing {
             | Self::Class
             | Self::Actor
             | Self::Struct
+            | Self::Union
             | Self::Enum
             | Self::Interface
             | Self::Trait
@@ -118,13 +121,21 @@ impl Thing {
             Self::Function | Self::Signature | Self::Constructor | Self::Macro => {
                 OutlineKind::Function
             }
-            Self::Class | Self::Actor => OutlineKind::Class,
+            Self::Class => OutlineKind::Class,
+            Self::Actor => OutlineKind::Actor,
             Self::Struct => OutlineKind::Struct,
+            Self::Union => OutlineKind::Union,
             Self::Enum => OutlineKind::Enum,
-            Self::Interface | Self::Trait | Self::Protocol => OutlineKind::Interface,
+            Self::Interface => OutlineKind::Interface,
+            Self::Trait => OutlineKind::Trait,
+            Self::Protocol => OutlineKind::Protocol,
             Self::Type => OutlineKind::TypeAlias,
-            Self::Impl | Self::Extension | Self::Object | Self::Module => OutlineKind::Module,
-            Self::Constant | Self::Static => OutlineKind::Constant,
+            Self::Impl => OutlineKind::Impl,
+            Self::Extension => OutlineKind::Extension,
+            Self::Object => OutlineKind::Object,
+            Self::Module => OutlineKind::Module,
+            Self::Constant => OutlineKind::Constant,
+            Self::Static => OutlineKind::Static,
             Self::Variable | Self::Global => OutlineKind::Variable,
             Self::Property => OutlineKind::Property,
             // With the fields of its classes, a Python file of data models
@@ -150,6 +161,7 @@ impl Thing {
             Self::Class
             | Self::Actor
             | Self::Struct
+            | Self::Union
             | Self::Enum
             | Self::Interface
             | Self::Trait
@@ -185,6 +197,7 @@ impl Thing {
             | Self::Class
             | Self::Actor
             | Self::Struct
+            | Self::Union
             | Self::Enum
             | Self::Interface
             | Self::Trait
@@ -789,7 +802,7 @@ mod tests {
             (
                 40,
                 &[
-                    (Lang::JavaScript, "lexical_declaration"),
+                    (Lang::JavaScript, "variable_declaration"),
                     (Lang::Go, "var_spec"),
                 ],
             ),

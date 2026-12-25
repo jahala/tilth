@@ -124,6 +124,31 @@ fn dirs_line(root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A folder of tests, docs, examples or tooling is no part of what a project
+/// is, however deep it lies and by whichever rule its name is known.
+#[test]
+fn the_dirs_line_leaves_out_folders_that_hold_no_source() {
+    let aside = [
+        "tests/unit",
+        "web/__tests__",
+        "Documentation/api",
+        "docs_src/first",
+        "app/mocks",
+        "scripts",
+    ];
+    let files: Vec<String> = ["app", "app/latest"]
+        .iter()
+        .chain(&aside)
+        .flat_map(|dir| [format!("{dir}/a.py"), format!("{dir}/b.py")])
+        .collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let tmp = tree_of_files(&files);
+    assert_eq!(
+        dirs_line(tmp.path()).as_deref(),
+        Some("  dirs: app/ app/latest/")
+    );
+}
+
 /// The sources of a member lie deeper than those of its project, so a
 /// workspace showed none of them (#532).
 #[test]

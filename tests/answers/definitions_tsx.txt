@@ -21,7 +21,7 @@ abstract class Book {                       Book 100                    class Bo
 }                                           -                           class Book                      -
 
 // class
-const Shelf =                               Shelf 40                    variable Shelf                  Variable Shelf
+const Shelf =                               Shelf 80                    const Shelf                     Constant Shelf
 class Rack {                                Rack 100                    class Rack                      -
 };                                          -                           class Rack                      -
 
@@ -64,7 +64,7 @@ type Money = number;                        Money 100                   type Mon
 enum Side { Left }                          Side 100                    enum Side                       Enum Side
 
 // lexical_declaration
-const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT, FLOOR
+const LIMIT = 1, FLOOR = 0;                 FLOOR 80, LIMIT 80          const LIMIT                     Constant LIMIT, FLOOR
 
 // variable_declaration
 var count = 1;                              count 40                    variable count                  Variable count
@@ -83,7 +83,7 @@ function within() {}                        within 100                  function
 export function send() {}                   send 100                    export send                     Function send
 
 // export_statement
-export const RATE = 1;                      RATE 40                     export RATE                     Variable RATE
+export const RATE = 1;                      RATE 80                     export RATE                     Constant RATE
 
 // export_statement
 export default class Till {                 Till 100                    export Till                     Class Till
@@ -101,7 +101,7 @@ export { post };                            -                           -       
 declare function native(): void;            native 50                   function native                 Function native, bodiless
 
 // arrow_function
-const settle =                              settle 40                   variable settle                 Variable settle
+const settle =                              settle 80                   const settle                    Constant settle
 () => {                                     -                           function settle                 -
 work();                                     -                           function settle                 -
 };                                          -                           function settle                 -
@@ -148,12 +148,12 @@ work();                                     -                           -       
 });                                         -                           -                               -
 
 // generator_function
-const table = {                             table 40                    variable table                  Variable table
-rows:                                       -                           variable table                  -
+const table = {                             table 80                    const table                     Constant table
+rows:                                       -                           const table                     -
 function* () {                              -                           function rows                   -
 work();                                     -                           function rows                   -
 }                                           -                           function rows                   -
-};                                          -                           variable table                  -
+};                                          -                           const table                     -
 
 // lexical_declaration
 function locals(shape: {                    locals 100                  function locals                 Function locals
@@ -177,13 +177,13 @@ function above() {}                         above 100                   function
 export * from "shop";                       -                           -                               Export * from "shop";
 
 // lexical_declaration
-const { left, right } = pair;               left 40, right 40           variable left                   Variable { left, right }
+const { left, right } = pair;               left 80, right 80           const left                      Constant { left, right }
 
 // import_statement
 import { sum } from "shop";                 -                           -                               Import import { sum } from "shop";
 
 // object_pattern
-export const { drawer, floor: ceiling } = pair;ceiling 40, drawer 40       export drawer                   Variable { drawer, floor: ceiling }
+export const { drawer, floor: ceiling } = pair;ceiling 80, drawer 80       export drawer                   Constant { drawer, floor: ceiling }
 
 // statement_block
 declare global {                            -                           -                               -

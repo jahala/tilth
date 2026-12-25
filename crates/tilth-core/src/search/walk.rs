@@ -32,6 +32,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
     ".cache",
     ".tox",
     ".venv",
+    "site-packages",
     ".eggs",
     ".mypy_cache",
     ".ruff_cache",
@@ -498,7 +499,8 @@ mod tests {
     }
 
     /// A tree with a file pattern and a directory pattern in `.tilthignore`,
-    /// and a `SKIP_DIRS` entry, none of which a glob may bring back.
+    /// and two `SKIP_DIRS` entries, none of which a glob may bring back. The
+    /// folder of a Python environment can have any name.
     fn glob_fixture() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let files = [
@@ -510,6 +512,10 @@ mod tests {
             ("src/private/key.rs", "fn key() {}\n"),
             ("lib/other.rs", "fn other() {}\n"),
             ("node_modules/pkg/index.rs", "fn dependency() {}\n"),
+            (
+                "py312/lib/python3.12/site-packages/pkg/ext.rs",
+                "fn dependency() {}\n",
+            ),
         ];
         for (rel, body) in files {
             let path = tmp.path().join(rel);

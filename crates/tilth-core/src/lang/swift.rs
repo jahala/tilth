@@ -112,6 +112,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     imports: IMPORTS,
     names: NameRule::PLAIN,
+    line_comment: "//",
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
@@ -121,11 +122,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_TARGET,
-    words: OutlineWords {
-        interface: "protocol",
-        module: "extension",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };
 
 const IMPORTS: ImportRules = ImportRules {

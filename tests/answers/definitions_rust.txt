@@ -5,7 +5,7 @@ work();                                     -                           function
 }                                           -                           function post                   -
 
 // function_signature_item
-trait Audit {                               Audit 100                   trait Audit                     Interface Audit
+trait Audit {                               Audit 100                   trait Audit                     Trait Audit
 fn check(&self);                            check 50                    function Audit.check            Function check, bodiless
 }                                           -                           trait Audit                     -
 
@@ -15,9 +15,9 @@ total: u8,                                  total 70                    struct L
 }                                           -                           struct Ledger                   -
 
 // union_item
-union Word {                                Word 100                    struct Word                     Struct Word
-byte: u8,                                   byte 70                     struct Word                     -
-}                                           -                           struct Word                     -
+union Word {                                Word 100                    union Word                      Union Word
+byte: u8,                                   byte 70                     union Word                      -
+}                                           -                           union Word                      -
 
 // field_declaration
 enum Line {                                 Line 100                    enum Line                       Enum Line
@@ -36,13 +36,13 @@ enum Side { Left }                          Side 100                    enum Sid
 const LIMIT: u8 = 1;                        LIMIT 80                    const LIMIT                     Constant LIMIT
 
 // static_item
-static COUNT: u8 = 1;                       COUNT 80                    static COUNT                    Constant COUNT
+static COUNT: u8 = 1;                       COUNT 80                    static COUNT                    Static COUNT
 
 // trait_item
-trait Report {}                             Report 100                  trait Report                    Interface Report
+trait Report {}                             Report 100                  trait Report                    Trait Report
 
 // impl_item
-impl Report for Ledger {                    -                           -                               Module impl Ledger
+impl Report for Ledger {                    -                           -                               Impl Ledger
 fn print() {                                print 100                   function Ledger.print           Function print
 fn deep() {}                                -                           function Ledger.deep            -
 }                                           -                           function Ledger.print           -
@@ -66,12 +66,12 @@ fn nested() {}                              nested 100                  function
 }                                           -                           function locals                 -
 
 // associated_type
-trait Shelf {                               Shelf 100                   trait Shelf                     Interface Shelf
+trait Shelf {                               Shelf 100                   trait Shelf                     Trait Shelf
 type Item;                                  Item 100                    type Shelf.Item                 TypeAlias Item
 }                                           -                           trait Shelf                     -
 
 // impl_item
-impl Ledger {                               -                           -                               Module impl Ledger
+impl Ledger {                               -                           -                               Impl Ledger
 }                                           -                           -                               -
 
 // const_item
@@ -81,5 +81,5 @@ const _: () = ();                           _ 80                        const _ 
 use std::fmt;                               -                           -                               Import use std::fmt;
 
 // scoped_type_identifier
-impl shop::Audit for Ledger {               -                           -                               Module impl Ledger
+impl shop::Audit for Ledger {               -                           -                               Impl Ledger
 }                                           -                           -                               -

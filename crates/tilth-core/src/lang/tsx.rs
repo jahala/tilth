@@ -18,6 +18,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     entries: crate::lang::typescript::ENTRIES,
     imports: crate::lang::javascript::imports::IMPORTS,
     names: crate::lang::javascript::NAMES,
+    line_comment: "//",
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,

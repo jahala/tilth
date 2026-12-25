@@ -10,6 +10,7 @@ pub mod diff;
 pub mod error;
 pub mod exit;
 pub(crate) mod fit;
+pub(crate) mod folders;
 pub(crate) mod format;
 pub(crate) mod git;
 pub mod grok;

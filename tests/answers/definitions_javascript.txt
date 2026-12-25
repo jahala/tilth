@@ -14,7 +14,7 @@ class Ledger {                              Ledger 100                  class Le
 }                                           -                           class Ledger                    -
 
 // class
-const Shelf =                               Shelf 40                    variable Shelf                  Variable Shelf
+const Shelf =                               Shelf 80                    const Shelf                     Constant Shelf
 class Rack {                                Rack 100                    class Rack                      -
 };                                          -                           class Rack                      -
 
@@ -32,7 +32,7 @@ static size = 1;                            size 70                     class Pu
 }                                           -                           class Purse                     -
 
 // lexical_declaration
-const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT, FLOOR
+const LIMIT = 1, FLOOR = 0;                 FLOOR 80, LIMIT 80          const LIMIT                     Constant LIMIT, FLOOR
 
 // variable_declaration
 var count = 1;                              count 40                    variable count                  Variable count
@@ -50,7 +50,7 @@ work();                                     -                           -       
 }                                           -                           -                               -
 
 // arrow_function
-const settle =                              settle 40                   variable settle                 Variable settle
+const settle =                              settle 80                   const settle                    Constant settle
 () => {                                     -                           function settle                 -
 work();                                     -                           function settle                 -
 };                                          -                           function settle                 -
@@ -103,12 +103,12 @@ work();                                     -                           function
 });                                         -                           function named                  -
 
 // generator_function
-const table = {                             table 40                    variable table                  Variable table
-rows:                                       -                           variable table                  -
+const table = {                             table 80                    const table                     Constant table
+rows:                                       -                           const table                     -
 function* () {                              -                           function rows                   -
 work();                                     -                           function rows                   -
 }                                           -                           function rows                   -
-};                                          -                           variable table                  -
+};                                          -                           const table                     -
 
 // lexical_declaration
 function locals() {                         locals 100                  function locals                 Function locals
@@ -125,20 +125,20 @@ export default class {                      -                           -       
 }                                           -                           -                               -
 
 // lexical_declaration
-const { left, right } = pair;               left 40, right 40           variable left                   Variable { left, right }
+const { left, right } = pair;               left 80, right 80           const left                      Constant { left, right }
 
 // import_statement
 import { sum } from "shop";                 -                           -                               Import import { sum } from "shop";
 
 // object_pattern
-const {                                     -                           variable drawer                 Variable { till: { drawer }, floor: ceiling = 1, ...others }
-till: { drawer },                           drawer 40                   variable drawer                 -
-floor: ceiling = 1,                         ceiling 40                  variable drawer                 -
-...others                                   others 40                   variable drawer                 -
-} = pair;                                   -                           variable drawer                 -
+const {                                     -                           const drawer                    Constant { till: { drawer }, floor: ceiling = 1, ...others }
+till: { drawer },                           drawer 80                   const drawer                    -
+floor: ceiling = 1,                         ceiling 80                  const drawer                    -
+...others                                   others 80                   const drawer                    -
+} = pair;                                   -                           const drawer                    -
 
 // array_pattern
-const [head, [deep = 1]] = pair, tail = 1;  deep 40, head 40, tail 40   variable head                   Variable [head, [deep = 1]], tail
+const [head, [deep = 1]] = pair, tail = 1;  deep 80, head 80, tail 80   const head                      Constant [head, [deep = 1]], tail
 
 // assignment_expression
 Shelf.prototype.sort = (rows) => {          sort 100                    -                               Function sort

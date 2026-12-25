@@ -36,7 +36,7 @@ function check();                           check 50                    function
 }                                           -                           interface Audit                 -
 
 // trait_declaration
-trait Report {                              Report 100                  trait Report                    Interface Report
+trait Report {                              Report 100                  trait Report                    Trait Report
 }                                           -                           trait Report                    -
 
 // enum_declaration
