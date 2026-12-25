@@ -429,7 +429,8 @@ pub(crate) mod tests {
             git(p, &["update-index", "--add", "--cacheinfo", &entry]);
         };
         let lines = |range: std::ops::Range<u32>| -> String {
-            range.map(|n| format!("line {n}\n")).collect()
+            let lines: Vec<String> = range.map(|n| format!("line {n}\n")).collect();
+            lines.concat()
         };
         let far = lines(0..30);
         write("far.txt", &far);
