@@ -266,9 +266,10 @@ impl<'r> Reader<'r> {
             &hidden(hit, range, &content),
         )?;
         let ((calls, calls_by_name_only), siblings) = parsed
+            .as_ref()
             .map(|parsed| {
-                let calls = self.calls(hit, &parsed, range);
-                let siblings = siblings(hit, &parsed, range, &calls.0.rows);
+                let calls = self.calls(hit, parsed, range);
+                let siblings = siblings(hit, parsed, range, &calls.0.rows);
                 (calls, siblings)
             })
             .unwrap_or_default();
